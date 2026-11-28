@@ -1,23 +1,22 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：sky_time.js】
 // ・Androidネイティブ(Kotlin)の高精度/子ども向けコンパス＆純正GPSへ直結
-// ・①ゲーム ／ ②天体観察前 ／ ③天体観察時 のカメラをすべて「ゲーム用カメラ」に統一
-// ・追従カメラ時のみ、東西南北テキストが上下UI枠の間と左右画面内に収まる引き＆角度へ自動調整
+// ・①ゲーム ／ ②天体観察前 ／ ③天体観察時 の追従カメラを同一の距離感・角度バランスに統一
+// ・元のゲーム用追従カメラ位置を基準に微調整（距離1.08倍・高さ1.05倍・FOV40°）のみ適用
 // ============================================================================
 (function initSkyTimeModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
 
-  const STORAGE_KEY = 'island_sky_time_v24';
+  const STORAGE_KEY = 'island_sky_time_v25';
   const RAD = Math.PI / 180;
   const DEG = 180 / Math.PI;
-  // 引きカメラ時にも島・コンパス輪と重ならないよう外スクリーン半径を拡大
   const SKY_R = 55.0;
   const INNER_DOME_R = 62.0;
   const STAR_R = 66.0;
   const OUTER_DOME_R = 72.0;
   const SKY_SCALE_RATIO = SKY_R / 22.0;
   const BASE_FOLLOW_FOV = 38.0;
-  const GAME_FOLLOW_FOV = 46.0;
+  const UNIFIED_FOLLOW_FOV = 40.0;
 
   const state = {
     viewMode: 'anime',          // 'anime'(①ゲーム) | 'pre_obs'(②天体観察前) | 'obs'(③天体観察時)
@@ -194,13 +193,15 @@
     postureSynced: false
   };
 
-  // 北ターゲット（縦列🎯アイコンでON/解除）管理状態
   const northTarget = {
     locked: false,
     flashUntilMs: 0
   };
 
   const tmpCamDir = new THREE.Vector3();
+  const tmpToRobot = new THREE.Vector3();
+  const tmpTarget = new THREE.Vector3();
+  const lastAppliedCamPos = new THREE.Vector3(NaN, NaN, NaN);
 
   function norm360(v) { return ((v % 360) + 360) % 360; }
   function shortestAngleDiffDeg(a, b) {
@@ -336,9 +337,9 @@
   }
 
   // ============================================================================
-  // --- 全3モード共通「ゲーム用カメラ」統一 ＋ 追従カメラのみ東西南北収まり調整 ---
-  // ・キャラ視点 / 地上カメラ / 地下カメラ / AI視点 は一切上書きせず元のまま維持
-  // ・追従カメラ時だけ、元の水平アングルを保ったまま東西南北が見える距離＆角度へ調整
+  // --- 全3モード統一「追従カメラ微調整」（元の距離感・角度バランスを維持） ---
+  // ・元のゲーム用追従カメラ位置と視線から、距離1.08倍・高さ1.05倍・FOV40°だけ微調整
+  // ・キャラ視点 / 地上 / 地下 / AI視点 は一切変更せず元のまま維持
   // ============================================================================
   let domIndicatesFollow = null;
 
@@ -393,68 +394,53 @@
     }
   }
 
-  function applyUnifiedGameCamera() {
+  function applyUnifiedFollowCameraTweak() {
     if (typeof activeCamera === 'undefined' || !activeCamera) return;
 
-    // 追従カメラ以外（キャラ視点・地上・地下・AI視点）は元のカメラ画角・位置を一切触らない
+    // 追従カメラ以外（キャラ視点・地上・地下・AI視点）は元の画角・位置を一切触らない
     if (!isFollowCameraActive()) {
       if (typeof innerRobotCam === 'undefined' || activeCamera !== innerRobotCam) {
         setActiveCameraFovSafe(BASE_FOLLOW_FOV);
       }
+      lastAppliedCamPos.set(NaN, NaN, NaN);
       return;
     }
 
-    // 追従カメラのみ：元の水平アングルを維持しつつ、東西南北テキスト全体が上下UI枠の間と左右に収まる引き＆角度へ調整
-    setActiveCameraFovSafe(GAME_FOLLOW_FOV);
+    // すでに微調整適用済みのカメラ位置なら二重掛けしない（無限ズームアウト防止）
+    if (Number.isFinite(lastAppliedCamPos.x) && activeCamera.position.distanceToSquared(lastAppliedCamPos) < 1e-6) {
+      return;
+    }
 
-    const compMod = window.CompassRingModule;
-    const metrics = (compMod && typeof compMod.getMetrics === 'function')
-      ? compMod.getMetrics()
-      : { radius: 5.28, labelDist: 5.76, outerRadius: 6.38, topY: -0.12 };
+    setActiveCameraFovSafe(UNIFIED_FOLLOW_FOV);
 
     const rx = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.x : 0;
     const ry = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.y : 0;
     const rz = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.z : 0;
 
-    // 島中心を基準にキャラ位置を軽く加味し、どの位置にキャラがいても東西南北が枠外へ逃げないようにする
-    const pivotX = rx * 0.25;
-    const pivotY = Math.max(metrics.topY, ry * 0.35);
-    const pivotZ = rz * 0.25;
+    // 元の追従カメラが実際に見つめている注視点を視線方向からそのまま復元
+    activeCamera.getWorldDirection(tmpCamDir);
+    tmpToRobot.set(rx - activeCamera.position.x, ry - activeCamera.position.y, rz - activeCamera.position.z);
+    const projDist = tmpToRobot.dot(tmpCamDir);
+    if (!Number.isFinite(projDist) || projDist < 1.0) return;
 
-    // 元のゲームカメラの水平向き（指操作の斜め角度など）をそのまま保持
-    const vx = activeCamera.position.x - pivotX;
-    const vz = activeCamera.position.z - pivotZ;
-    const vLen = Math.hypot(vx, vz);
-    let dirX = -0.58;
-    let dirZ = 0.81;
-    if (vLen > 0.05) {
-      dirX = vx / vLen;
-      dirZ = vz / vLen;
-    }
+    tmpTarget.copy(activeCamera.position).addScaledVector(tmpCamDir, projDist);
 
-    const aspect = activeCamera.aspect || (window.innerWidth / Math.max(1, window.innerHeight));
-    const tanHalfV = Math.tan((GAME_FOLLOW_FOV * 0.5) * RAD);
-    const tanHalfH = tanHalfV * aspect;
+    const ox = activeCamera.position.x - tmpTarget.x;
+    const oy = activeCamera.position.y - tmpTarget.y;
+    const oz = activeCamera.position.z - tmpTarget.z;
 
-    // 画面横幅に東西南北の文字外周（outerRadius）がちょうど収まる3D距離を自動算出
-    const outerR = metrics.outerRadius || 6.38;
-    const distByWidth = outerR / Math.max(0.08, tanHalfH * 0.89);
-    const dist3D = Math.max(17.5, Math.min(42.0, distByWidth));
-
-    // バランスのよい斜め見下ろし角度（約34°）
-    const elevRad = 34 * RAD;
-    const pullDist = dist3D * Math.cos(elevRad);
-    const camHeight = pivotY + dist3D * Math.sin(elevRad);
-
-    // 上部ステータス枠と下部パネルのちょうど真ん中（画面上から約42%）に島＋東西南北が来るよう注視点を微調整
-    const shiftDown = dist3D * tanHalfV * 0.145;
+    // 添付画像の距離感・角度バランスを保ったまま、余白だけをごくわずかに微調整
+    const distMul = 1.08;
+    const heightMul = 1.05;
+    const lookYOffset = -0.15;
 
     activeCamera.position.set(
-      pivotX + dirX * pullDist,
-      camHeight,
-      pivotZ + dirZ * pullDist
+      tmpTarget.x + ox * distMul,
+      tmpTarget.y + oy * heightMul,
+      tmpTarget.z + oz * distMul
     );
-    activeCamera.lookAt(pivotX, pivotY - shiftDown, pivotZ);
+    activeCamera.lookAt(tmpTarget.x, tmpTarget.y + lookYOffset, tmpTarget.z);
+    lastAppliedCamPos.copy(activeCamera.position);
   }
 
   let cameraHookInstalled = false;
@@ -465,7 +451,8 @@
       const _origUpdateAll = window.updateAllCamerasTransform;
       window.updateAllCamerasTransform = function() {
         const res = _origUpdateAll.apply(this, arguments);
-        applyUnifiedGameCamera();
+        lastAppliedCamPos.set(NaN, NaN, NaN);
+        applyUnifiedFollowCameraTweak();
         return res;
       };
       cameraHookInstalled = true;
@@ -475,7 +462,7 @@
       const _origRender = renderer.render.bind(renderer);
       renderer.render = function(sc, cam) {
         if (sc === scene && cam === activeCamera) {
-          applyUnifiedGameCamera();
+          applyUnifiedFollowCameraTweak();
           skyRoot.position.copy(activeCamera.position);
         }
         return _origRender(sc, cam);
@@ -493,7 +480,7 @@
     const showObsTools = (isPreObs || isObsMode);
 
     syncScreenWakeLock(isObsMode);
-    applyUnifiedGameCamera();
+    applyUnifiedFollowCameraTweak();
 
     const compMod = window.CompassRingModule;
     const userCompOn = (compMod && typeof compMod.isUserEnabled === 'function') ? compMod.isUserEnabled() : false;
@@ -1604,11 +1591,11 @@
     const ruleHint = document.getElementById('sky-mode-rule-hint');
     if (ruleHint) {
       if (state.viewMode === 'anime') {
-        ruleHint.textContent = '・①ゲーム：アニメ空（全モード共通のゲーム用カメラ・追従時のみ東西南北が収まる引き）';
+        ruleHint.textContent = '・①ゲーム：アニメ空（3モード共通の追従カメラ距離感・角度バランス）';
       } else if (state.viewMode === 'pre_obs') {
-        ruleHint.textContent = '・②天体観察前：リアル風の外スクリーン（全モード共通のゲーム用カメラ）';
+        ruleHint.textContent = '・②天体観察前：リアル風の外スクリーン（3モード共通の追従カメラ距離感・角度バランス）';
       } else {
-        ruleHint.textContent = '・③天体観察時：現在時刻のリアル空＋暗転停止（全モード共通のゲーム用カメラ）';
+        ruleHint.textContent = '・③天体観察時：現在時刻のリアル空＋暗転停止（3モード共通の追従カメラ距離感・角度バランス）';
       }
     }
 
