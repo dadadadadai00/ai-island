@@ -1,21 +1,21 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：compass_ring.js】
-// ・丸い海の外周へ配置する未来風・青ホログラム3Dコンパス（スマホ縦画面収まり最適化）
-// ・「北・東・南・西」の文字が常にカメラ方向を向き、斜めアングルでもくっきり読める仕様
+// ・丸い海の外周へ余白を空けて配置する未来風・青ホログラム3Dコンパス
+// ・①ゲーム：くるくる回転 ／ ②天体観察前：実機連動時は方位固定(非連動時は回転) ／ ③天体観察時：北合わせ発光
 // ============================================================================
 (function initCompassRingModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
 
-  const STORAGE_KEY = 'island_compass_ring_v6';
-  const state = { unlocked: true, visible: true, rotating: true, radiusOffset: 0.28 };
+  const STORAGE_KEY = 'island_compass_ring_v3';
+  const state = { unlocked: true, visible: true, rotating: true, radiusOffset: 0.9 };
   let externalHide = false;
 
+  // ③天体観察時（北合わせモード）用状態
   const alignState = {
-    enabled: false,
-    isAligned: false,
-    lockFlashTimer: 0,
-    fadeAlpha: 1.0,
-    preObsPulseTimer: 0
+    enabled: false,       // ③天体観察時かつコンパスONのとき true
+    isAligned: false,     // 真北の許容範囲内か
+    lockFlashTimer: 0,    // 北一致・確定直後の発光点灯タイマー（秒）
+    fadeAlpha: 1.0        // 1.0=完全表示 <-> 0.0=ゆっくり消滅
   };
 
   function loadState() {
@@ -69,7 +69,7 @@
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '700 166px "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
+    ctx.font = '700 162px "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
 
     if (rimWidth > 0) {
       ctx.lineJoin = 'round';
@@ -92,7 +92,7 @@
     ctx.shadowBlur = 0;
 
     ctx.globalCompositeOperation = 'destination-out';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
     for (let y = 0; y < 256; y += 8) ctx.fillRect(0, y, 256, 2);
     ctx.globalCompositeOperation = 'source-over';
 
@@ -154,30 +154,21 @@
     kanji:     []
   };
 
-  let builtRadius = 5.28;
-  let builtLabelDist = 5.76;
-  let builtTopY = -0.12;
+  let builtRadius = 0;
   let northBarMesh = null;
-  const labelBillboards = [];
-  const tmpCamWorldPos = new THREE.Vector3();
-  const tmpLabelWorldPos = new THREE.Vector3();
 
   function buildCompassGeometry() {
     while (staticGroup.children.length) staticGroup.remove(staticGroup.children[0]);
     while (rotatingGroup.children.length) rotatingGroup.remove(rotatingGroup.children[0]);
     mats.kanji.length = 0;
-    labelBillboards.length = 0;
     northBarMesh = null;
 
     const { radius: seaR, topY } = detectSeaMetrics();
     const R = seaR + state.radiusOffset;
-    const labelDist = R + 0.48;
     builtRadius = R;
-    builtLabelDist = labelDist;
-    builtTopY = topY;
     rootGroup.position.set(0, topY + 0.08, 0);
 
-    const outerGuide = new THREE.Mesh(new THREE.RingGeometry(R + 0.08, R + 0.115, 96), mats.ringSub);
+    const outerGuide = new THREE.Mesh(new THREE.RingGeometry(R + 0.12, R + 0.155, 96), mats.ringSub);
     outerGuide.rotation.x = -Math.PI / 2;
     staticGroup.add(outerGuide);
 
@@ -211,58 +202,55 @@
     rotatingGroup.add(new THREE.LineSegments(tickGeo, mats.ticks));
 
     const cardinals = [
-      { label: '北', x: 0, z: -labelDist },
-      { label: '東', x: labelDist, z: 0 },
-      { label: '南', x: 0, z: labelDist },
-      { label: '西', x: -labelDist, z: 0 }
+      { label: '北', rotY: 0 },
+      { label: '東', rotY: -Math.PI / 2 },
+      { label: '南', rotY: Math.PI },
+      { label: '西', rotY: Math.PI / 2 }
     ];
 
-    const baseGlowGeo  = new THREE.CircleGeometry(0.68, 32);
-    const outerPadGeo  = new THREE.RingGeometry(0.44, 0.51, 36);
-    const innerPadGeo  = new THREE.RingGeometry(0.20, 0.25, 32);
-    const beamGeo      = new THREE.CylinderGeometry(0.56, 0.36, 1.18, 28, 1, true);
-    const plateGeo     = new THREE.PlaneGeometry(1.16, 1.16);
+    const labelDist = R + 0.88;
+    const baseGlowGeo  = new THREE.CircleGeometry(0.78, 32);
+    const outerPadGeo  = new THREE.RingGeometry(0.50, 0.58, 36);
+    const innerPadGeo  = new THREE.RingGeometry(0.24, 0.29, 32);
+    const beamGeo      = new THREE.CylinderGeometry(0.64, 0.44, 1.32, 28, 1, true);
+    const plateGeo     = new THREE.PlaneGeometry(1.06, 1.06);
 
-    cardinals.forEach(({ label, x, z }) => {
+    cardinals.forEach(({ label, rotY }) => {
       const holder = new THREE.Group();
-      holder.position.set(x, 0, z);
+      holder.rotation.y = rotY;
 
       const padGlow = new THREE.Mesh(baseGlowGeo, mats.baseGlow);
       padGlow.rotation.x = -Math.PI / 2;
-      padGlow.position.y = 0.005;
+      padGlow.position.set(0, 0.005, -labelDist);
       holder.add(padGlow);
 
       const outerPad = new THREE.Mesh(outerPadGeo, mats.node);
       outerPad.rotation.x = -Math.PI / 2;
-      outerPad.position.y = 0.012;
+      outerPad.position.set(0, 0.012, -labelDist);
       holder.add(outerPad);
 
       const innerPad = new THREE.Mesh(innerPadGeo, mats.node);
       innerPad.rotation.x = -Math.PI / 2;
-      innerPad.position.y = 0.014;
+      innerPad.position.set(0, 0.014, -labelDist);
       holder.add(innerPad);
 
       const beam = new THREE.Mesh(beamGeo, mats.beam);
-      beam.position.y = 0.60;
+      beam.position.set(0, 0.66, -labelDist);
       holder.add(beam);
 
-      // カメラ方向へ水平回転するビルボード用グループ（東西南北の横潰れ防止）
-      const textGroup = new THREE.Group();
-      textGroup.position.y = 0.74;
-
-      const dayFrontTex   = buildCleanKanjiTexture(label, 'rgba(14, 165, 233, 0.82)', 'rgba(2, 132, 199, 0.45)', 6, 3.2);
-      const dayBackTex    = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.32)', '', 0, 0);
-      const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(224, 242, 254, 0.90)', 'rgba(56, 189, 248, 0.95)', 16, 3.4);
-      const nightBackTex  = buildCleanKanjiTexture(label, 'rgba(125, 211, 252, 0.55)', '', 0, 0);
+      const dayFrontTex   = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.26)', 'rgba(14, 165, 233, 0.3)', 4, 2.8);
+      const dayBackTex    = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.22)', '', 0, 0);
+      const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(186, 230, 253, 0.66)', 'rgba(56, 189, 248, 0.95)', 16, 3.2);
+      const nightBackTex  = buildCleanKanjiTexture(label, 'rgba(125, 211, 252, 0.48)', '', 0, 0);
 
       const layers = [
-        { dz: -0.045, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.25, nightMul: 0.28, sc: 1.03 },
-        { dz:  0.000, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.46, nightMul: 0.50, sc: 1.00 },
-        { dz:  0.045, dayTex: dayFrontTex, nightTex: nightFrontTex, dayMul: 1.00, nightMul: 1.00, sc: 1.00 }
+        { dz: -0.048, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.22, nightMul: 0.26, sc: 1.03 },
+        { dz:  0.000, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.42, nightMul: 0.48, sc: 1.00 },
+        { dz:  0.048, dayTex: dayFrontTex, nightTex: nightFrontTex, dayMul: 1.00, nightMul: 1.00, sc: 1.00 }
       ];
       layers.forEach((ly) => {
         const km = new THREE.MeshBasicMaterial({
-          map: ly.dayTex, color: 0xffffff, transparent: true, opacity: 0.82 * ly.dayMul,
+          map: ly.dayTex, color: 0xffffff, transparent: true, opacity: 0.62 * ly.dayMul,
           side: THREE.DoubleSide, depthWrite: false
         });
         km.userData.dayTex   = ly.dayTex;
@@ -272,12 +260,10 @@
         mats.kanji.push(km);
         const mesh = new THREE.Mesh(plateGeo, km);
         mesh.scale.set(ly.sc, ly.sc, 1);
-        mesh.position.z = ly.dz;
-        textGroup.add(mesh);
+        mesh.position.set(0, 0.78, -labelDist + ly.dz);
+        holder.add(mesh);
       });
 
-      holder.add(textGroup);
-      labelBillboards.push(textGroup);
       staticGroup.add(holder);
     });
 
@@ -285,10 +271,10 @@
   }
 
   const PHASE_PALETTE = [
-    { main: 0x0284c7, sub: 0x38bdf8, textOp: 0.84, isNight: false, ringOp: 0.46, subOp: 0.26, tickOp: 0.40, majorOp: 0.54, beamOp: 0.20, glowOp: 0.30, add: false },
-    { main: 0x0369a1, sub: 0x0284c7, textOp: 0.86, isNight: false, ringOp: 0.48, subOp: 0.30, tickOp: 0.42, majorOp: 0.56, beamOp: 0.18, glowOp: 0.28, add: false },
-    { main: 0x0ea5e9, sub: 0x38bdf8, textOp: 0.86, isNight: false, ringOp: 0.46, subOp: 0.28, tickOp: 0.40, majorOp: 0.54, beamOp: 0.24, glowOp: 0.32, add: false },
-    { main: 0x38bdf8, sub: 0x7dd3fc, textOp: 0.94, isNight: true,  ringOp: 0.74, subOp: 0.44, tickOp: 0.66, majorOp: 0.82, beamOp: 0.38, glowOp: 0.50, add: true }
+    { main: 0x0284c7, sub: 0x38bdf8, textOp: 0.62, isNight: false, ringOp: 0.42, subOp: 0.24, tickOp: 0.36, majorOp: 0.50, beamOp: 0.18, glowOp: 0.26, add: false },
+    { main: 0x0369a1, sub: 0x0284c7, textOp: 0.66, isNight: false, ringOp: 0.46, subOp: 0.28, tickOp: 0.40, majorOp: 0.54, beamOp: 0.16, glowOp: 0.24, add: false },
+    { main: 0x0ea5e9, sub: 0x38bdf8, textOp: 0.64, isNight: false, ringOp: 0.44, subOp: 0.26, tickOp: 0.38, majorOp: 0.52, beamOp: 0.22, glowOp: 0.30, add: false },
+    { main: 0x38bdf8, sub: 0x7dd3fc, textOp: 0.90, isNight: true,  ringOp: 0.72, subOp: 0.42, tickOp: 0.64, majorOp: 0.80, beamOp: 0.38, glowOp: 0.48, add: true }
   ];
 
   function getCurrentPhaseIndex() {
@@ -316,11 +302,11 @@
     mats.ringSub.color.setHex(pal.sub);    mats.ringSub.opacity   = pal.subOp * a;   mats.ringSub.blending   = blend;
     mats.ticks.color.setHex(pal.main);     mats.ticks.opacity     = pal.tickOp * a;  mats.ticks.blending     = blend;
     mats.majorTick.color.setHex(pal.sub);  mats.majorTick.opacity = pal.majorOp * a; mats.majorTick.blending = blend;
-    mats.node.color.setHex(pal.sub);       mats.node.opacity      = pal.textOp * 0.62 * a; mats.node.blending = blend;
+    mats.node.color.setHex(pal.sub);       mats.node.opacity      = pal.textOp * 0.68 * a; mats.node.blending = blend;
     mats.baseGlow.color.setHex(pal.sub);   mats.baseGlow.opacity  = pal.glowOp * a;  mats.baseGlow.blending  = THREE.AdditiveBlending;
     mats.beam.color.setHex(pal.sub);       mats.beam.opacity      = pal.beamOp * a;  mats.beam.blending      = THREE.AdditiveBlending;
 
-    if (!alignState.enabled && alignState.preObsPulseTimer <= 0) {
+    if (!alignState.enabled) {
       mats.northTick.color.setHex(pal.sub);
       mats.northTick.opacity = pal.majorOp * a;
       mats.northTick.blending = blend;
@@ -340,24 +326,11 @@
     });
   }
 
-  function orientLabelsToCamera() {
-    if (typeof activeCamera === 'undefined' || !activeCamera) return;
-    activeCamera.getWorldPosition(tmpCamWorldPos);
-    for (let i = 0; i < labelBillboards.length; i++) {
-      const tg = labelBillboards[i];
-      tg.getWorldPosition(tmpLabelWorldPos);
-      tg.lookAt(tmpCamWorldPos.x, tmpLabelWorldPos.y, tmpCamWorldPos.z);
-    }
-  }
-
   function applyVisibility() {
     const baseOn = Boolean(state.unlocked && state.visible && !externalHide);
     const alphaOk = !alignState.enabled || alignState.fadeAlpha > 0.01;
     rootGroup.visible = Boolean(baseOn && alphaOk);
-    if (rootGroup.visible) {
-      applyTimePalette(true);
-      orientLabelsToCamera();
-    }
+    if (rootGroup.visible) applyTimePalette(true);
     if (window.SkyTimeModule && typeof window.SkyTimeModule.syncSettingsUI === 'function') {
       window.SkyTimeModule.syncSettingsUI();
     }
@@ -370,8 +343,14 @@
     lastTs = now;
     const baseOn = Boolean(state.unlocked && state.visible && !externalHide);
 
+    const skyMod = window.SkyTimeModule;
+    const isNativeLinked = skyMod && typeof skyMod.isNativeCompassActive === 'function'
+      ? skyMod.isNativeCompassActive()
+      : false;
+
     if (baseOn) {
       if (alignState.enabled) {
+        // ③天体観察時：目盛りリング回転停止＆東西南北へピタリと揃える＋北ピンク点滅
         rotatingGroup.rotation.y *= Math.max(0, 1 - dt * 10);
 
         if (alignState.isAligned) {
@@ -391,7 +370,6 @@
 
         if (alphaOk) {
           applyTimePalette(false);
-          orientLabelsToCamera();
           const a = alignState.fadeAlpha;
           mats.northTick.blending = THREE.AdditiveBlending;
 
@@ -409,23 +387,20 @@
             }
           }
         }
+      } else if (isNativeLinked) {
+        // ②天体観察前（実機連動ON時）：回転を止めて東西南北基準へピタリと合わせる
+        alignState.fadeAlpha = 1.0;
+        rootGroup.visible = true;
+        rotatingGroup.rotation.y *= Math.max(0, 1 - dt * 10);
+        applyTimePalette(false);
       } else {
+        // ①ゲーム ／ ②天体観察前（実機連動OFF時）：くるくる回転
         alignState.fadeAlpha = 1.0;
         rootGroup.visible = true;
         if (state.rotating) {
           rotatingGroup.rotation.y -= 0.055 * dt;
         }
         applyTimePalette(false);
-        orientLabelsToCamera();
-
-        if (alignState.preObsPulseTimer > 0) {
-          alignState.preObsPulseTimer = Math.max(0, alignState.preObsPulseTimer - dt);
-          const pulse = 0.5 + 0.5 * Math.sin(now * 0.01);
-          mats.northTick.blending = THREE.AdditiveBlending;
-          mats.northTick.color.setHex(0xff85c0);
-          mats.northTick.opacity = 0.5 + 0.5 * pulse;
-          if (northBarMesh) northBarMesh.scale.set(1.32, 1.15, 1.32);
-        }
       }
     } else {
       rootGroup.visible = false;
@@ -460,12 +435,6 @@
     isUserEnabled: () => Boolean(state.unlocked && state.visible),
     setExternalHide: (hide) => { externalHide = Boolean(hide); applyVisibility(); },
     isVisible: () => Boolean(state.unlocked && state.visible && !externalHide && (!alignState.enabled || alignState.fadeAlpha > 0.01)),
-    getMetrics: () => ({
-      radius: builtRadius,
-      labelDist: builtLabelDist,
-      outerRadius: builtLabelDist + 0.62,
-      topY: builtTopY
-    }),
     setObsAlignmentMode: (enabled) => {
       const next = Boolean(enabled);
       if (alignState.enabled !== next) {
@@ -485,8 +454,7 @@
     },
     triggerNorthLocked: () => {
       alignState.isAligned = true;
-      alignState.lockFlashTimer = 1.2;
-      alignState.preObsPulseTimer = 2.5;
+      alignState.lockFlashTimer = 0.95;
       alignState.fadeAlpha = 1.0;
       applyVisibility();
     },
