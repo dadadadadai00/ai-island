@@ -1,14 +1,14 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：compass_ring.js】
-// ・丸い海の外周へ余白を空けて配置する未来風・青ホログラム3Dコンパス
+// ・丸い海の外周へ配置する未来風・青ホログラム3Dコンパス（スマホ縦画面収まり最適化）
 // ・①ゲーム＆②天体観察前：くるくる回転（北確定時に発光演出）
 // ・③天体観察時：回転停止＋北合わせ発光・確定後フェードアウト
 // ============================================================================
 (function initCompassRingModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
 
-  const STORAGE_KEY = 'island_compass_ring_v4';
-  const state = { unlocked: true, visible: true, rotating: true, radiusOffset: 0.9 };
+  const STORAGE_KEY = 'island_compass_ring_v5';
+  const state = { unlocked: true, visible: true, rotating: true, radiusOffset: 0.35 };
   let externalHide = false;
 
   // ③天体観察時（北合わせモード）および北確定発光演出用状態
@@ -170,7 +170,7 @@
     builtRadius = R;
     rootGroup.position.set(0, topY + 0.08, 0);
 
-    const outerGuide = new THREE.Mesh(new THREE.RingGeometry(R + 0.12, R + 0.155, 96), mats.ringSub);
+    const outerGuide = new THREE.Mesh(new THREE.RingGeometry(R + 0.09, R + 0.125, 96), mats.ringSub);
     outerGuide.rotation.x = -Math.PI / 2;
     staticGroup.add(outerGuide);
 
@@ -210,12 +210,12 @@
       { label: '西', rotY: Math.PI / 2 }
     ];
 
-    const labelDist = R + 0.88;
-    const baseGlowGeo  = new THREE.CircleGeometry(0.78, 32);
-    const outerPadGeo  = new THREE.RingGeometry(0.50, 0.58, 36);
-    const innerPadGeo  = new THREE.RingGeometry(0.24, 0.29, 32);
-    const beamGeo      = new THREE.CylinderGeometry(0.64, 0.44, 1.32, 28, 1, true);
-    const plateGeo     = new THREE.PlaneGeometry(1.06, 1.06);
+    const labelDist = R + 0.55;
+    const baseGlowGeo  = new THREE.CircleGeometry(0.66, 32);
+    const outerPadGeo  = new THREE.RingGeometry(0.42, 0.49, 36);
+    const innerPadGeo  = new THREE.RingGeometry(0.20, 0.25, 32);
+    const beamGeo      = new THREE.CylinderGeometry(0.54, 0.36, 1.15, 28, 1, true);
+    const plateGeo     = new THREE.PlaneGeometry(0.94, 0.94);
 
     cardinals.forEach(({ label, rotY }) => {
       const holder = new THREE.Group();
@@ -237,22 +237,22 @@
       holder.add(innerPad);
 
       const beam = new THREE.Mesh(beamGeo, mats.beam);
-      beam.position.set(0, 0.66, -labelDist);
+      beam.position.set(0, 0.58, -labelDist);
       holder.add(beam);
 
-      const dayFrontTex   = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.26)', 'rgba(14, 165, 233, 0.3)', 4, 2.8);
-      const dayBackTex    = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.22)', '', 0, 0);
-      const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(186, 230, 253, 0.66)', 'rgba(56, 189, 248, 0.95)', 16, 3.2);
-      const nightBackTex  = buildCleanKanjiTexture(label, 'rgba(125, 211, 252, 0.48)', '', 0, 0);
+      const dayFrontTex   = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.34)', 'rgba(14, 165, 233, 0.35)', 4, 2.8);
+      const dayBackTex    = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.24)', '', 0, 0);
+      const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(186, 230, 253, 0.72)', 'rgba(56, 189, 248, 0.95)', 16, 3.2);
+      const nightBackTex  = buildCleanKanjiTexture(label, 'rgba(125, 211, 252, 0.50)', '', 0, 0);
 
       const layers = [
-        { dz: -0.048, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.22, nightMul: 0.26, sc: 1.03 },
+        { dz: -0.044, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.22, nightMul: 0.26, sc: 1.03 },
         { dz:  0.000, dayTex: dayBackTex,  nightTex: nightBackTex,  dayMul: 0.42, nightMul: 0.48, sc: 1.00 },
-        { dz:  0.048, dayTex: dayFrontTex, nightTex: nightFrontTex, dayMul: 1.00, nightMul: 1.00, sc: 1.00 }
+        { dz:  0.044, dayTex: dayFrontTex, nightTex: nightFrontTex, dayMul: 1.00, nightMul: 1.00, sc: 1.00 }
       ];
       layers.forEach((ly) => {
         const km = new THREE.MeshBasicMaterial({
-          map: ly.dayTex, color: 0xffffff, transparent: true, opacity: 0.62 * ly.dayMul,
+          map: ly.dayTex, color: 0xffffff, transparent: true, opacity: 0.68 * ly.dayMul,
           side: THREE.DoubleSide, depthWrite: false
         });
         km.userData.dayTex   = ly.dayTex;
@@ -262,7 +262,7 @@
         mats.kanji.push(km);
         const mesh = new THREE.Mesh(plateGeo, km);
         mesh.scale.set(ly.sc, ly.sc, 1);
-        mesh.position.set(0, 0.78, -labelDist + ly.dz);
+        mesh.position.set(0, 0.68, -labelDist + ly.dz);
         holder.add(mesh);
       });
 
@@ -273,10 +273,10 @@
   }
 
   const PHASE_PALETTE = [
-    { main: 0x0284c7, sub: 0x38bdf8, textOp: 0.62, isNight: false, ringOp: 0.42, subOp: 0.24, tickOp: 0.36, majorOp: 0.50, beamOp: 0.18, glowOp: 0.26, add: false },
-    { main: 0x0369a1, sub: 0x0284c7, textOp: 0.66, isNight: false, ringOp: 0.46, subOp: 0.28, tickOp: 0.40, majorOp: 0.54, beamOp: 0.16, glowOp: 0.24, add: false },
-    { main: 0x0ea5e9, sub: 0x38bdf8, textOp: 0.64, isNight: false, ringOp: 0.44, subOp: 0.26, tickOp: 0.38, majorOp: 0.52, beamOp: 0.22, glowOp: 0.30, add: false },
-    { main: 0x38bdf8, sub: 0x7dd3fc, textOp: 0.90, isNight: true,  ringOp: 0.72, subOp: 0.42, tickOp: 0.64, majorOp: 0.80, beamOp: 0.38, glowOp: 0.48, add: true }
+    { main: 0x0284c7, sub: 0x38bdf8, textOp: 0.68, isNight: false, ringOp: 0.44, subOp: 0.26, tickOp: 0.38, majorOp: 0.52, beamOp: 0.18, glowOp: 0.28, add: false },
+    { main: 0x0369a1, sub: 0x0284c7, textOp: 0.72, isNight: false, ringOp: 0.48, subOp: 0.30, tickOp: 0.42, majorOp: 0.56, beamOp: 0.16, glowOp: 0.26, add: false },
+    { main: 0x0ea5e9, sub: 0x38bdf8, textOp: 0.70, isNight: false, ringOp: 0.46, subOp: 0.28, tickOp: 0.40, majorOp: 0.54, beamOp: 0.22, glowOp: 0.32, add: false },
+    { main: 0x38bdf8, sub: 0x7dd3fc, textOp: 0.92, isNight: true,  ringOp: 0.74, subOp: 0.44, tickOp: 0.66, majorOp: 0.82, beamOp: 0.38, glowOp: 0.50, add: true }
   ];
 
   function getCurrentPhaseIndex() {
