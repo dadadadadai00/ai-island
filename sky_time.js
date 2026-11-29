@@ -1,9 +1,9 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：sky_time.js】
-// ・Androidネイティブ(Kotlin)の高精度/子ども向けコンパス＆純正GPSへ直結
-// ・①ゲーム(アニメ空・カメラそのまま・キャラ思考＆移動)
-// ・②天体観察前(リアル風外スクリーン・キャラ思考＆移動・各カメラの水平方角のみコンパス連動)
-// ・③天体観察時(キャラその場に停止・全カメラ方位統一＋上下見上げ＋リアル空＋暗転停止)
+// ・Androidネイティブ(Kotlin)コンパス（自動持ち方1本化）＆純正GPSへ直結
+// ・各カメラはゲーム用の視点からスタートで統一（②天体観察前・③天体観察時）
+// ・右縦列に「🎯北ロック／解除」追加（デフォルト解除・北ズレ時は赤＆パステルピンク発光）
+// ・上部たいりょくゲージ類枠：②観察前は上部へゆっくりスライド非表示 ／ ③観察時は最初から非表示
 // ============================================================================
 (function initSkyTimeModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
@@ -20,7 +20,6 @@
   const state = {
     viewMode: 'anime',          // 'anime'(①ゲーム) | 'pre_obs'(②天体観察前) | 'obs'(③天体観察時)
     compassStyle: 'kid',        // 'precision'(高精度コンパス) | 'kid'(子ども向け磁石吸着コンパス)
-    postureMode: 0,             // 0:自動判定, 1:寝かせ持ち固定, 2:立て持ち固定
     obsConstLines: true,
     turnCount: 0,
     lat: 35.68,
@@ -36,7 +35,6 @@
         const parsed = JSON.parse(raw);
         if (['anime', 'pre_obs', 'obs'].includes(parsed.viewMode)) state.viewMode = parsed.viewMode;
         if (['precision', 'kid'].includes(parsed.compassStyle)) state.compassStyle = parsed.compassStyle;
-        if ([0, 1, 2].includes(parsed.postureMode)) state.postureMode = parsed.postureMode;
         if (typeof parsed.obsConstLines === 'boolean') state.obsConstLines = parsed.obsConstLines;
         if (Number.isFinite(parsed.turnCount) && parsed.turnCount >= 0) state.turnCount = Math.floor(parsed.turnCount);
         if (Number.isFinite(parsed.lat)) state.lat = parsed.lat;
@@ -145,6 +143,122 @@
     }
   }
 
+  // ============================================================================
+  // --- 上部たいりょくゲージ類の枠の表示制御 ---
+  // ・①ゲーム：通常表示
+  // ・②天体観察前：開いた際に上部へゆっくりスライドして非表示
+  // ・③天体観察時：最初から非表示
+  // ・ゲージ枠非表示中も設定画面を開けるよう左上に小さな⚙️ボタンを自動表示
+  // ============================================================================
+  let cachedTopGaugeEl = null;
+  let lastAppliedGaugeMode = null;
+
+  function findTopStatusGaugeElement() {
+    if (cachedTopGaugeEl && document.body.contains(cachedTopGaugeEl)) {
+      return cachedTopGaugeEl;
+    }
+    const candidates = document.querySelectorAll('div, span');
+    let seed = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (el.children.length > 0) continue;
+      if ((el.textContent || '').includes('たいりょく')) {
+        seed = el;
+        break;
+      }
+    }
+    if (!seed) return null;
+
+    let best = null;
+    let cur = seed;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const rect = cur.getBoundingClientRect();
+      const cs = window.getComputedStyle(cur);
+      if (rect.height >= 45 && rect.height <= 260 && rect.width >= window.innerWidth * 0.55) {
+        best = cur;
+        if (cs.position === 'fixed' || cs.position === 'absolute') {
+          break;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    cachedTopGaugeEl = best;
+    return best;
+  }
+
+  function triggerSettingsModalOpen() {
+    if (typeof openModal === 'function') {
+      openModal('modal-settings');
+      return;
+    }
+    const gearBtn = document.querySelector('#btn-settings, [onclick*="modal-settings"]');
+    if (gearBtn && typeof gearBtn.click === 'function') {
+      gearBtn.click();
+      return;
+    }
+    const modal = document.getElementById('modal-settings');
+    if (modal) {
+      modal.classList.add('active');
+      modal.style.display = 'flex';
+    }
+  }
+
+  function syncFloatingSettingsButton(showFloatingGear) {
+    let btn = document.getElementById('btn-floating-obs-settings');
+    if (!showFloatingGear) {
+      if (btn) btn.style.display = 'none';
+      return;
+    }
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'btn-floating-obs-settings';
+      btn.type = 'button';
+      btn.title = '設定を開く';
+      btn.textContent = '⚙️';
+      btn.style.cssText = 'position:fixed;left:12px;top:14px;z-index:8830;width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,0.92);border:1.5px solid #cbd5e1;box-shadow:0 3px 10px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer;padding:0;backdrop-filter:blur(4px);';
+      btn.onclick = triggerSettingsModalOpen;
+      document.body.appendChild(btn);
+    }
+    btn.style.display = 'flex';
+  }
+
+  function syncTopStatusGaugeVisibility(force = false) {
+    const gaugeEl = findTopStatusGaugeElement();
+    const isHiddenMode = (state.viewMode === 'pre_obs' || state.viewMode === 'obs');
+    syncFloatingSettingsButton(isHiddenMode);
+
+    if (!gaugeEl) return;
+    if (!force && lastAppliedGaugeMode === state.viewMode) return;
+    lastAppliedGaugeMode = state.viewMode;
+
+    if (state.viewMode === 'anime') {
+      gaugeEl.style.transition = 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease';
+      gaugeEl.style.transform = 'translateY(0px)';
+      gaugeEl.style.opacity = '1';
+      gaugeEl.style.pointerEvents = '';
+    } else if (state.viewMode === 'pre_obs') {
+      // ②天体観察前を開いた際：一度通常位置にしてから上部へゆっくりスライドして非表示
+      gaugeEl.style.transition = 'none';
+      gaugeEl.style.transform = 'translateY(0px)';
+      gaugeEl.style.opacity = '1';
+      gaugeEl.style.pointerEvents = 'none';
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (state.viewMode !== 'pre_obs') return;
+          gaugeEl.style.transition = 'transform 0.95s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.8s ease';
+          gaugeEl.style.transform = 'translateY(-140%)';
+          gaugeEl.style.opacity = '0';
+        });
+      });
+    } else {
+      // ③天体観察時：最初から即座に非表示
+      gaugeEl.style.transition = 'none';
+      gaugeEl.style.transform = 'translateY(-140%)';
+      gaugeEl.style.opacity = '0';
+      gaugeEl.style.pointerEvents = 'none';
+    }
+  }
+
   // --- ③天体観察時専用：画面の暗転停止（Screen Wake Lock API） ---
   let wakeLockSentinel = null;
   let wakeLockWanted = false;
@@ -176,7 +290,7 @@
   });
 
   // ============================================================================
-  // --- Androidネイティブ（Kotlin）コンパス＆純正GPS直結ブリッジ ---
+  // --- Androidネイティブ（Kotlin）コンパス（自動持ち方1本化）＆純正GPS直結ブリッジ ---
   // ============================================================================
   const nativeBridge = {
     connected: false,
@@ -186,13 +300,27 @@
     isUpright: false,
     accuracy: 2,
     userTouching: false,
-    userPausedTracking: false,
-    alignedNow: false,
     postureSynced: false,
-    obsPitchRad: 0.24,      // ③天体観察時の空見上げ角度（ラジアン）
+    obsPitchDelta: 0,       // ③天体観察時の見上げ追加角度（0 = ゲーム用視点そのままからスタート）
     touchStartY: 0,
-    touchStartPitch: 0.24,
+    touchStartDelta: 0,
     lockedRobotPos: null    // ③天体観察時にキャラがいた位置をロック
+  };
+
+  // 北ロック／解除状態（デフォルト：解除状態）
+  const northLock = {
+    locked: false,
+    isNorthAligned: false
+  };
+
+  // ゲーム用視点の基準キャッシュ（各カメラをゲーム用視点からスタートさせるため）
+  const camBase = {
+    captured: false,
+    camMode: '',
+    horizDist: 10.0,
+    relY: 6.0,
+    basePitch: -0.45,
+    robotPitch: -0.13
   };
 
   const tmpCamDir = new THREE.Vector3();
@@ -200,14 +328,15 @@
   window.addEventListener('pointerdown', (e) => {
     nativeBridge.userTouching = true;
     nativeBridge.touchStartY = e.clientY || 0;
-    nativeBridge.touchStartPitch = nativeBridge.obsPitchRad;
+    nativeBridge.touchStartDelta = nativeBridge.obsPitchDelta;
   }, { passive: true });
 
   window.addEventListener('pointermove', (e) => {
     if (!nativeBridge.userTouching) return;
-    if (state.viewMode === 'obs' && nativeBridge.connected && !nativeBridge.userPausedTracking) {
+    if (state.viewMode === 'obs' && nativeBridge.connected) {
       const dy = (e.clientY || 0) - nativeBridge.touchStartY;
-      nativeBridge.obsPitchRad = Math.max(-0.15, Math.min(1.25, nativeBridge.touchStartPitch + dy * 0.0045));
+      // 0 = ゲーム用視点そのまま、上下指スライドで空（天頂）まで見上げ可能
+      nativeBridge.obsPitchDelta = Math.max(-0.25, Math.min(1.45, nativeBridge.touchStartDelta + dy * 0.0045));
     }
   }, { passive: true });
 
@@ -241,11 +370,29 @@
 
   function isNativeCompassActive() {
     if (state.viewMode === 'anime') return false;
-    return Boolean(nativeBridge.connected && !nativeBridge.userPausedTracking);
+    if (!nativeBridge.connected) return false;
+    if (state.viewMode === 'pre_obs' && northLock.locked) return false;
+    return true;
   }
 
   function getSelectedNativeAzimuth() {
     return (state.compassStyle === 'kid') ? nativeBridge.kidAzimuth : nativeBridge.precisionAzimuth;
+  }
+
+  // 現在の方角が「真北」と一致しているか判定
+  function evaluateNorthAligned() {
+    let azDeg = 0;
+    if (nativeBridge.connected) {
+      azDeg = getSelectedNativeAzimuth();
+    } else if (typeof activeCamera !== 'undefined' && activeCamera) {
+      activeCamera.getWorldDirection(tmpCamDir);
+      if (Math.hypot(tmpCamDir.x, tmpCamDir.z) > 0.03) {
+        azDeg = norm360(Math.atan2(tmpCamDir.x, -tmpCamDir.z) * DEG);
+      }
+    }
+    const diff = Math.abs(shortestAngleDiffDeg(azDeg, 0));
+    const tol = (state.compassStyle === 'kid') ? 22 : 16;
+    return diff <= tol;
   }
 
   function pollNativeBridge() {
@@ -265,8 +412,9 @@
       nativeBridge.isUpright = (d.up === 1);
       if (Number.isFinite(d.acc)) nativeBridge.accuracy = d.acc;
 
+      // 持ち方基準は自動判定（0）1本化
       if (!nativeBridge.postureSynced && typeof bridge.setPostureMode === 'function') {
-        bridge.setPostureMode(state.postureMode);
+        bridge.setPostureMode(0);
         nativeBridge.postureSynced = true;
       }
 
@@ -315,109 +463,102 @@
     }
   }
 
-  // --- カメラ方位連動（キャラ本体の向き ROBOT.rotY は変更しない） ---
+  // ============================================================================
+  // --- 各カメラを「ゲーム用視点からスタート」で統一（②天体観察前・③天体観察時） ---
+  // ============================================================================
+  function resetCameraBaseCache() {
+    camBase.captured = false;
+  }
+
+  function captureGameCameraBase(camMode) {
+    if (camMode === 'robot' && typeof innerRobotCam !== 'undefined' && innerRobotCam) {
+      innerRobotCam.getWorldDirection(tmpCamDir);
+      camBase.robotPitch = Math.asin(Math.max(-0.98, Math.min(0.98, tmpCamDir.y)));
+      camBase.camMode = camMode;
+      camBase.captured = true;
+      return;
+    }
+    if (typeof activeCamera === 'undefined' || !activeCamera) return;
+
+    const isFixedIslandCam = (camMode === 'ground' || camMode === 'underground');
+    const lp = (state.viewMode === 'obs' && nativeBridge.lockedRobotPos) ? nativeBridge.lockedRobotPos : null;
+    const pivotX = isFixedIslandCam ? 0 : (lp ? lp.wx : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.x : 0));
+    const pivotY = isFixedIslandCam ? 0 : (lp ? lp.wy : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.y : 0));
+    const pivotZ = isFixedIslandCam ? 0 : (lp ? lp.wz : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.z : 0));
+
+    const dx = activeCamera.position.x - pivotX;
+    const dz = activeCamera.position.z - pivotZ;
+    const hDist = Math.max(0.5, Math.hypot(dx, dz));
+
+    activeCamera.getWorldDirection(tmpCamDir);
+    const hLen = Math.max(0.001, Math.hypot(tmpCamDir.x, tmpCamDir.z));
+    const pitch = Math.atan2(tmpCamDir.y, hLen);
+
+    camBase.horizDist = hDist;
+    camBase.relY = activeCamera.position.y - pivotY;
+    camBase.basePitch = pitch;
+    camBase.camMode = camMode;
+    camBase.captured = true;
+  }
+
   function applyModeCameraOrientation() {
     if (state.viewMode === 'anime') return;
-    if (!nativeBridge.connected || nativeBridge.userPausedTracking) return;
+    if (!nativeBridge.connected) return;
+    // ②天体観察前で北ロック確定済みの場合は通常ゲームカメラ操作をそのまま維持
+    if (state.viewMode === 'pre_obs' && northLock.locked) return;
+    if (state.viewMode === 'pre_obs' && nativeBridge.userTouching) return;
+
+    const camMode = (typeof manualCameraMode !== 'undefined') ? manualCameraMode : 'follow';
+    if (!camBase.captured || camBase.camMode !== camMode) {
+      captureGameCameraBase(camMode);
+    }
 
     const azDeg = getSelectedNativeAzimuth();
     const azRad = azDeg * RAD;
     // 北(0°)=(0, -1), 東(90°)=(+1, 0), 南(180°)=(0, +1), 西(270°)=(-1, 0)
     const dirX = Math.sin(azRad);
     const dirZ = -Math.cos(azRad);
-    const camMode = (typeof manualCameraMode !== 'undefined') ? manualCameraMode : 'follow';
+    const pitchDelta = (state.viewMode === 'obs') ? nativeBridge.obsPitchDelta : 0;
 
-    // 【② 天体観察前】：各カメラの通常ゲームアングル（距離・高さ・見下ろし角度）を維持したまま水平方角のみ連動
-    if (state.viewMode === 'pre_obs') {
-      if (nativeBridge.userTouching) return;
-
-      // 1. キャラ視点（🤖内カメラ）のとき：上下視線角度はそのまま水平方角だけ同期
-      if (camMode === 'robot' && typeof innerRobotCam !== 'undefined' && innerRobotCam) {
-        innerRobotCam.getWorldDirection(tmpCamDir);
-        const sinP = tmpCamDir.y;
-        const cosP = Math.sqrt(Math.max(0.001, 1 - sinP * sinP));
-        const eyeX = innerRobotCam.position.x;
-        const eyeY = innerRobotCam.position.y;
-        const eyeZ = innerRobotCam.position.z;
-        innerRobotCam.lookAt(
-          eyeX + 20 * cosP * dirX,
-          eyeY + 20 * sinP,
-          eyeZ + 20 * cosP * dirZ
-        );
-        return;
-      }
-
-      // 2. 追従・地上・地下カメラのとき：controlsに頼らず現在のカメラ視線から注視点と距離を算出して水平回転
-      if (typeof activeCamera !== 'undefined' && activeCamera) {
-        const isFixedIslandCam = (camMode === 'ground' || camMode === 'underground');
-        const pivotX = isFixedIslandCam ? 0 : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.x : 0);
-        const pivotZ = isFixedIslandCam ? 0 : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.z : 0);
-
-        const dx = activeCamera.position.x - pivotX;
-        const dz = activeCamera.position.z - pivotZ;
-        const horizDist = Math.max(0.5, Math.hypot(dx, dz));
-
-        activeCamera.getWorldDirection(tmpCamDir);
-        const horizLen = Math.max(0.001, Math.hypot(tmpCamDir.x, tmpCamDir.z));
-        const targetY = activeCamera.position.y + (tmpCamDir.y / horizLen) * horizDist;
-
-        activeCamera.position.x = pivotX - dirX * horizDist;
-        activeCamera.position.z = pivotZ - dirZ * horizDist;
-        activeCamera.lookAt(pivotX, targetY, pivotZ);
-      }
+    // 1. キャラ視点（🤖内カメラ）：ゲーム用の視線角度からスタート＋水平連動（③は上下見上げ可）
+    if (camMode === 'robot' && typeof innerRobotCam !== 'undefined' && innerRobotCam) {
+      const pitch = Math.max(-1.2, Math.min(1.35, camBase.robotPitch + pitchDelta));
+      const cosP = Math.cos(pitch);
+      const eyeX = innerRobotCam.position.x;
+      const eyeY = innerRobotCam.position.y;
+      const eyeZ = innerRobotCam.position.z;
+      innerRobotCam.lookAt(
+        eyeX + 20 * cosP * dirX,
+        eyeY + 20 * Math.sin(pitch),
+        eyeZ + 20 * cosP * dirZ
+      );
       return;
     }
 
-    // 【③ 天体観察時】：キャラのいた位置基準で実機コンパス連動＋上下指スライドで見上げ
-    if (state.viewMode === 'obs') {
-      const pitch = nativeBridge.obsPitchRad;
+    // 2. 追従・地上・地下カメラ：ゲーム用視点の距離・高さ・見下ろし角度をそのまま維持して水平連動
+    //    ③天体観察時はさらに上下指スライド分（pitchDelta）だけ見上げ可能
+    if (typeof activeCamera !== 'undefined' && activeCamera) {
+      const isFixedIslandCam = (camMode === 'ground' || camMode === 'underground');
+      const lp = (state.viewMode === 'obs' && nativeBridge.lockedRobotPos) ? nativeBridge.lockedRobotPos : null;
+      const pivotX = isFixedIslandCam ? 0 : (lp ? lp.wx : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.x : 0));
+      const pivotY = isFixedIslandCam ? 0 : (lp ? lp.wy : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.y : 0));
+      const pivotZ = isFixedIslandCam ? 0 : (lp ? lp.wz : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.z : 0));
 
-      if (camMode === 'robot' && typeof innerRobotCam !== 'undefined' && innerRobotCam) {
-        const eyeX = innerRobotCam.position.x;
-        const eyeY = innerRobotCam.position.y;
-        const eyeZ = innerRobotCam.position.z;
-        const cosP = Math.cos(pitch);
-        innerRobotCam.lookAt(
-          eyeX + 20 * cosP * dirX,
-          eyeY + 20 * Math.sin(pitch),
-          eyeZ + 20 * cosP * dirZ
-        );
-        return;
-      }
+      const camX = pivotX - dirX * camBase.horizDist;
+      const camY = pivotY + camBase.relY;
+      const camZ = pivotZ - dirZ * camBase.horizDist;
+      activeCamera.position.set(camX, camY, camZ);
 
-      if (typeof activeCamera !== 'undefined' && activeCamera) {
-        if (camMode === 'ground') {
-          const dist = 9.5;
-          const camY = 2.8;
-          activeCamera.position.set(-dirX * dist, camY, -dirZ * dist);
-          const lookDist = 22.0;
-          const lookY = camY + Math.sin(pitch) * lookDist;
-          activeCamera.lookAt(dirX * (lookDist - dist), lookY, dirZ * (lookDist - dist));
-        } else if (camMode === 'underground') {
-          const horizDist = Math.max(3.5, Math.hypot(activeCamera.position.x, activeCamera.position.z));
-          activeCamera.getWorldDirection(tmpCamDir);
-          const horizLen = Math.max(0.001, Math.hypot(tmpCamDir.x, tmpCamDir.z));
-          const targetY = activeCamera.position.y + (tmpCamDir.y / horizLen) * horizDist;
-          activeCamera.position.x = -dirX * horizDist;
-          activeCamera.position.z = -dirZ * horizDist;
-          activeCamera.lookAt(0, targetY, 0);
-        } else {
-          // 追従カメラ：キャラがいた位置基準で実機コンパスの方角＆見上げ仰角を反映
-          const lp = nativeBridge.lockedRobotPos;
-          const baseX = lp ? lp.wx : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.x : 0);
-          const baseY = lp ? lp.wy : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.y : 0);
-          const baseZ = lp ? lp.wz : ((typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.z : 0);
-          const backDist = 4.2;
-          const eyeY = baseY + 1.25;
-          activeCamera.position.set(baseX - dirX * backDist, eyeY, baseZ - dirZ * backDist);
-
-          const lookDist = 20.0;
-          const targetX = baseX + dirX * lookDist;
-          const targetY = eyeY + Math.sin(pitch) * lookDist;
-          const targetZ = baseZ + dirZ * lookDist;
-          activeCamera.lookAt(targetX, targetY, targetZ);
-        }
-      }
+      const pitch = (camMode === 'underground')
+        ? camBase.basePitch
+        : Math.max(-1.35, Math.min(1.35, camBase.basePitch + pitchDelta));
+      const cosP = Math.cos(pitch);
+      const lookDist = 24.0;
+      activeCamera.lookAt(
+        camX + dirX * cosP * lookDist,
+        camY + Math.sin(pitch) * lookDist,
+        camZ + dirZ * cosP * lookDist
+      );
     }
   }
 
@@ -430,6 +571,7 @@
       window.updateAllCamerasTransform = function() {
         const res = _origUpdateAll.apply(this, arguments);
         enforceObsPositionLock();
+        resetCameraBaseCache();
         applyModeCameraOrientation();
         return res;
       };
@@ -452,10 +594,54 @@
     }
   }
 
+  // --- 右縦列「🎯 北ロック／解除」タップ処理 ---
+  function handleNorthLockToggle() {
+    const compMod = window.CompassRingModule;
+
+    if (!northLock.locked) {
+      // 北方向の確定チェック
+      const isNorthOk = evaluateNorthAligned();
+      if (!isNorthOk) {
+        // 北が違う場合：ロックせず赤＆パステルピンク警告発光
+        if (compMod && typeof compMod.triggerMismatchAlert === 'function') {
+          compMod.triggerMismatchAlert();
+        }
+        if (typeof showToast === 'function') {
+          showToast('🧭 北がズレています！リングが青くなる「北」を向いて確定してね');
+        }
+        updateCompassAndCameraLoop();
+        return;
+      }
+
+      // 真北で確定成功！
+      northLock.locked = true;
+      if (compMod && typeof compMod.triggerNorthLocked === 'function') {
+        compMod.triggerNorthLocked();
+      }
+      if (state.viewMode === 'pre_obs' && typeof window.updateAllCamerasTransform === 'function') {
+        window.updateAllCamerasTransform();
+      }
+      if (typeof showToast === 'function') {
+        showToast(state.viewMode === 'pre_obs'
+          ? '🎯 北を確定！（通常カメラでリアル風の空を楽しめます）'
+          : '🎯 北を確定！（上下スライドで空を見上げられます）');
+      }
+    } else {
+      // ロック解除
+      northLock.locked = false;
+      resetCameraBaseCache();
+      if (typeof showToast === 'function') {
+        showToast('🔓 北ロックを解除しました');
+      }
+    }
+    updateCompassAndCameraLoop();
+  }
+
   function updateCompassAndCameraLoop() {
     ensureCameraHooks();
     pollNativeBridge();
     enforceObsPositionLock();
+    syncTopStatusGaugeVisibility(false);
 
     const isPreObs = (state.viewMode === 'pre_obs');
     const isObsMode = (state.viewMode === 'obs');
@@ -467,38 +653,20 @@
       applyModeCameraOrientation();
     }
 
+    // 北一致・ズレ状態の判定とコンパスリング発光への反映
+    northLock.isNorthAligned = evaluateNorthAligned();
     const compMod = window.CompassRingModule;
     const userCompOn = (compMod && typeof compMod.isUserEnabled === 'function') ? compMod.isUserEnabled() : false;
-    const alignActive = Boolean(isObsMode && userCompOn);
 
-    if (compMod && typeof compMod.setObsAlignmentMode === 'function') {
-      compMod.setObsAlignmentMode(alignActive);
+    if (compMod && typeof compMod.setNorthCheckMode === 'function') {
+      const checkActive = Boolean(showObsTools && !northLock.locked);
+      compMod.setNorthCheckMode(checkActive);
+      if (checkActive && typeof compMod.setNorthMismatch === 'function') {
+        compMod.setNorthMismatch(!northLock.isNorthAligned);
+      }
     }
 
-    // 北一致判定（③天体観察時）
-    if (alignActive) {
-      let diffDeg = 180;
-      if (nativeBridge.connected && !nativeBridge.userPausedTracking) {
-        diffDeg = Math.abs(shortestAngleDiffDeg(getSelectedNativeAzimuth(), 0));
-      } else if (typeof activeCamera !== 'undefined' && activeCamera) {
-        activeCamera.getWorldDirection(tmpCamDir);
-        if (Math.hypot(tmpCamDir.x, tmpCamDir.z) > 0.04) {
-          const azDeg = norm360(Math.atan2(tmpCamDir.x, -tmpCamDir.z) * DEG);
-          diffDeg = Math.abs(shortestAngleDiffDeg(azDeg, 0));
-        }
-      }
-      if (!nativeBridge.alignedNow && diffDeg <= 12) nativeBridge.alignedNow = true;
-      else if (nativeBridge.alignedNow && diffDeg >= 16) nativeBridge.alignedNow = false;
-
-      if (compMod && typeof compMod.updateNorthAlignment === 'function') {
-        compMod.updateNorthAlignment(nativeBridge.alignedNow);
-      }
-    } else {
-      nativeBridge.alignedNow = false;
-    }
-
-    // ②天体観察前・③天体観察時の両方で右側縦並び🧭・📱アイコン＆上部方位バッジを表示
-    syncObsSideIcons(showObsTools, userCompOn, showObsTools && !nativeBridge.userPausedTracking);
+    syncObsSideIcons(showObsTools, userCompOn);
     syncCompassHudBadge(showObsTools);
   }
 
@@ -512,7 +680,7 @@
     if (!hud) {
       hud = document.createElement('div');
       hud.id = 'obs-compass-hud-badge';
-      hud.style.cssText = 'position:fixed;left:50%;top:116px;transform:translateX(-50%);z-index:8810;padding:5px 13px;border-radius:999px;background:rgba(15,23,42,0.84);border:1.5px solid #38bdf8;color:#f0f9ff;font-size:11.5px;font-weight:900;letter-spacing:0.03em;backdrop-filter:blur(4px);pointer-events:none;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,0.28);';
+      hud.style.cssText = 'position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:8810;padding:5px 13px;border-radius:999px;background:rgba(15,23,42,0.84);border:1.5px solid #38bdf8;color:#f0f9ff;font-size:11.5px;font-weight:900;letter-spacing:0.03em;backdrop-filter:blur(4px);pointer-events:none;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,0.28);';
       document.body.appendChild(hud);
     }
 
@@ -527,29 +695,26 @@
     }
 
     const postureTag = nativeBridge.isUpright ? '立て持ち' : '寝かせ持ち';
-    const modeTag = (state.viewMode === 'pre_obs') ? '観察前' : '観察中';
+    const lockTag = northLock.locked ? '🎯北確定' : (northLock.isNorthAligned ? '✨北OK' : '北合わせ中');
 
     if (!nativeBridge.connected) {
-      hud.textContent = `🧭 ${modeTag}（APK起動で実機センサー連動）`;
-      hud.style.borderColor = '#94a3b8';
-    } else if (nativeBridge.userPausedTracking) {
-      hud.textContent = `✋ ${modeTag}・一時停止中（右の📱で連動再開）`;
-      hud.style.borderColor = '#f59e0b';
+      hud.textContent = `🧭 ${lockTag}（APK起動で実機センサー連動）`;
+      hud.style.borderColor = northLock.locked ? '#22c55e' : '#94a3b8';
     } else if (state.compassStyle === 'kid') {
       const dir4 = getDirectionName4(dispDeg);
       const snapMark = nativeBridge.kidSnapped ? '✨ぴったり！' : 'ゆらっと追従';
-      hud.textContent = `🧭 子ども向け：【${dir4}】${snapMark}（${postureTag}）`;
-      hud.style.borderColor = nativeBridge.kidSnapped ? '#22c55e' : '#f59e0b';
+      hud.textContent = `${lockTag}：【${dir4}】${snapMark}（${postureTag}）`;
+      hud.style.borderColor = northLock.locked ? '#22c55e' : (northLock.isNorthAligned ? '#38bdf8' : '#f43f5e');
     } else {
       const dir8 = getDirectionName8(dispDeg);
       const warn = nativeBridge.accuracy <= 1 ? ' ※8の字補正' : '';
-      hud.textContent = `🔬 高精度：${dir8} ${dispDeg}°（${postureTag}）${warn}`;
-      hud.style.borderColor = nativeBridge.alignedNow ? '#f472b6' : '#38bdf8';
+      hud.textContent = `${lockTag}：${dir8} ${dispDeg}°（${postureTag}）${warn}`;
+      hud.style.borderColor = northLock.locked ? '#22c55e' : (northLock.isNorthAligned ? '#38bdf8' : '#f43f5e');
     }
     hud.style.display = 'block';
   }
 
-  // --- 右側縦列アイコンの下へ「🧭ホログラム」＆「📱追従一時停止/再開」を追加 ---
+  // --- 右側縦列アイコン：「🧭ホログラム表示」＆「🎯北ロック／解除」（📱アイコン削除済み） ---
   function findRightSideIconContainer() {
     const sideCol = document.getElementById('side-icon-column');
     if (sideCol) {
@@ -578,47 +743,42 @@
 
     btn.innerHTML = `
       <span style="line-height:1;">${emoji}</span>
-      <span id="${badgeId}" style="position:absolute;bottom:-4px;right:-3px;font-size:8px;font-weight:900;padding:1px 4px;border-radius:6px;color:#ffffff;line-height:1.1;">OFF</span>
+      <span id="${badgeId}" style="position:absolute;bottom:-4px;right:-3px;font-size:8px;font-weight:900;padding:1px 4px;border-radius:6px;color:#ffffff;line-height:1.1;white-space:nowrap;">OFF</span>
     `;
     return btn;
   }
 
-  function syncObsSideIcons(showIcons, isCompOn, isTrackingOn) {
+  function syncObsSideIcons(showIcons, isCompOn) {
+    // 旧📱アイコンが残っていれば削除
+    const oldGyroBtn = document.getElementById('btn-side-obs-gyro');
+    if (oldGyroBtn) oldGyroBtn.remove();
+
     let compBtn = document.getElementById('btn-side-obs-compass');
-    let gyroBtn = document.getElementById('btn-side-obs-gyro');
+    let lockBtn = document.getElementById('btn-side-north-lock');
 
     if (!showIcons) {
       if (compBtn) compBtn.style.display = 'none';
-      if (gyroBtn) gyroBtn.style.display = 'none';
+      if (lockBtn) lockBtn.style.display = 'none';
       return;
     }
 
     if (!compBtn) {
-      compBtn = createSideRoundIcon('btn-side-obs-compass', '🧭', 'badge-side-obs-compass', 'ホログラムコンパス表示 ON/OFF（北合わせ）', 372);
+      compBtn = createSideRoundIcon('btn-side-obs-compass', '🧭', 'badge-side-obs-compass', 'ホログラムコンパス表示 ON/OFF', 372);
       compBtn.onclick = () => {
         const compMod = window.CompassRingModule;
         if (compMod && typeof compMod.toggleVisible === 'function') {
           const next = compMod.toggleVisible();
-          if (next) {
-            nativeBridge.userPausedTracking = false;
-          }
           if (typeof showToast === 'function') {
-            showToast(next ? '🧭 ホログラムコンパス ON（北基準）' : '🧭 ホログラムコンパス OFF');
+            showToast(next ? '🧭 ホログラムコンパス ON' : '🧭 ホログラムコンパス OFF');
           }
           updateCompassAndCameraLoop();
         }
       };
     }
 
-    if (!gyroBtn) {
-      gyroBtn = createSideRoundIcon('btn-side-obs-gyro', '📱', 'badge-side-obs-gyro', '実機コンパス追従 一時停止/再開', 424);
-      gyroBtn.onclick = () => {
-        nativeBridge.userPausedTracking = !nativeBridge.userPausedTracking;
-        updateCompassAndCameraLoop();
-        if (typeof showToast === 'function') {
-          showToast(nativeBridge.userPausedTracking ? '✋ 実機コンパス追従を一時停止（指操作可）' : '📱 実機コンパス追従を再開しました');
-        }
-      };
+    if (!lockBtn) {
+      lockBtn = createSideRoundIcon('btn-side-north-lock', '🎯', 'badge-side-north-lock', '北ロック／解除（北を向いて確定）', 424);
+      lockBtn.onclick = handleNorthLockToggle;
     }
 
     compBtn.style.display = 'flex';
@@ -629,12 +789,26 @@
       compBadge.style.background = isCompOn ? '#0284c7' : '#64748b';
     }
 
-    gyroBtn.style.display = 'flex';
-    gyroBtn.style.borderColor = isTrackingOn ? '#16a34a' : '#f59e0b';
-    const gyroBadge = document.getElementById('badge-side-obs-gyro');
-    if (gyroBadge) {
-      gyroBadge.textContent = isTrackingOn ? '連動' : '停止';
-      gyroBadge.style.background = isTrackingOn ? '#16a34a' : '#f59e0b';
+    lockBtn.style.display = 'flex';
+    const lockBadge = document.getElementById('badge-side-north-lock');
+    if (northLock.locked) {
+      lockBtn.style.borderColor = '#16a34a';
+      if (lockBadge) {
+        lockBadge.textContent = '北固定';
+        lockBadge.style.background = '#16a34a';
+      }
+    } else if (northLock.isNorthAligned) {
+      lockBtn.style.borderColor = '#0284c7';
+      if (lockBadge) {
+        lockBadge.textContent = '確定可';
+        lockBadge.style.background = '#0284c7';
+      }
+    } else {
+      lockBtn.style.borderColor = '#f43f5e';
+      if (lockBadge) {
+        lockBadge.textContent = '解除';
+        lockBadge.style.background = '#64748b';
+      }
     }
   }
 
@@ -985,7 +1159,6 @@
     });
   });
 
-  // ②天体観察前用：リアル風イラストの太陽
   const texSunReal = makeCanvasTex(256, 256, (ctx, s) => {
     const c = s / 2;
     const g = ctx.createRadialGradient(c, c, 28, c, c, 124);
@@ -1447,7 +1620,27 @@
     }
   }
 
-  // --- 設定ページ「🔭 観察・空」タブ内UI統合 ---
+  // --- モード切替共通処理 ---
+  function switchViewMode(nextMode) {
+    if (!['anime', 'pre_obs', 'obs'].includes(nextMode)) return;
+    state.viewMode = nextMode;
+    northLock.locked = false; // デフォルト解除状態
+    nativeBridge.obsPitchDelta = 0; // ゲーム用視点からスタート
+    resetCameraBaseCache();
+
+    if (nextMode === 'pre_obs' || nextMode === 'obs') {
+      const compMod = window.CompassRingModule;
+      if (compMod && typeof compMod.setVisible === 'function') compMod.setVisible(true);
+    }
+    saveState();
+    syncTopStatusGaugeVisibility(true);
+    if (typeof window.updateAllCamerasTransform === 'function') {
+      window.updateAllCamerasTransform();
+    }
+    updateCelestialExhibit(true);
+  }
+
+  // --- 設定ページ「🔭 観察・空」タブ内UI統合（スマホ持ち方基準ボタン完全削除） ---
   function syncSettingsUI() {
     const obsPanel = document.getElementById('settings-tab-panel-obs');
     if (!obsPanel) return;
@@ -1472,19 +1665,12 @@
           <div id="sky-mode-rule-hint" style="font-size:9.5px;font-weight:700;color:#0369a1;line-height:1.4;"></div>
         </div>
 
-        <!-- 2. コンパス構造切替（高精度 vs 子ども向け磁石吸着） -->
+        <!-- 2. コンパス構造切替（持ち方は自動判定1本化） -->
         <div style="background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:11px;padding:8px 9px;display:flex;flex-direction:column;gap:6px;">
           <div style="font-size:11px;font-weight:900;color:#0f172a;">🧭 実機コンパスの構造切替（②観察前・③観察時）</div>
           <div style="display:flex;gap:5px;">
             <button type="button" data-compstyle="precision" style="flex:1;padding:7px 5px;border-radius:8px;border:1px solid #cbd5e1;font-size:10.5px;font-weight:900;cursor:pointer;">🔬 高精度コンパス<div style="font-size:9px;font-weight:600;opacity:0.85;">1°単位の正確計測</div></button>
             <button type="button" data-compstyle="kid" style="flex:1;padding:7px 5px;border-radius:8px;border:1px solid #cbd5e1;font-size:10.5px;font-weight:900;cursor:pointer;">🧭 子ども向けコンパス<div style="font-size:9px;font-weight:600;opacity:0.85;">東西南北に磁石吸着</div></button>
-          </div>
-
-          <div style="font-size:10px;font-weight:800;color:#475569;margin-top:2px;">📱 スマホの持ち方基準</div>
-          <div style="display:flex;gap:4px;">
-            <button type="button" data-posture="0" style="flex:1;padding:5px 4px;border-radius:7px;border:1px solid #cbd5e1;font-size:10px;font-weight:800;cursor:pointer;">🔄 自動判定</button>
-            <button type="button" data-posture="1" style="flex:1;padding:5px 4px;border-radius:7px;border:1px solid #cbd5e1;font-size:10px;font-weight:800;cursor:pointer;">🛌 寝かせ持ち</button>
-            <button type="button" data-posture="2" style="flex:1;padding:5px 4px;border-radius:7px;border:1px solid #cbd5e1;font-size:10px;font-weight:800;cursor:pointer;">📱 立て持ち</button>
           </div>
         </div>
 
@@ -1511,14 +1697,7 @@
 
       box.querySelectorAll('[data-skymode]').forEach((btn) => {
         btn.onclick = () => {
-          state.viewMode = btn.getAttribute('data-skymode');
-          nativeBridge.userPausedTracking = false;
-          if (state.viewMode === 'pre_obs' || state.viewMode === 'obs') {
-            const compMod = window.CompassRingModule;
-            if (compMod && typeof compMod.setVisible === 'function') compMod.setVisible(true);
-          }
-          saveState();
-          updateCelestialExhibit(true);
+          switchViewMode(btn.getAttribute('data-skymode'));
         };
       });
 
@@ -1527,17 +1706,6 @@
           state.compassStyle = btn.getAttribute('data-compstyle');
           saveState();
           updateCelestialExhibit(true);
-        };
-      });
-
-      box.querySelectorAll('[data-posture]').forEach((btn) => {
-        btn.onclick = () => {
-          state.postureMode = Number(btn.getAttribute('data-posture'));
-          saveState();
-          if (window.AndroidCompass && typeof window.AndroidCompass.setPostureMode === 'function') {
-            window.AndroidCompass.setPostureMode(state.postureMode);
-          }
-          syncSettingsUI();
         };
       });
 
@@ -1574,11 +1742,11 @@
     const ruleHint = document.getElementById('sky-mode-rule-hint');
     if (ruleHint) {
       if (state.viewMode === 'anime') {
-        ruleHint.textContent = '・①ゲーム：アニメ空、キャラは通常通り思考・移動、コンパス輪はくるくる回転します。';
+        ruleHint.textContent = '・①ゲーム：アニメ空、通常カメラ、コンパス輪はくるくる回転します。';
       } else if (state.viewMode === 'pre_obs') {
-        ruleHint.textContent = '・②天体観察前：リアル風の外スクリーン＋正確な天体位置。キャラは通常移動し、右の🧭/📱アイコンで各カメラの水平方角を実機コンパスと連動できます。';
+        ruleHint.textContent = '・②天体観察前：ゲーム視点から開始。北が違うと赤＆パステルピンク発光。北を向いて右の🎯で確定すると通常操作へ戻ります。';
       } else {
-        ruleHint.textContent = '・③天体観察時：キャラはその場に停止。キャラがいた位置から全カメラの方位を実機コンパスと統一し、上下指スライドで空を見上げられます。';
+        ruleHint.textContent = '・③天体観察時：ゲーム視点から開始しキャラ位置固定。北を向いて右の🎯で確定、上下指スライドで空を見上げられます。';
       }
     }
 
@@ -1587,12 +1755,6 @@
       btn.style.background = sel ? '#0f172a' : '#ffffff';
       btn.style.color = sel ? '#ffffff' : '#1e293b';
       btn.style.borderColor = sel ? '#0284c7' : '#cbd5e1';
-    });
-
-    box.querySelectorAll('[data-posture]').forEach((btn) => {
-      const sel = (Number(btn.getAttribute('data-posture')) === state.postureMode);
-      btn.style.background = sel ? '#0284c7' : '#ffffff';
-      btn.style.color = sel ? '#ffffff' : '#334155';
     });
 
     const holoBtn = document.getElementById('btn-obs-tab-holo-toggle');
@@ -1615,7 +1777,7 @@
 
     const stEl = document.getElementById('env-skytime-status');
     if (stEl) {
-      const connTxt = nativeBridge.connected ? '✅ Android実機センサー接続済み' : '🌐 ブラウザ表示（APKで実機連動）';
+      const connTxt = nativeBridge.connected ? '✅ Android実機センサー接続済み（持ち方自動判定）' : '🌐 ブラウザ表示（APKで実機連動）';
       stEl.textContent = `${connTxt}\n${lastStatusText}`;
     }
   }
@@ -1642,13 +1804,19 @@
   setInterval(() => {
     updateCelestialExhibit(false);
   }, 2000);
-  setTimeout(() => { updateCelestialExhibit(true); syncSettingsUI(); }, 600);
+  setTimeout(() => {
+    syncTopStatusGaugeVisibility(true);
+    updateCelestialExhibit(true);
+    syncSettingsUI();
+  }, 600);
   requestAnimationFrame(animateSky);
 
   window.SkyTimeModule = {
-    setMode: (m) => { if (['anime', 'pre_obs', 'obs'].includes(m)) { state.viewMode = m; saveState(); updateCelestialExhibit(true); } },
+    setMode: switchViewMode,
     getMode: () => state.viewMode,
     isNativeCompassActive,
+    isNorthLocked: () => northLock.locked,
+    toggleNorthLock: handleNorthLockToggle,
     setObsConstLines: (v) => { state.obsConstLines = Boolean(v); saveState(); updateCelestialExhibit(true); },
     advanceTurn,
     resetTurns,
