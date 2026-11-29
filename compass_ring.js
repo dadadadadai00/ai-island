@@ -1,8 +1,9 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：compass_ring.js】
 // ・丸い海の外周へ余白を空けて配置する未来風・青ホログラム3Dコンパス
-// ・①ゲーム：くるくる回転 ／ ②天体観察前＆③天体観察時：実機連動中は方位固定
-// ・北方向が違う場合：リング＆東西南北の縦線＝赤色発光 ／ ライトアップ＆東西南北テキスト＝パステルピンク色発光
+// ・①ゲーム：くるくる回転
+// ・②天体観察前：回転停止。スマホ方角と画面方角が一致で青／ズレで赤＆パステルピンク発光
+// ・③天体観察時：回転停止。通常色（青）で観察表示
 // ============================================================================
 (function initCompassRingModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
@@ -12,10 +13,8 @@
   let externalHide = false;
 
   const alignState = {
-    enabled: false,       // ②天体観察前・③天体観察時で北チェック有効か
-    isMismatch: false,    // 北方向がズレているか（trueで赤＆パステルピンク発光）
-    alertTimer: 0,        // ズレたまま確定ボタン押下時の強調脈動タイマー（秒）
-    lockFlashTimer: 0     // 北確定直後のフラッシュタイマー（秒）
+    fixedMode: false,     // ②観察前・③観察時は目盛りリング回転を停止して東西南北へ固定
+    isMismatch: false     // ②観察前でスマホ方角と画面方角がズレている間 true（赤＆パステルピンク発光）
   };
 
   function loadState() {
@@ -244,8 +243,8 @@
       const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(186, 230, 253, 0.72)', 'rgba(56, 189, 248, 0.90)', 10, 3.0);
       const nightBackTex  = buildCleanKanjiTexture(label, 'rgba(125, 211, 252, 0.48)', '', 0, 0);
 
-      // 北ズレ警告用：白飛びしないくっきりパステルピンク（昼用・夜用）
-      const pinkDayFrontTex   = buildCleanKanjiTexture(label, 'rgba(244, 114, 182, 0.88)', 'rgba(249, 168, 212, 0.75)', 6, 3.0, 'rgba(255, 240, 248, 0.96)');
+      // 方角ズレ用：白飛びしないパステルピンク（昼・夜）
+      const pinkDayFrontTex   = buildCleanKanjiTexture(label, 'rgba(244, 114, 182, 0.88)', 'rgba(249, 168, 212, 0.72)', 6, 3.0, 'rgba(255, 240, 248, 0.96)');
       const pinkDayBackTex    = buildCleanKanjiTexture(label, 'rgba(249, 168, 212, 0.42)', '', 0, 0);
       const pinkNightFrontTex = buildCleanKanjiTexture(label, 'rgba(251, 207, 232, 0.92)', 'rgba(244, 114, 182, 0.95)', 10, 3.0, 'rgba(255, 245, 250, 0.96)');
       const pinkNightBackTex  = buildCleanKanjiTexture(label, 'rgba(249, 168, 212, 0.52)', '', 0, 0);
@@ -298,7 +297,7 @@
   let currentPal = PHASE_PALETTE[0];
   let lastPhaseApplied = -1;
 
-  function applyPaletteOrAlert(nowMs, force = false) {
+  function applyPaletteOrMismatch(nowMs, force = false) {
     const pIdx = getCurrentPhaseIndex();
     if (force || pIdx !== lastPhaseApplied) {
       lastPhaseApplied = pIdx;
@@ -307,23 +306,22 @@
 
     const pal = currentPal;
     const isNight = pal.isNight;
-    const showRedPink = Boolean(alignState.enabled && (alignState.isMismatch || alignState.alertTimer > 0));
 
-    if (showRedPink) {
-      // 朝・昼・夕は NormalBlending にして白飛びを完全防止（夜のみ加算合成で発光）
+    if (alignState.isMismatch) {
+      // スマホ方角と画面方角がズレている間：
+      // ・コンパスリング＆東西南北の縦線 ＝ 赤色発光
+      // ・ホログラムライトアップ＆東西南北テキスト ＝ パステルピンク発光（朝昼夕は白飛び防止）
       const blend = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
-      const speed = alignState.alertTimer > 0 ? 0.011 : 0.005;
-      const pulse = 0.5 + 0.5 * Math.sin(nowMs * speed);
-      const redMul = alignState.alertTimer > 0 ? 1.0 : (0.78 + 0.22 * pulse);
-      const pinkMul = alignState.alertTimer > 0 ? (0.86 + 0.14 * pulse) : (0.78 + 0.22 * pulse);
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.005);
+      const redMul = 0.80 + 0.20 * pulse;
+      const pinkMul = 0.80 + 0.20 * pulse;
 
-      // コンパスリング＆リングに繋がる東西南北の縦線 ＝ 赤色
       mats.ringMain.color.setHex(isNight ? 0xff3b4e : 0xe11d48);
-      mats.ringMain.opacity = (isNight ? 0.82 : 0.78) * redMul;
+      mats.ringMain.opacity = (isNight ? 0.84 : 0.78) * redMul;
       mats.ringMain.blending = blend;
 
       mats.ringSub.color.setHex(isNight ? 0xff6b7a : 0xf43f5e);
-      mats.ringSub.opacity = (isNight ? 0.50 : 0.45) * redMul;
+      mats.ringSub.opacity = (isNight ? 0.52 : 0.45) * redMul;
       mats.ringSub.blending = blend;
 
       mats.ticks.color.setHex(isNight ? 0xff4d5e : 0xe11d48);
@@ -338,12 +336,11 @@
       mats.northTick.opacity = 0.98 * redMul;
       mats.northTick.blending = blend;
 
-      const barSc = 1.15 + 0.14 * pulse;
+      const barSc = 1.14 + 0.14 * pulse;
       for (let i = 0; i < cardinalBarMeshes.length; i++) {
         cardinalBarMeshes[i].scale.set(barSc, 1.10 + 0.08 * pulse, barSc);
       }
 
-      // ホログラムライトアップ ＝ パステルピンク（昼間は NormalBlending で白飛び防止）
       mats.node.color.setHex(isNight ? 0xfbcfe8 : 0xf472b6);
       mats.node.opacity = (isNight ? 0.74 : 0.66) * pinkMul;
       mats.node.blending = blend;
@@ -356,7 +353,6 @@
       mats.beam.opacity = (isNight ? 0.36 : 0.32) * pinkMul;
       mats.beam.blending = blend;
 
-      // 東西南北テキスト ＝ パステルピンク（常に NormalBlending で輪郭くっきり）
       mats.kanji.forEach((km) => {
         const nextTex = isNight ? km.userData.pinkNightTex : km.userData.pinkDayTex;
         if (km.map !== nextTex) {
@@ -370,45 +366,21 @@
       return;
     }
 
-    // 通常（未来風ブルー）＆北確定フラッシュ
-    const flashBoost = alignState.lockFlashTimer > 0 ? 1.25 : 1.0;
+    // 通常色（未来風ブルー）
     const blend = pal.add ? THREE.AdditiveBlending : THREE.NormalBlending;
-
-    mats.ringMain.color.setHex(alignState.lockFlashTimer > 0 ? 0x38bdf8 : pal.main);
-    mats.ringMain.opacity  = Math.min(1.0, pal.ringOp * flashBoost);
-    mats.ringMain.blending = blend;
-
-    mats.ringSub.color.setHex(pal.sub);
-    mats.ringSub.opacity   = Math.min(1.0, pal.subOp * flashBoost);
-    mats.ringSub.blending  = blend;
-
-    mats.ticks.color.setHex(pal.main);
-    mats.ticks.opacity     = Math.min(1.0, pal.tickOp * flashBoost);
-    mats.ticks.blending    = blend;
-
-    mats.majorTick.color.setHex(pal.sub);
-    mats.majorTick.opacity = Math.min(1.0, pal.majorOp * flashBoost);
-    mats.majorTick.blending = blend;
-
-    mats.northTick.color.setHex(alignState.lockFlashTimer > 0 ? 0x7dd3fc : pal.sub);
-    mats.northTick.opacity = Math.min(1.0, pal.majorOp * flashBoost);
-    mats.northTick.blending = blend;
+    mats.ringMain.color.setHex(pal.main);  mats.ringMain.opacity  = pal.ringOp;  mats.ringMain.blending  = blend;
+    mats.ringSub.color.setHex(pal.sub);    mats.ringSub.opacity   = pal.subOp;   mats.ringSub.blending   = blend;
+    mats.ticks.color.setHex(pal.main);     mats.ticks.opacity     = pal.tickOp;  mats.ticks.blending     = blend;
+    mats.majorTick.color.setHex(pal.sub);  mats.majorTick.opacity = pal.majorOp; mats.majorTick.blending = blend;
+    mats.northTick.color.setHex(pal.sub);  mats.northTick.opacity = pal.majorOp; mats.northTick.blending = blend;
 
     for (let i = 0; i < cardinalBarMeshes.length; i++) {
       cardinalBarMeshes[i].scale.set(1, 1, 1);
     }
 
-    mats.node.color.setHex(pal.sub);
-    mats.node.opacity      = Math.min(1.0, pal.textOp * 0.68 * flashBoost);
-    mats.node.blending     = blend;
-
-    mats.baseGlow.color.setHex(pal.sub);
-    mats.baseGlow.opacity  = Math.min(1.0, pal.glowOp * flashBoost);
-    mats.baseGlow.blending = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
-
-    mats.beam.color.setHex(pal.sub);
-    mats.beam.opacity      = Math.min(1.0, pal.beamOp * flashBoost);
-    mats.beam.blending     = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
+    mats.node.color.setHex(pal.sub);       mats.node.opacity      = pal.textOp * 0.68; mats.node.blending = blend;
+    mats.baseGlow.color.setHex(pal.sub);   mats.baseGlow.opacity  = pal.glowOp;  mats.baseGlow.blending  = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
+    mats.beam.color.setHex(pal.sub);       mats.beam.opacity      = pal.beamOp;  mats.beam.blending      = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
 
     mats.kanji.forEach((km) => {
       const nextTex = isNight ? km.userData.nightTex : km.userData.dayTex;
@@ -418,7 +390,7 @@
       }
       km.color.setHex(0xffffff);
       const mul = isNight ? (km.userData.nightMul || 1) : (km.userData.dayMul || 1);
-      km.opacity = Math.min(1.0, pal.textOp * mul * flashBoost);
+      km.opacity = pal.textOp * mul;
       km.blending = THREE.NormalBlending;
     });
   }
@@ -426,35 +398,28 @@
   function applyVisibility() {
     const baseOn = Boolean(state.unlocked && state.visible && !externalHide);
     rootGroup.visible = baseOn;
-    if (rootGroup.visible) applyPaletteOrAlert(performance.now(), true);
+    if (rootGroup.visible) applyPaletteOrMismatch(performance.now(), true);
     if (window.SkyTimeModule && typeof window.SkyTimeModule.syncSettingsUI === 'function') {
       window.SkyTimeModule.syncSettingsUI();
     }
   }
 
-  // --- 毎フレームアニメーション ---
   let lastTs = performance.now();
   function tick(now) {
     const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
     lastTs = now;
 
-    if (alignState.alertTimer > 0) alignState.alertTimer = Math.max(0, alignState.alertTimer - dt);
-    if (alignState.lockFlashTimer > 0) alignState.lockFlashTimer = Math.max(0, alignState.lockFlashTimer - dt);
-
     const baseOn = Boolean(state.unlocked && state.visible && !externalHide);
-    const skyMod = window.SkyTimeModule;
-    const isNativeLinked = skyMod && typeof skyMod.isNativeCompassActive === 'function'
-      ? skyMod.isNativeCompassActive()
-      : false;
-
     if (baseOn) {
       rootGroup.visible = true;
-      if (alignState.enabled || isNativeLinked) {
+      if (alignState.fixedMode) {
+        // ②観察前・③観察時：目盛りリング回転停止＆東西南北へピタリと揃える
         rotatingGroup.rotation.y *= Math.max(0, 1 - dt * 10);
       } else if (state.rotating) {
+        // ①ゲーム：くるくる回転
         rotatingGroup.rotation.y -= 0.055 * dt;
       }
-      applyPaletteOrAlert(now, false);
+      applyPaletteOrMismatch(now, false);
     } else {
       rootGroup.visible = false;
     }
@@ -468,7 +433,7 @@
     const m = detectSeaMetrics();
     if (Math.abs((m.radius + state.radiusOffset) - builtRadius) > 0.2) {
       buildCompassGeometry();
-      applyPaletteOrAlert(performance.now(), true);
+      applyPaletteOrMismatch(performance.now(), true);
     }
   }, 1000);
   requestAnimationFrame(tick);
@@ -487,34 +452,19 @@
     isUserEnabled: () => Boolean(state.unlocked && state.visible),
     setExternalHide: (hide) => { externalHide = Boolean(hide); applyVisibility(); },
     isVisible: () => Boolean(state.unlocked && state.visible && !externalHide),
-    setNorthCheckMode: (enabled) => {
-      const next = Boolean(enabled);
-      if (alignState.enabled !== next) {
-        alignState.enabled = next;
-        if (!next) {
-          alignState.isMismatch = false;
-          alignState.alertTimer = 0;
-        }
+    setFixedCompassMode: (fixed) => {
+      const next = Boolean(fixed);
+      if (alignState.fixedMode !== next) {
+        alignState.fixedMode = next;
+        if (!next) alignState.isMismatch = false;
         applyVisibility();
       }
     },
-    setNorthMismatch: (isMismatch) => {
+    setDirectionMismatch: (isMismatch) => {
       alignState.isMismatch = Boolean(isMismatch);
     },
-    triggerMismatchAlert: () => {
-      alignState.enabled = true;
-      alignState.isMismatch = true;
-      alignState.alertTimer = 2.8;
-      applyVisibility();
-    },
-    triggerNorthLocked: () => {
-      alignState.isMismatch = false;
-      alignState.alertTimer = 0;
-      alignState.lockFlashTimer = 1.0;
-      applyVisibility();
-    },
-    setRadiusOffset: (off) => { if (Number.isFinite(off)) { state.radiusOffset = off; saveState(); buildCompassGeometry(); applyPaletteOrAlert(performance.now(), true); } },
-    refresh: () => { buildCompassGeometry(); applyPaletteOrAlert(performance.now(), true); }
+    setRadiusOffset: (off) => { if (Number.isFinite(off)) { state.radiusOffset = off; saveState(); buildCompassGeometry(); applyPaletteOrMismatch(performance.now(), true); } },
+    refresh: () => { buildCompassGeometry(); applyPaletteOrMismatch(performance.now(), true); }
   };
 
   if (window.DebugGuard) window.DebugGuard.markLoaded('compass_ring.js');
