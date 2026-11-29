@@ -1,9 +1,9 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：sky_time.js】
 // ・Androidネイティブ(Kotlin)コンパス（自動持ち方1本化）＆純正GPSへ直結
-// ・各カメラはゲーム用の視点からスタートで統一（②天体観察前・③天体観察時）
+// ・#status-panel の中央揃え(translateX(-50%))を維持したままスライド非表示／即時非表示を制御
 // ・右縦列に「🎯北ロック／解除」追加（デフォルト解除・北ズレ時は赤＆パステルピンク発光）
-// ・上部たいりょくゲージ類枠：②観察前は上部へゆっくりスライド非表示 ／ ③観察時は最初から非表示
+// ・各カメラはゲーム用の視点からスタートで統一（②天体観察前・③天体観察時）
 // ============================================================================
 (function initSkyTimeModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
@@ -123,85 +123,35 @@
     window.showToast._skyToastHooked = true;
   }
 
-  // --- 上部バッジの時間帯テキスト同期 ---
+  // --- 上部バッジ（#ui-time）の時間帯テキスト同期 ---
   const PHASE_LABELS = ['朝', '昼', '夕', '夜', '深夜'];
   function syncTopPhaseBadge(phaseIdx) {
+    const el = document.getElementById('ui-time');
+    if (!el) return;
     const label = PHASE_LABELS[phaseIdx] || '朝';
-    const badges = document.querySelectorAll('span, div');
-    for (let i = 0; i < badges.length; i++) {
-      const el = badges[i];
-      if (el.children.length > 0 || el.closest('#settings-tab-panel-obs')) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.top > 130 || rect.height === 0) continue;
-      const t = (el.textContent || '').trim();
-      if (/^(☀️|🌤️|🌇|🌙|🌌)?\s*(朝|昼|夕|夜|深夜)$/.test(t)) {
-        const icon = phaseIdx === 0 ? '☀️ ' : (phaseIdx === 1 ? '🌤️ ' : (phaseIdx === 2 ? '🌇 ' : (phaseIdx === 3 ? '🌙 ' : '🌌 ')));
-        if (el.textContent !== icon + label) {
-          el.textContent = icon + label;
-        }
-      }
+    const icon = phaseIdx === 0 ? '☀️ ' : (phaseIdx === 1 ? '🌤️ ' : (phaseIdx === 2 ? '🌇 ' : (phaseIdx === 3 ? '🌙 ' : '🌌 ')));
+    const nextText = icon + label;
+    if (el.textContent !== nextText) {
+      el.textContent = nextText;
     }
   }
 
   // ============================================================================
-  // --- 上部たいりょくゲージ類の枠の表示制御（TreeWalkerで確実にDOM検出） ---
+  // --- 上部たいりょくゲージ枠（#status-panel）の表示制御 ---
+  // ・#status-panel は left:50% + translateX(-50%) で中央揃えされているため、
+  //   必ず translate(-50%, ...) でX軸中央揃えを保持したまま上下のみ動かす
   // ・①ゲーム：通常表示
   // ・②天体観察前：開いた際に上部へゆっくりスライドして非表示
   // ・③天体観察時：最初から非表示
   // ============================================================================
-  let cachedTopGaugeEl = null;
   let lastAppliedGaugeMode = null;
-
-  function findTopStatusGaugeElement() {
-    if (cachedTopGaugeEl && document.body.contains(cachedTopGaugeEl)) {
-      return cachedTopGaugeEl;
-    }
-    if (!document.body) return null;
-
-    // テキストノードから直接「たいりょく」を探し、子要素構造に関係なく親カードを取得
-    let seedEl = null;
-    try {
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-      let node;
-      while ((node = walker.nextNode())) {
-        if (node.nodeValue && node.nodeValue.includes('たいりょく')) {
-          const p = node.parentElement;
-          if (p && !p.closest('#modal-settings')) {
-            seedEl = p;
-            break;
-          }
-        }
-      }
-    } catch (e) {}
-    if (!seedEl) return null;
-
-    let best = null;
-    let cur = seedEl;
-    while (cur && cur !== document.body && cur !== document.documentElement) {
-      const rect = cur.getBoundingClientRect();
-      const cs = window.getComputedStyle(cur);
-      const txt = cur.textContent || '';
-      const hasMainStats = txt.includes('たいりょく') && (txt.includes('おなか') || txt.includes('ごきげん'));
-      // 画面全体コンテナを誤選択しないよう高さ上限(300px)を設ける
-      if (hasMainStats && rect.height >= 40 && rect.height <= 300 && rect.width >= window.innerWidth * 0.5) {
-        best = cur;
-        if (cs.position === 'fixed' || cs.position === 'absolute') {
-          break;
-        }
-      }
-      cur = cur.parentElement;
-    }
-
-    if (best) cachedTopGaugeEl = best;
-    return best;
-  }
 
   function triggerSettingsModalOpen() {
     if (typeof openModal === 'function') {
       openModal('modal-settings');
       return;
     }
-    const gearBtn = document.querySelector('#btn-settings, [onclick*="modal-settings"]');
+    const gearBtn = document.getElementById('btn-settings');
     if (gearBtn && typeof gearBtn.click === 'function') {
       gearBtn.click();
       return;
@@ -225,7 +175,7 @@
       btn.type = 'button';
       btn.title = '設定を開く';
       btn.textContent = '⚙️';
-      btn.style.cssText = 'position:fixed;left:12px;top:14px;z-index:8830;width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,0.92);border:1.5px solid #cbd5e1;box-shadow:0 3px 10px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer;padding:0;backdrop-filter:blur(4px);';
+      btn.style.cssText = 'position:fixed;left:12px;top:14px;z-index:8830;width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,0.94);border:1.5px solid #cbd5e1;box-shadow:0 3px 10px rgba(0,0,0,0.22);display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer;padding:0;backdrop-filter:blur(4px);';
       btn.onclick = triggerSettingsModalOpen;
       document.body.appendChild(btn);
     }
@@ -233,42 +183,42 @@
   }
 
   function syncTopStatusGaugeVisibility(force = false) {
-    const gaugeEl = findTopStatusGaugeElement();
+    const panel = document.getElementById('status-panel');
     const isHiddenMode = (state.viewMode === 'pre_obs' || state.viewMode === 'obs');
     syncFloatingSettingsButton(isHiddenMode);
 
-    if (!gaugeEl) return;
+    if (!panel) return;
     if (!force && lastAppliedGaugeMode === state.viewMode) return;
     lastAppliedGaugeMode = state.viewMode;
 
     if (state.viewMode === 'anime') {
-      gaugeEl.style.transition = 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease';
-      gaugeEl.style.transform = 'translateY(0px)';
-      gaugeEl.style.opacity = '1';
-      gaugeEl.style.pointerEvents = '';
-      gaugeEl.style.visibility = 'visible';
+      panel.style.visibility = 'visible';
+      panel.style.pointerEvents = '';
+      panel.style.transition = 'transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease';
+      panel.style.transform = 'translate(-50%, 0px)';
+      panel.style.opacity = '1';
     } else if (state.viewMode === 'pre_obs') {
-      // ②天体観察前を開いた際：上部へゆっくりスライドして非表示
-      gaugeEl.style.visibility = 'visible';
-      gaugeEl.style.transition = 'none';
-      gaugeEl.style.transform = 'translateY(0px)';
-      gaugeEl.style.opacity = '1';
-      gaugeEl.style.pointerEvents = 'none';
+      // ②天体観察前を開いた際：中央位置から上部へゆっくりスライドして非表示
+      panel.style.visibility = 'visible';
+      panel.style.pointerEvents = 'none';
+      panel.style.transition = 'none';
+      panel.style.transform = 'translate(-50%, 0px)';
+      panel.style.opacity = '1';
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           if (state.viewMode !== 'pre_obs') return;
-          gaugeEl.style.transition = 'transform 0.95s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.8s ease';
-          gaugeEl.style.transform = 'translateY(-160%)';
-          gaugeEl.style.opacity = '0';
+          panel.style.transition = 'transform 0.95s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.8s ease';
+          panel.style.transform = 'translate(-50%, -150%)';
+          panel.style.opacity = '0';
         });
       });
     } else {
       // ③天体観察時：最初から非表示
-      gaugeEl.style.transition = 'none';
-      gaugeEl.style.transform = 'translateY(-160%)';
-      gaugeEl.style.opacity = '0';
-      gaugeEl.style.pointerEvents = 'none';
-      gaugeEl.style.visibility = 'hidden';
+      panel.style.transition = 'none';
+      panel.style.transform = 'translate(-50%, -150%)';
+      panel.style.opacity = '0';
+      panel.style.pointerEvents = 'none';
+      panel.style.visibility = 'hidden';
     }
   }
 
