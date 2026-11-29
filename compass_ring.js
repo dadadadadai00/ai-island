@@ -1,8 +1,7 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：compass_ring.js】
 // ・丸い海の外周へ余白を空けて配置する未来風・青ホログラム3Dコンパス
-// ・①ゲーム：くるくる回転
-// ・②天体観察前／③天体観察時：実機連動中は方位固定
+// ・①ゲーム：くるくる回転 ／ ②天体観察前＆③天体観察時：実機連動中は方位固定
 // ・北方向が違う場合：リング＆東西南北の縦線＝赤色発光 ／ ライトアップ＆東西南北テキスト＝パステルピンク色発光
 // ============================================================================
 (function initCompassRingModule() {
@@ -12,7 +11,6 @@
   const state = { unlocked: true, visible: true, rotating: true, radiusOffset: 0.9 };
   let externalHide = false;
 
-  // 北合わせ・ズレ警告発光用状態
   const alignState = {
     enabled: false,       // ②天体観察前・③天体観察時で北チェック有効か
     isMismatch: false,    // 北方向がズレているか（trueで赤＆パステルピンク発光）
@@ -63,7 +61,7 @@
     return { radius, topY };
   }
 
-  function buildCleanKanjiTexture(char, fillRgba, glowRgba, glowBlur, rimWidth, rimColor = 'rgba(255, 255, 255, 0.98)') {
+  function buildCleanKanjiTexture(char, fillRgba, glowRgba, glowBlur, rimWidth, rimColor = 'rgba(255, 255, 255, 0.96)') {
     const cv = document.createElement('canvas');
     cv.width = 256; cv.height = 256;
     const ctx = cv.getContext('2d');
@@ -71,7 +69,7 @@
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '700 162px "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
+    ctx.font = '700 148px "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif';
 
     if (rimWidth > 0) {
       ctx.lineJoin = 'round';
@@ -85,7 +83,7 @@
       ctx.globalCompositeOperation = 'source-over';
     }
 
-    if (glowBlur > 0) {
+    if (glowBlur > 0 && glowRgba) {
       ctx.shadowColor = glowRgba;
       ctx.shadowBlur = glowBlur;
     }
@@ -94,7 +92,7 @@
     ctx.shadowBlur = 0;
 
     ctx.globalCompositeOperation = 'destination-out';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
     for (let y = 0; y < 256; y += 8) ctx.fillRect(0, y, 256, 2);
     ctx.globalCompositeOperation = 'source-over';
 
@@ -108,9 +106,9 @@
     cv.width = 64; cv.height = 128;
     const ctx = cv.getContext('2d');
     const grad = ctx.createLinearGradient(0, 128, 0, 0);
-    grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
-    grad.addColorStop(0.38, 'rgba(255, 255, 255, 0.45)');
-    grad.addColorStop(0.78, 'rgba(255, 255, 255, 0.14)');
+    grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.85)');
+    grad.addColorStop(0.35, 'rgba(255, 255, 255, 0.36)');
+    grad.addColorStop(0.75, 'rgba(255, 255, 255, 0.10)');
     grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 128);
@@ -124,9 +122,9 @@
     cv.width = 128; cv.height = 128;
     const ctx = cv.getContext('2d');
     const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    g.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
-    g.addColorStop(0.45, 'rgba(255, 255, 255, 0.42)');
-    g.addColorStop(0.82, 'rgba(255, 255, 255, 0.10)');
+    g.addColorStop(0.0, 'rgba(255, 255, 255, 0.85)');
+    g.addColorStop(0.45, 'rgba(255, 255, 255, 0.36)');
+    g.addColorStop(0.82, 'rgba(255, 255, 255, 0.08)');
     g.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
@@ -241,31 +239,34 @@
       holder.add(beam);
 
       // 通常ブルー系（昼・夜）
-      const dayFrontTex   = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.26)', 'rgba(14, 165, 233, 0.3)', 4, 2.8);
+      const dayFrontTex   = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.34)', 'rgba(14, 165, 233, 0.3)', 4, 2.8);
       const dayBackTex    = buildCleanKanjiTexture(label, 'rgba(56, 189, 248, 0.22)', '', 0, 0);
-      const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(186, 230, 253, 0.66)', 'rgba(56, 189, 248, 0.95)', 16, 3.2);
+      const nightFrontTex = buildCleanKanjiTexture(label, 'rgba(186, 230, 253, 0.72)', 'rgba(56, 189, 248, 0.90)', 10, 3.0);
       const nightBackTex  = buildCleanKanjiTexture(label, 'rgba(125, 211, 252, 0.48)', '', 0, 0);
 
-      // 北ズレ警告用：パステルカラーピンク発光テクスチャ
-      const pinkFrontTex  = buildCleanKanjiTexture(label, 'rgba(255, 198, 232, 0.90)', 'rgba(255, 130, 198, 0.98)', 20, 3.2, 'rgba(255, 235, 246, 0.98)');
-      const pinkBackTex   = buildCleanKanjiTexture(label, 'rgba(255, 168, 216, 0.64)', 'rgba(255, 130, 198, 0.65)', 8, 0);
+      // 北ズレ警告用：白飛びしないくっきりパステルピンク（昼用・夜用）
+      const pinkDayFrontTex   = buildCleanKanjiTexture(label, 'rgba(244, 114, 182, 0.88)', 'rgba(249, 168, 212, 0.75)', 6, 3.0, 'rgba(255, 240, 248, 0.96)');
+      const pinkDayBackTex    = buildCleanKanjiTexture(label, 'rgba(249, 168, 212, 0.42)', '', 0, 0);
+      const pinkNightFrontTex = buildCleanKanjiTexture(label, 'rgba(251, 207, 232, 0.92)', 'rgba(244, 114, 182, 0.95)', 10, 3.0, 'rgba(255, 245, 250, 0.96)');
+      const pinkNightBackTex  = buildCleanKanjiTexture(label, 'rgba(249, 168, 212, 0.52)', '', 0, 0);
 
       const layers = [
-        { dz: -0.048, dayTex: dayBackTex,  nightTex: nightBackTex,  pinkTex: pinkBackTex,  dayMul: 0.22, nightMul: 0.26, pinkMul: 0.32, sc: 1.03 },
-        { dz:  0.000, dayTex: dayBackTex,  nightTex: nightBackTex,  pinkTex: pinkBackTex,  dayMul: 0.42, nightMul: 0.48, pinkMul: 0.56, sc: 1.00 },
-        { dz:  0.048, dayTex: dayFrontTex, nightTex: nightFrontTex, pinkTex: pinkFrontTex, dayMul: 1.00, nightMul: 1.00, pinkMul: 1.00, sc: 1.00 }
+        { dz: -0.048, dayTex: dayBackTex,  nightTex: nightBackTex,  pinkDayTex: pinkDayBackTex,  pinkNightTex: pinkNightBackTex,  dayMul: 0.22, nightMul: 0.26, pinkMul: 0.24, sc: 1.03 },
+        { dz:  0.000, dayTex: dayBackTex,  nightTex: nightBackTex,  pinkDayTex: pinkDayBackTex,  pinkNightTex: pinkNightBackTex,  dayMul: 0.42, nightMul: 0.48, pinkMul: 0.42, sc: 1.00 },
+        { dz:  0.048, dayTex: dayFrontTex, nightTex: nightFrontTex, pinkDayTex: pinkDayFrontTex, pinkNightTex: pinkNightFrontTex, dayMul: 1.00, nightMul: 1.00, pinkMul: 1.00, sc: 1.00 }
       ];
       layers.forEach((ly) => {
         const km = new THREE.MeshBasicMaterial({
           map: ly.dayTex, color: 0xffffff, transparent: true, opacity: 0.62 * ly.dayMul,
           side: THREE.DoubleSide, depthWrite: false
         });
-        km.userData.dayTex   = ly.dayTex;
-        km.userData.nightTex = ly.nightTex;
-        km.userData.pinkTex  = ly.pinkTex;
-        km.userData.dayMul   = ly.dayMul;
-        km.userData.nightMul = ly.nightMul;
-        km.userData.pinkMul  = ly.pinkMul;
+        km.userData.dayTex       = ly.dayTex;
+        km.userData.nightTex     = ly.nightTex;
+        km.userData.pinkDayTex   = ly.pinkDayTex;
+        km.userData.pinkNightTex = ly.pinkNightTex;
+        km.userData.dayMul       = ly.dayMul;
+        km.userData.nightMul     = ly.nightMul;
+        km.userData.pinkMul      = ly.pinkMul;
         mats.kanji.push(km);
         const mesh = new THREE.Mesh(plateGeo, km);
         mesh.scale.set(ly.sc, ly.sc, 1);
@@ -304,74 +305,76 @@
       currentPal = PHASE_PALETTE[pIdx] || PHASE_PALETTE[0];
     }
 
+    const pal = currentPal;
+    const isNight = pal.isNight;
     const showRedPink = Boolean(alignState.enabled && (alignState.isMismatch || alignState.alertTimer > 0));
 
     if (showRedPink) {
-      // 北方向が違う場合：
-      // ・コンパスリング＆リングに繋がる東西南北の縦線 ＝ 赤色発光
-      // ・ホログラムライトアップ＆東西南北テキスト ＝ パステルピンク色発光
-      const speed = alignState.alertTimer > 0 ? 0.012 : 0.0055;
+      // 朝・昼・夕は NormalBlending にして白飛びを完全防止（夜のみ加算合成で発光）
+      const blend = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
+      const speed = alignState.alertTimer > 0 ? 0.011 : 0.005;
       const pulse = 0.5 + 0.5 * Math.sin(nowMs * speed);
-      const redBoost = alignState.alertTimer > 0 ? 1.0 : (0.78 + 0.22 * pulse);
-      const pinkBoost = alignState.alertTimer > 0 ? (0.85 + 0.15 * pulse) : (0.76 + 0.24 * pulse);
+      const redMul = alignState.alertTimer > 0 ? 1.0 : (0.78 + 0.22 * pulse);
+      const pinkMul = alignState.alertTimer > 0 ? (0.86 + 0.14 * pulse) : (0.78 + 0.22 * pulse);
 
-      mats.ringMain.color.setHex(0xff2438);
-      mats.ringMain.opacity = 0.84 * redBoost;
-      mats.ringMain.blending = THREE.AdditiveBlending;
+      // コンパスリング＆リングに繋がる東西南北の縦線 ＝ 赤色
+      mats.ringMain.color.setHex(isNight ? 0xff3b4e : 0xe11d48);
+      mats.ringMain.opacity = (isNight ? 0.82 : 0.78) * redMul;
+      mats.ringMain.blending = blend;
 
-      mats.ringSub.color.setHex(0xff4d60);
-      mats.ringSub.opacity = 0.56 * redBoost;
-      mats.ringSub.blending = THREE.AdditiveBlending;
+      mats.ringSub.color.setHex(isNight ? 0xff6b7a : 0xf43f5e);
+      mats.ringSub.opacity = (isNight ? 0.50 : 0.45) * redMul;
+      mats.ringSub.blending = blend;
 
-      mats.ticks.color.setHex(0xff3347);
-      mats.ticks.opacity = 0.72 * redBoost;
-      mats.ticks.blending = THREE.AdditiveBlending;
+      mats.ticks.color.setHex(isNight ? 0xff4d5e : 0xe11d48);
+      mats.ticks.opacity = (isNight ? 0.68 : 0.60) * redMul;
+      mats.ticks.blending = blend;
 
-      mats.majorTick.color.setHex(0xff142b);
-      mats.majorTick.opacity = 0.96 * redBoost;
-      mats.majorTick.blending = THREE.AdditiveBlending;
+      mats.majorTick.color.setHex(isNight ? 0xff2942 : 0xdc2626);
+      mats.majorTick.opacity = 0.94 * redMul;
+      mats.majorTick.blending = blend;
 
-      mats.northTick.color.setHex(0xff142b);
-      mats.northTick.opacity = 0.98 * redBoost;
-      mats.northTick.blending = THREE.AdditiveBlending;
+      mats.northTick.color.setHex(isNight ? 0xff2942 : 0xdc2626);
+      mats.northTick.opacity = 0.98 * redMul;
+      mats.northTick.blending = blend;
 
-      const barSc = 1.16 + 0.16 * pulse;
+      const barSc = 1.15 + 0.14 * pulse;
       for (let i = 0; i < cardinalBarMeshes.length; i++) {
-        cardinalBarMeshes[i].scale.set(barSc, 1.12 + 0.10 * pulse, barSc);
+        cardinalBarMeshes[i].scale.set(barSc, 1.10 + 0.08 * pulse, barSc);
       }
 
-      // ホログラムライトアップ（パステルピンク）
-      mats.node.color.setHex(0xffb6de);
-      mats.node.opacity = 0.80 * pinkBoost;
-      mats.node.blending = THREE.AdditiveBlending;
+      // ホログラムライトアップ ＝ パステルピンク（昼間は NormalBlending で白飛び防止）
+      mats.node.color.setHex(isNight ? 0xfbcfe8 : 0xf472b6);
+      mats.node.opacity = (isNight ? 0.74 : 0.66) * pinkMul;
+      mats.node.blending = blend;
 
-      mats.baseGlow.color.setHex(0xffb3dc);
-      mats.baseGlow.opacity = 0.62 * pinkBoost;
-      mats.baseGlow.blending = THREE.AdditiveBlending;
+      mats.baseGlow.color.setHex(isNight ? 0xf9a8d4 : 0xf472b6);
+      mats.baseGlow.opacity = (isNight ? 0.46 : 0.34) * pinkMul;
+      mats.baseGlow.blending = blend;
 
-      mats.beam.color.setHex(0xffc2e5);
-      mats.beam.opacity = 0.52 * pinkBoost;
-      mats.beam.blending = THREE.AdditiveBlending;
+      mats.beam.color.setHex(isNight ? 0xfbcfe8 : 0xf9a8d4);
+      mats.beam.opacity = (isNight ? 0.36 : 0.32) * pinkMul;
+      mats.beam.blending = blend;
 
-      // 東西南北テキスト（パステルピンク）
+      // 東西南北テキスト ＝ パステルピンク（常に NormalBlending で輪郭くっきり）
       mats.kanji.forEach((km) => {
-        if (km.map !== km.userData.pinkTex) {
-          km.map = km.userData.pinkTex;
+        const nextTex = isNight ? km.userData.pinkNightTex : km.userData.pinkDayTex;
+        if (km.map !== nextTex) {
+          km.map = nextTex;
           km.needsUpdate = true;
         }
         km.color.setHex(0xffffff);
-        km.opacity = 0.96 * (km.userData.pinkMul || 1) * pinkBoost;
-        km.blending = THREE.AdditiveBlending;
+        km.opacity = (isNight ? 0.94 : 0.88) * (km.userData.pinkMul || 1) * pinkMul;
+        km.blending = THREE.NormalBlending;
       });
       return;
     }
 
     // 通常（未来風ブルー）＆北確定フラッシュ
-    const pal = currentPal;
-    const flashBoost = alignState.lockFlashTimer > 0 ? 1.35 : 1.0;
-    const blend = (pal.add || alignState.lockFlashTimer > 0) ? THREE.AdditiveBlending : THREE.NormalBlending;
+    const flashBoost = alignState.lockFlashTimer > 0 ? 1.25 : 1.0;
+    const blend = pal.add ? THREE.AdditiveBlending : THREE.NormalBlending;
 
-    mats.ringMain.color.setHex(alignState.lockFlashTimer > 0 ? 0x7dd3fc : pal.main);
+    mats.ringMain.color.setHex(alignState.lockFlashTimer > 0 ? 0x38bdf8 : pal.main);
     mats.ringMain.opacity  = Math.min(1.0, pal.ringOp * flashBoost);
     mats.ringMain.blending = blend;
 
@@ -387,7 +390,7 @@
     mats.majorTick.opacity = Math.min(1.0, pal.majorOp * flashBoost);
     mats.majorTick.blending = blend;
 
-    mats.northTick.color.setHex(alignState.lockFlashTimer > 0 ? 0xbae6fd : pal.sub);
+    mats.northTick.color.setHex(alignState.lockFlashTimer > 0 ? 0x7dd3fc : pal.sub);
     mats.northTick.opacity = Math.min(1.0, pal.majorOp * flashBoost);
     mats.northTick.blending = blend;
 
@@ -401,22 +404,22 @@
 
     mats.baseGlow.color.setHex(pal.sub);
     mats.baseGlow.opacity  = Math.min(1.0, pal.glowOp * flashBoost);
-    mats.baseGlow.blending = THREE.AdditiveBlending;
+    mats.baseGlow.blending = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
 
     mats.beam.color.setHex(pal.sub);
     mats.beam.opacity      = Math.min(1.0, pal.beamOp * flashBoost);
-    mats.beam.blending     = THREE.AdditiveBlending;
+    mats.beam.blending     = isNight ? THREE.AdditiveBlending : THREE.NormalBlending;
 
     mats.kanji.forEach((km) => {
-      const nextTex = pal.isNight ? km.userData.nightTex : km.userData.dayTex;
+      const nextTex = isNight ? km.userData.nightTex : km.userData.dayTex;
       if (km.map !== nextTex) {
         km.map = nextTex;
         km.needsUpdate = true;
       }
       km.color.setHex(0xffffff);
-      const mul = pal.isNight ? (km.userData.nightMul || 1) : (km.userData.dayMul || 1);
+      const mul = isNight ? (km.userData.nightMul || 1) : (km.userData.dayMul || 1);
       km.opacity = Math.min(1.0, pal.textOp * mul * flashBoost);
-      km.blending = blend;
+      km.blending = THREE.NormalBlending;
     });
   }
 
@@ -447,10 +450,8 @@
     if (baseOn) {
       rootGroup.visible = true;
       if (alignState.enabled || isNativeLinked) {
-        // ②観察前・③観察時（北合わせ／連動中）：回転を止めて東西南北基準へピタリと揃える
         rotatingGroup.rotation.y *= Math.max(0, 1 - dt * 10);
       } else if (state.rotating) {
-        // ①ゲーム：くるくる回転
         rotatingGroup.rotation.y -= 0.055 * dt;
       }
       applyPaletteOrAlert(now, false);
