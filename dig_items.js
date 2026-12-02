@@ -1,6 +1,6 @@
 // ============================================================================
 // 【分割物理モジュール 5/7：dig_items.js】
-// ・圧縮木箱(25枠)の出し入れ・ひんとメモ/スコップ/リンゴ発見時の日記メモ自動記録
+// ・圧縮木箱(25枠)の一括/個別出し入れ・発見時の日記メモ自動記録・残り中身明示
 // ・ポケット⇔手枠装備の自由持ち替え（1ターン独立）・拾う・捨てる
 // ============================================================================
 (function initDigItems() {
@@ -138,20 +138,45 @@
     return notes.join('・');
   }
 
-  function pickTargetItemFromCrate(crate, itemPref) {
-    const cnt = getCrateItemCounts(crate);
-    const req = String(itemPref || '').toLowerCase();
-    if (req && req !== 'all' && req !== 'none' && (cnt[req] || 0) > 0) return req;
-    // 並び順優先：メモ→スコップ→リンゴ→素材
-    if ((cnt.memo || 0) > 0) return 'memo';
-    if ((cnt.shovel || 0) > 0) return 'shovel';
-    if ((cnt.apple || 0) > 0) return 'apple';
-    const ids = ['soil', 'wood', 'stone'];
-    for (let i = 0; i < ids.length; i++) if ((cnt[ids[i]] || 0) > 0) return ids[i];
-    return '';
+  // 単一アイテム1種を箱から取り出す内部処理
+  function takeSingleTypeFromCrate(crate, targetId, reqCount = 0) {
+    const stats = C.getSizeStats();
+    const meta = CONST.ITEM_META[targetId] || { name: targetId, kind: 'material' };
+    const availInCrate = getCrateItemCounts(crate)[targetId] || 0;
+    if (availInCrate <= 0) return { taken: 0, meta, blockedReason: '' };
+
+    const bagFree = (typeof BAG !== 'undefined' && Array.isArray(BAG)) ? Math.max(0, 10 - BAG.length) : 0;
+    const capLimit = (meta.kind === 'food')
+      ? bagFree
+      : ((meta.kind === 'memo')
+          ? ((DIG.state.pocket.memo || 0) > 0 ? 0 : 1)
+          : ((meta.kind === 'tool')
+              ? C.getMaxAddableShovelsToPocket()
+              : Math.max(0, stats.pocketCap - C.getCarriedResourceTotal())));
+
+    if (capLimit <= 0) {
+      const placeName = meta.kind === 'food' ? 'カバン' : 'ポケット';
+      return { taken: 0, meta, blockedReason: `${placeName}がいっぱいで${meta.name}は入らなかった` };
+    }
+
+    const want = (Number.isFinite(Number(reqCount)) && Number(reqCount) > 0)
+      ? Math.min(availInCrate, capLimit, Math.floor(Number(reqCount)))
+      : Math.min(availInCrate, capLimit);
+
+    const taken = removeItemFromCrate(crate, targetId, want);
+    if (taken <= 0) return { taken: 0, meta, blockedReason: '' };
+
+    if (meta.kind === 'food' && targetId === 'apple') {
+      if (typeof BAG !== 'undefined' && Array.isArray(BAG)) {
+        for (let i = 0; i < taken && BAG.length < 10; i++) BAG.push('apple');
+      }
+    } else {
+      DIG.state.pocket[targetId] = (DIG.state.pocket[targetId] || 0) + taken;
+    }
+    return { taken, meta, blockedReason: '' };
   }
 
-  // --- 箱から取り出す／中を調べる（1ターン・アイテム/個数自由選択） ---
+  // --- 箱から取り出す／中を調べる（all/未指定なら一括取り出し、個別指定ならその1種） ---
   function runTakeCrate(itemPref = '', reqCount = 0) {
     const crate = findAdjacentCrate();
     if (!crate) {
@@ -163,64 +188,63 @@
     }
 
     const discNote = recordCrateDiscoveryToDiary(crate);
-    const stats = C.getSizeStats();
-    const targetId = pickTargetItemFromCrate(crate, itemPref);
-    if (!targetId) {
+    const req = String(itemPref || '').toLowerCase();
+    const isBulkAll = (!req || req === 'all' || req === 'none');
+    const targetIds = isBulkAll
+      ? ['memo', 'shovel', 'apple', 'soil', 'wood', 'stone']
+      : (CONST.ITEM_META[req] ? [req] : []);
+
+    if (!targetIds.length) {
+      const remText = formatCrateSummary(crate);
       return {
-        actionLabel: '📦 箱の中を確認したが取り出せるものがなかった',
-        physicalResult: `箱の中身は「${formatCrateSummary(crate)}」で、指定アイテムがなかった`,
+        actionLabel: `📦 箱の中に指定アイテム(${req})がなかった`,
+        physicalResult: `箱の中身は「${remText}」で、指定アイテムがなかった`,
         moved: false
       };
     }
 
-    const meta = CONST.ITEM_META[targetId] || { name: targetId, kind: 'material' };
-    const availInCrate = getCrateItemCounts(crate)[targetId] || 0;
-    const bagFree = (typeof BAG !== 'undefined' && Array.isArray(BAG)) ? Math.max(0, 10 - BAG.length) : 0;
-    const capLimit = (meta.kind === 'food')
-      ? bagFree
-      : ((meta.kind === 'memo')
-          ? 1
-          : ((meta.kind === 'tool')
-              ? C.getMaxAddableShovelsToPocket()
-              : Math.max(0, stats.pocketCap - C.getCarriedResourceTotal())));
+    const tookNotes = [];
+    const blockNotes = [];
+    let gotMemo = false;
 
-    if (capLimit <= 0) {
-      const placeName = meta.kind === 'food' ? 'カバン' : 'ポケット';
-      return {
-        actionLabel: `📦 ${placeName}がいっぱいで${meta.name}を取り出せなかった`,
-        physicalResult: `${placeName}の空き上限に達しており、箱から${meta.name}を取り出せなかった${discNote ? `（発見：${discNote}）` : ''}`,
-        moved: false
-      };
-    }
-
-    const want = (Number.isFinite(Number(reqCount)) && Number(reqCount) > 0)
-      ? Math.min(availInCrate, capLimit, Math.floor(Number(reqCount)))
-      : Math.min(availInCrate, capLimit);
-
-    const taken = removeItemFromCrate(crate, targetId, want);
-    if (taken <= 0) {
-      return { actionLabel: '📦 取り出せなかった', physicalResult: '箱から取り出せなかった', moved: false };
-    }
-
-    if (meta.kind === 'food' && targetId === 'apple') {
-      if (typeof BAG !== 'undefined' && Array.isArray(BAG)) {
-        for (let i = 0; i < taken && BAG.length < 10; i++) BAG.push('apple');
+    for (let i = 0; i < targetIds.length; i++) {
+      const id = targetIds[i];
+      const res = takeSingleTypeFromCrate(crate, id, isBulkAll ? 0 : reqCount);
+      if (res.taken > 0) {
+        const unit = res.meta.kind === 'memo' ? '枚' : (res.meta.kind === 'tool' ? '本' : '個');
+        const dest = res.meta.kind === 'food' ? 'カバン' : 'ポケット';
+        tookNotes.push(`${res.meta.name}×${res.taken}${unit}(${dest})`);
+        if (id === 'memo') gotMemo = true;
+      } else if (res.blockedReason) {
+        blockNotes.push(res.blockedReason);
       }
-      if (typeof saveWorldState === 'function') saveWorldState();
-    } else {
-      DIG.state.pocket[targetId] = (DIG.state.pocket[targetId] || 0) + taken;
     }
+
+    const remSummary = formatCrateSummary(crate);
+    const remNote = (remSummary && remSummary !== '空')
+      ? `（箱の中にはまだ${remSummary}が残っている）`
+      : '（箱の中は空になった）';
+
+    if (tookNotes.length === 0) {
+      const reasonStr = blockNotes.length ? blockNotes.join('・') : `箱の中身は「${remSummary}」だった`;
+      return {
+        actionLabel: `📦 箱を確認した（${reasonStr}）`,
+        physicalResult: `目の前の箱を調べたが取り出せなかった：${reasonStr}${remNote}`,
+        moved: false
+      };
+    }
+
     C.saveDigState();
+    if (typeof saveWorldState === 'function') saveWorldState();
     if (DIG.ui && DIG.ui.renderDiaryFullUI) DIG.ui.renderDiaryFullUI();
 
-    const unit = meta.kind === 'memo' ? '枚' : (meta.kind === 'tool' ? '本' : '個');
-    const destLabel = meta.kind === 'food' ? 'カバン' : 'ポケット';
-    const extraMemo = targetId === 'memo'
-      ? `。中身：「${CONST.HINT_MEMO_TEXT}」${discNote ? `（あわせて${discNote}）` : ''}`
-      : (discNote ? `（あわせて${discNote}）` : '');
+    const memoTextPart = gotMemo ? `。メモ内容：「${CONST.HINT_MEMO_TEXT}」` : '';
+    const blockPart = blockNotes.length ? `。なお${blockNotes.join('・')}` : '';
+    const joinedTook = tookNotes.join('・');
+
     return {
-      actionLabel: `📦 箱から${meta.name}を${taken}${unit}${destLabel}へ取り出した`,
-      physicalResult: `目の前の箱から${meta.name}を${taken}${unit}${destLabel}へ取り出した${extraMemo}`,
+      actionLabel: `📦 箱から${joinedTook}を取り出した`,
+      physicalResult: `目の前の箱から${joinedTook}を取り出した${memoTextPart}${blockPart}${remNote}${discNote && !gotMemo ? `【発見：${discNote}】` : ''}`,
       moved: false
     };
   }
