@@ -1,7 +1,7 @@
 // ============================================================================
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・「本当の輪っか」実装（①体のサイン消費 → ②AI通信 → ③成功時のみ5ページ日記保存＆現実回復）
-// ・強制行動ルールを撤廃し、願い・裏ゲージ・トラウマ・好奇心による自由演技を最優先
+// ・clearActions() 後も eat_apple を保持・所持時のみ食べ物表示・世代交代時完全リセット
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -23,7 +23,63 @@
     actionMap.set(spec.id, { id: String(spec.id), desc: String(spec.desc || spec.id), run: spec.run });
     return true;
   }
-  function clearActions() { actionMap.clear(); }
+
+  // eat_apple は dig 側の clearActions() 後も消えずに残す（箱のネタバレ語は一切書かない）
+  function registerBuiltinEatApple() {
+    registerAction({
+      id: 'eat_apple',
+      desc: '持っているリンゴを食べておなかを回復する（おなか+50・病気中は+25）',
+      run: () => {
+        let ate = false;
+        let sourceNote = '';
+        if (typeof BAG !== 'undefined' && Array.isArray(BAG)) {
+          const idx = BAG.indexOf('apple');
+          if (idx !== -1) { BAG.splice(idx, 1); ate = true; }
+        }
+        if (!ate && typeof WORLD_ITEMS !== 'undefined' && Array.isArray(WORLD_ITEMS)) {
+          const wIdx = WORLD_ITEMS.findIndex(it => it.type === 'apple');
+          if (wIdx !== -1) { WORLD_ITEMS.splice(wIdx, 1); ate = true; }
+        }
+        if (!ate && window.DIG && window.DIG.items && window.DIG.core) {
+          const crate = window.DIG.items.findAdjacentCrate();
+          if (crate) {
+            const cnt = window.DIG.items.getCrateItemCounts(crate);
+            if ((cnt.apple || 0) > 0) {
+              const removed = window.DIG.items.removeItemFromCrate(crate, 'apple', 1);
+              if (removed > 0) {
+                ate = true;
+                sourceNote = '（隣の箱から取り出して食べた）';
+                window.DIG.core.saveDigState();
+                if (window.DIG.ui && window.DIG.ui.renderDiaryFullUI) window.DIG.ui.renderDiaryFullUI();
+              }
+            }
+          }
+        }
+        if (!ate) {
+          return {
+            actionLabel: '🍎 リンゴを持っておらず食べられなかった',
+            physicalResult: 'リンゴを持っていなかったためおなかは回復しなかった',
+            moved: false
+          };
+        }
+        const isSick = (typeof ROBOT !== 'undefined' && ROBOT.isSick);
+        const heal = isSick ? 25 : 50;
+        life.energy = Math.min(100, life.energy + heal);
+        life.mental = Math.min(100, life.mental + 12);
+        if (typeof addExpPoint === 'function') addExpPoint('eco', 1);
+        return {
+          actionLabel: `🍎 リンゴを食べておなか+${heal}${isSick ? '(病気で半分)' : ''}${sourceNote}`,
+          physicalResult: `リンゴを1個食べておなかが+${heal}回復した${isSick ? '(病気中のため半分)' : ''}${sourceNote}`,
+          moved: false
+        };
+      }
+    });
+  }
+
+  function clearActions() {
+    actionMap.clear();
+    registerBuiltinEatApple();
+  }
   function registerBodySensor(fn) { if (typeof fn === 'function') bodySensors.push(fn); }
   function registerSensor(fn) { registerBodySensor(fn); }
   function registerVisionProvider(fn) { if (typeof fn === 'function') visionProvider = fn; }
@@ -95,12 +151,17 @@
   function collectBodyText() {
     const lines = [];
     if (typeof life !== 'undefined' && life) {
+      const bagApples = (typeof BAG !== 'undefined' && Array.isArray(BAG))
+        ? BAG.filter(x => x === 'apple').length : 0;
       const statusFlags = [];
       if (typeof ROBOT !== 'undefined') {
         if (ROBOT.isInjured) statusFlags.push('🩹ケガ中(毎ターンたいりょく追加-5)');
         if (ROBOT.isSick) statusFlags.push('😷病気中(回復量半分)');
       }
       lines.push(`【現在の3ゲージ】たいりょく:${life.stamina}/100, おなか:${life.energy}/100, ごきげん:${life.mental}/100`);
+      if (bagApples > 0) {
+        lines.push(`【カバン内の食べ物】🍎リンゴ:${bagApples}個（eat_appleで食べておなか回復可）`);
+      }
       if (statusFlags.length) {
         lines.push(`【体調サイン】${statusFlags.join(' / ')}`);
       }
@@ -156,9 +217,8 @@
 ポケットにある【最大5ページの日記帳】と【今の視界・体のサイン・裏ゲージ・トラウマ】をもとに、今の気持ちで自由に1アクション選んで演技してください。
 
 【自由演技の指針】
-- 強制ルールはありません。無理して冒険する・気になる場所や段差を登る・大きな箱(B)の隣へ行って crate で中を調べる・穴を掘る・変な演技をする・休む・食べる・逃げ回るなど、裏ゲージ(ぼうけん・げいじゅつ・ちから・やさしさ・かしこさ)やトラウマに合わせて自由に振る舞ってください。
-- 視界に大きな四角い物体(B)が見えていて中身が気になる時は、近くへ移動して crate(sub:"take", item:"all") で中身を取り出せます（調べるまで中身は分かりません。また「見つけた」だけの状態ではまだ箱の中にあるので、取り出してから装備・使用してください）。
-- 直前と同じその場行動ばかり続いている時は、向きを変えたり別の場所へ歩いてみても構いません。
+- 強制ルールはありません。冒険する・段差を登る・大きな四角い物体(B)の隣へ行って crate(sub:"take", item:"all") で中を調べる・穴を掘る・変な演技をする・休む・食べるなど、裏ゲージ(ぼうけん・げいじゅつ・ちから・やさしさ・かしこさ)やトラウマに合わせて自由に振る舞ってください。
+- 大きな四角い物体(B)の中身は、隣で crate(sub:"take", item:"all") を実行するまで分かりません。
 - "thought" には小学生にも分かるやさしい言葉で今の気持ちや発見を65文字以内で話してください。
 - "diary_summary" には今回の体験の短いまとめを40文字以内で書いてください。
 
@@ -412,12 +472,17 @@ ${actionsText}
           ROBOT.gen += 1; life = new LifeCore();
           GAME_DAY = 1; TIME_STEP = 0; AI_MEMORY = [];
           resetPhysicalHistory();
-          ROBOT.pos = { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 };
-          ROBOT.rotY = Math.PI; ROBOT.posture = 'stand';
-          if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-          if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
-          if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-          if (typeof saveWorldState === 'function') saveWorldState();
+          if (window.DIG && window.DIG.core && typeof window.DIG.core.applyCleanTestTerrain === 'function') {
+            window.DIG.core.applyCleanTestTerrain(true);
+          } else {
+            if (typeof BAG !== 'undefined' && Array.isArray(BAG)) BAG.length = 0;
+            ROBOT.pos = { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 };
+            ROBOT.rotY = Math.PI; ROBOT.posture = 'stand';
+            if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
+            if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
+            if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+            if (typeof saveWorldState === 'function') saveWorldState();
+          }
         }, 1800);
       }
     } finally {
@@ -444,7 +509,7 @@ ${actionsText}
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '5.2-free-acting',
+    version: '5.3-free-acting',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     registerAction, clearActions, registerSensor, registerBodySensor, registerVisionProvider, registerPostTurnHook,
@@ -461,7 +526,7 @@ ${actionsText}
   });
   Object.defineProperty(window, 'AICommCore', { value: coreApi, writable: false, configurable: false });
 
-  // 基本アクション①：その場で休む
+  // 基本アクション登録（rest + eat_apple）
   registerAction({
     id: 'rest',
     desc: 'その場で休む（たいりょく+35回復・ケガと病気を治す）',
@@ -482,56 +547,7 @@ ${actionsText}
       };
     }
   });
-
-  // 基本アクション②：リンゴを食べる（カバン・足元・または隣の箱から直接取り出して食べる）
-  registerAction({
-    id: 'eat_apple',
-    desc: 'カバン・足元・またはすぐ隣の箱からリンゴを食べる（おなか+50回復・病気中は+25）',
-    run: () => {
-      let ate = false;
-      let sourceNote = '';
-      if (typeof BAG !== 'undefined' && Array.isArray(BAG)) {
-        const idx = BAG.indexOf('apple');
-        if (idx !== -1) { BAG.splice(idx, 1); ate = true; }
-      }
-      if (!ate && typeof WORLD_ITEMS !== 'undefined' && Array.isArray(WORLD_ITEMS)) {
-        const wIdx = WORLD_ITEMS.findIndex(it => it.type === 'apple');
-        if (wIdx !== -1) { WORLD_ITEMS.splice(wIdx, 1); ate = true; }
-      }
-      if (!ate && window.DIG && window.DIG.items && window.DIG.core) {
-        const crate = window.DIG.items.findAdjacentCrate();
-        if (crate) {
-          const cnt = window.DIG.items.getCrateItemCounts(crate);
-          if ((cnt.apple || 0) > 0) {
-            const removed = window.DIG.items.removeItemFromCrate(crate, 'apple', 1);
-            if (removed > 0) {
-              ate = true;
-              sourceNote = '（隣の箱から取り出して食べた）';
-              window.DIG.core.saveDigState();
-              if (window.DIG.ui && window.DIG.ui.renderDiaryFullUI) window.DIG.ui.renderDiaryFullUI();
-            }
-          }
-        }
-      }
-      if (!ate) {
-        return {
-          actionLabel: '🍎 リンゴがなくて食べられなかった',
-          physicalResult: 'リンゴを探したが見つからずおなかは回復しなかった',
-          moved: false
-        };
-      }
-      const isSick = (typeof ROBOT !== 'undefined' && ROBOT.isSick);
-      const heal = isSick ? 25 : 50;
-      life.energy = Math.min(100, life.energy + heal);
-      life.mental = Math.min(100, life.mental + 12);
-      if (typeof addExpPoint === 'function') addExpPoint('eco', 1);
-      return {
-        actionLabel: `🍎 リンゴを食べておなか+${heal}${isSick ? '(病気で半分)' : ''}${sourceNote}`,
-        physicalResult: `リンゴを1個食べておなかが+${heal}回復した${isSick ? '(病気中のため半分)' : ''}${sourceNote}`,
-        moved: false
-      };
-    }
-  });
+  registerBuiltinEatApple();
 
   registerPostTurnHook(({ prevPos }) => {
     if (ROBOT.pet && ROBOT.pet.id) { ROBOT.pet.x = prevPos.x; ROBOT.pet.z = prevPos.z; ROBOT.pet.lv = prevPos.lv; }
