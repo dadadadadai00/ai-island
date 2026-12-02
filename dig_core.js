@@ -1,6 +1,6 @@
 // ============================================================================
 // 【分割物理モジュール 1/7：dig_core.js】
-// ・共通ハブ window.DIG の生成・定数・アイテム定義（ひんとメモ＆パステルスコップ）
+// ・共通ハブ window.DIG の生成・定数・アイテム定義（ひんとメモ・パステルスコップ・リンゴ）
 // ・体格計算・体験ベースの日記メモ(diaryMemos)・5x5x5座標基礎・セーブ/ロード・初期地形
 // ============================================================================
 (function initDigCore() {
@@ -29,6 +29,7 @@
     ITEM_META: {
       memo:   { id: 'memo',   name: 'ひんとメモ',       icon: '📝', kind: 'memo',     stackMax: 1 },
       shovel: { id: 'shovel', name: 'パステルスコップ', icon: '🪏', kind: 'tool',     stackMax: 5 },
+      apple:  { id: 'apple',  name: 'リンゴ',           icon: '🍎', kind: 'food',     stackMax: 10 },
       soil:   { id: 'soil',   name: '土ブロック',       icon: '🟫', kind: 'material', stackMax: 10 },
       wood:   { id: 'wood',   name: '木材',             icon: '🪵', kind: 'material', stackMax: 10 },
       stone:  { id: 'stone',  name: '石材',             icon: '🪨', kind: 'material', stackMax: 10 }
@@ -38,9 +39,10 @@
   function createEmptyCrateSlots(withStarterItems = false) {
     const slots = Array.from({ length: CONST.CRATE_SLOTS }, () => null);
     if (withStarterItems) {
-      // 並び順：1枠目メモ・2枠目パステルスコップ
+      // 並び順：1枠目メモ・2枠目パステルスコップ・3枠目リンゴ×5（調べるまでAIには非公開）
       slots[0] = { id: 'memo', count: 1 };
       slots[1] = { id: 'shovel', count: 1 };
+      slots[2] = { id: 'apple', count: 5 };
     }
     return slots;
   }
@@ -371,31 +373,51 @@
     return HEIGHT_MAP['0,0'] === 0 && HEIGHT_MAP['0,-1'] === 1 && HEIGHT_MAP['0,-2'] === 1 && HEIGHT_MAP['1,2'] !== 1;
   }
 
-  // 既存セーブにも「枠1:メモ / 枠2:スコップ」を自動補完
+  // 既存セーブにも「枠1:メモ / 枠2:スコップ / 枠3:リンゴ×5」を自動補完（調べるまでAIには非公開）
   function ensureStarterMemoInFirstCrate() {
     const first = DIG.state.crates && DIG.state.crates[0];
     if (!first || !Array.isArray(first.slots)) return;
+    let changed = false;
+
     const hasMemoAnywhere = first.slots.some(s => s && s.id === 'memo' && s.count > 0)
       || (DIG.state.pocket && DIG.state.pocket.memo > 0)
       || (DIG.state.equip && DIG.state.equip.hand && DIG.state.equip.hand.id === 'memo')
       || (Array.isArray(DIG.state.diaryMemos) && DIG.state.diaryMemos.some(m => m.includes('ひんとメモ')));
-    if (hasMemoAnywhere) return;
 
-    // 枠0にスコップだけ入っている旧初期状態なら、枠0=メモ・枠1=スコップへ並べ替え
-    const nonEmpty = first.slots.filter(s => s && s.count > 0);
-    if (nonEmpty.length === 1 && nonEmpty[0].id === 'shovel') {
-      first.slots = createEmptyCrateSlots(false);
-      first.slots[0] = { id: 'memo', count: 1 };
-      first.slots[1] = { id: 'shovel', count: nonEmpty[0].count };
-    } else {
-      // 先頭に空きを作るか空き枠へ追加
-      if (!first.slots[0]) first.slots[0] = { id: 'memo', count: 1 };
-      else {
+    if (!hasMemoAnywhere) {
+      const nonEmpty = first.slots.filter(s => s && s.count > 0);
+      if (nonEmpty.length === 1 && nonEmpty[0].id === 'shovel') {
+        first.slots = createEmptyCrateSlots(false);
+        first.slots[0] = { id: 'memo', count: 1 };
+        first.slots[1] = { id: 'shovel', count: nonEmpty[0].count };
+      } else {
+        if (!first.slots[0]) first.slots[0] = { id: 'memo', count: 1 };
+        else {
+          const emptyIdx = first.slots.findIndex(s => !s);
+          if (emptyIdx >= 0) first.slots[emptyIdx] = { id: 'memo', count: 1 };
+        }
+      }
+      changed = true;
+    }
+
+    const hasAppleAnywhere = first.slots.some(s => s && s.id === 'apple' && s.count > 0)
+      || (typeof BAG !== 'undefined' && Array.isArray(BAG) && BAG.includes('apple'))
+      || (Array.isArray(DIG.state.diaryMemos) && DIG.state.diaryMemos.some(m => m.includes('リンゴ')));
+
+    if (!hasAppleAnywhere) {
+      if (!first.slots[2]) {
+        first.slots[2] = { id: 'apple', count: 5 };
+        changed = true;
+      } else {
         const emptyIdx = first.slots.findIndex(s => !s);
-        if (emptyIdx >= 0) first.slots[emptyIdx] = { id: 'memo', count: 1 };
+        if (emptyIdx >= 0) {
+          first.slots[emptyIdx] = { id: 'apple', count: 5 };
+          changed = true;
+        }
       }
     }
-    saveDigState();
+
+    if (changed) saveDigState();
   }
 
   function applyCleanTestTerrain(resetStatus = true) {
@@ -429,12 +451,12 @@
       if (typeof AI_MEMORY !== 'undefined' && Array.isArray(AI_MEMORY)) AI_MEMORY.length = 0;
       if (typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
         DIARY_LOGS.length = 0;
-        DIARY_LOGS.push('🌱 1日目：完全手ぶらでスタート（左隣の箱にメモとスコップ入り）');
+        DIARY_LOGS.push('🌱 1日目：完全手ぶらでスタート（左隣の箱にメモ・スコップ・リンゴ×5入り）');
       }
       const actEl = document.getElementById('history-action');
       const msgEl = document.getElementById('message-box');
       if (actEl) actEl.innerText = '🌱 検証環境を初期化しました';
-      if (msgEl) msgEl.innerText = '完全手ぶらで待機中（左隣の圧縮木箱タップでメモ＆パステルスコップ確認可）。';
+      if (msgEl) msgEl.innerText = '完全手ぶらで待機中（左隣の圧縮木箱タップで中身確認可）。';
       if (window.AICommCore && typeof window.AICommCore.resetPhysicalHistory === 'function') window.AICommCore.resetPhysicalHistory();
     }
     if (typeof saveHomeSnapshotIfHome === 'function') try { saveHomeSnapshotIfHome(); } catch (e) {}
