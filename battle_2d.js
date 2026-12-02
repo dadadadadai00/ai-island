@@ -688,8 +688,12 @@ JSONのみ出力:
       const thought = (typeof dec.thought === 'string' && dec.thought.trim()) ? dec.thought.trim() : 'うーん、どうしよう！';
       if (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[dec.emotion]) ROBOT.emotion = dec.emotion;
 
-      // バトル中の軽いおなか消費
+      // バトル中の軽いおなか消費（おなか0ならたいりょく・ごきげんを追加減少）
       life.energy = Math.max(0, life.energy - 3);
+      if (life.energy === 0) {
+        life.stamina = Math.max(0, life.stamina - 5);
+        life.mental = Math.max(0, life.mental - 5);
+      }
 
       let enemyStunned = false;
       let logLabel = '';
@@ -791,7 +795,7 @@ JSONのみ出力:
       stEl.textContent = '🟪 Groq思考完了';
       syncBattleUI();
 
-      if (life.stamina <= 0 || life.energy <= 0) {
+      if (life.stamina <= 0) {
         if (typeof showToast === 'function') showToast('💫 力尽きてバトルが終了した…');
         setTimeout(() => closeBattle2D(), 900);
       }
@@ -871,4 +875,3 @@ JSONのみ出力:
 
   if (window.DebugGuard) window.DebugGuard.markLoaded('battle_2d.js');
 })();
-
