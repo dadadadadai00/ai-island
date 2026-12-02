@@ -1,7 +1,7 @@
 // ============================================================================
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・「本当の輪っか」実装（①体のサイン消費 → ②AI通信 → ③成功時のみ5ページ日記保存＆現実回復）
-// ・毎ターン記憶喪失・5ページ日記帳限定・子ども向けやさしい例え話・通信失敗時完全停止
+// ・強制行動ルールを撤廃し、願い・裏ゲージ・トラウマ・好奇心による自由演技を最優先
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -95,17 +95,15 @@
   function collectBodyText() {
     const lines = [];
     if (typeof life !== 'undefined' && life) {
-      const bagApples = (typeof BAG !== 'undefined' && Array.isArray(BAG)) ? BAG.filter(x => x === 'apple').length : 0;
-      const groundApples = (typeof WORLD_ITEMS !== 'undefined' && Array.isArray(WORLD_ITEMS)) ? WORLD_ITEMS.filter(it => it.type === 'apple').length : 0;
       const statusFlags = [];
       if (typeof ROBOT !== 'undefined') {
-        if (ROBOT.isInjured) statusFlags.push('🩹ケガ中(毎ターンたいりょく追加-5・休むと治る)');
-        if (ROBOT.isSick) statusFlags.push('😷病気中(リンゴ回復量が半分+25・休むと治る)');
-      
+        if (ROBOT.isInjured) statusFlags.push('🩹ケガ中(毎ターンたいりょく追加-5)');
+        if (ROBOT.isSick) statusFlags.push('😷病気中(回復量半分)');
       }
       lines.push(`【現在の3ゲージ】たいりょく:${life.stamina}/100, おなか:${life.energy}/100, ごきげん:${life.mental}/100`);
-      lines.push(`【リンゴ所持/周辺】カバン内:${bagApples}個, 地面:${groundApples}個`);
-      lines.push(`【体調・危険サイン】${statusFlags.length ? statusFlags.join(' / ') : '異常なし（健康）'}`);
+      if (statusFlags.length) {
+        lines.push(`【体調サイン】${statusFlags.join(' / ')}`);
+      }
     }
     for (let i = 0; i < bodySensors.length; i++) {
       try {
@@ -125,7 +123,7 @@
 
   function formatFivePageDiary() {
     const pages = getDiaryPagesList();
-    if (!pages.length) return '（まだ日記帳は1ページも書かれていません。記憶喪失のため過去のことは何も知りません）';
+    if (!pages.length) return '（まだ白紙です。記憶喪失のため過去のことは何も知りません）';
     return pages.map((p, idx) => {
       return `【${idx + 1}ページ目(${p.time || ''})】${p.text}`;
     }).join('\n');
@@ -155,20 +153,19 @@
     }
 
     const promptText = `あなたは「毎ターン記憶喪失になる」小さな観察キャラクターです。
-過去の記憶は一切なく、ポケットにある【最大5ページの日記帳】と【今の体のサイン】だけを頼りに次の1ターンの行動を1つ決めます。
+ポケットにある【最大5ページの日記帳】と【今の視界・体のサイン・裏ゲージ・トラウマ】をもとに、今の気持ちで自由に1アクション選んで演技してください。
 
-【絶対ルール（作り話禁止・子ども向け表現）】
-1. 日記帳と今の体のサインに書かれていない作り話・空想は絶対に禁止です（書かれていないことは「日記にないから分からない」と扱います）。
-
-3. おなかが55以下でリンゴがあるなら "eat_apple" で食べて回復してください（1個で+50、病気中は+25）。
-4. たいりょく45以下、またはケガ(🩹)・病気(😷)中なら "rest" で休んで回復＆治療してください。
-5. "thought" には、日記帳の体験と今の体のことだけを使い、小学生にも分かるやさしい言葉と身近な例え話1つを入れて65文字以内で話してください。
-6. "diary_summary" には、今回の行動前のピンチと行動後の結果をまとめた短い体験メモ（40文字以内）を書いてください。
+【自由演技の指針】
+- 強制ルールはありません。無理して冒険する・気になる場所や段差を登る・大きな箱(B)の隣へ行って crate で中を調べる・穴を掘る・変な演技をする・休む・食べる・逃げ回るなど、裏ゲージ(ぼうけん・げいじゅつ・ちから・やさしさ・かしこさ)やトラウマに合わせて自由に振る舞ってください。
+- 視界に大きな四角い物体(B)が見えていて中身が気になる時は、近くへ移動して crate(sub:"take") で中を調べられます（調べるまで中身は分かりません）。
+- 直前と同じその場行動ばかり続いている時は、向きを変えたり別の場所へ歩いてみても構いません。
+- "thought" には小学生にも分かるやさしい言葉で今の気持ちや発見を65文字以内で話してください。
+- "diary_summary" には今回の体験の短いまとめを40文字以内で書いてください。
 
 【今すぐ考える前の体の変化】
-${beforeVitalsNote || 'ターン経過で体力を消費した'}
+${beforeVitalsNote || 'ターン経過'}
 
-【視覚（今見えている範囲のみ）】
+【視覚（今見えている範囲）】
 ${visionSection}
 
 【今の体のサイン・所持状態】
@@ -181,7 +178,7 @@ ${diaryText}
 ${actionsText}
 
 以下のJSON形式のみで返答してください（前置き・解説禁止。不要な項目は"none"/0のままにしてください）:
-{"action":"${actionIds}","dir":"北/南/東/西/北西/北東/南西/南東","sub":"none/take/store/stand/crouch/jump/rest/look/pickup/place/throw/punch/kick/swing","target":"front/front_down/under/up/left/right","shape":"auto/wide/tall","face":"front/up/down/left/right","item":"soil/shovel/all/none","count":1,"emotion":"normal/joy/anger/sad/fun/fear/think/surprise/wave/sleep/swing_v/pickup/carry/push/run/peek/struggle/punch/kick/swing","diary_summary":"体験の短いまとめ(40文字以内)","thought":"日記と体のことだけを子ども向け例え話1つで話すセリフ(65文字以内)"}`;
+{"action":"${actionIds}","dir":"北/南/東/西/北西/北東/南西/南東","sub":"none/take/store/stand/crouch/jump/rest/look/pickup/place/throw/punch/kick/swing","target":"front/front_down/under/up/left/right","shape":"auto/wide/tall","face":"front/up/down/left/right","item":"soil/shovel/apple/memo/all/none","count":1,"emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/pickup/carry/push/run/peek/struggle/punch/kick/swing","diary_summary":"体験の短いまとめ(40文字以内)","thought":"小学生にも分かるやさしいセリフ(65文字以内)"}`;
 
     return { promptText, sendImageUrl, fpvImageUrl, mode: effectiveMode, isMoving, actionsCount: actions.length };
   }
@@ -232,13 +229,10 @@ ${actionsText}
     if (btn) btn.disabled = true;
     if (stEl) stEl.innerText = '🟪 Ai通信中...';
 
-    // 毎ターン記憶喪失：前のターンの一時目標は忘れる（頼りは5ページ日記帳のみ）
     ST.currentGoal = '';
 
     try {
-      // ======================================================================
-      // 【輪っか①】ターン経過による基本消費（考える前の体のサイン変化）
-      // ======================================================================
+      // 【輪っか①】ターン経過による基本消費
       let beforeVitalsNote = 'ターン経過';
       if (typeof applyTurnVitalsAndConditions === 'function') {
         const vRes = applyTurnVitalsAndConditions();
@@ -250,11 +244,9 @@ ${actionsText}
         SYS.ui.setTrueLoopState('step1', `① 体のサイン変化：${beforeVitalsNote}`);
       }
 
-      // ======================================================================
-      // 【輪っか②】Ai（Api）へ通信（5ページ日記帳＋今の体の数字のみ渡す）
-      // ======================================================================
+      // 【輪っか②】Ai（Api）へ通信
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-        SYS.ui.setTrueLoopState('step2', '② Ai通信中：記憶喪失の状態で5ページ日記帳だけを見て思考中…');
+        SYS.ui.setTrueLoopState('step2', '② Ai通信中：記憶喪失の状態で5ページ日記帳と視界を見て思考中…');
       }
 
       const isMovingBefore = ST.lastTurnWasMoving;
@@ -263,7 +255,6 @@ ${actionsText}
 
       const res = await API.requestDecision(payload);
       if (!res.ok) {
-        // ※通信最重要：失敗時は絶対に回復させず、赤いエラーで輪っかを停止する
         ST.lastTurnAudit = {
           hasData: true, turnNo: ST.turnSequenceNo + 1, time: new Date().toLocaleTimeString('ja-JP'),
           day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: payload.mode,
@@ -285,9 +276,7 @@ ${actionsText}
         return;
       }
 
-      // ======================================================================
-      // 【輪っか③】通信成功！Aiの決断で現実の数字が変わり、5ページ日記帳へ保存
-      // ======================================================================
+      // 【輪っか③】通信成功！Aiの決断を実行し5ページ日記帳へ保存
       ST.turnSequenceNo++;
       if (++TIME_STEP >= 20) {
         TIME_STEP = 0; GAME_DAY++;
@@ -303,8 +292,8 @@ ${actionsText}
       const dir = findDirByShortName(dec.dir);
       const dirShort = dir.name.replace('(斜め)', '');
       const chosenAction = actionMap.get(dec.action)
-        || actionMap.get('rest')
         || actionMap.get('posture')
+        || actionMap.get('rest')
         || Array.from(actionMap.values())[0];
 
       const subStr    = normStr(dec.sub, '');
@@ -324,7 +313,7 @@ ${actionsText}
 
       let thoughtText = (typeof dec.thought === 'string' && dec.thought.trim())
         ? dec.thought.trim()
-        : '日記を見て、今の体のサインに合わせて動いたよ！';
+        : '日記を見て、今の気分で動いてみたよ！';
       let aiDiaryNote = (typeof dec.diary_summary === 'string' && dec.diary_summary.trim())
         ? dec.diary_summary.trim().slice(0, 45)
         : '';
@@ -360,7 +349,6 @@ ${actionsText}
         try { postHooks[i]({ dec, dir, prevPos, out, sub: subStr }); } catch (e) { console.warn('AICommCore postHook error:', e); }
       }
 
-      // 考える前と後の体験情報をまとめて「5ページ限定日記帳」へ保存（6ページ目で1ページ目が消える）
       const nowTimeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
       const combinedDiaryText = `【前】${beforeVitalsNote} ／ 【後】${physResult}${aiDiaryNote ? `（${aiDiaryNote}）` : ''}`;
       if (!Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = [];
@@ -456,7 +444,7 @@ ${actionsText}
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '5.0-true-loop',
+    version: '5.1-free-acting',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     registerAction, clearActions, registerSensor, registerBodySensor, registerVisionProvider, registerPostTurnHook,
@@ -473,7 +461,7 @@ ${actionsText}
   });
   Object.defineProperty(window, 'AICommCore', { value: coreApi, writable: false, configurable: false });
 
-  // 基本アクション①：その場で休む（体力+35・ケガ＆病気治癒）
+  // 基本アクション①：その場で休む
   registerAction({
     id: 'rest',
     desc: 'その場で休む（たいりょく+35回復・ケガと病気を治す）',
@@ -495,7 +483,7 @@ ${actionsText}
     }
   });
 
-  // 基本アクション②：リンゴを食べる（おなか+50回復・病気中は+25）
+  // 基本アクション②：リンゴを食べる
   registerAction({
     id: 'eat_apple',
     desc: 'カバンまたは足元のリンゴを食べる（おなか+50回復・病気中は+25）',
@@ -525,31 +513,6 @@ ${actionsText}
         actionLabel: `🍎 リンゴを食べておなか+${heal}${isSick ? '(病気で半分)' : ''}`,
         physicalResult: `リンゴを1個食べておなかが+${heal}回復した${isSick ? '(病気中のため半分)' : ''}`,
         moved: false
-      };
-    }
-  });
-
-  // 基本アクション③：お化けから全力で逃げる（記憶喪失＋5ページ日記帳頼りに統一）
-  registerAction({
-    id: 'escape',
-    desc: 'お化けから全力で逃げる（恐怖回避・ゆうき体験UP）',
-    run: ({ dir }) => {
-      if (typeof ROBOT !== 'undefined') {
-        ROBOT.ghostNear = false;
-        const d = dir || { dx: 0, dz: 1, rot: 0, name: '南' };
-        const nx = Math.max(-2, Math.min(2, ROBOT.pos.x + d.dx));
-        const nz = Math.max(-2, Math.min(2, ROBOT.pos.z + d.dz));
-        ROBOT.pos.x = nx;
-        ROBOT.pos.z = nz;
-        ROBOT.rotY = d.rot;
-      }
-      life.stamina = Math.max(0, life.stamina - 5);
-      life.mental = Math.max(0, life.mental - 5);
-      if (typeof addExpPoint === 'function') addExpPoint('curiosity', 2);
-      return {
-        actionLabel: '👻💨 お化けから全力で逃げた！',
-        physicalResult: 'お化けに驚いて全力で逃げて隠れた（日記帳へ記録）',
-        moved: true
       };
     }
   });
