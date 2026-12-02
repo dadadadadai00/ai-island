@@ -362,7 +362,7 @@ let ROBOT = {
 let WORLD_ITEMS = [{ type: 'apple', x: -1, z: 1 }, { type: 'apple', x: 1, z: 0 }];
 
 // ============================================================================
-// 【新バランス調整：3ゲージ消費 ＋ ケガ・病気 ＋ 0スタート体験ゲージ】
+// 【新バランス調整：3ゲージ消費（探索・自由演技余裕確保）＋ ケガ・病気 ＋ 体験ゲージ】
 // ============================================================================
 function addExpPoint(paramKey, basePts = 1) {
   if (!ROBOT.expParams) {
@@ -379,26 +379,26 @@ function applyTurnVitalsAndConditions() {
   const beforeMental = life.mental;
   const notes = [];
 
-  life.stamina = Math.max(0, life.stamina - 10);
-  life.energy = Math.max(0, life.energy - 15);
-  life.mental = Math.max(0, life.mental - 5);
+  life.stamina = Math.max(0, life.stamina - 4);
+  life.energy = Math.max(0, life.energy - 6);
+  life.mental = Math.max(0, life.mental - 3);
 
   if (life.energy === 0) {
-    life.stamina = Math.max(0, life.stamina - 10);
-    life.mental = Math.max(0, life.mental - 10);
-    notes.push('おなか0でたいりょく追加-10・ごきげん追加-10');
-    if (!ROBOT.isSick && Math.random() < 0.45) {
+    life.stamina = Math.max(0, life.stamina - 5);
+    life.mental = Math.max(0, life.mental - 5);
+    notes.push('おなか0でたいりょく追加-5・ごきげん追加-5');
+    if (!ROBOT.isSick && Math.random() < 0.25) {
       ROBOT.isSick = true;
       notes.push('😷病気になった！');
     }
   }
 
   if (ROBOT.isInjured) {
-    life.stamina = Math.max(0, life.stamina - 5);
-    notes.push('🩹ケガでたいりょく追加-5');
+    life.stamina = Math.max(0, life.stamina - 3);
+    notes.push('🩹ケガでたいりょく追加-3');
   }
 
-  if (!ROBOT.isInjured && (life.stamina <= 30 || life.mental <= 20) && Math.random() < 0.35) {
+  if (!ROBOT.isInjured && (life.stamina <= 20 || life.mental <= 15) && Math.random() < 0.20) {
     ROBOT.isInjured = true;
     notes.push('🩹無理してケガをした！');
   }
@@ -723,6 +723,7 @@ function saveWorldState() {
 async function resetGameDirectly() {
   safeStorage.removeItem('island_spacecore_v15');
   safeStorage.removeItem('island_spacecore_v14');
+  safeStorage.removeItem('rules_dig_state_v7_0_clean');
   if (firestoreDocRef) {
     try { await firestoreDocRef.delete(); } catch (e) {}
   }
@@ -1830,7 +1831,7 @@ function renderDiaryModal() {
   if (baseTagList) {
     const activeIds = Array.isArray(ROBOT.traumas) ? ROBOT.traumas : [];
     const statusChips = [];
-    if (ROBOT.isInjured) statusChips.push(`<span class="trauma-tag">🩹 ケガ中（毎ターンたいりょく追加-5）</span>`);
+    if (ROBOT.isInjured) statusChips.push(`<span class="trauma-tag">🩹 ケガ中（毎ターンたいりょく追加-3）</span>`);
     if (ROBOT.isSick) statusChips.push(`<span class="trauma-tag">😷 病気中（リンゴ効果半分+25）</span>`);
     if (ROBOT.ghostNear) statusChips.push(`<span class="trauma-tag">👻 お化け接近中（日記頼りで逃走）</span>`);
     activeIds.forEach(id => {
