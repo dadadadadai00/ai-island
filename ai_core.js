@@ -157,7 +157,7 @@
 
 【自由演技の指針】
 - 強制ルールはありません。無理して冒険する・気になる場所や段差を登る・大きな箱(B)の隣へ行って crate で中を調べる・穴を掘る・変な演技をする・休む・食べる・逃げ回るなど、裏ゲージ(ぼうけん・げいじゅつ・ちから・やさしさ・かしこさ)やトラウマに合わせて自由に振る舞ってください。
-- 視界に大きな四角い物体(B)が見えていて中身が気になる時は、近くへ移動して crate(sub:"take") で中を調べられます（調べるまで中身は分かりません）。
+- 視界に大きな四角い物体(B)が見えていて中身が気になる時は、近くへ移動して crate(sub:"take", item:"all") で中身を取り出せます（調べるまで中身は分かりません。また「見つけた」だけの状態ではまだ箱の中にあるので、取り出してから装備・使用してください）。
 - 直前と同じその場行動ばかり続いている時は、向きを変えたり別の場所へ歩いてみても構いません。
 - "thought" には小学生にも分かるやさしい言葉で今の気持ちや発見を65文字以内で話してください。
 - "diary_summary" には今回の体験の短いまとめを40文字以内で書いてください。
@@ -444,7 +444,7 @@ ${actionsText}
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '5.1-free-acting',
+    version: '5.2-free-acting',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     registerAction, clearActions, registerSensor, registerBodySensor, registerVisionProvider, registerPostTurnHook,
@@ -483,12 +483,13 @@ ${actionsText}
     }
   });
 
-  // 基本アクション②：リンゴを食べる
+  // 基本アクション②：リンゴを食べる（カバン・足元・または隣の箱から直接取り出して食べる）
   registerAction({
     id: 'eat_apple',
-    desc: 'カバンまたは足元のリンゴを食べる（おなか+50回復・病気中は+25）',
+    desc: 'カバン・足元・またはすぐ隣の箱からリンゴを食べる（おなか+50回復・病気中は+25）',
     run: () => {
       let ate = false;
+      let sourceNote = '';
       if (typeof BAG !== 'undefined' && Array.isArray(BAG)) {
         const idx = BAG.indexOf('apple');
         if (idx !== -1) { BAG.splice(idx, 1); ate = true; }
@@ -496,6 +497,21 @@ ${actionsText}
       if (!ate && typeof WORLD_ITEMS !== 'undefined' && Array.isArray(WORLD_ITEMS)) {
         const wIdx = WORLD_ITEMS.findIndex(it => it.type === 'apple');
         if (wIdx !== -1) { WORLD_ITEMS.splice(wIdx, 1); ate = true; }
+      }
+      if (!ate && window.DIG && window.DIG.items && window.DIG.core) {
+        const crate = window.DIG.items.findAdjacentCrate();
+        if (crate) {
+          const cnt = window.DIG.items.getCrateItemCounts(crate);
+          if ((cnt.apple || 0) > 0) {
+            const removed = window.DIG.items.removeItemFromCrate(crate, 'apple', 1);
+            if (removed > 0) {
+              ate = true;
+              sourceNote = '（隣の箱から取り出して食べた）';
+              window.DIG.core.saveDigState();
+              if (window.DIG.ui && window.DIG.ui.renderDiaryFullUI) window.DIG.ui.renderDiaryFullUI();
+            }
+          }
+        }
       }
       if (!ate) {
         return {
@@ -510,8 +526,8 @@ ${actionsText}
       life.mental = Math.min(100, life.mental + 12);
       if (typeof addExpPoint === 'function') addExpPoint('eco', 1);
       return {
-        actionLabel: `🍎 リンゴを食べておなか+${heal}${isSick ? '(病気で半分)' : ''}`,
-        physicalResult: `リンゴを1個食べておなかが+${heal}回復した${isSick ? '(病気中のため半分)' : ''}`,
+        actionLabel: `🍎 リンゴを食べておなか+${heal}${isSick ? '(病気で半分)' : ''}${sourceNote}`,
+        physicalResult: `リンゴを1個食べておなかが+${heal}回復した${isSick ? '(病気中のため半分)' : ''}${sourceNote}`,
         moved: false
       };
     }
