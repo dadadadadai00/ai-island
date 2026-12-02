@@ -72,6 +72,7 @@
   let lastAdvanceAt = 0;
 
   function advanceTurn() {
+  if (window.BATTLE_2D_ACTIVE) return;
     const now = Date.now();
     if (now - lastAdvanceAt < 2200) return;
     lastAdvanceAt = now;
