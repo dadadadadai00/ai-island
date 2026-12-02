@@ -208,7 +208,7 @@ class LifeCore {
   getState() {
     this.clamp();
     let mode = 'PEACE';
-    if (this.energy <= 0 || this.stamina <= 0) mode = 'DEAD';
+    if (this.stamina <= 0) mode = 'DEAD';
     else if (this.energy <= 30) mode = 'STARVING';
     else if (this.stamina <= 25) mode = 'EXHAUSTED';
     else if (this.mental <= 30) mode = 'BORED';
@@ -385,7 +385,8 @@ function applyTurnVitalsAndConditions() {
 
   if (life.energy === 0) {
     life.stamina = Math.max(0, life.stamina - 10);
-    notes.push('おなか0でたいりょく追加-10');
+    life.mental = Math.max(0, life.mental - 10);
+    notes.push('おなか0でたいりょく追加-10・ごきげん追加-10');
     if (!ROBOT.isSick && Math.random() < 0.45) {
       ROBOT.isSick = true;
       notes.push('😷病気になった！');
@@ -401,6 +402,7 @@ function applyTurnVitalsAndConditions() {
     ROBOT.isInjured = true;
     notes.push('🩹無理してケガをした！');
   }
+
   life.clamp();
   const baseText = `たいりょく${beforeStamina}→${life.stamina}, おなか${beforeEnergy}→${life.energy}, ごきげん${beforeMental}→${life.mental}`;
   const extraText = notes.length ? `（${notes.join(' / ')}）` : '';
