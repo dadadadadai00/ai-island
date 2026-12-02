@@ -1,6 +1,6 @@
 // ============================================================================
 // 【分割物理モジュール 5/7：dig_items.js】
-// ・圧縮木箱(25枠)の出し入れ・ひんとメモ発見時の日記メモ自動記録
+// ・圧縮木箱(25枠)の出し入れ・ひんとメモ/スコップ/リンゴ発見時の日記メモ自動記録
 // ・ポケット⇔手枠装備の自由持ち替え（1ターン独立）・拾う・捨てる
 // ============================================================================
 (function initDigItems() {
@@ -53,7 +53,7 @@
   }
 
   function getCrateItemCounts(crate) {
-    const counts = { memo: 0, shovel: 0, soil: 0, wood: 0, stone: 0 };
+    const counts = { memo: 0, shovel: 0, apple: 0, soil: 0, wood: 0, stone: 0 };
     if (!crate) return counts;
     ensureCrateSlots(crate);
     crate.slots.forEach(s => {
@@ -66,7 +66,7 @@
     if (!crate) return 'なし';
     const cnt = getCrateItemCounts(crate);
     const parts = [];
-    ['memo', 'shovel', 'soil', 'wood', 'stone'].forEach(id => {
+    ['memo', 'shovel', 'apple', 'soil', 'wood', 'stone'].forEach(id => {
       if ((cnt[id] || 0) > 0 && CONST.ITEM_META[id]) parts.push(`${CONST.ITEM_META[id].name}×${cnt[id]}`);
     });
     return parts.length ? parts.join('・') : '空';
@@ -118,7 +118,7 @@
     return Math.floor(amount) - rem;
   }
 
-  // 箱の中身を見た瞬間に「ひんとメモ」や「スコップ」の発見を日記メモへ記録
+  // 箱の中身を見た瞬間に「ひんとメモ」「スコップ」「リンゴ」の発見を日記メモへ記録
   function recordCrateDiscoveryToDiary(crate) {
     if (!crate) return '';
     const cnt = getCrateItemCounts(crate);
@@ -131,6 +131,10 @@
       C.addDiaryMemo(`箱の中にパステルスコップ(${cnt.shovel}本)が入っているのを見つけた`);
       notes.push(`パステルスコップ×${cnt.shovel}本を見つけた`);
     }
+    if ((cnt.apple || 0) > 0) {
+      C.addDiaryMemo(`箱の中に🍎リンゴ(${cnt.apple}個)が入っているのを見つけた`);
+      notes.push(`🍎リンゴ×${cnt.apple}個を見つけた`);
+    }
     return notes.join('・');
   }
 
@@ -138,9 +142,10 @@
     const cnt = getCrateItemCounts(crate);
     const req = String(itemPref || '').toLowerCase();
     if (req && req !== 'all' && req !== 'none' && (cnt[req] || 0) > 0) return req;
-    // 並び順優先：メモ→スコップ→素材
+    // 並び順優先：メモ→スコップ→リンゴ→素材
     if ((cnt.memo || 0) > 0) return 'memo';
     if ((cnt.shovel || 0) > 0) return 'shovel';
+    if ((cnt.apple || 0) > 0) return 'apple';
     const ids = ['soil', 'wood', 'stone'];
     for (let i = 0; i < ids.length; i++) if ((cnt[ids[i]] || 0) > 0) return ids[i];
     return '';
@@ -170,16 +175,20 @@
 
     const meta = CONST.ITEM_META[targetId] || { name: targetId, kind: 'material' };
     const availInCrate = getCrateItemCounts(crate)[targetId] || 0;
-    const capLimit = (meta.kind === 'memo')
-      ? 1
-      : ((meta.kind === 'tool')
-          ? C.getMaxAddableShovelsToPocket()
-          : Math.max(0, stats.pocketCap - C.getCarriedResourceTotal()));
+    const bagFree = (typeof BAG !== 'undefined' && Array.isArray(BAG)) ? Math.max(0, 10 - BAG.length) : 0;
+    const capLimit = (meta.kind === 'food')
+      ? bagFree
+      : ((meta.kind === 'memo')
+          ? 1
+          : ((meta.kind === 'tool')
+              ? C.getMaxAddableShovelsToPocket()
+              : Math.max(0, stats.pocketCap - C.getCarriedResourceTotal())));
 
     if (capLimit <= 0) {
+      const placeName = meta.kind === 'food' ? 'カバン' : 'ポケット';
       return {
-        actionLabel: `📦 ポケットがいっぱいで${meta.name}を取り出せなかった`,
-        physicalResult: `ポケットの空き上限に達しており、箱から${meta.name}を取り出せなかった${discNote ? `（発見：${discNote}）` : ''}`,
+        actionLabel: `📦 ${placeName}がいっぱいで${meta.name}を取り出せなかった`,
+        physicalResult: `${placeName}の空き上限に達しており、箱から${meta.name}を取り出せなかった${discNote ? `（発見：${discNote}）` : ''}`,
         moved: false
       };
     }
@@ -193,17 +202,25 @@
       return { actionLabel: '📦 取り出せなかった', physicalResult: '箱から取り出せなかった', moved: false };
     }
 
-    DIG.state.pocket[targetId] = (DIG.state.pocket[targetId] || 0) + taken;
+    if (meta.kind === 'food' && targetId === 'apple') {
+      if (typeof BAG !== 'undefined' && Array.isArray(BAG)) {
+        for (let i = 0; i < taken && BAG.length < 10; i++) BAG.push('apple');
+      }
+      if (typeof saveWorldState === 'function') saveWorldState();
+    } else {
+      DIG.state.pocket[targetId] = (DIG.state.pocket[targetId] || 0) + taken;
+    }
     C.saveDigState();
     if (DIG.ui && DIG.ui.renderDiaryFullUI) DIG.ui.renderDiaryFullUI();
 
     const unit = meta.kind === 'memo' ? '枚' : (meta.kind === 'tool' ? '本' : '個');
+    const destLabel = meta.kind === 'food' ? 'カバン' : 'ポケット';
     const extraMemo = targetId === 'memo'
-      ? `。中身：「${CONST.HINT_MEMO_TEXT}」`
+      ? `。中身：「${CONST.HINT_MEMO_TEXT}」${discNote ? `（あわせて${discNote}）` : ''}`
       : (discNote ? `（あわせて${discNote}）` : '');
     return {
-      actionLabel: `📦 箱から${meta.name}を${taken}${unit}ポケットへ取り出した`,
-      physicalResult: `目の前の箱から${meta.name}を${taken}${unit}ポケットへ取り出した${extraMemo}`,
+      actionLabel: `📦 箱から${meta.name}を${taken}${unit}${destLabel}へ取り出した`,
+      physicalResult: `目の前の箱から${meta.name}を${taken}${unit}${destLabel}へ取り出した${extraMemo}`,
       moved: false
     };
   }
@@ -224,7 +241,7 @@
     const explicitCount = (Number.isFinite(Number(reqCount)) && Number(reqCount) > 0) ? Math.floor(Number(reqCount)) : 0;
     const targetIds = (req && req !== 'all' && req !== 'none' && CONST.ITEM_META[req])
       ? [req]
-      : ['soil', 'wood', 'stone', 'shovel', 'memo'];
+      : ['soil', 'wood', 'stone', 'shovel', 'memo', 'apple'];
 
     const storedNotes = [];
     let totalStored = 0;
@@ -232,6 +249,24 @@
     for (let i = 0; i < targetIds.length; i++) {
       const id = targetIds[i];
       const meta = CONST.ITEM_META[id];
+
+      if (id === 'apple') {
+        const bagApples = (typeof BAG !== 'undefined' && Array.isArray(BAG)) ? BAG.filter(x => x === 'apple').length : 0;
+        if (bagApples <= 0) continue;
+        const want = explicitCount > 0 ? Math.min(bagApples, explicitCount) : bagApples;
+        const stored = addItemToCrate(crate, 'apple', want);
+        if (stored <= 0) continue;
+        let rem = stored;
+        for (let bi = BAG.length - 1; bi >= 0 && rem > 0; bi--) {
+          if (BAG[bi] === 'apple') { BAG.splice(bi, 1); rem--; }
+        }
+        if (typeof saveWorldState === 'function') saveWorldState();
+        storedNotes.push(`${meta.name}×${stored}個`);
+        totalStored += stored;
+        if (explicitCount > 0 && targetIds.length === 1) break;
+        continue;
+      }
+
       const headHave = (id === 'soil') ? Math.max(0, DIG.state.headSoil || 0) : 0;
       const pocketHave = Math.max(0, DIG.state.pocket[id] || 0);
       const handHave = (DIG.state.equip.hand && DIG.state.equip.hand.id === id) ? Math.max(0, DIG.state.equip.hand.count || 0) : 0;
