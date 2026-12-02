@@ -101,7 +101,7 @@
       if (typeof ROBOT !== 'undefined') {
         if (ROBOT.isInjured) statusFlags.push('🩹ケガ中(毎ターンたいりょく追加-5・休むと治る)');
         if (ROBOT.isSick) statusFlags.push('😷病気中(リンゴ回復量が半分+25・休むと治る)');
-        if (ROBOT.ghostNear) statusFlags.push('👻お化け接近中！(最優先でescapeで逃げること！)');
+      
       }
       lines.push(`【現在の3ゲージ】たいりょく:${life.stamina}/100, おなか:${life.energy}/100, ごきげん:${life.mental}/100`);
       lines.push(`【リンゴ所持/周辺】カバン内:${bagApples}個, 地面:${groundApples}個`);
