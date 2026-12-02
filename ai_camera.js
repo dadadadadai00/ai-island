@@ -1,26 +1,65 @@
 // ============================================================================
 // 【分割AI通信モジュール 2/4：ai_camera.js】
-// ・キャラ視点（🤖視点＆検証カメラ共通）での未削り分割ブロック全表示・めり込み防止
-// ・顔の向き(上/下/左/右/正面)連動の視線制御・3連180°統一サイズ1人称3D撮影
+// ・体格サイズ(極小〜巨大)ごとの目線高さ差を維持しつつ、壁めり込みを防止
+// ・3分割の台形歪みを廃止し、1ブロック手前・左右・上下の敵まで見渡せる広角1人称撮影
+// ・顔の向き(上/下/左/右/正面)連動の視線制御
 // ============================================================================
 (function initAiCameraModule() {
   const SYS = window.AI_SYS;
   if (!SYS || !SYS.state) return;
 
+  let savedDefaultFov = null;
+
+  // 体格サイズ（極小:0.20 〜 巨大:1.00）に応じて目線の高さが明確に変わる計算
   function getSafeRobotEyeHeight() {
-    const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) || { scaleY: 0.25 };
-    if (ROBOT.posture === 'crawl') return Math.max(0.10, Math.min(0.15, 0.18 * sSpec.scaleY));
-    return Math.max(0.12, Math.min(0.84, 0.52 * sSpec.scaleY));
+    const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) || { scaleY: 0.20 };
+    const sy = Number.isFinite(sSpec.scaleY) ? sSpec.scaleY : 0.20;
+    if (ROBOT.posture === 'crawl') {
+      return Math.max(0.11, Math.min(0.24, 0.18 * sy + 0.07));
+    }
+    // 極小(0.20)→0.17m、標準(0.60)→0.49m、巨大(1.00)→0.82m
+    return Math.max(0.17, Math.min(0.86, 0.01 + 0.81 * sy));
+  }
+
+  // 壁ベタ付け（レンズめり込み）を防ぐための安全な後方オフセット計算
+  function getSafeEyePosition(rx, ry, rz, lookYaw) {
+    const eyeY = ry + getSafeRobotEyeHeight();
+    const backX = -Math.sin(lookYaw);
+    const backZ = -Math.cos(lookYaw);
+    const maxPull = 0.13; // 半分割強だけ後ろへ引いて目の前1ブロック全体を収める
+    let safePull = 0;
+
+    for (let step = 1; step <= 4; step++) {
+      const d = (maxPull * step) / 4;
+      const tx = rx + backX * d;
+      const tz = rz + backZ * d;
+      if (tx < -2.38 || tx > 2.38 || tz < -2.38 || tz > 2.38) break;
+
+      if (window.DIG && window.DIG.core) {
+        const C = window.DIG.core;
+        const absX = Math.round(tx / 0.2 + 2);
+        const absZ = Math.round(tz / 0.2 + 2);
+        const subY = Math.floor(eyeY / 0.2);
+        if (C.hasSolidTerrainAtAbsSubY(absX, subY, absZ)) break;
+      }
+      safePull = d;
+    }
+
+    return {
+      eyeX: rx + backX * safePull,
+      eyeY,
+      eyeZ: rz + backZ * safePull
+    };
   }
 
   function getFaceLookOffsets() {
     const f = (window.DIG && window.DIG.move && typeof window.DIG.move.getFaceDir === 'function')
       ? window.DIG.move.getFaceDir() : 'front';
-    if (f === 'left')  return { yawOff:  Math.PI / 2, pitch: -0.10, tag: '顔:左' };
-    if (f === 'right') return { yawOff: -Math.PI / 2, pitch: -0.10, tag: '顔:右' };
-    if (f === 'up')    return { yawOff:  0,           pitch:  0.56, tag: '顔:上' };
-    if (f === 'down')  return { yawOff:  0,           pitch: -0.66, tag: '顔:下' };
-    return { yawOff: 0, pitch: -0.13, tag: '' };
+    if (f === 'left')  return { yawOff:  Math.PI / 2, pitch: -0.06, tag: '顔:左' };
+    if (f === 'right') return { yawOff: -Math.PI / 2, pitch: -0.06, tag: '顔:右' };
+    if (f === 'up')    return { yawOff:  0,           pitch:  0.54, tag: '顔:上' };
+    if (f === 'down')  return { yawOff:  0,           pitch: -0.62, tag: '顔:下' };
+    return { yawOff: 0, pitch: -0.08, tag: '' };
   }
 
   if (typeof updateTransparencyAndOcclusion === 'function') {
@@ -55,23 +94,30 @@
     const _origUpdateAllCams = updateAllCamerasTransform;
     updateAllCamerasTransform = function() {
       _origUpdateAllCams.apply(this, arguments);
-      if (typeof manualCameraMode !== 'undefined' && manualCameraMode === 'robot' &&
-          typeof innerRobotCam !== 'undefined' && typeof robotGroup !== 'undefined') {
-        const rot = ROBOT.rotY || 0;
-        const face = getFaceLookOffsets();
-        const lookYaw = rot + face.yawOff + (typeof fpvYawOffset === 'number' ? fpvYawOffset : 0);
-        const manualPitch = (typeof fpvPitch === 'number' && Math.abs(fpvPitch + 0.06) > 0.02) ? fpvPitch : face.pitch;
-        const lx = Math.sin(lookYaw), lz = Math.cos(lookYaw);
-        const eyeX = robotGroup.position.x;
-        const eyeY = robotGroup.position.y + getSafeRobotEyeHeight();
-        const eyeZ = robotGroup.position.z;
+      if (typeof innerRobotCam !== 'undefined' && typeof robotGroup !== 'undefined') {
+        if (savedDefaultFov === null) savedDefaultFov = innerRobotCam.fov;
+        if (typeof manualCameraMode !== 'undefined' && manualCameraMode === 'robot') {
+          const rot = ROBOT.rotY || 0;
+          const face = getFaceLookOffsets();
+          const lookYaw = rot + face.yawOff + (typeof fpvYawOffset === 'number' ? fpvYawOffset : 0);
+          const manualPitch = (typeof fpvPitch === 'number' && Math.abs(fpvPitch + 0.06) > 0.02) ? fpvPitch : face.pitch;
+          const lx = Math.sin(lookYaw), lz = Math.cos(lookYaw);
+          const eye = getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z, lookYaw);
 
-        innerRobotCam.position.set(eyeX, eyeY, eyeZ);
-        innerRobotCam.lookAt(
-          eyeX + 20 * Math.cos(manualPitch) * lx,
-          eyeY + 20 * Math.sin(manualPitch),
-          eyeZ + 20 * Math.cos(manualPitch) * lz
-        );
+          if (Math.abs(innerRobotCam.fov - 94) > 0.5) {
+            innerRobotCam.fov = 94;
+            innerRobotCam.updateProjectionMatrix();
+          }
+          innerRobotCam.position.set(eye.eyeX, eye.eyeY, eye.eyeZ);
+          innerRobotCam.lookAt(
+            eye.eyeX + 20 * Math.cos(manualPitch) * lx,
+            eye.eyeY + 20 * Math.sin(manualPitch),
+            eye.eyeZ + 20 * Math.cos(manualPitch) * lz
+          );
+        } else if (savedDefaultFov !== null && Math.abs(innerRobotCam.fov - savedDefaultFov) > 0.5) {
+          innerRobotCam.fov = savedDefaultFov;
+          innerRobotCam.updateProjectionMatrix();
+        }
       }
     };
   }
@@ -114,7 +160,6 @@
       const face = getFaceLookOffsets();
       const baseRot = (ROBOT.rotY || 0) + face.yawOff;
       const pitch = face.pitch;
-      const eyeH = getSafeRobotEyeHeight();
 
       let rx = (typeof robotGroup !== 'undefined') ? robotGroup.position.x : ROBOT.pos.x;
       let ry = (typeof robotGroup !== 'undefined') ? robotGroup.position.y : 0;
@@ -129,73 +174,67 @@
       const srcAspect = srcW / Math.max(1, srcH);
       if (typeof robotGroup !== 'undefined') robotGroup.visible = false;
 
-      const singleOnly = (!alwaysPanorama && isMoving);
-      const panelW = singleOnly ? 280 : 240;
-      const panelH = singleOnly ? 340 : 300;
+      // 3分割の継ぎ目歪みを廃止し、1枚の広角ワイド画面で目の前1ブロック＆左右・上下まで一気に撮影
+      const narrowMode = (!alwaysPanorama && isMoving);
+      const outW = narrowMode ? 520 : 660;
+      const outH = narrowMode ? 340 : 360;
       const headerH = 26;
-      const panelAspect = panelW / panelH;
-      const targetHFovRad = (singleOnly ? 68 : 60) * (Math.PI / 180);
+      const outAspect = outW / outH;
+      const targetHFovRad = (narrowMode ? 96 : 118) * (Math.PI / 180);
 
       let cropX = 0, cropY = 0, cropW = srcW, cropH = srcH;
-      if (srcAspect > panelAspect) {
-        cropW = Math.max(1, Math.round(srcH * panelAspect));
+      if (srcAspect > outAspect) {
+        cropW = Math.max(1, Math.round(srcH * outAspect));
         cropX = Math.floor((srcW - cropW) / 2);
       } else {
-        cropH = Math.max(1, Math.round(srcW / panelAspect));
+        cropH = Math.max(1, Math.round(srcW / outAspect));
         cropY = Math.floor((srcH - cropH) / 2);
       }
+
       const fullHalfTanX = Math.tan(targetHFovRad / 2) * (srcW / cropW);
-      const vFovDeg = Math.min(135, Math.max(35, 2 * Math.atan(fullHalfTanX / srcAspect) * (180 / Math.PI)));
-
-      const fSuffix = face.tag ? `/${face.tag}` : '';
-      const shots = singleOnly
-        ? [{ yaw: baseRot, label: `移動中・正面(${rotToShortDirName(baseRot)}${fSuffix})` }]
-        : [
-            { yaw: baseRot + Math.PI / 3, label: `左60°(${rotToShortDirName(baseRot + Math.PI / 3)})` },
-            { yaw: baseRot,               label: `正面(${rotToShortDirName(baseRot)}${fSuffix})` },
-            { yaw: baseRot - Math.PI / 3, label: `右60°(${rotToShortDirName(baseRot - Math.PI / 3)})` }
-          ];
-
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = panelW * shots.length;
-      outCanvas.height = panelH + headerH;
-      const ctx = outCanvas.getContext('2d');
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      const vFovDeg = Math.min(126, Math.max(55, 2 * Math.atan(fullHalfTanX / srcAspect) * (180 / Math.PI)));
 
       innerRobotCam.fov = vFovDeg;
       innerRobotCam.aspect = srcAspect;
       innerRobotCam.updateProjectionMatrix();
 
-      const eyeX = rx, eyeY = ry + eyeH, eyeZ = rz;
+      const eye = getSafeEyePosition(rx, ry, rz, baseRot);
+      const lx = Math.sin(baseRot), lz = Math.cos(baseRot);
       const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
-      shots.forEach((shot, idx) => {
-        const lx = Math.sin(shot.yaw), lz = Math.cos(shot.yaw);
-        innerRobotCam.position.set(eyeX, eyeY, eyeZ);
-        innerRobotCam.lookAt(eyeX + 20 * cosP * lx, eyeY + 20 * sinP, eyeZ + 20 * cosP * lz);
-        if (typeof updateTransparencyAndOcclusion === 'function') {
-          updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, rx, ry, rz, h, lx, lz);
-        }
-        renderer.render(scene, innerRobotCam);
 
-        const destX = idx * panelW;
-        ctx.drawImage(renderer.domElement, cropX, cropY, cropW, cropH, destX, headerH, panelW, panelH);
-        ctx.fillStyle = (idx === 1 || singleOnly) ? '#0c4a6e' : '#1e293b';
-        ctx.fillRect(destX, 0, panelW, headerH);
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 13px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(shot.label, destX + panelW / 2, headerH / 2);
+      innerRobotCam.position.set(eye.eyeX, eye.eyeY, eye.eyeZ);
+      innerRobotCam.lookAt(eye.eyeX + 20 * cosP * lx, eye.eyeY + 20 * sinP, eye.eyeZ + 20 * cosP * lz);
 
-        if (idx > 0) {
-          ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.moveTo(destX, 0); ctx.lineTo(destX, outCanvas.height); ctx.stroke();
-        }
-      });
+      if (typeof updateTransparencyAndOcclusion === 'function') {
+        updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, rx, ry, rz, h, lx, lz);
+      }
+      renderer.render(scene, innerRobotCam);
 
-      const dataUrl = outCanvas.toDataURL('image/jpeg', 0.80);
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outW;
+      outCanvas.height = outH + headerH;
+      const ctx = outCanvas.getContext('2d');
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, outW, outH + headerH);
+
+      ctx.drawImage(renderer.domElement, cropX, cropY, cropW, cropH, 0, headerH, outW, outH);
+
+      const leftDir = rotToShortDirName(baseRot + Math.PI / 3);
+      const frontDir = rotToShortDirName(baseRot);
+      const rightDir = rotToShortDirName(baseRot - Math.PI / 3);
+      const fSuffix = face.tag ? `/${face.tag}` : '';
+      const modeTag = narrowMode ? '移動広角' : '広角視野';
+      const titleText = `左(${leftDir})  ◀  【${modeTag}】正面(${frontDir}${fSuffix})  ▶  右(${rightDir})`;
+
+      ctx.fillStyle = '#0c4a6e';
+      ctx.fillRect(0, 0, outW, headerH);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(titleText, outW / 2, headerH / 2);
+
+      const dataUrl = outCanvas.toDataURL('image/jpeg', 0.82);
       innerRobotCam.fov = prevFov;
       innerRobotCam.aspect = prevAspect;
       innerRobotCam.updateProjectionMatrix();
