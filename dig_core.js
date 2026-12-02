@@ -2,6 +2,7 @@
 // 【分割物理モジュール 1/7：dig_core.js】
 // ・共通ハブ window.DIG の生成・定数・アイテム定義（ひんとメモ・パステルスコップ・リンゴ）
 // ・体格計算・体験ベースの日記メモ(diaryMemos)・5x5x5座標基礎・セーブ/ロード・初期地形
+// ・通常ロード時はカバン内のリンゴを保護（初期化・世代交代時のみ全消去）
 // ============================================================================
 (function initDigCore() {
   const DIG = window.DIG = window.DIG || {};
@@ -324,8 +325,17 @@
   }
 
   // --- セーブ/ロード＆クリーン検証環境 ---
-  function purgeLegacyItems() {
-    if (typeof BAG !== 'undefined' && Array.isArray(BAG) && BAG.length > 0) BAG.length = 0;
+  // clearApples=false(通常ロード時)はカバン内のリンゴ(箱/宝箱取得分)を保持し、旧アイテムのみ掃除
+  function purgeLegacyItems(clearApples = false) {
+    if (typeof BAG !== 'undefined' && Array.isArray(BAG) && BAG.length > 0) {
+      if (clearApples) {
+        BAG.length = 0;
+      } else {
+        for (let i = BAG.length - 1; i >= 0; i--) {
+          if (BAG[i] !== 'apple') BAG.splice(i, 1);
+        }
+      }
+    }
     if (typeof WORLD_ITEMS !== 'undefined' && Array.isArray(WORLD_ITEMS) && WORLD_ITEMS.length > 0) WORLD_ITEMS.length = 0;
     if (window.ACTIVE_ENTITIES) {
       window.ACTIVE_ENTITIES.npc = null; window.ACTIVE_ENTITIES.enemy = null;
@@ -427,7 +437,7 @@
       if (typeof CURRENT_AREA_ID !== 'undefined') try { CURRENT_AREA_ID = 'home'; } catch (e) {}
     }
     relocatePortalsToCorner();
-    purgeLegacyItems();
+    purgeLegacyItems(true);
 
     if (typeof HEIGHT_MAP !== 'undefined') {
       for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) HEIGHT_MAP[`${x},${z}`] = 0;
@@ -445,6 +455,8 @@
       ROBOT.pos = { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 };
       ROBOT.rotY = Math.PI; ROBOT.posture = 'stand'; ROBOT.emotion = 'normal';
       ROBOT.bulbEmotion = null; ROBOT.traumas = []; ROBOT.pet = null;
+      ROBOT.isInjured = false; ROBOT.isSick = false; ROBOT.ghostNear = false;
+      ROBOT.diaryPages = [];
       if (typeof life !== 'undefined' && life) { life.energy = 100; life.stamina = 100; life.mental = 100; }
       if (typeof GAME_DAY !== 'undefined') GAME_DAY = 1;
       if (typeof TIME_STEP !== 'undefined') TIME_STEP = 0;
@@ -496,7 +508,7 @@
       applyCleanTestTerrain(true);
     } else {
       relocatePortalsToCorner();
-      purgeLegacyItems();
+      purgeLegacyItems(false);
       syncDugCellsToChipMap();
       if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) {
         ROBOT.pos.sx = Math.max(0, Math.min(4, Math.round(Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2)));
