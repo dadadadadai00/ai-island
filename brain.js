@@ -401,12 +401,6 @@ function applyTurnVitalsAndConditions() {
     ROBOT.isInjured = true;
     notes.push('🩹無理してケガをした！');
   }
-
-  if (!ROBOT.ghostNear && TIME_STEP >= 14 && Math.random() < 0.22) {
-    ROBOT.ghostNear = true;
-    notes.push('👻お化けが現れた！');
-  }
-
   life.clamp();
   const baseText = `たいりょく${beforeStamina}→${life.stamina}, おなか${beforeEnergy}→${life.energy}, ごきげん${beforeMental}→${life.mental}`;
   const extraText = notes.length ? `（${notes.join(' / ')}）` : '';
