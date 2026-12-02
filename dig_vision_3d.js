@@ -1,7 +1,7 @@
 // ============================================================================
 // 【分割物理モジュール 3/7：dig_vision_3d.js】
 // ・キャラ基本表現へスポーツ3種(パンチ/キック/スイング)を追加登録
-// ・顔の向き連動の1人称視野記号マップ（ネタバレ語排除）
+// ・1段差越し視線＆広角視野記号マップ（壁誤認解消・敵キャラG表示・ネタバレ語排除）
 // ・3D描画（子ども用手持ちパステルスコップ・メモ・砂粒＆スポーツ瞬間モーション）
 // ============================================================================
 (function initDigVision3D() {
@@ -232,7 +232,15 @@
     }
   }
 
-  // --- 厳密DDA視線判定 ＆ 顔の向き連動記号マップ ---
+  function getActiveGhostEnemy() {
+    if (window.BATTLE_2D && window.BATTLE_2D.ghost) {
+      const g = window.BATTLE_2D.ghost;
+      if (Number.isFinite(g.absX) && Number.isFinite(g.absZ)) return g;
+    }
+    return null;
+  }
+
+  // --- 厳密DDA視線判定（1段差越しに奥の階段・地形・敵キャラまで見通せる） ---
   function isVisibleFromEye(curAbsX, curAbsZ, eyeSubY, targetAbsX, targetAbsZ) {
     const x0 = Math.round(curAbsX), z0 = Math.round(curAbsZ);
     const x1 = Math.round(targetAbsX), z1 = Math.round(targetAbsZ);
@@ -251,10 +259,12 @@
     const maxIter = Math.abs(dx) + Math.abs(dz) + 4;
     const isBlockingCell = (mx, mz) => {
       if (!C.isInsideIslandAbs(mx, mz)) return true;
-      if (C.hasSolidTerrainAtAbsSubY(mx, eyeSubY, mz)) return true;
-      if (C.hasLooseSoilAtSubY(mx, eyeSubY, mz, areaId)) return true;
       if (M.isCrateBlockingAtSubY(mx, eyeSubY, mz, areaId)) return true;
-      return false;
+      const blockAtEye = C.hasSolidTerrainAtAbsSubY(mx, eyeSubY, mz) || C.hasLooseSoilAtSubY(mx, eyeSubY, mz, areaId);
+      if (!blockAtEye) return false;
+      // 1段高(+)の段差だけで上(eyeSubY+1)が空いていれば視線は奥へ通る
+      const blockAbove = C.hasSolidTerrainAtAbsSubY(mx, eyeSubY + 1, mz) || C.hasLooseSoilAtSubY(mx, eyeSubY + 1, mz, areaId);
+      return blockAbove;
     };
 
     for (let iter = 0; iter < maxIter; iter++) {
@@ -308,8 +318,12 @@
     const faceLabelMap = { front: '正面', up: '上向き', down: '下向き', left: '左向き', right: '右向き' };
     const bodyBasis = M.getFacingBasis();
     const basis = resolveVisionBasis(bodyBasis, faceDir);
+    const ghost = getActiveGhostEnemy();
+    const gx = ghost ? Math.round(ghost.absX) : null;
+    const gz = ghost ? Math.round(ghost.absZ) : null;
+    let seenGhostNote = '';
 
-    const maxLat = isMoving ? 3 : 4;
+    const maxLat = isMoving ? 3 : 5;
     const headerCols = [];
     for (let lat = -maxLat; lat <= maxLat; lat++) {
       headerCols.push(lat < 0 ? `L${Math.abs(lat)}` : (lat === 0 ? '正' : `R${lat}`));
@@ -329,7 +343,13 @@
         if (!isVisibleFromEye(absX, absZ, eyeSubY, tx, tz)) { row += ' ? '; continue; }
 
         let ch = '.';
-        if (M.isCrateBlockingAtSubY(tx, baseSubY, tz, areaId) || M.isCrateBlockingAtSubY(tx, eyeSubY, tz, areaId)) {
+        if (ghost && tx === gx && tz === gz) {
+          ch = 'G';
+          const latTag = lat < 0 ? `L${Math.abs(lat)}` : (lat === 0 ? '正面' : `R${lat}`);
+          const dy = Math.round(ghost.subY) - baseSubY;
+          const hTag = dy === 0 ? '同じ高さ' : (dy > 0 ? `上+${dy}段` : `下${dy}段`);
+          seenGhostNote = `視界内の極小お化け(G): 前${fwd}・${latTag}（${hTag}）`;
+        } else if (M.isCrateBlockingAtSubY(tx, baseSubY, tz, areaId) || M.isCrateBlockingAtSubY(tx, eyeSubY, tz, areaId)) {
           ch = 'B';
         } else {
           const floorHere = C.findFloorSubYBelow(tx, tz, baseSubY + 1);
@@ -367,7 +387,10 @@
         const tz = absZ + frontEdge.oz + basis.rz * lat;
         if (!C.isInsideIslandAbs(tx, tz)) { row += ' ~ '; continue; }
         const curY = baseSubY + h;
-        if (C.hasSolidTerrainAtAbsSubY(tx, curY, tz)) row += ' # ';
+        const solidHere = C.hasSolidTerrainAtAbsSubY(tx, curY, tz);
+        const solidAbove = C.hasSolidTerrainAtAbsSubY(tx, curY + 1, tz);
+        if (ghost && tx === gx && tz === gz && Math.abs(Math.round(ghost.subY) - curY) <= 1) row += ' G ';
+        else if (solidHere) row += (h === 0 && !solidAbove) ? ' + ' : ' # ';
         else if (C.hasLooseSoilAtSubY(tx, curY, tz, areaId)) row += ' o ';
         else if (M.isCrateBlockingAtSubY(tx, curY, tz, areaId)) row += ' B ';
         else if (h === 0 && C.hasDroppedShovelAt(tx, tz, curY, areaId)) row += ' S ';
@@ -385,6 +408,7 @@
           const tx = absX + basis.fx * fwd + basis.rx * lat;
           const tz = absZ + basis.fz * fwd + basis.rz * lat;
           if (!C.isInsideIslandAbs(tx, tz)) { r += ' ~ '; continue; }
+          if (ghost && tx === gx && tz === gz && Math.round(ghost.subY) > baseSubY) { r += ' G '; continue; }
           let ceilH = '.';
           for (let h = stats.bodyHeight; h <= stats.bodyHeight + 4; h++) {
             if (C.hasSolidTerrainAtAbsSubY(tx, baseSubY + h, tz)) { ceilH = '#'; break; }
@@ -401,6 +425,7 @@
           const tx = absX + basis.fx * fwd + basis.rx * lat;
           const tz = absZ + basis.fz * fwd + basis.rz * lat;
           if (!C.isInsideIslandAbs(tx, tz)) { r += ' ~ '; continue; }
+          if (ghost && tx === gx && tz === gz && Math.round(ghost.subY) < baseSubY) { r += ' G '; continue; }
           const solid = C.hasSolidTerrainAtAbsSubY(tx, baseSubY - 1, tz);
           const loose = C.hasLooseSoilAtSubY(tx, baseSubY - 1, tz, areaId);
           r += ` ${solid ? '#' : (loose ? 'o' : 'v')} `;
@@ -410,8 +435,8 @@
     }
 
     const modeTitle = isMoving
-      ? '[移動直後・狭い前方視野 (1文字=1分割, 上ほど奥)]'
-      : '[停止中・180°パノラマ視野 (1文字=1分割, 上ほど奥・真横まで可視)]';
+      ? '[移動直後・前方広角視野 (1文字=1分割, 上ほど奥)]'
+      : '[停止中・広角パノラマ視野 (1文字=1分割, 上ほど奥・左右5分割まで可視)]';
     const outLines = [
       `視界の向き: 視線=${basis.actualFacingName}(顔:${faceLabelMap[faceDir] || '正面'} / 体:${bodyBasis.actualFacingName} / 左:${basis.leftName} / 右:${basis.rightName}) ※背後は死角`,
       modeTitle, ...topRows,
@@ -419,7 +444,8 @@
       ...sliceRows
     ];
     if (extraFocus.length) outLines.push(...extraFocus);
-    outLines.push('記号: @=自分 #=壁(高2以上) +=1段高 ^=高1空洞(高2以上に壁/低天井) .=平坦/空間 v=低い床/穴 1-9/o=散らばり土(段数) S=落ちた道具(通行可) B=大きな四角い物体(5x5x5) ~=端 ?=死角');
+    if (seenGhostNote) outLines.push(seenGhostNote);
+    outLines.push('記号: @=自分 #=壁(高2以上) +=1段高(登れる段差) ^=高1空洞(低天井) .=平坦/空間 v=低い床/穴 1-9/o=散らばり土(段数) S=落ちた道具(通行可) B=大きな四角い物体(5x5x5) G=極小お化け(敵) ~=端 ?=死角');
     return outLines.join('\n');
   }
 
