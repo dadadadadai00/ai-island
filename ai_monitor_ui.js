@@ -1,8 +1,8 @@
 // ============================================================================
-// 【分割AI通信モジュール 4/4：ai_monitor_ui.js】
-// ・1ターン答え合わせ2タブモーダル（5ページ日記帳確認対応）・コピペ・設定UI
-// ・設定画面の「📡 通信・AI」タブ内へのコントロール配置・60秒間隔対応
-// ・「本当の輪っか」可視化インジケーター（①体サイン ➡ ②Ai通信 ➡ ③現実更新/エラー停止）
+// 【分割AI通信モジュール 4/4：ai_monitor_ui.js（第1段階コア対応）】
+// ・1ターン答え合わせ2タブモーダル（裏5ゲージ・6行動・会話・一時/長期記憶対応）
+// ・設定画面「📡 通信・AI」タブへの配置・6段階自動思考（2.5秒〜60秒）・ピンチズーム維持
+// ・輪っか可視化バー（①5ゲージ経過 ➡ ②Groq通信 ➡ ③行動＆記憶／エラー時即停止）
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
@@ -44,7 +44,18 @@
     );
   }
 
-  // --- 本当の輪っか 可視化バーの注入・状態更新 ---
+  function hasAnyLongMemory() {
+    if (typeof ROBOT === 'undefined' || !ROBOT.longMemory) return false;
+    const lm = ROBOT.longMemory;
+    return Boolean(
+      (lm.goal && lm.goal.trim()) ||
+      (lm.personality && lm.personality.trim()) ||
+      (Array.isArray(lm.learnings) && lm.learnings.length > 0) ||
+      (lm.impressions && Object.keys(lm.impressions).length > 0)
+    );
+  }
+
+  // --- 輪っか可視化バーの注入・状態更新（第1段階仕様） ---
   function injectTrueLoopVisualizer() {
     const bottomPanel = document.getElementById('bottom-panel');
     const msgBox = document.getElementById('message-box');
@@ -55,15 +66,15 @@
     wrap.style.cssText = 'background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:5px 8px;display:flex;flex-direction:column;gap:4px;transition:all 0.25s;';
     wrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:3px;font-size:10px;font-weight:900;text-align:center;">
-        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 体サイン</span>
+        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 5ゲージ</span>
         <span style="color:#64748b;">➡</span>
-        <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai通信</span>
+        <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Groq通信</span>
         <span style="color:#64748b;">➡</span>
-        <span id="loop-node-3" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">③ 現実が動く</span>
-        <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">📖 0/5P</span>
+        <span id="loop-node-3" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">③ 行動＆記憶</span>
+        <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">🧠 記憶待機</span>
       </div>
       <div id="loop-detail-line" style="font-size:10px;font-weight:800;color:#0369a1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        待機中：輪っかが1周すると日記保存＆数字が回復します
+        待機中：Groq実通信で1ターン進行（通信OFF・エラー時は停止）
       </div>
     `;
     bottomPanel.insertBefore(wrap, msgBox);
@@ -125,11 +136,19 @@
 
     if (pill && typeof ROBOT !== 'undefined') {
       const cnt = Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.length : 0;
-      const flags = [];
-      if (ROBOT.isInjured) flags.push('🩹');
-      if (ROBOT.isSick) flags.push('😷');
-      if (ROBOT.ghostNear) flags.push('👻');
-      pill.innerText = `${flags.join('')}📖 ${cnt}/5P`;
+      const hasLong = hasAnyLongMemory();
+      const justFixed = Boolean(ST.lastTurnAudit && ST.lastTurnAudit.longMemoryUpdated && mode === 'step3');
+      if (justFixed) {
+        pill.style.background = '#dcfce7';
+        pill.style.borderColor = '#22c55e';
+        pill.style.color = '#166534';
+        pill.innerText = `🧠定着! 短期${cnt}`;
+      } else {
+        pill.style.background = hasLong ? '#e0f2fe' : '#fef9c3';
+        pill.style.borderColor = hasLong ? '#38bdf8' : '#facc15';
+        pill.style.color = hasLong ? '#0369a1' : '#854d0e';
+        pill.innerText = hasLong ? `🧠長期有・短期${cnt}` : `📖短期${cnt}`;
+      }
     }
     if (line && detailText) line.innerText = detailText;
   }
@@ -203,11 +222,7 @@
       const is429 = String(ST.lastTurnAudit.error).includes('429');
       stopAutoPlay(is429
         ? '⚠️ レート制限(429)で停止：⚙️設定で間隔を⑥60秒へ広げてください'
-        : '❌ 通信エラーのため輪っかと自動思考を停止しました');
-      return;
-    }
-    if (typeof life !== 'undefined' && life && life.getState && life.getState().mode === 'DEAD') {
-      stopAutoPlay('💀 世代交代のため自動思考を停止しました');
+        : '❌ 通信エラーのため自動思考を停止しました');
       return;
     }
     scheduleNextAutoTick(getAutoIntervalMs());
@@ -235,47 +250,57 @@
     scheduleNextAutoTick(250);
   }
 
-  // --- 1ターン答え合わせテキスト生成 ＆ クリップボード ---
-  function formatDetailParams(a) {
-    const parts = [];
-    if (a.subVal && a.subVal !== '-') parts.push(`sub:${a.subVal}`);
-    if (a.targetVal && a.targetVal !== '-') parts.push(`target:${a.targetVal}`);
-    if (a.shapeVal && a.shapeVal !== '-') parts.push(`shape:${a.shapeVal}`);
-    if (a.faceVal && a.faceVal !== '-') parts.push(`face:${a.faceVal}`);
-    if (a.itemName && a.itemName !== '-') parts.push(`item:${a.itemName}`);
-    if (a.countVal && a.countVal !== '-') parts.push(`count:${a.countVal}`);
-    return parts.length ? parts.join(' / ') : 'なし';
-  }
-
+  // --- 1ターン答え合わせテキスト生成 ＆ クリップボード（第1段階コア対応） ---
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
+    const shortCnt = (typeof ROBOT !== 'undefined' && Array.isArray(ROBOT.diaryPages)) ? ROBOT.diaryPages.length : 0;
+    const longMemSummary = (typeof formatLongMemoryForPrompt === 'function') ? formatLongMemoryForPrompt() : '（未取得）';
+
     if (!a.hasData) {
       const p = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
+      const curG5 = (typeof formatFiveGaugesText === 'function') ? formatFiveGaugesText() : '-';
       return [
         '=== 【通信前プレビュー（まだ1ターン未実行）】 ===',
-        `視野状態: ${p.isMoving ? '移動視点(前方視野)' : 'クリア(停止180°)'}`,
+        `現在の裏5ゲージ: ${curG5}`,
         `向いている方角: ${CAM.rotToShortDirName(ROBOT.rotY || 0)}`,
+        `一時記憶(海馬): ${shortCnt}/5ページ`,
+        '', '【現在の長期記憶（大脳）】', longMemSummary,
         '', '【送信予定の情報文】', p.promptText
       ].join('\n');
     }
 
     const lines = [
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
-      `通信方式: A案(記号マップ送信) / 使用モデル: ${a.modelId}`,
-      `視野状態: 行動前=${a.isMovingBefore ? '移動視点' : 'クリア(停止180°)'}（向き:${a.facingBefore}） → 行動後=${a.isMovingAfter ? '移動視点' : 'クリア(停止180°)'}（向き:${a.facingAfter}）`,
-      '', '--- [1] AIへ送信した情報文（今すぐ考える前） ---', a.promptText || '(なし)',
-      '', '--- [2] AIからの返答（やさしい例え話・判断・動き） ---'
+      `使用モデル: ${a.modelId}`,
+      `裏5ゲージ(前): ${a.fiveGaugesBefore || '-'}`,
+      `裏5ゲージ(後): ${a.fiveGaugesAfter || '-'}`,
+      `向き変化: ${a.facingBefore} → ${a.facingAfter}`,
+      '', '--- [1] AIへ送信した情報文 ---', a.promptText || '(なし)',
+      '', '--- [2] AIの判断・会話・記憶更新 ---'
     ];
     if (a.error) {
       lines.push(`エラー: ${a.error}`, `生データ: ${a.rawResponse || '-'}`);
     } else {
-      lines.push(`思考・しゃべり: ${a.thoughtText}`);
-      if (a.goalText) lines.push(`日記状態: ${a.goalText}`);
       lines.push(`選んだ行動 / 方角: ${a.actionId} / ${a.dirName}`);
-      lines.push(`詳細指定: ${formatDetailParams(a)}`);
-      lines.push(`表情・動き(モーション): ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
+      lines.push(`表情・動き: ${a.motionLabel}`);
+      lines.push(`気持ち・表示文: ${a.thoughtText}`);
+      if (a.talkPartner && a.talkPartner !== '-') {
+        lines.push(`会話相手: ${a.talkPartner}`);
+        lines.push(`  1号機「${a.robotSpeech || ''}」`);
+        lines.push(`  ${a.talkPartner}「${a.residentReply || ''}」`);
+      }
+      lines.push(`長期記憶の更新: ${a.longMemoryUpdated ? `あり（${a.longMemoryNote}）` : 'なし（休む・寝る時のみ定着）'}`);
+      lines.push(`生返答JSON: ${a.rawResponse}`);
     }
-    lines.push('', '--- [3] 実行後の物理結果 ---', `画面表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`, '================================================');
+    lines.push(
+      '', '--- [3] 実行後の物理結果 ＆ 記憶コア現在値 ---',
+      `画面表示ログ: ${a.actionLabel}`,
+      `物理結果: ${a.physicalResult}`,
+      `一時記憶(海馬): ${shortCnt}/5ページ`,
+      '【長期記憶（大脳）】',
+      longMemSummary,
+      '================================================'
+    );
     return lines.join('\n');
   }
 
@@ -473,54 +498,68 @@
     function fillReply(headerText) {
       if (rLblEl) rLblEl.innerText = headerText;
       if (!a.hasData) {
-        if (rSumEl) rSumEl.innerHTML = '<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>';
+        const curG5 = (typeof formatFiveGaugesText === 'function') ? formatFiveGaugesText() : '-';
+        if (rSumEl) rSumEl.innerHTML = `<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません<br>現在の5ゲージ：${API.escapeHtml(curG5)}</div>`;
         if (rawEl) rawEl.textContent = '-';
-        if (resEl) resEl.innerHTML = '<div style="color:#78350f;">物理結果：未実行</div>';
+        if (resEl) resEl.innerHTML = '<div style="color:#78350f;">実行結果：未実行</div>';
         return;
       }
       if (a.error) {
-        if (rSumEl) rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
+        if (rSumEl) rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（停止・ダミー行動なし）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
       } else {
-        const detail = formatDetailParams(a);
-        const goalLine = a.goalText ? `<div><strong>📖 5ページ日記状態：</strong>${API.escapeHtml(a.goalText)}</div>` : '';
+        const talkHtml = (a.talkPartner && a.talkPartner !== '-')
+          ? `<div style="background:#ffffff;border:1px solid #bbf7d0;border-radius:6px;padding:3px 6px;margin-top:2px;"><strong>🗣️ 会話（${API.escapeHtml(a.talkPartner)}）：</strong><br>1号機「${API.escapeHtml(a.robotSpeech)}」<br>${API.escapeHtml(a.talkPartner)}「${API.escapeHtml(a.residentReply)}」</div>`
+          : '';
+        const longMemHtml = a.longMemoryUpdated
+          ? `<div style="color:#15803d;"><strong>🧠 長期記憶に定着：</strong>${API.escapeHtml(a.longMemoryNote)}</div>`
+          : `<div style="color:#475569;"><strong>🧠 長期記憶：</strong>維持（寝る・休む実行時のみ更新）</div>`;
+
         if (rSumEl) {
           rSumEl.innerHTML = [
-            goalLine,
-            `<div><strong>💬 やさしい例え話・思考：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
             `<div><strong>🧭 行動 / 方角：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ <strong>${API.escapeHtml(a.dirName)}</strong>　<strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`,
-            `<div><strong>⚙️ 詳細指定：</strong><code>${API.escapeHtml(detail)}</code></div>`
+            `<div><strong>💭 きもち：</strong>${API.escapeHtml(a.thoughtText).replace(/\n/g, '<br>')}</div>`,
+            talkHtml,
+            longMemHtml,
+            `<div style="font-size:9.5px;color:#0f766e;margin-top:2px;"><strong>📊 5ゲージ(後)：</strong>${API.escapeHtml(a.fiveGaugesAfter || '-')}</div>`
           ].filter(Boolean).join('');
         }
       }
       if (rawEl) { rawEl.textContent = a.rawResponse || '-'; rawEl.scrollTop = 0; }
-      if (resEl) resEl.innerHTML = `<div><strong>🧱 結果：</strong>${API.escapeHtml(a.actionLabel)} ／ ${API.escapeHtml(a.physicalResult)}</div>`;
+      if (resEl) {
+        const lmGoal = (typeof ROBOT !== 'undefined' && ROBOT.longMemory && ROBOT.longMemory.goal) ? ROBOT.longMemory.goal : '未設定';
+        const shortCnt = (typeof ROBOT !== 'undefined' && Array.isArray(ROBOT.diaryPages)) ? ROBOT.diaryPages.length : 0;
+        resEl.innerHTML = `
+          <div><strong>📌 結果：</strong>${API.escapeHtml(a.actionLabel)} ／ ${API.escapeHtml(a.physicalResult)}</div>
+          <div style="font-size:9.5px;margin-top:2px;color:#92400e;"><strong>📖 海馬(一時)：</strong>${shortCnt}/5P　<strong>🎯 大脳の目標：</strong>${API.escapeHtml(lmGoal)}</div>
+        `;
+      }
     }
 
     if (isBefore) {
       if (!a.hasData) {
         const live = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
-        if (metaEl) metaEl.innerText = `未実行（通信前） ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)} ／ 自動視野:${live.isMoving ? '移動視点' : 'クリア'}`;
+        if (metaEl) metaEl.innerText = `未実行（通信前） ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)} ／ モデル未接続`;
         if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
         applyDimOverlayState(live.isMoving);
-        if (pLblEl) pLblEl.innerText = '📤 AIへ送る予定の情報文（まだ送信前）';
+        if (pLblEl) pLblEl.innerText = '📤 AIへ送る予定の情報文（3層記憶＋5ゲージ＋住人状況）';
         if (pEl) { pEl.textContent = live.promptText || ''; pEl.scrollTop = 0; }
-        fillReply('📥 AIからの返答（やさしい例え話・判断・詳細）');
+        fillReply('📥 AIからの返答（判断・会話・記憶更新）');
         return;
       }
-      if (metaEl) metaEl.innerText = `第${a.turnNo}ターン(${a.day}日目 ${a.time}) ／ 行動前 ／ ${a.isMovingBefore ? '🏃移動視点(自動)' : '🧍クリア(自動)'} ／ 向き:${a.facingBefore}`;
+      if (metaEl) metaEl.innerText = `第${a.turnNo}ターン(${a.day}日目 ${a.time}) ／ モデル:${a.modelId} ／ 向き:${a.facingBefore}`;
       if (imgEl && a.beforeImageUrl) imgEl.src = a.beforeImageUrl;
       applyDimOverlayState(a.isMovingBefore);
       if (pLblEl) pLblEl.innerText = '📤 AIへ送信した情報文（今すぐ考える前）';
       if (pEl) { pEl.textContent = a.promptText || ''; pEl.scrollTop = 0; }
-      fillReply('📥 AIからの返答（やさしい例え話・判断・詳細）');
+      fillReply('📥 AIからの返答（判断・会話・長期記憶更新）');
     } else {
       const live = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
-      if (metaEl) metaEl.innerText = `${a.hasData ? `第${a.turnNo}ターン後(${a.day}日目 ${a.time})` : '現在状態（未実行）'} ／ 次の送信状態 ／ ${live.isMoving ? '🏃移動視点(自動)' : '🧍クリア(自動)'} ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
+      if (metaEl) metaEl.innerText = `${a.hasData ? `第${a.turnNo}ターン後(${a.day}日目 ${a.time})` : '現在状態（未実行）'} ／ 次の送信予定 ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
       if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
       applyDimOverlayState(live.isMoving);
-      if (pLblEl) pLblEl.innerText = '📤 現在の状態文（次に送る予定の情報）';
+      if (pLblEl) pLblEl.innerText = '📤 現在の状態文（次にAIへ送る3層記憶・5ゲージ・住人）';
       if (pEl) { pEl.textContent = live.promptText || ''; pEl.scrollTop = 0; }
-      fillReply('📥 直前ターンのAI返答（やさしい例え話・判断・詳細）');
+      fillReply('📥 直前ターンのAI返答（判断・会話・長期記憶更新）');
     }
   }
 
@@ -571,7 +610,6 @@
 
     const settingsModal = document.getElementById('modal-settings');
     if (settingsModal && !document.getElementById('setting-ai-vision-mode')) {
-      // 新設した「📡 通信・AI」タブパネル内へ配置
       const commPanel = document.getElementById('settings-tab-panel-comm') || settingsModal;
       const commCard = commPanel.querySelector('.comm-toggle-card');
       const group = document.createElement('div');
@@ -579,17 +617,16 @@
       group.style.cssText = 'background:#f0f9ff;border:1.5px solid #7dd3fc;border-radius:12px;padding:8px 10px;gap:6px;';
       const intervalOptsHtml = AUTO_INTERVAL_OPTIONS.map(o => `<option value="${o.ms}">${o.label}</option>`).join('');
       group.innerHTML = `
-        <label class="setting-label" style="color:#0369a1;">👁️ AIキャラ視点情報（送信方式）</label>
+        <label class="setting-label" style="color:#0369a1;">👁️ AIへの状況送信方式</label>
         <select id="setting-ai-vision-mode" class="setting-input">
-          <option value="map">A案：前方視野の記号マップ（使用中・距離正確）</option>
-          <option value="image" ${CONST.B_MODE_LOCKED ? 'disabled' : ''}>${CONST.B_MODE_LOCKED ? '🔒 B案：キャラ視点3Dカメラ画像（A案安定まで使用停止）' : 'B案：キャラ視点3Dカメラ画像'}</option>
+          <option value="map">A案：テキスト周囲状況・住人・3層記憶（使用中）</option>
+          <option value="image" ${CONST.B_MODE_LOCKED ? 'disabled' : ''}>${CONST.B_MODE_LOCKED ? '🔒 B案：キャラ視点3Dカメラ画像（将来解放予定）' : 'B案：キャラ視点3Dカメラ画像'}</option>
         </select>
-        ${CONST.B_MODE_LOCKED ? '<div style="background:#334155;color:#94a3b8;border:1px solid #475569;border-radius:8px;padding:6px 8px;font-size:10.5px;font-weight:800;opacity:0.85;">🔒 B案（3Dカメラ画像のAI送信）：使用停止中（機能温存・A案安定次第解放）</div>' : ''}
-        <label class="setting-label" style="color:#0369a1;margin-top:2px;">▶ 自動思考の実行間隔（既存5段階＋⑥60秒追加）</label>
+        <label class="setting-label" style="color:#0369a1;margin-top:2px;">▶ 自動思考の実行間隔（6段階）</label>
         <select id="setting-auto-interval" class="setting-input">${intervalOptsHtml}</select>
-        <label class="setting-label" style="color:#0369a1;margin-top:2px;">🤖 Groqモデル手動指定（空欄で自動検出）</label>
+        <label class="setting-label" style="color:#0369a1;margin-top:2px;">🤖 Groqモデル手動指定（空欄で自動検出・モデル個性比較用）</label>
         <input id="setting-groq-manual-model" type="text" class="setting-input" placeholder="例: openai/gpt-oss-120b（空欄推奨）">
-        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">👁️ 1ターン答え合わせ・キャラ視点を確認する</button>
+        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">👁️ 1ターン答え合わせ・記憶コアを確認する</button>
       `;
       if (commCard && commCard.parentNode) commCard.parentNode.insertBefore(group, commCard.nextSibling);
       else commPanel.appendChild(group);
@@ -634,7 +671,7 @@
       overlay.innerHTML = `
         <div class="modal-content" style="max-height:92vh;gap:7px;">
           <div class="modal-close" id="btn-close-vision-mon-x">✕</div>
-          <div class="modal-title" style="font-size:14px;">👁️ キャラ視点・1ターン答え合わせ</div>
+          <div class="modal-title" style="font-size:14px;">👁️ 1ターン答え合わせ（5ゲージ・記憶コア・会話）</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             <button type="button" id="btn-tab-before" style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏪ 今すぐ考える前</button>
             <button type="button" id="btn-tab-after"  style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏩ 考えた結果</button>
@@ -660,7 +697,7 @@
           <div id="mon-reply-summary" style="background:#f0fdf4;border:1.5px solid #86efac;color:#14532d;padding:6px 8px;border-radius:9px;font-size:10.5px;line-height:1.45;min-height:60px;"></div>
           <pre id="mon-raw-json" data-allow-inner-scroll="1" style="background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;padding:6px 7px;border-radius:8px;font-size:9.5px;line-height:1.3;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:56px;white-space:pre-wrap;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
           <div id="mon-phys-result" style="background:#fffbeb;border:1.5px solid #fcd34d;color:#78350f;padding:5px 8px;border-radius:8px;font-size:10.5px;line-height:1.35;"></div>
-          <button type="button" id="btn-copy-turn-report" class="btn-primary" style="padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;margin-top:2px;">📋 1ターン答え合わせをコピペ（送信文＋AI返答＋結果）</button>
+          <button type="button" id="btn-copy-turn-report" class="btn-primary" style="padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;margin-top:2px;">📋 1ターン答え合わせをコピペ（5ゲージ＋会話＋記憶）</button>
           <button type="button" id="btn-close-vision-mon" class="btn-sub" style="font-size:11.5px;">閉じる</button>
         </div>
       `;
