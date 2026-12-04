@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#0b1528">
-  <title>ボクセルAI自律思考水槽 v29＋Groq思考コア</title>
+  <title>箱庭AI（AIs-Island）第1段階コア</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #0b1528; font-family: 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', Meiryo, sans-serif; touch-action: none; }
@@ -43,12 +43,9 @@
     .fan-item { position: absolute; top: 4px; left: 4px; width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 18px; cursor: pointer; opacity: 0; pointer-events: none; transform: translate(0,0) scale(0.4); transition: transform 0.26s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s; z-index: 1; }
     .fan-label { position: absolute; bottom: -16px; font-size: 9px; font-weight: 900; color: #fff; background: rgba(15,23,42,0.85); padding: 1px 5px; border-radius: 6px; white-space: nowrap; pointer-events: none; }
     #fan-menu-wrapper.open .fan-item { opacity: 1; pointer-events: auto; }
-    #fan-menu-wrapper.open .fan-item:nth-child(1) { transform: translate(-112px, -28px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(2) { transform: translate(-70px, -72px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(3) { transform: translate(-24px, -92px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(4) { transform: translate(24px, -92px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(5) { transform: translate(70px, -72px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(6) { transform: translate(112px, -28px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(1) { transform: translate(-66px, -58px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(2) { transform: translate(0px, -84px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(3) { transform: translate(66px, -58px) scale(1); }
     #bottom-panel { position: fixed; bottom: 0; left: 0; width: 100%; background: rgba(255,255,255,0.98); border-top-left-radius: 20px; border-top-right-radius: 20px; box-shadow: 0 -4px 20px rgba(0,0,0,0.2); padding: 12px 15px 14px; z-index: 10; display: flex; flex-direction: column; gap: 8px; }
     .panel-header { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: #475569; }
     .ai-badge { background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 10px; font-size: 10.5px; font-weight: bold; }
@@ -79,6 +76,9 @@
     .dream-banner-box { background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%); border: 1.5px solid #f59e0b; border-radius: 11px; padding: 6px 10px; display: flex; justify-content: space-between; align-items: center; }
     .dream-banner-label { font-size: 10.5px; font-weight: 900; color: #92400e; }
     .dream-banner-val { font-size: 13px; font-weight: 900; color: #b45309; }
+    .five-gauge-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 10px; padding: 6px 5px; text-align: center; }
+    .five-gauge-cell { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 7px; padding: 3px 2px; font-size: 9.5px; font-weight: 800; color: #334155; }
+    .five-gauge-num { font-size: 11px; font-weight: 900; color: #0284c7; display: block; margin-top: 1px; }
     .area-diary-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 6px 10px; font-size: 11px; font-weight: 800; color: #1e3a8a; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
     .btn-mini-home { background: #2563eb; color: #fff; border: none; border-radius: 7px; padding: 4px 8px; font-size: 10px; font-weight: 900; cursor: pointer; flex-shrink: 0; }
     .spec-switch-row-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
@@ -109,7 +109,7 @@
     .rig-tab-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; }
     .rig-tab-btn { padding: 7px 5px; border-radius: 9px; font-size: 11.5px; font-weight: 900; text-align: center; cursor: pointer; color: #64748b; border: 2px solid transparent; transition: all 0.15s; }
     .rig-tab-btn.active { background: #fff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
-    .rig-tab-btn.active-danger { background: #fff1f2; color: #be123c; border-color: #f43f5e; box-shadow: 0 2px 6px rgba(244,63,94,0.15); }
+    .rig-tab-btn.active-danger { background: #f0fdf4; color: #15803d; border-color: #22c55e; box-shadow: 0 2px 6px rgba(34,197,94,0.15); }
     .expr-list-container { display: flex; flex-direction: column; gap: 6px; max-height: 48vh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 4px 2px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
     .expr-row { display: flex; align-items: center; gap: 6px; background: #f8fafc; padding: 5px; border-radius: 10px; border: 1.5px solid #e2e8f0; }
     .expr-row.selected { border-color: #3b82f6; background: #eff6ff; }
@@ -119,13 +119,11 @@
     .expr-right-input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 11px; color: #334155; background: #fff; }
     .modal-footer-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 4px; }
     .lab-panel { background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
-    .lab-panel.hidden-tab { background: #fff1f2; border-color: #fda4af; }
+    .lab-panel.hidden-tab { background: #f0fdf4; border-color: #86efac; }
     .param-row { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 800; color: #1e293b; }
     .param-label { width: 114px; flex-shrink: 0; display: flex; align-items: center; gap: 3px; white-space: nowrap; }
     .param-slider { flex: 1; accent-color: #3b82f6; height: 6px; cursor: pointer; }
     .param-val { width: 38px; text-align: right; font-weight: 900; color: #2563eb; font-size: 10.5px; }
-    .param-row.locked-dark { background: #1e293b; color: #64748b; border-radius: 7px; padding: 4px 6px; opacity: 0.72; pointer-events: none; }
-    .param-row.locked-dark .param-val { color: #64748b; }
     .eff-bar-wrap { flex: 1; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; position: relative; }
     .eff-bar-fill { height: 100%; background: #3b82f6; border-radius: 999px; transition: width 0.25s, background-color 0.25s; }
     .eff-bar-fill.up { background: #f97316; }
@@ -134,15 +132,9 @@
     .diff-plus { color: #ea580c; }
     .diff-minus { color: #7c3aed; }
     .diff-zero { color: #64748b; }
-    .trauma-display-box { background: #fff; border: 1px dashed #cbd5e1; border-radius: 9px; padding: 5px 8px; font-size: 11px; color: #475569; display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
-    .trauma-tag-list { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; align-items: center; }
-    .trauma-tag { background: #ffe4e6; border: 1px solid #fda4af; color: #be123c; font-weight: 800; padding: 2px 8px; border-radius: 999px; font-size: 10px; display: inline-flex; align-items: center; gap: 3px; }
-    .trauma-btn-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; margin-top: 2px; }
-    .trauma-toggle-btn { border: 1.5px solid #cbd5e1; background: #fff; color: #334155; border-radius: 9px; padding: 5px 6px; font-size: 10.5px; font-weight: 900; cursor: pointer; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; transition: transform 0.1s, background-color 0.15s; }
-    .trauma-toggle-btn:active { transform: scale(0.96); }
-    .trauma-toggle-btn.active { background: #ffe4e6; border-color: #f43f5e; color: #9f1239; box-shadow: 0 0 0 2px rgba(244,63,94,0.2); }
-    .trauma-btn-sub { font-size: 9.5px; font-weight: 700; color: #64748b; }
-    .trauma-toggle-btn.active .trauma-btn-sub { color: #be123c; }
+    .long-mem-box { background: #ffffff; border: 1px solid #bbf7d0; border-radius: 9px; padding: 7px 9px; font-size: 10.5px; color: #14532d; line-height: 1.45; display: flex; flex-direction: column; gap: 4px; }
+    .trauma-display-box { display: none; }
+    .trauma-btn-grid { display: none; }
   </style>
 </head>
 <body>
@@ -172,18 +164,18 @@
       <div class="badge badge-time" id="ui-time">☀️ 朝</div>
     </div>
     <div class="status-right-group">
-      <div class="badge badge-mood" id="ui-mood" onclick="cycleBodyAndCrawlTest()" title="タップで極小×やせっちょ等へ順番に切り替え">🙂通常(極小1・やせっちょ1)</div>
+      <div class="badge badge-mood" id="ui-mood" onclick="cycleBodyAndCrawlTest()" title="タップで体格プリセットを切り替え">🙂通常(極小1・やせっちょ1)</div>
       <button class="btn-icon" id="btn-settings" aria-label="設定">⚙️</button>
     </div>
   </div>
   <div class="area-info-row">
-    <span class="area-pill" id="ui-area-name">🏠 マイホーム（パステル島・創作保存）</span>
-    <span class="pet-pill" id="ui-pet-badge">🐾 相棒：なし</span>
+    <span class="area-pill" id="ui-area-name">🏠 マイホーム（パステル島・自律生活）</span>
+    <span class="pet-pill" id="ui-pet-badge">🧑‍🤝‍🧑 住人観察</span>
   </div>
 </div>
 
 <div id="side-icon-column">
-  <div class="side-circle-btn" id="diary-btn" title="ロボット手帳（5つの夢ゲージ・5段階体格・カバン）">📖</div>
+  <div class="side-circle-btn" id="diary-btn" title="手帳（5ゲージ・キャラ願い・一時/長期記憶）">📖</div>
   <div class="side-circle-btn" id="cam-ground-btn" title="外カメラ（地上・全体固定）">🌌</div>
   <div class="side-circle-btn" id="cam-ug-btn" title="外カメラ（地下・全体固定）">⛏️</div>
   <div class="side-circle-btn" id="cam-fpv-btn" title="内カメラ（キャラ視点・1ブロック広角＆ほふくズーム）">🤖</div>
@@ -191,59 +183,65 @@
 
 <div id="fan-menu-wrapper">
   <div class="fan-item" id="fan-btn-apple" onclick="quickDropApple()">🍎<span class="fan-label">リンゴ</span></div>
-  <div class="fan-item" id="fan-btn-step" onclick="quickStackSubStep()">🪜<span class="fan-label">小段差+1</span></div>
-  <div class="fan-item" id="fan-btn-digdown" onclick="quickDigDown()">👇<span class="fan-label">足元掘り</span></div>
   <div class="fan-item" id="fan-btn-gacha" onclick="openModal('modal-gacha'); closeFanMenu();">🎰<span class="fan-label">ガチャ</span></div>
   <div class="fan-item" id="fan-btn-preset" onclick="setTinySlimPreset(); closeFanMenu();">🧚<span class="fan-label">極小×やせ</span></div>
-  <div class="fan-item" id="fan-btn-digfront" onclick="quickDiagonalOrFrontDig()">⛏️<span class="fan-label">斜め/前掘り</span></div>
   <div id="plus-main-btn" title="メニューを開く">＋</div>
 </div>
 
 <div id="bottom-panel">
   <div class="panel-header">
-    <span id="panel-header-title">💭 ロボのきもち・心のさけび【Groq自律思考コア】</span>
-    <div class="ai-badge" id="ai-status">🎲 通信OFF(サイコロ思考)</div>
+    <span id="panel-header-title">💭 1号機のきもち【第1段階・自律生活コア】</span>
+    <div class="ai-badge" id="ai-status">⏸️ 通信OFF（停止中）</div>
   </div>
-  <div id="message-box">⚙️設定の通信トグルをONにするとGroqが状況を見て行動そのものを自由に決めるよ！OFFのときはオフラインのサイコロ思考で動くよ。</div>
+  <div id="message-box">⚙️設定の通信トグルをONにするとGroqと実通信して自律行動します。通信OFF・エラー時はダミー行動せず停止します。</div>
   <div class="action-history">
-    <span class="history-tag" id="history-action">👟 やった事 待機中</span>
-    <span id="history-loc" style="color:#2563eb; font-weight:800;">🤖追従(観察窓)・地下2層目</span>
+    <span class="history-tag" id="history-action">👟 待機中</span>
+    <span id="history-loc" style="color:#2563eb; font-weight:800;">🤖追従(観察窓)・マイホーム</span>
   </div>
   <button class="btn-think" id="btn-action">⚡ 今すぐ考える</button>
 </div>
 
 <div id="toast">💾 データを保存したよ</div>
 
-<!-- 📖 ロボット手帳モーダル（下までスクロール完全対応） -->
+<!-- 📖 手帳モーダル（裏5ゲージ・キャラ願い±・一時/長期記憶） -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
   <div class="modal-content" data-allow-inner-scroll="1">
     <div class="modal-close" onclick="closeModal('modal-diary')">✕</div>
-    <div class="modal-title">📖 1号機の手帳（5ページ日記・夢ゲージ・カバン）</div>
+    <div class="modal-title">📖 1号機の手帳（5ゲージ・記憶コア・キャラ願い）</div>
     <div style="display:flex; align-items:center; gap:10px; background:#f8fafc; padding:7px 10px; border-radius:12px; border:1px solid #e2e8f0; flex-shrink:0;">
       <div style="font-size:28px;" id="diary-emo-icon">🙂</div>
       <div style="flex:1; min-width:0;">
-        <div style="font-weight:900; font-size:12.5px; color:#1e293b;" id="diary-robo-name">1号機（🎲サイコロ箱型・生存 1日目）</div>
-        <div style="font-size:10px; color:#64748b;" id="diary-robo-height">現在：地下2層目 / 高さ：極小(1) / 太さ：やせっちょ(1)</div>
-        <div style="font-size:10px; color:#0f766e; font-weight:800;" id="diary-step-rule">🪜 階段:0段 / 🧗 よじ登り・安全着地:分割1ブロック / 🐛 ほふく高:1</div>
+        <div style="font-weight:900; font-size:12.5px; color:#1e293b;" id="diary-robo-name">1号機（🎲サイコロ箱型・1日目）</div>
+        <div style="font-size:10px; color:#64748b;" id="diary-robo-height">現在：マイホーム / 高さ：極小(1) / 太さ：やせっちょ(1)</div>
+        <div style="font-size:10px; color:#0f766e; font-weight:800;" id="diary-step-rule">🧠 一時記憶(海馬5P) ＋ 睡眠時定着(長期記憶)</div>
       </div>
     </div>
 
+    <!-- 裏5ゲージ表示枠（Step 2 brain.js 連動） -->
+    <div class="five-gauge-grid" id="diary-five-gauges" style="flex-shrink:0;">
+      <div class="five-gauge-cell">💚健康<span class="five-gauge-num" id="g5-health">100</span></div>
+      <div class="five-gauge-cell">🍙空腹<span class="five-gauge-num" id="g5-hunger">100</span></div>
+      <div class="five-gauge-cell">💧水分<span class="five-gauge-num" id="g5-thirst">100</span></div>
+      <div class="five-gauge-cell">⚡元気<span class="five-gauge-num" id="g5-energy">100</span></div>
+      <div class="five-gauge-cell">✨充実<span class="five-gauge-num" id="g5-fulfill">100</span></div>
+    </div>
+
     <div class="dream-banner-box" style="flex-shrink:0;">
-      <span class="dream-banner-label">🌟 いまの夢（称号）</span>
+      <span class="dream-banner-label">🌟 今の傾向（キャラ願い）</span>
       <span class="dream-banner-val" id="diary-dream-title">『🧭 探検家・勇者』</span>
     </div>
 
     <div class="area-diary-box" style="flex-shrink:0;">
       <div style="min-width:0;">
-        <div id="diary-area-label">📍 🏠 マイホーム（パステル島・創作保存ON）</div>
-        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🐾 ついてくる相棒：まだいません</div>
+        <div id="diary-area-label">📍 🏠 マイホーム（パステル島・自律生活）</div>
+        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🧑‍🤝‍🧑 島の住人：観察準備中</div>
       </div>
-      <button type="button" class="btn-mini-home" onclick="if(window.switchAreaById){window.switchAreaById('home', true);} closeModal('modal-diary');">🏠 住居へ戻る</button>
+      <button type="button" class="btn-mini-home" onclick="if(window.switchAreaById){window.switchAreaById('home', true);} closeModal('modal-diary');">🏠 マイホームへ</button>
     </div>
 
     <div style="display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
       <span style="font-size:11px; font-weight:900; color:#0f766e;">📏 大きさ(高さ：分割1〜5ブロック)</span>
-      <button type="button" onclick="setTinySlimPreset()" style="font-size:9.5px; font-weight:900; padding:2px 7px; border-radius:6px; border:1px solid #14b8a6; background:#f0fdfa; color:#0f766e; cursor:pointer;">🧚 極小×やせっちょ(1×1)にする</button>
+      <button type="button" onclick="setTinySlimPreset()" style="font-size:9.5px; font-weight:900; padding:2px 7px; border-radius:6px; border:1px solid #14b8a6; background:#f0fdfa; color:#0f766e; cursor:pointer;">🧚 極小×やせっちょ(1×1)</button>
     </div>
     <div class="spec-switch-row-5" style="flex-shrink:0;">
       <div class="spec-chip" id="size-chip-giant" onclick="changeRobotSizeFromDiary('giant')">巨大<br>(高5)</div>
@@ -263,14 +261,14 @@
     </div>
 
     <div class="rig-tab-bar" style="flex-shrink:0;">
-      <div class="rig-tab-btn active" id="tab-diary-base" onclick="switchDiaryParamTab('base')">🟢 願いゲージ(デフォルト50)</div>
-      <div class="rig-tab-btn" id="tab-diary-hidden" onclick="switchDiaryParamTab('hidden')">🔴 裏ゲージ(体験0スタート＋トラウマ)</div>
+      <div class="rig-tab-btn active" id="tab-diary-base" onclick="switchDiaryParamTab('base')">🟢 キャラ願い（±調整）</div>
+      <div class="rig-tab-btn" id="tab-diary-hidden" onclick="switchDiaryParamTab('hidden')">🧠 長期記憶・体験コア</div>
     </div>
 
     <div class="lab-panel" id="diary-panel-base" style="flex-shrink:0;">
       <div style="font-size:10.5px; font-weight:900; color:#1e3a8a; display:flex; justify-content:space-between;">
-        <span>🌈 願いゲージ(50) ＋ 体験(0〜)</span>
-        <span style="font-size:9.5px; color:#64748b;">※最高値で夢が変化</span>
+        <span>🌈 キャラ願い（±気質）</span>
+        <span style="font-size:9.5px; color:#64748b;">※行動を強制せず傾きとして反映</span>
       </div>
       <div class="param-row">
         <span class="param-label">🗡️ ぼうけん(探検家)</span>
@@ -297,22 +295,22 @@
         <input type="range" min="0" max="100" id="param-logic" class="param-slider" oninput="onParamSliderInput('logic', this.value)">
         <span class="param-val" id="val-param-logic">50+0</span>
       </div>
-      <div class="param-row locked-dark" title="予備パラメータ（現在は暗転ロック中）">
-        <span class="param-label">🔒 忠誠心(予備)</span>
-        <input type="range" min="0" max="100" value="50" disabled class="param-slider">
-        <span class="param-val">50</span>
-      </div>
-      <div class="trauma-display-box">
-        <div style="font-weight:900; font-size:10px; color:#9f1239;">⚡ 現在のケガ・病気・トラウマ（表示のみ）</div>
-        <div class="trauma-tag-list" id="base-trauma-tag-list"></div>
-      </div>
+      <!-- 互換用非表示コンテナ（Step 2で完全整理） -->
+      <div class="trauma-display-box"><div id="base-trauma-tag-list"></div></div>
     </div>
 
     <div class="lab-panel hidden-tab" id="diary-panel-hidden" style="display:none; flex-shrink:0;">
-      <div style="font-size:10.5px; font-weight:900; color:#9f1239; display:flex; justify-content:space-between;">
-        <span>🧠 裏の夢ゲージ（願い50＋体験0スタート）</span>
-        <span style="font-size:9.5px; color:#be123c;">※トラウマで＋－変動</span>
+      <div style="font-size:10.5px; font-weight:900; color:#15803d; display:flex; justify-content:space-between;">
+        <span>🧠 長期記憶（大脳・睡眠時に定着）</span>
+        <span style="font-size:9.5px; color:#166534;">※「寝る・休む」で更新</span>
       </div>
+      <div class="long-mem-box" id="diary-long-memory-box">
+        <div><strong>🎯 今の目標：</strong>（まだ未設定）</div>
+        <div><strong>✨ 育った個性：</strong>（日々の体験で変化します）</div>
+        <div><strong>📌 大事な体験と学び：</strong>（まだありません）</div>
+        <div><strong>🧑‍🤝‍🧑 住人への印象：</strong>（まだ交流していません）</div>
+      </div>
+      <div style="font-size:10px; font-weight:900; color:#15803d; margin-top:2px;">📈 キャラ願い＋体験の現在値</div>
       <div class="param-row">
         <span class="param-label">🗡️ ぼうけん(探検家)</span>
         <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-curiosity" style="width:50%"></div></div>
@@ -338,31 +336,23 @@
         <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-logic" style="width:50%"></div></div>
         <span class="eff-val-box" id="eff-val-logic">50 (体験+0)</span>
       </div>
-      <div class="param-row locked-dark">
-        <span class="param-label">🔒 忠誠心(予備)</span>
-        <div class="eff-bar-wrap"><div class="eff-bar-fill" style="width:50%"></div></div>
-        <span class="eff-val-box">50 (ロック)</span>
-      </div>
-      <div style="font-size:10px; font-weight:900; color:#9f1239; margin-top:2px; display:flex; justify-content:space-between; align-items:center;">
-        <span>⚡ トラウマ発症スイッチ（複数ONで裏の数字が歪む！）</span>
-        <button type="button" onclick="clearAllTraumas()" style="font-size:9px; font-weight:800; padding:2px 6px; border-radius:5px; border:1px solid #fda4af; background:#fff; color:#be123c; cursor:pointer;">全クリア</button>
-      </div>
+      <!-- 互換用非表示コンテナ（Step 2で完全整理） -->
       <div class="trauma-btn-grid" id="trauma-btn-grid"></div>
     </div>
 
-    <div style="font-size:11.5px; font-weight:bold; color:#0369a1; flex-shrink:0;">🎒 カバンの「どうぐ・素材」（🪨小段差 / 🧴オイル / 🍎リンゴ）</div>
+    <div style="font-size:11.5px; font-weight:bold; color:#0369a1; flex-shrink:0;">🎒 持ち物（🍎リンゴ・💧みず）</div>
     <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
-    <div style="font-size:11.5px; font-weight:bold; color:#475569; flex-shrink:0;">📝 5ページ日記帳（記憶喪失の頼り）＆ 思い出</div>
+    <div style="font-size:11.5px; font-weight:bold; color:#475569; flex-shrink:0;">📝 一時記憶（海馬・5ページ日記）＆ 行動ログ</div>
     <div id="diary-logs" data-allow-inner-scroll="1" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px; font-size:10.5px; color:#334155; min-height:90px; max-height:160px; overflow-y:auto; -webkit-overflow-scrolling:touch; touch-action:pan-y; line-height:1.45; flex-shrink:0;"></div>
     <button class="btn-sub" style="flex-shrink:0; margin-top:4px;" onclick="closeModal('modal-diary')">手帳を閉じる</button>
   </div>
 </div>
 
-<!-- 🎰 ガチャモーダル -->
+<!-- 🎰 ガチャモーダル（第1段階：食べ物・みず補充用） -->
 <div class="modal-overlay" id="modal-gacha" style="display:none;">
   <div class="modal-content">
     <div class="modal-close" onclick="closeModal('modal-gacha')">✕</div>
-    <div class="modal-title" style="color:#be185d;">🎰 パステル・ガチャガチャ</div>
+    <div class="modal-title" style="color:#be185d;">🎰 パステル・おすそわけガチャ</div>
     <div style="text-align:center; padding:6px 0;">
       <svg width="110" height="145" viewBox="0 0 120 160">
         <circle cx="60" cy="52" r="44" fill="#f0f9ff" stroke="#f472b6" stroke-width="4"/>
@@ -371,7 +361,7 @@
         <circle cx="60" cy="114" r="12" fill="#fff" stroke="#db2777" stroke-width="3"/>
         <rect x="46" y="132" width="28" height="14" rx="4" fill="#9d174d"/>
       </svg>
-      <div id="gacha-result-text" style="font-size:12.5px; font-weight:800; color:#be185d; min-height:20px; margin-top:4px;">🍎リンゴ・🪨段差石・🧴スライムオイル・🌿草ブロック が出るよ！</div>
+      <div id="gacha-result-text" style="font-size:12.5px; font-weight:800; color:#be185d; min-height:20px; margin-top:4px;">🍎 おいしいリンゴ や 💧 湧き水ボトル が届くよ！</div>
     </div>
     <div style="display:flex; gap:8px;">
       <button class="btn-pink" id="btn-spin">スタート</button>
@@ -401,35 +391,28 @@
         <button type="button" class="btn-accent" onclick="openExpressionModalFromSettings()">🎭 キャラ基本表現（20種バランス調整・骨組み切替）</button>
 
         <div class="setting-group">
-          <label class="setting-label">👁️ 観察モード（4つの介入・記憶ルール切替）</label>
+          <label class="setting-label">👁️ 観察スタイル</label>
           <select id="setting-obs-mode" class="setting-input">
-            <option value="wild">🌿 1. 野生モード（毎ターン記憶喪失・自力のみ）</option>
-            <option value="rescue">🚑 2. 救援モード（アイテム付与）</option>
-            <option value="trial">⚡ 3. 試練モード（段差や穴で試練）</option>
-            <option value="ai_mode">🤖 4. AI搭載モード（神様におねだり）</option>
+            <option value="wild">🌿 自律観察（毎ターン記憶リセット・日記で成長）</option>
+            <option value="rescue">🍎 おすそわけ観察（リンゴ補充あり）</option>
           </select>
         </div>
 
         <div class="setting-group">
-          <label class="setting-label">🗺️ テスト用エリア移動（全16エリア切替）</label>
+          <label class="setting-label">🗺️ エリア移動（マイホーム＋天・地 各5エリア）</label>
           <select id="setting-jump-area" class="setting-input">
             <option value="">── 今いるエリアのまま ──</option>
-            <option value="home">🏠 マイホーム（パステル島・創作保存）</option>
-            <option value="sky_1">☀️ 天1：そよ風の丘</option>
-            <option value="sky_2">☁️ 天2：わたぐもテラス</option>
-            <option value="sky_3">🌈 天3：にじの段々畑</option>
-            <option value="sky_4">🌠 天4：ほしぞら展望台</option>
-            <option value="sky_5">👑 天5：天空のいただき</option>
-            <option value="earth_1">⛏️ 地1：しめり土の入り口</option>
-            <option value="earth_2">🍄 地2：ひかり苔のほら穴</option>
-            <option value="earth_3">💎 地3：パステル水晶の鉱脈</option>
-            <option value="earth_4">🦴 地4：こだい化石のねむる層</option>
-            <option value="earth_5">🐢 地5：巨大ガメのせなか</option>
-            <option value="side_1">🗡️ 育成1：ぼうけんアスレチック</option>
-            <option value="side_2">🎵 育成2：おんがく星空テラス</option>
-            <option value="side_3">💪 育成3：だいくの岩場道場</option>
-            <option value="side_4">💖 育成4：おはな畑の農園</option>
-            <option value="side_5">💡 育成5：なぞとき発明ラボ</option>
+            <option value="home">🏠 マイホーム（パステル島・生活拠点）</option>
+            <option value="sky_1">☀️ 天1：そよ風のパステル丘（第1段階）</option>
+            <option value="sky_2">☁️ 天2：わたぐもパステルテラス（第2段階予定）</option>
+            <option value="sky_3">🌈 天3：はなびらの段々畑（第3段階予定）</option>
+            <option value="sky_4">🌠 天4：ほしぞら見晴らし台（第4段階予定）</option>
+            <option value="sky_5">👑 天5：そらのパステル頂上（自由構想）</option>
+            <option value="earth_1">⛏️ 地1：しめり土の入り口（第1段階）</option>
+            <option value="earth_2">🍄 地2：ひかり苔のほら穴（第2段階予定）</option>
+            <option value="earth_3">💎 地3：パステル水晶の鉱脈（第3段階予定）</option>
+            <option value="earth_4">🦴 地4：こだい化石のねむる層（第4段階予定）</option>
+            <option value="earth_5">🐢 地5：巨大ガメのせなか（自由構想）</option>
           </select>
         </div>
 
@@ -467,8 +450,8 @@
         <div class="setting-group">
           <label class="setting-label">⚡ 移動スピード</label>
           <select id="setting-speed" class="setting-input">
-            <option value="3">速度 3（通常・マスの中央に安全停止）</option>
-            <option value="5">速度 5（猛ダッシュ・海へ飛び出し＆海トラウマ発生注意！）</option>
+            <option value="3">速度 3（通常・安全歩行）</option>
+            <option value="5">速度 5（元気ダッシュ）</option>
           </select>
         </div>
       </div>
@@ -478,8 +461,8 @@
         <!-- 📡 通信ON/OFFトグル -->
         <div class="comm-toggle-card">
           <div class="comm-toggle-text">
-            <div class="comm-toggle-title" id="comm-toggle-label">🎲 通信 OFF（輪っか停止）</div>
-            <div class="comm-toggle-sub">ONでGroqと通信して輪っかが稼働・OFFで完全停止</div>
+            <div class="comm-toggle-title" id="comm-toggle-label">⏸️ 通信 OFF（輪っか停止）</div>
+            <div class="comm-toggle-sub">ONでGroqと実通信して稼働・OFF/エラー時はダミーなしで停止</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="setting-ai-comm-toggle" onchange="if(window.toggleAiCommSwitch){window.toggleAiCommSwitch(this.checked);}">
@@ -488,9 +471,9 @@
         </div>
 
         <div class="setting-group">
-          <label class="setting-label">🤖 使う頭脳（Groq思考一本に統一済み）</label>
+          <label class="setting-label">🤖 使う頭脳（Groq実通信一本）</label>
           <select id="setting-ai-type" class="setting-input locked-dark" disabled>
-            <option value="groq" selected>🟪 Groq 自律思考一本（上の通信ON/OFFで切替）</option>
+            <option value="groq" selected>🟪 Groq 自律思考（上の通信ON/OFFで切替）</option>
           </select>
         </div>
 
@@ -499,9 +482,8 @@
           <input type="password" id="setting-groq-key" class="setting-input" placeholder="Groqキーを貼り付け（変更時のみ入力）">
         </div>
 
-        <div class="setting-group">
-          <label class="setting-label">🔒 Gemini APIキー（制限・通信不可のため使用不可）</label>
-          <input type="password" id="setting-gemini-key" class="setting-input locked-dark" disabled placeholder="🔒 使用不可（Groq一本に統一）">
+        <div class="setting-group" style="display:none;">
+          <input type="password" id="setting-gemini-key" class="setting-input locked-dark" disabled>
         </div>
       </div>
 
@@ -532,7 +514,7 @@
     <div class="modal-close" onclick="cancelExpressionModal()">✕</div>
     <div class="modal-title">🎭 キャラ基本表現（バランス調整・全20種）</div>
     <div style="font-size:11px; color:#475569; line-height:1.35;">
-      上のタブで「🎲サイコロ箱型」と「🦴3D骨組み（◯関節と線のマッチ棒）」を選び、左のボタンでしぐさ選択、右の欄でAIの連想ワードを調整できます。ルール外の行動時は自動で「🌀模索・奮闘」します。
+      上のタブで「🎲サイコロ箱型」と「🦴3D骨組み（◯関節と線のマッチ棒）」を選び、左のボタンでしぐさ選択、右の欄でAIの連想ワードを調整できます。
     </div>
     <div class="rig-tab-bar">
       <div class="rig-tab-btn active" id="tab-rig-box" onclick="selectTempRigTab('box')">🎲 サイコロ箱型(基本)</div>
@@ -540,7 +522,7 @@
     </div>
     <div style="display:flex; justify-content:space-between; font-size:10.5px; font-weight:800; color:#64748b; padding:0 4px;">
       <span>👈 表現ボタン（20種類）</span>
-      <span>🤖 AI連想ワード（状態・道具・動作）</span>
+      <span>🤖 AI連想ワード（状態・動作）</span>
     </div>
     <div class="expr-list-container" id="expr-list-container"></div>
     <div class="modal-footer-btns">
@@ -573,8 +555,7 @@
   if (window.DebugGuard) {
     window.DebugGuard.expect([
       'ai_api.js', 'ai_camera.js', 'ai_core.js', 'ai_monitor_ui.js',
-      'dig_core.js', 'dig_move.js', 'dig_vision_3d.js',
-      'dig_dig.js', 'dig_items.js', 'dig_throw.js', 'dig_ui.js'
+      'compass_ring.js', 'sky_time.js'
     ]);
   }
 </script>
@@ -588,6 +569,7 @@
 <script src="ai_camera.js"></script>
 <script src="ai_core.js"></script>
 <script src="ai_monitor_ui.js"></script>
+<!-- 第1段階では休止中（ファイル本体はGitHubに将来用として保持）
 <script src="dig_core.js"></script>
 <script src="dig_move.js"></script>
 <script src="dig_vision_3d.js"></script>
@@ -595,12 +577,15 @@
 <script src="dig_items.js"></script>
 <script src="dig_throw.js"></script>
 <script src="dig_ui.js"></script>
+-->
 <script src="compass_ring.js"></script>
 <script src="sky_time.js"></script>
+<!-- 第3段階予定のため休止中（ファイル本体はGitHubに保持）
 <script src="battle_2d.js"></script>
+-->
 
 <script>
-  // Groq思考一本化 ＆ 後付けUI要素（観察環境・通信設定・奇想天外ボタン）の自動タブ振り分け
+  // Groq思考一本化 ＆ 後付けUI要素の自動タブ振り分け
   (function enforceGroqAndAutoOrganizeSettings() {
     const aiSel = document.getElementById('setting-ai-type');
     if (aiSel) aiSel.value = 'groq';
@@ -623,7 +608,6 @@
       };
     }
 
-    // compass_ring.js / sky_time.js 等が .modal-content 末尾に追加する要素を自動で「🔭 観察・空」タブへ収める
     function organizeInjectedSettingsNodes() {
       const modalContent = document.querySelector('#modal-settings .modal-content');
       const obsPanel = document.getElementById('settings-tab-panel-obs');
