@@ -1,7 +1,8 @@
 // ============================================================================
-// 【分割AI通信モジュール 1/4：ai_api.js】
-// ・共通ハブ window.AI_SYS・定数・共有状態の初期化（5ページ日記帳・毎ターン記憶喪失対応）
-// ・Groq API通信・実在アクティブモデル自動検出・JSON解析
+// 【分割AI通信モジュール 1/4：ai_api.js（第1段階コア対応）】
+// ・共通ハブ window.AI_SYS・定数・共有状態の初期化
+// ・Groq API実通信・実在アクティブモデル自動検出・JSON解析
+// ・自由会話＆睡眠時長期記憶更新向けに max_tokens / temperature を調整
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -9,17 +10,21 @@
   const CONST = SYS.CONST = {
     GROQ_CHAT_URL:          'https://api.groq.com/openai/v1/chat/completions',
     GROQ_MODELS_URL:        'https://api.groq.com/openai/v1/models',
-    TIMEOUT_MS:             22000,
+    TIMEOUT_MS:             24000,
     TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v5',
     VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v5',
     MANUAL_MODEL_KEY:       'groq_manual_model_v1',
     VISION_MODE_KEY:        'ai_vision_mode_v1',
-    MAX_SHORT_MEMORY:       5,     // 日記帳は最大5ページまで
-    B_MODE_LOCKED:          true,  // A案安定までB案(画像AI送信)は一時停止・内部温存
-    PORTAL_TRAVEL_DISABLED: true   // 初期エリアのみで基本動作検証
+    MAX_SHORT_MEMORY:       5,     // 一時記憶（海馬）は最大5ページ
+    B_MODE_LOCKED:          true,  // テキスト視界（A案）優先・画像送信は温存
+    PORTAL_TRAVEL_DISABLED: true,
+    CHAT_MAX_TOKENS:        680,   // 自由会話＋睡眠時長期記憶更新のJSON余裕枠
+    CHAT_TEMPERATURE:       0.68   // モデルごとの素の個性が出やすい温度
   };
 
   const initComm = (typeof safeStorage !== 'undefined') && (safeStorage.getItem('ai_comm_enabled') === '1');
+  window.AI_COMM_ENABLED = initComm;
+
   const initVision = CONST.B_MODE_LOCKED
     ? 'map'
     : ((typeof safeStorage !== 'undefined' && safeStorage.getItem(CONST.VISION_MODE_KEY) === 'image') ? 'image' : 'map');
@@ -40,7 +45,13 @@
       facingBefore: '-', facingAfter: '-',
       beforeImageUrl: null, afterImageUrl: null,
       promptText: '', rawResponse: '', parsedJson: null,
-      actionId: '-', dirName: '-', subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
+      actionId: '-', dirName: '-',
+      // 第1段階コア監査項目
+      fiveGaugesBefore: '-', fiveGaugesAfter: '-',
+      talkPartner: '-', robotSpeech: '', residentReply: '',
+      longMemoryUpdated: false, longMemoryNote: '-',
+      // 既存モニターUI互換項目
+      subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
       itemName: '-', countVal: '-', goalText: '',
       emotionId: '-', motionLabel: '-', thoughtText: '',
       actionLabel: '-', physicalResult: '-', error: ''
@@ -174,7 +185,12 @@
         ? [{ type: 'text', text: promptText }, { type: 'image_url', image_url: { url: sendImageUrl } }]
         : promptText;
 
-      const body = { model: modelId, messages: [{ role: 'user', content: userContent }], max_tokens: 420, temperature: 0.45 };
+      const body = {
+        model: modelId,
+        messages: [{ role: 'user', content: userContent }],
+        max_tokens: CONST.CHAT_MAX_TOKENS,
+        temperature: CONST.CHAT_TEMPERATURE
+      };
       if (useJsonFormat && !sendImageUrl) body.response_format = { type: 'json_object' };
 
       const res = await fetch(CONST.GROQ_CHAT_URL, {
