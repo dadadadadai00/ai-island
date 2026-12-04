@@ -1,8 +1,8 @@
 // ============================================================================
-// 【分割AI通信モジュール 1/4：ai_api.js（第1段階コア対応）】
-// ・共通ハブ window.AI_SYS・定数・共有状態の初期化
-// ・Groq API実通信・実在アクティブモデル自動検出・JSON解析
-// ・自由会話＆睡眠時長期記憶更新向けに max_tokens / temperature を調整
+// 【分割AI通信モジュール 1/4：ai_api.js】
+// ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
+// ・毎ターン会話履歴ゼロリセット＋アプリ側3層記憶送信
+// ・長期記憶要約（睡眠時）と台本なし会話向けに max_tokens を余裕確保
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -11,26 +11,19 @@
     GROQ_CHAT_URL:          'https://api.groq.com/openai/v1/chat/completions',
     GROQ_MODELS_URL:        'https://api.groq.com/openai/v1/models',
     TIMEOUT_MS:             24000,
-    TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v5',
-    VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v5',
+    TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v6',
+    VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v6',
     MANUAL_MODEL_KEY:       'groq_manual_model_v1',
     VISION_MODE_KEY:        'ai_vision_mode_v1',
-    MAX_SHORT_MEMORY:       5,     // 一時記憶（海馬）は最大5ページ
-    B_MODE_LOCKED:          true,  // テキスト視界（A案）優先・画像送信は温存
-    PORTAL_TRAVEL_DISABLED: true,
-    CHAT_MAX_TOKENS:        680,   // 自由会話＋睡眠時長期記憶更新のJSON余裕枠
-    CHAT_TEMPERATURE:       0.68   // モデルごとの素の個性が出やすい温度
+    MAX_SHORT_MEMORY:       5,
+    B_MODE_LOCKED:          true,
+    PORTAL_TRAVEL_DISABLED: true
   };
 
   const initComm = (typeof safeStorage !== 'undefined') && (safeStorage.getItem('ai_comm_enabled') === '1');
-  window.AI_COMM_ENABLED = initComm;
-
   const initVision = CONST.B_MODE_LOCKED
     ? 'map'
     : ((typeof safeStorage !== 'undefined' && safeStorage.getItem(CONST.VISION_MODE_KEY) === 'image') ? 'image' : 'map');
-  if (CONST.B_MODE_LOCKED && typeof safeStorage !== 'undefined') {
-    safeStorage.setItem(CONST.VISION_MODE_KEY, 'map');
-  }
 
   SYS.state = {
     commEnabled: initComm,
@@ -45,13 +38,7 @@
       facingBefore: '-', facingAfter: '-',
       beforeImageUrl: null, afterImageUrl: null,
       promptText: '', rawResponse: '', parsedJson: null,
-      actionId: '-', dirName: '-',
-      // 第1段階コア監査項目
-      fiveGaugesBefore: '-', fiveGaugesAfter: '-',
-      talkPartner: '-', robotSpeech: '', residentReply: '',
-      longMemoryUpdated: false, longMemoryNote: '-',
-      // 既存モニターUI互換項目
-      subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
+      actionId: '-', dirName: '-', subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
       itemName: '-', countVal: '-', goalText: '',
       emotionId: '-', motionLabel: '-', thoughtText: '',
       actionLabel: '-', physicalResult: '-', error: ''
@@ -78,12 +65,9 @@
   function scoreVisionModel(id) {
     const s = String(id || '').toLowerCase();
     if (!isUsableChatModel(s)) return -1;
-    if (s.includes('qwen3.8') || s.includes('qwen3.9') || s.includes('qwen4')) return 125;
     if (s.includes('vision')) return 105;
     if (s.includes('-vl') || s.includes('vl-')) return 100;
-    if (s.includes('pixtral') || s.includes('llava') || s.includes('multimodal') || s.includes('omni')) return 95;
     if (s.includes('gemma-3') || s.includes('gemma3')) return 90;
-    if (s.includes('qwen3')) return 85;
     return 0;
   }
 
@@ -91,7 +75,6 @@
     const s = String(id || '').toLowerCase();
     if (s.includes('gpt-oss-120b')) return 105;
     if (s.includes('llama-3.3') && s.includes('70b')) return 100;
-    if (s.includes('qwen3.8')) return 96;
     if (s.includes('llama-3.1') && s.includes('8b')) return 92;
     if (s.includes('gpt-oss')) return 88;
     if (s.includes('qwen')) return 85;
@@ -158,9 +141,7 @@
         ordered = [savedModel, ...ordered.filter(x => x !== savedModel)];
       }
     } else {
-      ordered = wantVision
-        ? ['qwen/qwen3.8-27b']
-        : ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+      ordered = ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
       if (savedModel) ordered = [savedModel, ...ordered.filter(x => x !== savedModel)];
     }
 
@@ -185,12 +166,7 @@
         ? [{ type: 'text', text: promptText }, { type: 'image_url', image_url: { url: sendImageUrl } }]
         : promptText;
 
-      const body = {
-        model: modelId,
-        messages: [{ role: 'user', content: userContent }],
-        max_tokens: CONST.CHAT_MAX_TOKENS,
-        temperature: CONST.CHAT_TEMPERATURE
-      };
+      const body = { model: modelId, messages: [{ role: 'user', content: userContent }], max_tokens: 620, temperature: 0.55 };
       if (useJsonFormat && !sendImageUrl) body.response_format = { type: 'json_object' };
 
       const res = await fetch(CONST.GROQ_CHAT_URL, {
@@ -221,10 +197,6 @@
   async function requestDecision(payload) {
     const key = (typeof safeStorage !== 'undefined') ? (safeStorage.getItem('api_groq') || '').trim() : '';
     if (!key) return { ok: false, reason: 'Groq APIキー未設定' };
-    if (!payload.actionsCount) return { ok: false, reason: '実行可能なアクション未登録' };
-    if (payload.mode === 'image' && !payload.sendImageUrl) {
-      return { ok: false, reason: 'B案(3Dカメラ画像)のキャプチャに失敗しました' };
-    }
 
     const wantVision = (payload.mode === 'image');
     const cacheKey = wantVision ? CONST.VISION_MODEL_CACHE_KEY : CONST.TEXT_MODEL_CACHE_KEY;
@@ -260,7 +232,7 @@
 
     const availNote = lastAllActiveModels.length
       ? `\n利用可能モデル(${lastAllActiveModels.length}件): ${lastAllActiveModels.slice(0, 10).join(', ')}`
-      : '\n（/models一覧を取得できませんでした）';
+      : '';
     return {
       ok: false,
       reason: `${lastError || '通信失敗'}${availNote}`,
