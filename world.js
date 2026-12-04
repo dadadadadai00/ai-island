@@ -1,5 +1,7 @@
 // ============================================================================
-// 【コア③後半：Three.js 3D空間・海・滝・亀・星座・観察窓カメラ制御】
+// 【コア③後半：Three.js 3D空間・海・滝・亀・星座・水辺・観察窓カメラ制御】
+// ・見た目（パステル島・4カメラ・2種リグ・20種モーション）を完全維持
+// ・第1段階対応：湧き水スポット3D描画・裏5ゲージ→表3枠接続・ガチャ整理
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -95,11 +97,55 @@ scene.add(itemGroup);
 const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
+let waterSpotVisuals = [];
+
+// 💧 湧き水スポット（水飲み場）3D生成ヘルパー
+function createWaterSpringMesh() {
+  const g = new THREE.Group();
+  g.name = 'water_spring_spot';
+
+  // 外枠のやさしい石リング
+  const rim = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.40, 0.44, 0.10, 12),
+    new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })
+  );
+  rim.position.y = 0.05;
+  g.add(rim);
+
+  // 澄んだパステル水色の水面
+  const pool = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.32, 0.08, 12),
+    new THREE.MeshLambertMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.90 })
+  );
+  pool.position.y = 0.07;
+  g.add(pool);
+
+  // 浮かぶ水滴クリスタル（アニメで上下・回転）
+  const drop = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.11, 0),
+    new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.92 })
+  );
+  drop.position.y = 0.28;
+  g.add(drop);
+
+  // 水面の波紋リング
+  const ripple = new THREE.Mesh(
+    new THREE.RingGeometry(0.14, 0.20, 16),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65, side: THREE.DoubleSide })
+  );
+  ripple.rotation.x = -Math.PI / 2;
+  ripple.position.y = 0.115;
+  g.add(ripple);
+
+  waterSpotVisuals.push({ drop, ripple, baseY: 0.28 });
+  return g;
+}
 
 function rebuildTerrainAndItems() {
   while (macroOutlineGroup.children.length) macroOutlineGroup.remove(macroOutlineGroup.children[0]);
   while (itemGroup.children.length) itemGroup.remove(itemGroup.children[0]);
   subVoxelsMeta = [];
+  waterSpotVisuals = [];
 
   const showLines = (CAM_VISUAL_STYLE === 'glass_line');
   opaqueSubMat.map = showLines ? subEdgeTex : null;
@@ -167,25 +213,30 @@ function rebuildTerrainAndItems() {
   if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
   if (glassSubMesh.instanceColor) glassSubMesh.instanceColor.needsUpdate = true;
 
+  // 第1段階の島配置アイテム（🍎リンゴ・💧湧き水スポット）
   WORLD_ITEMS.forEach(it => {
+    if (!it) return;
     const topY = getSurfaceYAt(it.x, it.z, null, 3);
-    let mesh;
+    let mesh = null;
     if (it.type === 'apple') {
       mesh = new THREE.Group();
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.40, 0.42), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
       body.position.y = 0.20;
       const stem = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.12, 0.10), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
       stem.position.y = 0.44;
-      mesh.add(body); mesh.add(stem);
-    } else if (it.type === 'stone') {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.35, 0.42), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
-      mesh.position.y = 0.18;
+      mesh.add(body);
+      mesh.add(stem);
+    } else if (it.type === 'water') {
+      mesh = createWaterSpringMesh();
     } else {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.45, 0.32), new THREE.MeshLambertMaterial({ color: 0x34d399 }));
-      mesh.position.y = 0.22;
+      // 将来段階用の簡易フォールバック
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.32), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+      mesh.position.y = 0.16;
     }
-    mesh.position.set(it.x, topY, it.z);
-    itemGroup.add(mesh);
+    if (mesh) {
+      mesh.position.set(it.x, topY, it.z);
+      itemGroup.add(mesh);
+    }
   });
 }
 
@@ -517,7 +568,7 @@ const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matSt
 stickFootR.position.set(0, -0.02, 0.03);
 SB.ankleR.add(stickFootR);
 
-// 🛡️ ワープ防止：instant === true（初回起動・リセット・世代交代）の時だけ瞬間配置し、通常移動はLerpで滑らかに動かす
+// 🛡️ ワープ防止：instant === true（初回起動・リセット）の時だけ瞬間配置し、通常移動はLerpで滑らかに動かす
 function syncRobot3DPosition(instant = false) {
   const gx = ROBOT.pos.x, gz = ROBOT.pos.z;
   const subX = ((ROBOT.pos.sx ?? 2) - 2) * 0.20, subZ = ((ROBOT.pos.sz ?? 2) - 2) * 0.20;
@@ -538,11 +589,7 @@ function syncRobot3DPosition(instant = false) {
   stickRigGroup.visible = isStick;
   boxRigGroup.visible = !isStick;
 
-  robotPoseGroup.scale.set(
-    bSpec.scaleX,
-    sSpec.scaleY,
-    bSpec.scaleZ
-  );
+  robotPoseGroup.scale.set(bSpec.scaleX, sSpec.scaleY, bSpec.scaleZ);
 
   if (ROBOT.posture === 'crawl') {
     robotPoseGroup.rotation.x = Math.PI / 2;
@@ -561,7 +608,6 @@ function syncRobot3DPosition(instant = false) {
 }
 
 function updateRobotUnifiedAnimation(t) {
-  // 🪜 Lerp（線形補間）による段差上り下り・落下の滑らか移動処理（ワープ防止）
   const gx = ROBOT.pos.x, gz = ROBOT.pos.z;
   const subX = ((ROBOT.pos.sx ?? 2) - 2) * 0.20, subZ = ((ROBOT.pos.sz ?? 2) - 2) * 0.20;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
@@ -581,7 +627,6 @@ function updateRobotUnifiedAnimation(t) {
   }
   robotGroup.position.copy(currentVisualPos);
 
-  // 回転の最短距離Lerp補間
   let targetRotY = ROBOT.rotY || 0;
   let diffRot = targetRotY - robotGroup.rotation.y;
   while (diffRot > Math.PI) diffRot -= Math.PI * 2;
@@ -723,9 +768,12 @@ let prevPinchDist = null;
 let lastAppliedFrostedState = null;
 
 function syncCameraButtonsUI() {
-  document.getElementById('cam-ground-btn').classList.toggle('cam-active', manualCameraMode === 'ground');
-  document.getElementById('cam-ug-btn').classList.toggle('cam-active', manualCameraMode === 'underground');
-  document.getElementById('cam-fpv-btn').classList.toggle('cam-active', manualCameraMode === 'robot');
+  const gBtn = document.getElementById('cam-ground-btn');
+  const uBtn = document.getElementById('cam-ug-btn');
+  const fBtn = document.getElementById('cam-fpv-btn');
+  if (gBtn) gBtn.classList.toggle('cam-active', manualCameraMode === 'ground');
+  if (uBtn) uBtn.classList.toggle('cam-active', manualCameraMode === 'underground');
+  if (fBtn) fBtn.classList.toggle('cam-active', manualCameraMode === 'robot');
 }
 
 function applyVoxelVisState(sv, newState, useFrostedGlass) {
@@ -876,13 +924,13 @@ function updateAllCamerasTransform() {
       eyeZ + 20 * Math.cos(fpvPitch) * lookDirZ
     );
 
-    statusPanel.classList.toggle('sky-hidden', fpvPitch > 0.35);
+    if (statusPanel) statusPanel.classList.toggle('sky-hidden', fpvPitch > 0.35);
     activeCamera = innerRobotCam;
     updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, robotGroup.position.x, robotGroup.position.y, robotGroup.position.z, h, lookDirX, lookDirZ);
 
   } else if (manualCameraMode === 'ground') {
     robotGroup.visible = true;
-    statusPanel.classList.remove('sky-hidden');
+    if (statusPanel) statusPanel.classList.remove('sky-hidden');
     const gPhi = camPhi, fixedDist = 14.8, centerTargetY = 0.8;
     outerGroundCam.position.set(
       fixedDist * Math.sin(gPhi) * Math.sin(camTheta),
@@ -895,7 +943,7 @@ function updateAllCamerasTransform() {
 
   } else if (manualCameraMode === 'underground') {
     robotGroup.visible = true;
-    statusPanel.classList.remove('sky-hidden');
+    if (statusPanel) statusPanel.classList.remove('sky-hidden');
     const uPhi = camPhi, fixedUGDist = 13.5, ugCenterY = -2.6;
     let camY = Math.max(-6.2, Math.min(-0.65, ugCenterY + fixedUGDist * Math.cos(uPhi)));
     outerUnderCam.position.set(
@@ -909,7 +957,7 @@ function updateAllCamerasTransform() {
 
   } else {
     robotGroup.visible = true;
-    statusPanel.classList.remove('sky-hidden');
+    if (statusPanel) statusPanel.classList.remove('sky-hidden');
     const fPhi = camPhi, followDist = Math.max(4.5, Math.min(12.5, camRadius * 0.72));
     const tx = robotGroup.position.x;
     const ty = robotGroup.position.y + Math.max(0.15, (ROBOT.posture === 'crawl' ? 0.25 : 0.45) * sSpec.scaleY);
@@ -935,11 +983,35 @@ function updateEnvironmentAndUI() {
   const eSpec = getExpressionSpec(ROBOT.emotion);
   const rigBadge = ROBOT.rigType === 'stick' ? '🦴3D骨組み' : '🎲箱型';
 
-  document.getElementById('val-stamina').innerText = st.stamina; document.getElementById('bar-stamina').style.width = st.stamina + '%';
-  document.getElementById('val-life').innerText = st.energy; document.getElementById('bar-life').style.width = st.energy + '%';
-  document.getElementById('val-mental').innerText = st.mental; document.getElementById('bar-mental').style.width = st.mental + '%';
-  document.getElementById('ui-robot-id').innerText = `${rigBadge}・${ROBOT.unitModel}号機`;
-  document.getElementById('ui-days').innerText = `🌱 ${GAME_DAY}日目`;
+  // 裏5ゲージ → 上部3枠UIへの接続（見た目維持）
+  const vStam = document.getElementById('val-stamina');
+  const bStam = document.getElementById('bar-stamina');
+  const vLife = document.getElementById('val-life');
+  const bLife = document.getElementById('bar-life');
+  const vMent = document.getElementById('val-mental');
+  const bMent = document.getElementById('bar-mental');
+  if (vStam) vStam.innerText = st.stamina;
+  if (bStam) bStam.style.width = st.stamina + '%';
+  if (vLife) vLife.innerText = st.energy;
+  if (bLife) bLife.style.width = st.energy + '%';
+  if (vMent) vMent.innerText = st.mental;
+  if (bMent) bMent.style.width = st.mental + '%';
+
+  // 各ゲージ枠のツールチップに裏5ゲージ内訳を付与
+  if (vStam && vStam.closest('.gauge-box')) {
+    vStam.closest('.gauge-box').title = `健康:${st.health} / エネルギー:${st.vitality}`;
+  }
+  if (vLife && vLife.closest('.gauge-box')) {
+    vLife.closest('.gauge-box').title = `空腹:${st.hunger} / 水分:${st.thirst}`;
+  }
+  if (vMent && vMent.closest('.gauge-box')) {
+    vMent.closest('.gauge-box').title = `生活充実:${st.fulfillment}`;
+  }
+
+  const idEl = document.getElementById('ui-robot-id');
+  const dayEl = document.getElementById('ui-days');
+  if (idEl) idEl.innerText = `${rigBadge}・${ROBOT.unitModel}号機`;
+  if (dayEl) dayEl.innerText = `🌱 ${GAME_DAY}日目`;
 
   let timeLabel = '☀️ 朝', skyHex = 0x0f1d36, starOpacity = 0.55;
   if (TIME_STEP >= 17) { timeLabel = '🌌 深淵'; skyHex = 0x030712; starOpacity = 1.0; }
@@ -949,10 +1021,12 @@ function updateEnvironmentAndUI() {
   if (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') starOpacity = Math.min(1.0, starOpacity + 0.25);
 
   scene.background.setHex(skyHex); starMat.opacity = starOpacity;
-  document.getElementById('ui-time').innerText = timeLabel;
+  const timeEl = document.getElementById('ui-time');
+  if (timeEl) timeEl.innerText = timeLabel;
 
   const postureOrEmoIcon = ROBOT.posture === 'crawl' ? '🐛ほふく' : `${eSpec.icon}${eSpec.label}`;
-  document.getElementById('ui-mood').innerText = `${postureOrEmoIcon}(${sSpec.label}${sSpec.subH}・${bSpec.label}${bSpec.reqWidth})`;
+  const moodEl = document.getElementById('ui-mood');
+  if (moodEl) moodEl.innerText = `${postureOrEmoIcon}(${sSpec.label}${sSpec.subH}・${bSpec.label}${bSpec.reqWidth})`;
 
   const facingName = getDirNameFromRot(ROBOT.rotY || 0);
   const viewModeLabel = ROBOT.posture === 'crawl' ? 'ほふく接近' : (fpvZoomFactor < 0.8 ? 'ズーム' : '広角1ブロック');
@@ -963,8 +1037,10 @@ function updateEnvironmentAndUI() {
       : (manualCameraMode === 'robot'
         ? `🤖視点(${facingName}・${viewModeLabel})`
         : `🤖追従(${getStyleShortName()})`));
-  document.getElementById('history-loc').innerText = `${camBadge}・${formatHeightText(hLevel)}`;
-  document.getElementById('ai-status').innerText = getActiveBrainBadgeText();
+  const locEl = document.getElementById('history-loc');
+  if (locEl) locEl.innerText = `${camBadge}・${formatHeightText(hLevel)}`;
+  const aiStEl = document.getElementById('ai-status');
+  if (aiStEl) aiStEl.innerText = getActiveBrainBadgeText();
   if (typeof updateModeUI === 'function') updateModeUI();
 }
 
@@ -975,7 +1051,7 @@ document.getElementById('cam-ground-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
   camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
   activePointers.clear(); isDragging = false;
-  showToast(manualCameraMode ? '🌌 外カメラ（地上固定）：第一エリア地上空間を見渡すよ' : '🤖 追従カメラ（観察窓スポット透過）に戻したよ');
+  showToast(manualCameraMode ? '🌌 外カメラ（地上固定）' : '🤖 追従カメラに戻したよ');
   cameraDirty = true; updateEnvironmentAndUI();
 };
 
@@ -983,7 +1059,7 @@ document.getElementById('cam-ug-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'underground') ? null : 'underground';
   camPhi = (manualCameraMode === 'underground') ? 1.45 : 0.95;
   activePointers.clear(); isDragging = false;
-  showToast(manualCameraMode ? '⛏️ 外カメラ（地下固定）：地下5ブロック全体を見渡すよ' : '🤖 追従カメラ（観察窓スポット透過）に戻したよ');
+  showToast(manualCameraMode ? '⛏️ 外カメラ（地下固定）' : '🤖 追従カメラに戻したよ');
   cameraDirty = true; updateEnvironmentAndUI();
 };
 
@@ -993,10 +1069,10 @@ document.getElementById('cam-fpv-btn').onclick = () => {
   if (manualCameraMode === 'robot') {
     resetFpvToRobotFront();
     const dirName = getDirNameFromRot(ROBOT.rotY || 0);
-    showToast(`🤖 キャラ視点(広角)：${dirName}の1ブロック全体が見えるよ！2本指でズームもできます`);
+    showToast(`🤖 キャラ視点(${dirName}向き)・2本指でズーム可`);
   } else {
     camPhi = 0.95;
-    showToast('🤖 追従カメラ（観察窓スポット透過）に戻したよ');
+    showToast('🤖 追従カメラに戻したよ');
   }
   cameraDirty = true; updateEnvironmentAndUI();
 };
@@ -1091,39 +1167,77 @@ domElem.addEventListener('wheel', e => {
 }, { passive: true });
 
 const fanWrapper = document.getElementById('fan-menu-wrapper');
-document.getElementById('plus-main-btn').onclick = () => { fanWrapper.classList.toggle('open'); };
-document.getElementById('diary-btn').onclick = () => openModal('modal-diary');
-document.getElementById('btn-settings').onclick = () => openModal('modal-settings');
-document.getElementById('btn-action').onclick = executeTurn;
+const plusBtn = document.getElementById('plus-main-btn');
+if (plusBtn && fanWrapper) plusBtn.onclick = () => { fanWrapper.classList.toggle('open'); };
+const diaryBtn = document.getElementById('diary-btn');
+if (diaryBtn) diaryBtn.onclick = () => openModal('modal-diary');
+const setBtn = document.getElementById('btn-settings');
+if (setBtn) setBtn.onclick = () => openModal('modal-settings');
+const actBtn = document.getElementById('btn-action');
+if (actBtn) actBtn.onclick = () => { if (typeof window.executeTurn === 'function') window.executeTurn(); };
 
-document.getElementById('btn-spin').onclick = () => {
-  const pool = [
-    { type: 'apple', icon: '🍎', name: 'おいしいリンゴ（島に配置！）' },
-    { type: 'stone', icon: '🪨', name: '踏み台・段差ブロック（カバンに追加！）' },
-    { type: 'oil',   icon: '🧴', name: 'ツルツル・スライムオイル（狭所突破＆ケア用！）' },
-    { type: 'grass', icon: '🌿', name: '草ブロック（カバンに追加！）' }
-  ];
-  const picked = pool[Math.floor(Math.random() * pool.length)];
-  if (picked.type === 'apple') WORLD_ITEMS.push({ type: 'apple', x: Math.floor(Math.random() * 5) - 2, z: Math.floor(Math.random() * 5) - 2 });
-  else if (BAG.length < 10) BAG.push(picked.type);
-  life.mental = Math.min(100, life.mental + 25);
-  ROBOT.emotion = 'joy';
-  document.getElementById('gacha-result-text').innerText = `${picked.icon} ${picked.name}`;
-  rebuildTerrainAndItems(); syncRobot3DPosition(); cameraDirty = true; updateEnvironmentAndUI(); saveWorldState();
-  showToast(`${picked.icon} ゲット！1号機も大喜び！`);
-};
+// 🎰 第1段階・おすそわけガチャ（🍎リンゴ・💧湧き水のみ排出）
+const spinBtn = document.getElementById('btn-spin');
+if (spinBtn) {
+  spinBtn.onclick = () => {
+    const pool = [
+      { kind: 'apple_world', icon: '🍎', name: 'おいしいリンゴ（島に配置！）' },
+      { kind: 'apple_bag',   icon: '🍎', name: '持ち歩きリンゴ（持ち物に追加！）' },
+      { kind: 'water_bag',   icon: '💧', name: '湧き水ボトル（持ち物に追加！）' },
+      { kind: 'water_spot',  icon: '⛲', name: 'パステル湧き水（水辺を補充！）' }
+    ];
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    let resultMsg = `${picked.icon} ${picked.name}`;
 
-const obsModeEl = document.getElementById('setting-obs-mode');
-if (obsModeEl && typeof OBS_MODE !== 'undefined') {
-  obsModeEl.value = OBS_MODE;
+    if (picked.kind === 'apple_world') {
+      WORLD_ITEMS.push({ type: 'apple', x: Math.floor(Math.random() * 5) - 2, z: Math.floor(Math.random() * 5) - 2 });
+    } else if (picked.kind === 'apple_bag') {
+      if (BAG.length < 10) BAG.push('apple');
+      else WORLD_ITEMS.push({ type: 'apple', x: ROBOT.pos.x, z: ROBOT.pos.z });
+    } else if (picked.kind === 'water_bag') {
+      if (BAG.length < 10) BAG.push('water');
+      else resultMsg = '💧 持ち物がいっぱいのため足元へ潤いをお届け！';
+    } else if (picked.kind === 'water_spot') {
+      const waterCount = WORLD_ITEMS.filter(it => it.type === 'water').length;
+      if (waterCount < 2) {
+        const wx = Math.floor(Math.random() * 5) - 2;
+        const wz = Math.floor(Math.random() * 5) - 2;
+        if (!WORLD_ITEMS.some(it => it.type === 'water' && it.x === wx && it.z === wz)) {
+          WORLD_ITEMS.push({ type: 'water', x: wx, z: wz });
+        } else if (BAG.length < 10) {
+          BAG.push('water');
+          resultMsg = '💧 湧き水ボトル（持ち物に追加！）';
+        }
+      } else if (BAG.length < 10) {
+        BAG.push('water');
+        resultMsg = '💧 湧き水ボトル（持ち物に追加！）';
+      }
+    }
+
+    life.fulfillment = Math.min(100, life.fulfillment + 15);
+    life.clamp();
+    ROBOT.emotion = 'joy';
+    const resEl = document.getElementById('gacha-result-text');
+    if (resEl) resEl.innerText = resultMsg;
+    rebuildTerrainAndItems(); syncRobot3DPosition(); cameraDirty = true; updateEnvironmentAndUI(); saveWorldState();
+    showToast(`${resultMsg}`);
+  };
 }
-document.getElementById('setting-cam-style').value = CAM_VISUAL_STYLE;
-document.getElementById('setting-size-level').value = ROBOT.sizeLevel;
-document.getElementById('setting-body-type').value = ROBOT.bodyType;
-document.getElementById('setting-ai-type').value = safeStorage.getItem('ai_type') || 'none';
-document.getElementById('setting-gemini-key').value = safeStorage.getItem('api_gemini') || '';
-document.getElementById('setting-groq-key').value = safeStorage.getItem('api_groq') || '';
-document.getElementById('setting-speed').value = String(ROBOT.speed || 3);
+
+// 設定画面の初期値同期（要素存在チェック付き）
+const initFieldMap = [
+  ['setting-obs-mode', typeof OBS_MODE !== 'undefined' ? OBS_MODE : 'wild'],
+  ['setting-cam-style', CAM_VISUAL_STYLE],
+  ['setting-size-level', ROBOT.sizeLevel],
+  ['setting-body-type', ROBOT.bodyType],
+  ['setting-ai-type', 'groq'],
+  ['setting-groq-key', safeStorage.getItem('api_groq') || ''],
+  ['setting-speed', String(ROBOT.speed || 3)]
+];
+initFieldMap.forEach(([id, val]) => {
+  const el = document.getElementById(id);
+  if (el) el.value = val;
+});
 
 rebuildTerrainAndItems();
 syncRobot3DPosition(true);
@@ -1138,6 +1252,15 @@ function animate() {
   const t = clock.getElapsedTime();
 
   updateRobotUnifiedAnimation(t);
+
+  // 💧 湧き水スポットのゆらぎ演出
+  for (let i = 0; i < waterSpotVisuals.length; i++) {
+    const wv = waterSpotVisuals[i];
+    wv.drop.position.y = wv.baseY + Math.sin(t * 3.0 + i) * 0.045;
+    wv.drop.rotation.y = t * 1.4 + i;
+    const sc = 0.88 + 0.16 * Math.sin(t * 2.4 + i);
+    wv.ripple.scale.set(sc, sc, 1);
+  }
 
   if (cameraDirty) {
     updateAllCamerasTransform();
