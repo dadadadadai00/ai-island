@@ -1,635 +1,421 @@
 // ============================================================================
-// 【コア④：第1段階 舞台管理 ＆ 自律住人エンジン（entities.js）】
-// ・旧要素（物々交換NPC・敵・素材パズル・ペット効果・side_1〜5・executeTurn上書き）を全廃
-// ・マイホーム(home)定義の独立保護 ＋ 天1〜5／地1〜5の地形・色パレット管理
-// ・独自の性格・記憶・印象を持つ自律住人（2名）の3D描画・移動・会話記録APIを提供
+// 【分割AI通信モジュール 3/4：ai_core.js】
+// ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
+// ・毎ターン会話履歴ゼロリセット＋3層記憶（特徴＆裏ゲージ・一時5P・睡眠時AI要約長期記憶）
+// ・共通動作エンジン（ActionEngine）全12アクション実行＋新6ゲージ＋滝落下/体力0ゲームオーバー
 // ============================================================================
-(function initPhase1EntitiesModule() {
-  if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
+(function initAiCoreModule() {
+  const SYS = window.AI_SYS;
+  if (!SYS || !SYS.state || !SYS.api) return;
+  if (window.AICommCore) return;
 
-  const STORAGE_KEY = 'island_phase1_entities_v1';
-  const ALLOWED_GROUPS = new Set(['home', 'sky', 'earth']);
-
-  // --------------------------------------------------------------------------
-  // 1. マイホーム(home)定義の独立保護 ＆ 旧育成エリア(side_1~5)の遮断
-  // --------------------------------------------------------------------------
-  window.AREA_REGISTRY = window.AREA_REGISTRY || {};
-
-  const CLEAN_HOME_DEF = {
-    id: 'home',
-    group: 'home',
-    name: '🏠 マイホーム（パステル島・生活拠点）',
-    stage: 1,
-    persistent: true,
-    palette: {
-      pastelGreenTop: 0xa7f3d0,
-      pastelGreenMid: 0x86efac,
-      dryPastelSoil:  0xd4a373,
-      wetSoilLv2:     0xb07d56
-    },
-    spawn: { x: 0, z: 0, lv: 0 },
-    defaultHeight: 0,
-    heights: { '1,2': 1, '0,0': 0 },
-    carves: [],
-    items: [
-      { type: 'apple', x: -1, z: 1 },
-      { type: 'apple', x: 1, z: 0 },
-      { type: 'water', x: -1, z: -1 }
-    ],
-    portals: [
-      { type: 'stairs_up', x: 2,  z: -2, target: 'sky_1',   label: '🪜 天1へ（第1段階）' },
-      { type: 'hole_down', x: 0,  z: -1, target: 'earth_1', label: '🕳️ 地1へ（第1段階）' }
-    ]
+  const CONST = SYS.CONST;
+  const ST = SYS.state;
+  const API = SYS.api;
+  const CAM = SYS.camera || {
+    captureRobotFirstPersonImage: () => null,
+    rotToShortDirName: (rot) => (typeof getDirNameFromRot === 'function' ? getDirNameFromRot(rot).replace('(斜め)', '') : '北')
   };
 
-  // homeを第1段階のきれいな生活拠点として保護
-  window.AREA_REGISTRY.home = CLEAN_HOME_DEF;
-
-  // --------------------------------------------------------------------------
-  // 2. 自律住人データ（独自の性格・記憶・1号機への印象をアプリ側で保有）
-  // --------------------------------------------------------------------------
-  function createDefaultResidents() {
-    return [
-      {
-        id: 'res_mint',
-        name: 'ミント',
-        icon: '🌿',
-        areaId: 'home',
-        x: 1,
-        z: -1,
-        lv: 0,
-        rotY: Math.PI * 0.25,
-        colorBody: 0x34d399,
-        colorHead: 0xd1fae5,
-        colorAccent: 0xfde047,
-        personality: 'おだやかで観察好き。風や水辺の気配を楽しむ落ち着いた話し方をする',
-        memory: [],
-        impressionOfRobot: 'まだ話したばかり。どんな子か気になっている',
-        lastSpoken: ''
-      },
-      {
-        id: 'res_luka',
-        name: 'ルカ',
-        icon: '🌟',
-        areaId: 'home',
-        x: -2,
-        z: 0,
-        lv: 0,
-        rotY: Math.PI * 0.5,
-        colorBody: 0xf472b6,
-        colorHead: 0xfce7f3,
-        colorAccent: 0x38bdf8,
-        personality: '好奇心旺盛でおしゃべり好き。思いついた遊びや発見を元気に共有したがる',
-        memory: [],
-        impressionOfRobot: '一緒に遊べそうな仲間だなと思っている',
-        lastSpoken: ''
-      }
-    ];
+  function setEnabled(isOn) {
+    ST.commEnabled = Boolean(isOn);
+    window.AI_COMM_ENABLED = ST.commEnabled;
+    if (typeof safeStorage !== 'undefined') safeStorage.setItem('ai_comm_enabled', ST.commEnabled ? '1' : '0');
+    const chk = document.getElementById('setting-ai-comm-toggle');
+    if (chk) chk.checked = ST.commEnabled;
+    const label = document.getElementById('comm-toggle-label');
+    if (label) {
+      label.innerText = ST.commEnabled
+        ? '📡 通信 ON（実通信・自律思考稼働中）'
+        : '⏸️ 通信 OFF（輪っか停止・ダミー行動なし）';
+    }
+    if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+      SYS.ui.setTrueLoopState(
+        ST.commEnabled ? 'idle' : 'error',
+        ST.commEnabled
+          ? '待機中：「⚡ 今すぐ考える」または「▶ 自動」で1ターン進みます'
+          : '⏸️ 通信OFFのため輪っかが停止しています'
+      );
+    }
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   }
 
-  const state = {
-    currentAreaId: 'home',
-    homeSnapshot: null,
-    residents: createDefaultResidents()
-  };
+  function isEnabled() { return ST.commEnabled; }
 
-  function loadEntitiesState() {
-    try {
-      const store = (typeof safeStorage !== 'undefined') ? safeStorage : localStorage;
-      const raw = store && store.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        if (typeof parsed.currentAreaId === 'string' && isAreaAllowed(parsed.currentAreaId)) {
-          state.currentAreaId = parsed.currentAreaId;
-        }
-        if (parsed.homeSnapshot && typeof parsed.homeSnapshot === 'object') {
-          state.homeSnapshot = parsed.homeSnapshot;
-        }
-        if (Array.isArray(parsed.residents) && parsed.residents.length) {
-          const defaults = createDefaultResidents();
-          state.residents = defaults.map(def => {
-            const saved = parsed.residents.find(r => r && r.id === def.id);
-            if (!saved) return def;
-            return {
-              ...def,
-              areaId: isAreaAllowed(saved.areaId) ? saved.areaId : def.areaId,
-              x: Number.isFinite(saved.x) ? Math.max(-2, Math.min(2, saved.x)) : def.x,
-              z: Number.isFinite(saved.z) ? Math.max(-2, Math.min(2, saved.z)) : def.z,
-              lv: Number.isFinite(saved.lv) ? saved.lv : def.lv,
-              rotY: Number.isFinite(saved.rotY) ? saved.rotY : def.rotY,
-              memory: Array.isArray(saved.memory)
-                ? saved.memory.map(m => String(m || '').trim().slice(0, 90)).filter(Boolean).slice(-4)
-                : [],
-              impressionOfRobot: (typeof saved.impressionOfRobot === 'string' && saved.impressionOfRobot.trim())
-                ? saved.impressionOfRobot.trim().slice(0, 80)
-                : def.impressionOfRobot,
-              lastSpoken: (typeof saved.lastSpoken === 'string') ? saved.lastSpoken.trim().slice(0, 90) : ''
-            };
-          });
-        }
-      }
-    } catch (e) {
-      console.warn('Entities state load error:', e);
+  function setVisionMode(mode) {
+    ST.visionMode = CONST.B_MODE_LOCKED ? 'map' : ((mode === 'image') ? 'image' : 'map');
+    if (typeof safeStorage !== 'undefined') safeStorage.setItem(CONST.VISION_MODE_KEY, ST.visionMode);
+    const sel = document.getElementById('setting-ai-vision-mode');
+    if (sel) sel.value = ST.visionMode;
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  }
+
+  function getVisionMode() { return ST.visionMode; }
+  function isMovingVision() { return ST.lastTurnWasMoving; }
+
+  function resetPhysicalHistory() {
+    ST.shortTermMemory = [];
+    ST.currentGoal = '';
+    ST.lastTurnWasMoving = false;
+    ST.turnSequenceNo = 0;
+    ST.lastTurnAudit.hasData = false;
+    if (typeof ROBOT !== 'undefined') {
+      ROBOT.diaryPages = [];
     }
   }
 
-  function saveEntitiesState() {
+  function getMotionDisplayName(emotionId) {
     try {
-      const store = (typeof safeStorage !== 'undefined') ? safeStorage : localStorage;
-      if (!store) return;
-      store.setItem(STORAGE_KEY, JSON.stringify({
-        currentAreaId: state.currentAreaId,
-        homeSnapshot: state.homeSnapshot,
-        residents: state.residents
-      }));
+      if (typeof getExpressionSpec === 'function') {
+        const spec = getExpressionSpec(emotionId);
+        if (spec && spec.label) return `${spec.label} (${emotionId})`;
+      }
     } catch (e) {}
+    return String(emotionId || 'normal');
   }
 
-  function isAreaAllowed(areaId) {
-    if (!areaId || typeof areaId !== 'string') return false;
-    if (areaId.startsWith('side_')) return false;
-    const def = window.AREA_REGISTRY && window.AREA_REGISTRY[areaId];
-    if (!def) return false;
-    return ALLOWED_GROUPS.has(def.group);
-  }
-
-  function getAreaDef(areaId) {
-    if (isAreaAllowed(areaId)) return window.AREA_REGISTRY[areaId];
-    return CLEAN_HOME_DEF;
-  }
-
-  // --------------------------------------------------------------------------
-  // 3. 3D住人メッシュ描画（箱型パステル住人・滑らかアニメ対応）
-  // --------------------------------------------------------------------------
-  const residentGroup = new THREE.Group();
-  residentGroup.name = 'phase1_residents_group';
-  scene.add(residentGroup);
-
-  const residentVisuals = new Map(); // id -> { group, head, armL, armR, curPos, targetPos, rotY }
-
-  function createResidentMesh(res) {
-    const g = new THREE.Group();
-    g.name = `resident_${res.id}`;
-
-    const matBody = new THREE.MeshLambertMaterial({ color: res.colorBody });
-    const matHead = new THREE.MeshLambertMaterial({ color: res.colorHead });
-    const matDark = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-    const matAcc  = new THREE.MeshBasicMaterial({ color: res.colorAccent });
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.38, 0.28), matBody);
-    body.position.y = 0.29;
-    g.add(body);
-
-    const head = new THREE.Group();
-    head.position.set(0, 0.48, 0);
-    const headBox = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.30, 0.30), matHead);
-    headBox.position.y = 0.15;
-    head.add(headBox);
-
-    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.04), matDark);
-    eyeL.position.set(-0.075, 0.16, 0.155);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = 0.075;
-    head.add(eyeL, eyeR);
-
-    const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), matAcc);
-    crest.position.y = 0.36;
-    head.add(crest);
-    g.add(head);
-
-    const armL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.10), matDark);
-    armL.position.set(-0.23, 0.34, 0);
-    const armR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.10), matDark);
-    armR.position.set(0.23, 0.34, 0);
-    g.add(armL, armR);
-
-    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.14, 0.12), matDark);
-    legL.position.set(-0.09, 0.07, 0);
-    const legR = legL.clone();
-    legR.position.x = 0.09;
-    g.add(legL, legR);
-
-    // 頭上の軽量ネームプレート
-    const cv = document.createElement('canvas');
-    cv.width = 192; cv.height = 48;
-    const ctx = cv.getContext('2d');
-    ctx.fillStyle = 'rgba(15,23,42,0.78)';
-    ctx.beginPath();
-    ctx.roundRect ? ctx.roundRect(6, 6, 180, 36, 14) : ctx.fillRect(6, 6, 180, 36);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${res.icon} ${res.name}`, 96, 25);
-    const nameTex = new THREE.CanvasTexture(cv);
-    const labelSp = new THREE.Sprite(new THREE.SpriteMaterial({ map: nameTex, transparent: true, depthWrite: false }));
-    labelSp.scale.set(0.88, 0.22, 1);
-    labelSp.position.set(0, 1.02, 0);
-    g.add(labelSp);
-
-    // 1号機サイズ（標準〜極小）と馴染む控えめスケール
-    g.scale.set(0.55, 0.55, 0.55);
-
-    const topY = (typeof getSurfaceYAt === 'function') ? getSurfaceYAt(res.x, res.z, null, 2) : 0;
-    const initPos = new THREE.Vector3(res.x, topY, res.z);
-    g.position.copy(initPos);
-    g.rotation.y = res.rotY || 0;
-
-    return {
-      group: g,
-      head,
-      armL,
-      armR,
-      curPos: initPos.clone(),
-      targetPos: initPos.clone()
-    };
-  }
-
-  function rebuildResidentMeshes(instant = false) {
-    while (residentGroup.children.length) residentGroup.remove(residentGroup.children[0]);
-    residentVisuals.clear();
-
-    const active = getCurrentAreaResidents();
-    active.forEach(res => {
-      res.lv = (typeof HEIGHT_MAP !== 'undefined' && HEIGHT_MAP[`${res.x},${res.z}`] !== undefined)
-        ? HEIGHT_MAP[`${res.x},${res.z}`] : 0;
-      const vis = createResidentMesh(res);
-      if (instant) vis.curPos.copy(vis.targetPos);
-      residentVisuals.set(res.id, vis);
-      residentGroup.add(vis.group);
-    });
-  }
-
-  function animateResidents(t) {
-    const active = getCurrentAreaResidents();
-    active.forEach((res, idx) => {
-      const vis = residentVisuals.get(res.id);
-      if (!vis) return;
-      const ty = (typeof getSurfaceYAt === 'function') ? getSurfaceYAt(res.x, res.z, null, 2) : 0;
-      vis.targetPos.set(res.x, ty, res.z);
-      vis.curPos.lerp(vis.targetPos, 0.14);
-      vis.group.position.copy(vis.curPos);
-
-      let diffRot = (res.rotY || 0) - vis.group.rotation.y;
-      while (diffRot > Math.PI) diffRot -= Math.PI * 2;
-      while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-      vis.group.rotation.y += diffRot * 0.16;
-
-      // 穏やかな呼吸＆しぐさ
-      const phase = t * 2.8 + idx * 1.9;
-      vis.head.rotation.z = Math.sin(phase) * 0.07;
-      vis.armL.rotation.x = Math.sin(phase * 1.2) * 0.14;
-      vis.armR.rotation.x = -Math.sin(phase * 1.2) * 0.14;
-    });
-  }
-
-  // --------------------------------------------------------------------------
-  // 4. 住人の自律行動（ポストターン呼び出し）・距離判定・会話記憶API
-  // --------------------------------------------------------------------------
-  function getCurrentAreaResidents() {
-    return state.residents.filter(r => r.areaId === state.currentAreaId);
-  }
-
-  function getDistanceToRobot(res) {
-    if (!res || typeof ROBOT === 'undefined' || !ROBOT.pos) return 99;
-    return Math.max(Math.abs(res.x - ROBOT.pos.x), Math.abs(res.z - ROBOT.pos.z));
-  }
-
-  function getDirLabelFromRobot(res) {
-    if (!res || typeof ROBOT === 'undefined' || !ROBOT.pos) return '近く';
-    const dx = res.x - ROBOT.pos.x;
-    const dz = res.z - ROBOT.pos.z;
-    if (dx === 0 && dz === 0) return '同じマス';
-    const ns = dz < 0 ? '北' : (dz > 0 ? '南' : '');
-    const ew = dx > 0 ? '東' : (dx < 0 ? '西' : '');
-    return (ns + ew) || '近く';
-  }
-
-  function getNearbyResidents(maxDist = 1) {
-    return getCurrentAreaResidents()
-      .map(res => ({ resident: res, dist: getDistanceToRobot(res), dir: getDirLabelFromRobot(res) }))
-      .filter(entry => entry.dist <= maxDist)
-      .sort((a, b) => a.dist - b.dist);
-  }
-
-  function findResidentByName(nameHint = '') {
-    const active = getCurrentAreaResidents();
-    if (!active.length) return null;
-    const clean = String(nameHint || '').trim();
-    if (clean) {
-      const hit = active.find(r => r.name === clean || clean.includes(r.name) || r.id === clean);
+  function findDirByShortName(name) {
+    if (typeof ALL_DIRS === 'undefined' || !ALL_DIRS.length) return { name: '北', dx: 0, dz: -1, rot: Math.PI };
+    const clean = (typeof name === 'string') ? name.trim() : '';
+    if (clean && clean.toLowerCase() !== 'none' && clean.toLowerCase() !== 'null') {
+      const hit = ALL_DIRS.find(d => d.name.replace('(斜め)', '') === clean || d.name === clean);
       if (hit) return hit;
     }
-    // 指定がない場合は一番近い住人
-    const sorted = active.slice().sort((a, b) => getDistanceToRobot(a) - getDistanceToRobot(b));
-    return sorted[0] || null;
+    const rot = (typeof ROBOT !== 'undefined' && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI;
+    let best = ALL_DIRS[0], minDiff = 999;
+    ALL_DIRS.forEach(d => {
+      const diff = Math.abs(Math.atan2(Math.sin(rot - d.rot), Math.cos(rot - d.rot)));
+      if (diff < minDiff) { minDiff = diff; best = d; }
+    });
+    return best;
   }
 
-  function recordResidentInteraction(residentId, robotSaid, residentReply, newImpression) {
-    const res = state.residents.find(r => r.id === residentId || r.name === residentId);
-    if (!res) return null;
-
-    // 1号機の方を向く
-    if (typeof ROBOT !== 'undefined' && ROBOT.pos) {
-      const dx = ROBOT.pos.x - res.x;
-      const dz = ROBOT.pos.z - res.z;
-      if (dx !== 0 || dz !== 0) res.rotY = Math.atan2(dx, dz);
-    }
-
-    const rSaid = String(robotSaid || '').trim().slice(0, 60);
-    const rRep  = String(residentReply || '').trim().slice(0, 75);
-    if (rRep) res.lastSpoken = rRep;
-
-    const memo = rSaid
-      ? `1号機「${rSaid}」→自分「${rRep || 'うなずいた'}」`
-      : `1号機と話した「${rRep || '挨拶した'}」`;
-    res.memory.push(memo.slice(0, 90));
-    while (res.memory.length > 4) res.memory.shift();
-
-    if (typeof newImpression === 'string' && newImpression.trim() && newImpression.trim().toLowerCase() !== 'none') {
-      res.impressionOfRobot = newImpression.trim().slice(0, 80);
-    }
-
-    saveEntitiesState();
-    syncAreaAndResidentUI();
-    return res;
+  // アクションに対応する裏ゲージ分野マッピング
+  function getHiddenFieldForAction(actionId) {
+    if (actionId === 'move' || actionId === 'swim' || actionId === 'dive') return 'adventure';
+    if (actionId === 'play' || actionId === 'posture') return 'art';
+    if (actionId === 'dig' || actionId === 'place' || actionId === 'throw' || actionId === 'push') return 'power';
+    if (actionId === 'give' || actionId === 'talk') return 'kindness';
+    return 'wisdom';
   }
 
-  // ターン終了後に住人が気ままに1マス散歩 or 1号機の方を見る（追加API通信ゼロ）
-  function stepResidentsAfterTurn(interactedResidentId = '') {
-    const active = getCurrentAreaResidents();
-    const dirs = [
-      { dx: 0, dz: -1, rot: Math.PI },
-      { dx: 0, dz: 1,  rot: 0 },
-      { dx: 1, dz: 0,  rot: Math.PI / 2 },
-      { dx: -1, dz: 0, rot: -Math.PI / 2 }
-    ];
+  // 非プロンプト・データ駆動プロンプト生成（事実データ＋3層記憶＋通信仕様のみ）
+  function buildPerceptionPayload(targetMode = ST.visionMode, isMoving = ST.lastTurnWasMoving) {
+    const effectiveMode = CONST.B_MODE_LOCKED ? 'map' : targetMode;
+    const st = (typeof life !== 'undefined' && life) ? life.getState() : { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60, totalExp: 0, isZone: false };
+    const AE = window.ActionEngine;
+    const bodyStats = AE ? AE.getBodyStats() : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReachH: 2 };
+    const surr = AE ? AE.getSurroundingsSummary() : { inWater: false, diveDepth: 0, bag: [], surroundingsText: '', nearbyItemsText: '' };
+    const entText = (typeof getSurroundingsEntitiesSummary === 'function') ? getSurroundingsEntitiesSummary() : '';
 
-    active.forEach(res => {
-      if (res.id === interactedResidentId) return;
+    const traits = (typeof ROBOT !== 'undefined' && ROBOT.traits) ? ROBOT.traits : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
+    const hidden = (typeof ROBOT !== 'undefined' && ROBOT.hiddenParams) ? ROBOT.hiddenParams : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
+    const ltm = (typeof ROBOT !== 'undefined' && ROBOT.longTermMemory) ? ROBOT.longTermMemory : { goal: '', personality: '', learnings: '', residents: {} };
+    const pages = (typeof ROBOT !== 'undefined' && Array.isArray(ROBOT.diaryPages)) ? ROBOT.diaryPages : [];
 
-      // 1号機のすぐ隣にいたら時々こちらを向く
-      const dist = getDistanceToRobot(res);
-      if (dist <= 1 && Math.random() < 0.65) {
-        const dx = ROBOT.pos.x - res.x;
-        const dz = ROBOT.pos.z - res.z;
-        if (dx !== 0 || dz !== 0) res.rotY = Math.atan2(dx, dz);
+    const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) ? SIZE_SPECS[ROBOT.sizeLevel] : { label: '極小' };
+    const bSpec = (typeof BODY_SPECS !== 'undefined' && BODY_SPECS[ROBOT.bodyType]) ? BODY_SPECS[ROBOT.bodyType] : { label: 'やせっちょ' };
+    const facing = CAM.rotToShortDirName(ROBOT.rotY || 0);
+
+    const resImpKeys = Object.keys(ltm.residents || {});
+    const resImpText = resImpKeys.length ? resImpKeys.map(k => `${k}:${ltm.residents[k]}`).join(' / ') : 'なし';
+
+    const shortMemText = pages.length
+      ? pages.map((p, i) => `${i + 1}P(${p.time || ''}): ${p.text}`).join('\n')
+      : '（まだ白紙）';
+
+    const fpvImageUrl = CAM.captureRobotFirstPersonImage(isMoving, true, true);
+
+    const promptText = `【現在の6ゲージ（0〜100）】
+体力:${st.health} / 水分:${st.thirst} / 空腹:${st.hunger} / 元気:${st.energy} / 充実:${st.fulfillment}${st.isZone ? '【現在ゾーン突入中・絶好調】' : ''} / 経験:${st.totalExp}
+
+【キャラの特徴（0〜100）＋ 裏ゲージ（体験蓄積）】
+ぼうけん:特徴${traits.adventure}+裏${hidden.adventure}(計${traits.adventure + hidden.adventure}/200)
+げいじゅつ:特徴${traits.art}+裏${hidden.art}
+ちから:特徴${traits.power}+裏${hidden.power}
+やさしさ:特徴${traits.kindness}+裏${hidden.kindness}
+かしこさ:特徴${traits.wisdom}+裏${hidden.wisdom}
+
+【身体・現在地】
+体格:${sSpec.label}(高${bodyStats.hRank})×${bSpec.label}(幅${bodyStats.wRank}) / 歩数上限:${bodyStats.moveStep} / 素手掘削量:${bodyStats.digQuota}個(到達${bodyStats.digReachH}段)
+向き:${facing} / 状態:${surr.inWater ? `海の中(深さ${surr.diveDepth})` : `陸上(${ROBOT.posture || 'stand'})`}
+素手で抱えている持ち物:${surr.bag.length ? surr.bag.join('、') : 'なし（手ぶら）'}
+
+【周囲の環境・性質タグ】
+地形・海:${surr.surroundingsText}
+落ちている物:${surr.nearbyItemsText}
+湧き水・住人:${entText}
+
+【長期記憶（あなたが過去の睡眠時に要約した記憶）】
+今の目標:${ltm.goal || 'なし'}
+育った個性・こだわり:${ltm.personality || 'なし'}
+大事な体験と学び:${ltm.learnings || 'なし'}
+他の住人への印象:${resImpText}
+
+【一時記憶（直近最大5ページ）】
+${shortMemText}
+
+【使える基本動作ID（1つ選択）】
+- move: 歩く・登る・降りる（dirで方角指定）
+- posture: 姿勢を変える（targetに stand / crawl / jump / sit / look）
+- swim: 海へ入って泳ぐ・岸へ上がる（dirで方角指定）
+- dive: 海中で深く潜る／浮上する（targetに down / up）
+- dig: 素手で目の前・足元の土を掘る（dirで方角、targetに front / down）
+- place: 持っている土やアイテムを目の前に置く・積む（dirで方角）
+- pickup: 近くの土やアイテムを素手で拾う
+- give: 隣の住人に持っている物を渡す
+- throw: 持っている物を指定方向へ投げる（dirで方角）
+- push: 目の前の散らばり土を押す・蹴り飛ばす（dirで方角）
+- eat: 持っている／近くの食べ物を食べる
+- drink: 近くの湧き水（淡水）を飲む
+- rest: その場で寝る・休む（元気と体力を回復し、このターンのみ長期記憶を要約更新する）
+- play: 気ままに遊ぶ
+- talk: 近くの住人と台本なしで自由に会話する
+
+【出力JSON仕様（このJSONのみ出力・説明文禁止）】
+{"action":"move/posture/swim/dive/dig/place/pickup/give/throw/push/eat/drink/rest/play/talk","dir":"北/南/東/西/北西/北東/南西/南東","target":"front/down/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"子どもにも分かるやさしい言葉のセリフ・心の声(65文字以内)","talk_line":"住人に話しかける一言(talk時のみ、他は空文字)","long_memory":{"goal":"今の目標(1行)","personality":"体験から育った個性やこだわり(1〜2行)","learnings":"大事な体験と学び(最大4行)","resident_note":"話した住人への印象1行(なければ空文字)"}}`;
+
+    return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving, actionsCount: 15 };
+  }
+
+  function showStopMessage(title, detail) {
+    const actEl = document.getElementById('history-action');
+    const msgEl = document.getElementById('message-box');
+    const stEl = document.getElementById('ai-status');
+    if (actEl) actEl.innerText = title;
+    if (msgEl) msgEl.innerText = detail;
+    if (stEl && typeof getActiveBrainBadgeText === 'function') stEl.innerText = getActiveBrainBadgeText();
+    if (typeof showToast === 'function') showToast(title);
+  }
+
+  async function runTurn() {
+    if (!ST.commEnabled) {
+      if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+        SYS.ui.setTrueLoopState('error', '❌ 通信OFFのため輪っかが停止中（ダミー行動なし）');
+      }
+      showStopMessage('⏸️ 通信OFF（輪っか停止中）', '通信OFFのため停止しています。⚙️設定で通信ONにしてください。');
+      return;
+    }
+
+    const btn = document.getElementById('btn-action');
+    const stEl = document.getElementById('ai-status');
+    if (btn) btn.disabled = true;
+    if (stEl) stEl.innerText = '🟪 Ai通信中...';
+
+    try {
+      if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+        SYS.ui.setTrueLoopState('step1', '① 現在の6ゲージ・周囲・3層記憶を整理中…');
+      }
+
+      const isMovingBefore = ST.lastTurnWasMoving;
+      const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
+      const payload = buildPerceptionPayload(ST.visionMode, isMovingBefore);
+
+      if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+        SYS.ui.setTrueLoopState('step2', '② Groq APIへ実通信中（履歴リセット・AI要約循環）…');
+      }
+
+      const res = await API.requestDecision(payload);
+      if (!res.ok) {
+        ST.lastTurnAudit = {
+          hasData: true, turnNo: ST.turnSequenceNo + 1, time: new Date().toLocaleTimeString('ja-JP'),
+          day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: payload.mode,
+          isMovingBefore, isMovingAfter: isMovingBefore, modelId: res.lastModelId || '-',
+          facingBefore, facingAfter: facingBefore,
+          beforeImageUrl: payload.fpvImageUrl, afterImageUrl: payload.fpvImageUrl,
+          promptText: payload.promptText, rawResponse: res.lastRaw || '-', parsedJson: null,
+          actionId: '-', dirName: '-', subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
+          itemName: '-', countVal: '-', goalText: '',
+          emotionId: '-', motionLabel: '-',
+          thoughtText: '', actionLabel: '❌ 通信エラーで輪っか停止（回復なし）',
+          physicalResult: '通信失敗のため行動・回復ともに停止', error: res.reason
+        };
+        if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+          SYS.ui.setTrueLoopState('error', `❌ 通信エラーで停止：${res.reason}`);
+        }
+        showStopMessage('❌ Ai通信エラー（輪っか停止）', `Groq APIと通信できなかったため停止しました。\n理由：${res.reason}`);
         return;
       }
 
-      // 約45%の確率で隣接マスへ1歩散歩（水辺や他キャラと重なりすぎないように移動）
-      if (Math.random() < 0.45) {
-        const shuffled = dirs.slice().sort(() => Math.random() - 0.5);
-        for (let i = 0; i < shuffled.length; i++) {
-          const d = shuffled[i];
-          const nx = res.x + d.dx;
-          const nz = res.z + d.dz;
-          if (nx < -2 || nx > 2 || nz < -2 || nz > 2) continue;
-          if (typeof ROBOT !== 'undefined' && ROBOT.pos && nx === ROBOT.pos.x && nz === ROBOT.pos.z) continue;
-          if (active.some(other => other.id !== res.id && other.x === nx && other.z === nz)) continue;
-          const topLv = (typeof HEIGHT_MAP !== 'undefined' && HEIGHT_MAP[`${nx},${nz}`] !== undefined) ? HEIGHT_MAP[`${nx},${nz}`] : 0;
-          if (Math.abs(topLv - (res.lv || 0)) > 1) continue;
+      // 通信成功：時間経過と共通動作エンジン実行
+      ST.turnSequenceNo++;
+      if (++TIME_STEP >= 20) {
+        TIME_STEP = 0;
+        GAME_DAY++;
+        if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
+          life.commitTodayExpToConfirmed();
+        }
+        DIARY_LOGS.push(`🌅 ${GAME_DAY}日目の朝を迎えた（前日までの経験ポイントを確定）`);
+      }
 
-          res.x = nx;
-          res.z = nz;
-          res.lv = topLv;
-          res.rotY = d.rot;
-          break;
+      const dec = res.data || {};
+      const prevPos = {
+        x: ROBOT.pos.x, z: ROBOT.pos.z, lv: ROBOT.pos.lv,
+        sx: Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2,
+        sz: Number.isFinite(ROBOT.pos.sz) ? ROBOT.pos.sz : 2
+      };
+      const dir = findDirByShortName(dec.dir);
+      const dirShort = dir.name.replace('(斜め)', '');
+      const actionId = String(dec.action || 'rest').trim().toLowerCase();
+      const targetStr = String(dec.target || '').trim().toLowerCase();
+      const talkLine = (typeof dec.talk_line === 'string') ? dec.talk_line.trim() : '';
+
+      const hooks = Object.assign({}, window.ENTITY_HOOKS || {});
+      if (talkLine && hooks.onTalkWithResident) {
+        const origTalk = hooks.onTalkWithResident;
+        hooks.onTalkWithResident = () => origTalk(talkLine);
+      }
+
+      const AE = window.ActionEngine;
+      const actionRes = AE
+        ? AE.executeAction({ action: actionId, dir, target: targetStr }, hooks)
+        : { ok: true, actionLabel: `🔄 ${actionId}`, physicalResult: `${actionId}を実行した` };
+
+      // 6ゲージ・経験・ゾーン・裏ゲージ更新
+      if (AE) {
+        AE.updateSixGaugesAndExp(life, actionRes);
+        const hiddenField = getHiddenFieldForAction(actionId);
+        AE.updateHiddenParamWithStreak(ROBOT, hiddenField, Boolean(actionRes.ok));
+      }
+
+      // 睡眠・休憩（rest）時のみ、AI自身の要約で長期記憶を更新（追加通信ゼロ）
+      if (actionRes.isRestTurn && dec.long_memory && typeof dec.long_memory === 'object') {
+        ROBOT.longTermMemory = ROBOT.longTermMemory || { goal: '', personality: '', learnings: '', residents: {} };
+        if (typeof dec.long_memory.goal === 'string' && dec.long_memory.goal.trim()) {
+          ROBOT.longTermMemory.goal = dec.long_memory.goal.trim().slice(0, 80);
+        }
+        if (typeof dec.long_memory.personality === 'string' && dec.long_memory.personality.trim()) {
+          ROBOT.longTermMemory.personality = dec.long_memory.personality.trim().slice(0, 140);
+        }
+        if (typeof dec.long_memory.learnings === 'string' && dec.long_memory.learnings.trim()) {
+          ROBOT.longTermMemory.learnings = dec.long_memory.learnings.trim().slice(0, 240);
+        }
+        if (typeof dec.long_memory.resident_note === 'string' && dec.long_memory.resident_note.trim()) {
+          const nearRes = (typeof findNearestResident === 'function') ? findNearestResident(2) : null;
+          const rName = nearRes ? nearRes.name : '島の住人';
+          ROBOT.longTermMemory.residents = ROBOT.longTermMemory.residents || {};
+          ROBOT.longTermMemory.residents[rName] = dec.long_memory.resident_note.trim().slice(0, 80);
         }
       }
-    });
 
-    saveEntitiesState();
-    syncAreaAndResidentUI();
-  }
+      const reqEmo = typeof dec.emotion === 'string' ? dec.emotion.trim() : 'normal';
+      ROBOT.emotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[reqEmo]) ? reqEmo : 'normal';
+      ROBOT.bulbEmotion = null;
 
-  function formatResidentsForPrompt() {
-    const active = getCurrentAreaResidents();
-    if (!active.length) return 'このエリアには他の住人はいない。';
-    return active.map(res => {
-      const dist = getDistanceToRobot(res);
-      const dir = getDirLabelFromRobot(res);
-      const reachTag = dist <= 1 ? '【会話できる距離】' : `【${dir}へ${dist}マス先】`;
-      const recentMemo = res.memory.length ? res.memory[res.memory.length - 1] : 'まだ会話していない';
-      return `- ${res.icon}${res.name} ${reachTag} 座標(${res.x},${res.z}) / 性格:${res.personality} / 相手から見た1号機の印象:${res.impressionOfRobot} / 直近の出来事:${recentMemo}`;
-    }).join('\n');
-  }
-
-  // --------------------------------------------------------------------------
-  // 5. エリア切替（マイホーム保護 ＋ 天1〜5・地1〜5の地形パレット適用）
-  // --------------------------------------------------------------------------
-  function captureHomeSnapshot() {
-    if (state.currentAreaId !== 'home') return;
-    state.homeSnapshot = {
-      heightMap: JSON.parse(JSON.stringify(HEIGHT_MAP || {})),
-      chipMap: JSON.parse(JSON.stringify(CHIP_MAP || {})),
-      items: JSON.parse(JSON.stringify(WORLD_ITEMS || []))
-    };
-  }
-
-  function applyPalette(palette) {
-    if (!palette || typeof SPACE_COLORS === 'undefined') return;
-    if (palette.pastelGreenTop !== undefined) SPACE_COLORS.pastelGreenTop = palette.pastelGreenTop;
-    if (palette.pastelGreenMid !== undefined) SPACE_COLORS.pastelGreenMid = palette.pastelGreenMid;
-    if (palette.dryPastelSoil  !== undefined) SPACE_COLORS.dryPastelSoil  = palette.dryPastelSoil;
-    if (palette.wetSoilLv2     !== undefined) SPACE_COLORS.wetSoilLv2     = palette.wetSoilLv2;
-  }
-
-  function applyAreaTerrain(def) {
-    applyPalette(def.palette);
-
-    if (def.id === 'home' && state.homeSnapshot) {
-      Object.keys(HEIGHT_MAP).forEach(k => delete HEIGHT_MAP[k]);
-      Object.assign(HEIGHT_MAP, JSON.parse(JSON.stringify(state.homeSnapshot.heightMap)));
-      CHIP_MAP = JSON.parse(JSON.stringify(state.homeSnapshot.chipMap || {}));
-      WORLD_ITEMS = JSON.parse(JSON.stringify(state.homeSnapshot.items || []));
-    } else {
-      for (let x = -2; x <= 2; x++) {
-        for (let z = -2; z <= 2; z++) {
-          HEIGHT_MAP[`${x},${z}`] = def.defaultHeight ?? 0;
-        }
+      let thoughtText = (typeof dec.thought === 'string' && dec.thought.trim())
+        ? dec.thought.trim()
+        : 'まわりを見ながら、自分のペースで動いてみたよ！';
+      if (talkLine && actionId === 'talk') {
+        thoughtText = `「${talkLine}」${thoughtText}`;
       }
-      if (def.heights) {
-        Object.keys(def.heights).forEach(k => { HEIGHT_MAP[k] = def.heights[k]; });
+
+      const nowTimeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+      if (!Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = [];
+      ROBOT.diaryPages.push({
+        turn: ST.turnSequenceNo,
+        time: nowTimeStr,
+        text: `${actionRes.physicalResult}（気持ち:${thoughtText}）`
+      });
+      while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) {
+        ROBOT.diaryPages.shift();
       }
-      CHIP_MAP = {};
-      if (Array.isArray(def.carves)) {
-        def.carves.forEach(c => {
-          if (c.type === 'top' && typeof carveTopSubLayers === 'function') {
-            carveTopSubLayers(c.x, c.z, HEIGHT_MAP[`${c.x},${c.z}`] ?? 0, c.keep ?? 2);
-          } else if (c.type === 'tunnel' && typeof carveCrawlTunnelBlock === 'function') {
-            carveCrawlTunnelBlock(c.x, c.z, c.lv ?? 0, c.w ?? 3, c.h ?? 2);
-          }
-        });
-      }
-      // 第1段階のアイテムのみ残す（旧 stone / grass / oil は除外）
-      WORLD_ITEMS = (Array.isArray(def.items) ? def.items : [])
-        .filter(it => it && (it.type === 'apple' || it.type === 'water'))
-        .map(it => ({ type: it.type, x: it.x, z: it.z }));
-    }
 
-    // マイホームおよび第1段階エリアには最低1つの湧き水スポットを保証
-    if (!WORLD_ITEMS.some(it => it.type === 'water')) {
-      WORLD_ITEMS.push({ type: 'water', x: -1, z: -1 });
-    }
-    if (typeof enforceOuterWaterWallIntegrity === 'function') enforceOuterWaterWallIntegrity();
-  }
+      ST.lastTurnWasMoving = Boolean(actionRes.moved);
+      DIARY_LOGS.push(`📖 ${GAME_DAY}日目：${actionRes.physicalResult}`);
 
-  function switchAreaById(areaId, silent = false) {
-    if (!isAreaAllowed(areaId)) {
-      if (!silent && typeof showToast === 'function') showToast('このエリアは第1段階では休止中です');
-      return false;
-    }
+      const actEl = document.getElementById('history-action');
+      const msgEl = document.getElementById('message-box');
+      if (actEl) actEl.innerText = actionRes.actionLabel || `🔄 ${actionId}`;
+      if (msgEl) msgEl.innerText = thoughtText;
 
-    const fade = document.getElementById('area-fade');
-    const doSwitch = () => {
-      captureHomeSnapshot();
-      const def = getAreaDef(areaId);
-      state.currentAreaId = def.id;
-      applyAreaTerrain(def);
-
-      if (typeof ROBOT !== 'undefined' && ROBOT.pos) {
-        const sp = def.spawn || { x: 0, z: 0, lv: 0 };
-        ROBOT.pos.x = sp.x;
-        ROBOT.pos.z = sp.z;
-        ROBOT.pos.lv = HEIGHT_MAP[`${sp.x},${sp.z}`] ?? 0;
-        ROBOT.pos.sx = 2;
-        ROBOT.pos.sz = 2;
-        ROBOT.posture = (typeof getSafePostureAt === 'function') ? getSafePostureAt(sp.x, sp.z, ROBOT.pos.lv) : 'stand';
+      if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+        const zoneNote = (life && life.isZone) ? '🔥ゾーン突入中！' : '';
+        SYS.ui.setTrueLoopState('step3', `③ 輪っか成功！${zoneNote}一時記憶(${ROBOT.diaryPages.length}/5P)更新`);
       }
 
       if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-      rebuildResidentMeshes(true);
-      if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
+      if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
+      if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-      if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
       if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-      syncAreaAndResidentUI();
-      saveEntitiesState();
       if (typeof saveWorldState === 'function') saveWorldState();
-      if (!silent && typeof showToast === 'function') showToast(`📍 ${def.name} へ移動しました`);
-    };
 
-    if (fade && !silent) {
-      fade.style.opacity = '1';
-      setTimeout(() => {
-        doSwitch();
-        fade.style.opacity = '0';
-      }, 220);
-    } else {
-      doSwitch();
-    }
-    return true;
-  }
+      const afterImageUrl = CAM.captureRobotFirstPersonImage(ST.lastTurnWasMoving, true, true);
+      const facingAfter = CAM.rotToShortDirName(ROBOT.rotY || 0);
 
-  // --------------------------------------------------------------------------
-  // 6. 上部UI・手帳UI・設定画面エリア移動との接続
-  // --------------------------------------------------------------------------
-  function syncAreaAndResidentUI() {
-    const def = getAreaDef(state.currentAreaId);
-    const active = getCurrentAreaResidents();
+      ST.lastTurnAudit = {
+        hasData: true, turnNo: ST.turnSequenceNo, time: new Date().toLocaleTimeString('ja-JP'),
+        day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: payload.mode,
+        isMovingBefore, isMovingAfter: ST.lastTurnWasMoving, modelId: res.modelId || '-',
+        facingBefore, facingAfter, beforeImageUrl: payload.fpvImageUrl, afterImageUrl,
+        promptText: payload.promptText, rawResponse: res.raw || '-', parsedJson: dec,
+        actionId, dirName: dirShort,
+        subVal: '-', targetVal: targetStr || '-', shapeVal: '-', faceVal: '-',
+        itemName: '-', countVal: '-',
+        goalText: ROBOT.longTermMemory?.goal || `一時記憶 ${ROBOT.diaryPages.length}/5P`,
+        emotionId: ROBOT.emotion, motionLabel: getMotionDisplayName(ROBOT.emotion),
+        thoughtText, actionLabel: actionRes.actionLabel, physicalResult: actionRes.physicalResult, error: ''
+      };
 
-    const areaEl = document.getElementById('ui-area-name');
-    if (areaEl) areaEl.innerText = def.name;
+      // ゲームオーバー処理（体力0 または 冒険合計200滝落下）
+      if (actionRes.gameOver) {
+        const reasonLabel = actionRes.gameOverReason === 'waterfall_adventure_200'
+          ? '🌊 冒険MAX（合計200）で外洋の大滝から落下しゲームオーバーになりました！'
+          : '💀 体力が0になりゲームオーバーになりました！';
+        ROBOT.emotion = 'sad';
+        if (msgEl) msgEl.innerText = `${reasonLabel}（当日経験と裏ゲージが0にリセットされ、マイホームへ戻ります）`;
+        DIARY_LOGS.push(`💀 ${GAME_DAY}日目：${reasonLabel}`);
+        if (typeof showToast === 'function') showToast(reasonLabel);
 
-    const badgeEl = document.getElementById('ui-pet-badge');
-    if (badgeEl) {
-      badgeEl.innerText = active.length
-        ? `🧑‍🤝‍🧑 住人:${active.map(r => r.name).join('・')}`
-        : '🧑‍🤝‍🧑 住人:なし';
-    }
-
-    const dAreaEl = document.getElementById('diary-area-label');
-    if (dAreaEl) dAreaEl.innerText = `📍 ${def.name}`;
-
-    const dResEl = document.getElementById('diary-pet-label');
-    if (dResEl) {
-      dResEl.innerText = active.length
-        ? `🧑‍🤝‍🧑 島の住人：${active.map(r => `${r.icon}${r.name}(${r.x},${r.z})`).join(' ／ ')}`
-        : '🧑‍🤝‍🧑 このエリアに他の住人はいません';
-    }
-  }
-
-  // 設定画面の「テスト用エリア移動」を保存時・選択時に連動
-  if (typeof saveSettings === 'function' && !saveSettings._entitiesHooked) {
-    const _origSave = saveSettings;
-    saveSettings = function() {
-      _origSave.apply(this, arguments);
-      const jumpSel = document.getElementById('setting-jump-area');
-      if (jumpSel && jumpSel.value) {
-        const target = jumpSel.value;
-        jumpSel.value = '';
-        switchAreaById(target, false);
+        setTimeout(() => {
+          if (AE && typeof AE.handleGameOverReset === 'function') {
+            AE.handleGameOverReset(ROBOT, life);
+          }
+          if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
+          if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
+          if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+          if (typeof saveWorldState === 'function') saveWorldState();
+        }, 2000);
       }
-    };
-    saveSettings._entitiesHooked = true;
+    } finally {
+      setTimeout(() => {
+        if (stEl && typeof getActiveBrainBadgeText === 'function') stEl.innerText = getActiveBrainBadgeText();
+        if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+        if (btn) btn.disabled = false;
+      }, 220);
+    }
   }
 
-  // 初期化時に住人・エリア保存も一緒に消去
-  if (typeof resetGameDirectly === 'function' && !resetGameDirectly._entitiesHooked) {
-    const _origReset = resetGameDirectly;
-    resetGameDirectly = async function() {
-      try {
-        const store = (typeof safeStorage !== 'undefined') ? safeStorage : localStorage;
-        if (store) store.removeItem(STORAGE_KEY);
-      } catch (e) {}
-      return await _origReset.apply(this, arguments);
-    };
-    resetGameDirectly._entitiesHooked = true;
-  }
+  window.executeTurn = runTurn;
+  if (typeof executeTurn !== 'undefined') executeTurn = runTurn;
+  const actionBtn = document.getElementById('btn-action');
+  if (actionBtn) actionBtn.onclick = () => window.executeTurn();
 
-  // アニメーション・UI更新へ安全にフック
-  if (typeof updateRobotUnifiedAnimation === 'function' && !updateRobotUnifiedAnimation._entitiesHooked) {
-    const _origAnim = updateRobotUnifiedAnimation;
-    updateRobotUnifiedAnimation = function(t) {
-      _origAnim(t);
-      animateResidents(t);
+  if (typeof getActiveBrainBadgeText === 'function') {
+    getActiveBrainBadgeText = function() {
+      if (ST.commEnabled && (safeStorage.getItem('api_groq') || '').trim()) return '🔄 輪っか稼働(実通信)';
+      if (ST.commEnabled) return '⚠️ Groqキー未設定';
+      return '⏸️ 通信OFF(輪っか停止)';
     };
-    updateRobotUnifiedAnimation._entitiesHooked = true;
   }
+  window.toggleAiCommSwitch = setEnabled;
 
-  if (typeof updateEnvironmentAndUI === 'function' && !updateEnvironmentAndUI._entitiesHooked) {
-    const _origUI = updateEnvironmentAndUI;
-    updateEnvironmentAndUI = function() {
-      const r = _origUI.apply(this, arguments);
-      syncAreaAndResidentUI();
-      return r;
-    };
-    updateEnvironmentAndUI._entitiesHooked = true;
-  }
-
-  // --------------------------------------------------------------------------
-  // 7. 公開API ＆ 初期起動
-  // --------------------------------------------------------------------------
-  window.switchAreaById = switchAreaById;
-  window.ISLAND_ENTITIES = Object.freeze({
-    getCurrentAreaId: () => state.currentAreaId,
-    getCurrentArea: () => getAreaDef(state.currentAreaId),
-    switchAreaById,
-    getResidents: getCurrentAreaResidents,
-    getAllResidents: () => state.residents,
-    getNearbyResidents,
-    findResidentByName,
-    recordResidentInteraction,
-    stepResidentsAfterTurn,
-    formatResidentsForPrompt,
-    rebuildResidentMeshes,
-    syncAreaAndResidentUI
+  const coreApi = Object.freeze({
+    version: '6.0-naked-action-core',
+    portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
+    isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
+    resetPhysicalHistory,
+    getGoal: () => (ROBOT.longTermMemory && ROBOT.longTermMemory.goal) || '',
+    setGoal: (g) => { if (ROBOT.longTermMemory) ROBOT.longTermMemory.goal = String(g || '').slice(0, 80); },
+    openVisionMonitor: (tab) => SYS.ui && SYS.ui.openVisionMonitor(tab),
+    enablePinchZoomOnAllModals: () => SYS.ui && SYS.ui.enablePinchZoomOnAllModals(),
+    resetAllModalZooms: () => SYS.ui && SYS.ui.resetAllModalZooms(),
+    buildTurnCopyText: () => (SYS.ui && SYS.ui.buildTurnCopyText) ? SYS.ui.buildTurnCopyText() : '',
+    getLastTurnAudit: () => ST.lastTurnAudit,
+    getLastInspection: () => ST.lastTurnAudit
   });
+  Object.defineProperty(window, 'AICommCore', { value: coreApi, writable: false, configurable: false });
 
-  loadEntitiesState();
-  // 起動時に現在エリアを復元（マイホームの場合は既存地形を崩さず住人だけ配置）
-  if (state.currentAreaId !== 'home') {
-    applyAreaTerrain(getAreaDef(state.currentAreaId));
-    if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-  }
-  rebuildResidentMeshes(true);
-  syncAreaAndResidentUI();
-
-  if (window.DebugGuard) window.DebugGuard.markLoaded('entities.js');
+  SYS.core = { buildPerceptionPayload, setEnabled, setVisionMode, resetPhysicalHistory, runTurn };
+  if (window.DebugGuard) window.DebugGuard.markLoaded('ai_core.js');
 })();
