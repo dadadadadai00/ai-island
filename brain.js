@@ -1,9 +1,8 @@
 // ============================================================================
-// 【コア①：20種モーション・5×5体格定義・新6ゲージ・0スタート特徴＆記憶コア】
+// 【コア①：20種モーション・5×5体格定義・新6ゲージ5段階管理・0スタート特徴＆記憶コア】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーション定義を完全保持
-// ・新・基本6ゲージ（体力・水分・空腹・元気・充実・経験）5段階管理・1日25ターン制
-// ・キャラの特徴＆裏ゲージ（5項目）は初期化時すべて0スタート（裏は操作不可）
-// ・1分割サブ座標を壊さない座標管理＋日記帳への体格別代謝表示
+// ・新5段階基準（70〜100:良好 / 40〜69:普通 / 20〜39:注意 / 1〜19:危険 / 0:限界）
+// ・1日25ターン制・キャラの特徴＆裏ゲージ0スタート・日記帳に住人6ゲージも表示
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -73,7 +72,7 @@ DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; }
 let OBS_MODE = 'free';
 let AI_MEMORY = [];
 let currentDiaryTab = 'base';
-const TURNS_PER_DAY = 25; // 1日25ターン（朝・昼・夕・夜・深夜 × 各5ターン）
+const TURNS_PER_DAY = 25;
 
 function updateModeUI() {}
 
@@ -138,15 +137,19 @@ const safeStorage = {
 };
 
 // ============================================================================
-// 【新・基本6ゲージ管理クラス（5段階判定・ゾーン・当日経験分離）】
+// 【新・基本6ゲージ5段階状態判定（70〜100良好 / 40〜69普通 / 20〜39注意 / 1〜19危険 / 0限界）】
 // ============================================================================
+function getGaugeStatusInfo(val) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+  if (v >= 70) return { level: 5, label: '良好', isLow: false, isLimit: false };
+  if (v >= 40) return { level: 4, label: '普通', isLow: false, isLimit: false };
+  if (v >= 20) return { level: 3, label: '注意', isLow: false, isLimit: false };
+  if (v >= 1)  return { level: 2, label: '危険', isLow: true,  isLimit: false };
+  return              { level: 1, label: '限界', isLow: true,  isLimit: true  };
+}
+
 function getFiveStageLevel(val) {
-  const v = Math.max(0, Math.min(100, Number(val) || 0));
-  if (v >= 85) return 5;
-  if (v >= 65) return 4;
-  if (v >= 40) return 3;
-  if (v >= 20) return 2;
-  return 1;
+  return getGaugeStatusInfo(val).level;
 }
 
 class LifeCore {
@@ -209,7 +212,7 @@ class LifeCore {
 }
 
 // ============================================================================
-// 【5×5×5空間データ・水際保護壁（水面下sy=0〜2のみ保護）・キャラ0スタート状態】
+// 【5×5×5空間データ・水際保護壁・キャラ0スタート状態】
 // ============================================================================
 const AREA1_MAX_GROUND_LV = 5;
 const AREA1_MIN_UNDER_LV  = -4;
@@ -348,7 +351,6 @@ function applyRobotBulbColor() {
   }
 }
 
-// 1分割ブロック移動を壊さずにサブ座標(0〜4)と足元高さ(subY)だけ整合させる
 function clampCharSubPosForBodySize() {
   if (!ROBOT || !ROBOT.pos) return;
   ROBOT.pos.sx = Math.max(0, Math.min(4, Math.round(Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2)));
@@ -938,14 +940,28 @@ function renderDiaryModal() {
 
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
+    const hInf = getGaugeStatusInfo(st.health);
+    const tInf = getGaugeStatusInfo(st.thirst);
+    const uInf = getGaugeStatusInfo(st.hunger);
+    const eInf = getGaugeStatusInfo(st.energy);
+    const fInf = getGaugeStatusInfo(st.fulfillment);
     sixGrid.innerHTML = [
-      `<div class="diary-six-cell">❤️ 体力：${st.health}<span class="diary-six-sub">段階 ${getFiveStageLevel(st.health)}/5</span></div>`,
-      `<div class="diary-six-cell">💧 水分：${st.thirst}<span class="diary-six-sub">段階 ${getFiveStageLevel(st.thirst)}/5</span></div>`,
-      `<div class="diary-six-cell">🍙 空腹：${st.hunger}<span class="diary-six-sub">段階 ${getFiveStageLevel(st.hunger)}/5</span></div>`,
-      `<div class="diary-six-cell">⚡ 元気：${st.energy}<span class="diary-six-sub">段階 ${getFiveStageLevel(st.energy)}/5</span></div>`,
-      `<div class="diary-six-cell">✨ 充実：${st.fulfillment}${st.isZone ? '🔥' : ''}<span class="diary-six-sub">${st.isZone ? 'ゾーン中(5/5)' : `段階 ${getFiveStageLevel(st.fulfillment)}/5`}</span></div>`,
+      `<div class="diary-six-cell">❤️ 体力：${st.health}<span class="diary-six-sub">${hInf.label} (${hInf.level}/5)</span></div>`,
+      `<div class="diary-six-cell">💧 水分：${st.thirst}<span class="diary-six-sub">${tInf.label} (${tInf.level}/5)</span></div>`,
+      `<div class="diary-six-cell">🍙 空腹：${st.hunger}<span class="diary-six-sub">${uInf.label} (${uInf.level}/5)</span></div>`,
+      `<div class="diary-six-cell">⚡ 元気：${st.energy}<span class="diary-six-sub">${eInf.label} (${eInf.level}/5)</span></div>`,
+      `<div class="diary-six-cell">✨ 充実：${st.fulfillment}${st.isZone ? '🔥' : ''}<span class="diary-six-sub">${st.isZone ? 'ゾーン(良好)' : `${fInf.label} (${fInf.level}/5)`}</span></div>`,
       `<div class="diary-six-cell">🎓 経験：${st.totalExp}<span class="diary-six-sub">確定${st.expConfirmed}＋当日${st.expToday}</span></div>`
     ].join('');
+  }
+
+  // 住人たちの6ゲージも日記帳に表示
+  const dpEl = document.getElementById('diary-pet-label');
+  if (dpEl && window.ACTIVE_ENTITIES && Array.isArray(window.ACTIVE_ENTITIES.residents) && window.ACTIVE_ENTITIES.residents.length) {
+    dpEl.innerText = window.ACTIVE_ENTITIES.residents.map(r => {
+      const g = r.gauges || { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60 };
+      return `${r.icon}${r.name}(体${g.health}/水${g.thirst}/食${g.hunger}/元${g.energy})`;
+    }).join(' ／ ');
   }
 
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
