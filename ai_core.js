@@ -1,9 +1,9 @@
 // ============================================================================
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
-// ・住人非表示（デフォルト）時は1号機単独データ＆単独JSON枠へ最適化（省トークン・会話ノイズゼロ）
-// ・西端交換所（土5個→リンゴ1個・exchange動作）と残りターン物理事実を送信
-// ・一時記憶はオウム返しを防ぐため物理事実ベースで簡潔に記録
+// ・住人非表示（デフォルト）時は1号機単独データ＆単独JSON枠へ最適化
+// ・外周海水の飲水不可・海上状態の物理事実を正確に提示
+// ・一時記憶で同一失敗が連続した場合は1行へ圧縮集約（×N回連続失敗）し自己ループを防止
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -115,6 +115,7 @@
 
     const stLbl = (v) => (typeof getGaugeStatusInfo === 'function') ? getGaugeStatusInfo(v).label : '';
     const condFacts = [];
+    if (surr.inWater) condFacts.push('現在海上（外側の水は海水のためdrink不可・swimで島の岸へ泳いで上陸可）');
     if (st.thirst <= 0) condFacts.push(`水分が限界(0)で毎T体力-${bs.starveHealthDrain}`);
     else if (st.thirst < 40) condFacts.push(`水分あと約${Math.max(1, Math.ceil(st.thirst / Math.max(1, bs.baseThirstDrain)))}Tで限界0`);
     if (st.hunger <= 0) condFacts.push(`空腹が限界(0)で毎T体力-${bs.starveHealthDrain}`);
@@ -122,7 +123,7 @@
     if (st.energy <= 0) condFacts.push(`元気が限界(0)で毎T体力-${bs.starveHealthDrain}`);
     else if (st.energy < 20) condFacts.push('元気が危険(重動作ふらつきあり)');
     if (st.health < 20) condFacts.push('体力が危険(0でゲームオーバー)');
-    const condLine = condFacts.length ? `\n[体調の物理事実] ${condFacts.join(' / ')}` : '';
+    const condLine = condFacts.length ? `\n[物理事実] ${condFacts.join(' / ')}` : '';
 
     const tr = (typeof ROBOT !== 'undefined' && ROBOT.traits) ? ROBOT.traits : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
     const hd = (typeof ROBOT !== 'undefined' && ROBOT.hiddenParams) ? ROBOT.hiddenParams : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -144,7 +145,7 @@
     const ltmBlock = ltmLines.length ? ltmLines.join('\n') : '白紙';
 
     const shortMemText = pages.length
-      ? pages.map((p, i) => `${i + 1}:${String(p.text || '').slice(0, 56)}`).join('\n')
+      ? pages.map((p, i) => `${i + 1}:${String(p.text || '').slice(0, 68)}`).join('\n')
       : '白紙';
 
     const sleepNote = surr.sleepTurnsLeft > 0 ? `睡眠中(残${surr.sleepTurnsLeft}T)` : '起床';
@@ -167,7 +168,7 @@
 体:${st.health}(${stLbl(st.health)}) 水:${st.thirst}(${stLbl(st.thirst)}) 食:${st.hunger}(${stLbl(st.hunger)}) 元:${st.energy}(${stLbl(st.energy)}) 充:${st.fulfillment}(${st.isZone ? 'ゾーン' : stLbl(st.fulfillment)}) 経:${st.totalExp}
 (1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} 回復 食+${bs.eatHungerGain}/水+${bs.drinkThirstGain})${condLine}
 [特徴+裏] 冒:${tr.adventure}+${hd.adventure}/200 芸:${tr.art}+${hd.art} 力:${tr.power}+${hd.power} 優:${tr.kindness}+${hd.kindness} 賢:${tr.wisdom}+${hd.wisdom}
-[身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘${bs.digQuota}(高${bs.digReachH}) 積${bs.maxStackHeight} 座標(${surr.absX},${surr.absZ}) 向:${facing} ${surr.inWater ? `海中(深${surr.diveDepth})` : `陸(${ROBOT.posture || 'stand'})`}
+[身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘${bs.digQuota}(高${bs.digReachH}) 積${bs.maxStackHeight} 座標(${surr.absX},${surr.absZ}) 向:${facing} ${surr.inWater ? `海中(深${surr.diveDepth}・海水)` : `陸(${ROBOT.posture || 'stand'})`}
 [所持(${surr.bagCount}/${surr.carryCap})] ${surr.bag.length ? surr.bag.join('・') : 'なし'} (うち土:${surr.soilInBag}個)
 [周囲(1分割距離)] 地形:${surr.surroundingsText} / 散らばり土:${surr.nearbySoilText} / 落下物:${surr.nearbyItemsText} / 環境:${entText}${residentSection}
 [長期記憶]
@@ -178,7 +179,7 @@ ${shortMemText}
 move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳上陸 / dive(target:down/up)
 dig(dir,target:front/down):素手掘り(前か足元downを掘り、土が周囲へ散らばる) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
 exchange:交換所(距離1)へ持っている土を預ける(累計5個でリンゴ1個獲得・複数回預け可) / ${socialActionsLine}throw(dir):投げる / push(dir):土を押す・蹴り崩す
-eat:食べる(所持or距離1) / drink:湧き水(距離1) / rest:睡眠8T(この時のみlong_memory更新) / play:遊ぶ
+eat:食べる(所持or距離1) / drink:湧き水(陸上・距離1のみ・海水不可) / rest:睡眠8T(この時のみlong_memory更新) / play:遊ぶ
 [JSON出力(自然文は日本語のみ・英語禁止)]
 ${jsonSchemaLine}`;
 
@@ -241,7 +242,13 @@ ${jsonSchemaLine}`;
         if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
           SYS.ui.setTrueLoopState('error', `❌ 通信エラーで停止：${res.reason}`);
         }
-        showStopMessage('❌ Ai通信エラー（輪っか停止）', `Groq APIと通信できなかったため停止しました。\n理由：${res.reason}`);
+        const isJsonErr = String(res.reason || '').includes('HTTP 200');
+        showStopMessage(
+          isJsonErr ? '⚠️ 返答JSON解析失敗（停止）' : '❌ Ai通信エラー（輪っか停止）',
+          isJsonErr
+            ? `Groqとの通信(200)は成功しましたが、返答JSONを読み取れなかったため停止しました。\n理由：${res.reason}`
+            : `Groq APIと通信できなかったため停止しました。\n理由：${res.reason}`
+        );
         return;
       }
 
@@ -334,14 +341,29 @@ ${jsonSchemaLine}`;
         thoughtText = `${thoughtText}\n${repLines}`;
       }
 
-      // 一時記憶はオウム返しを防ぐため物理結果ベースで簡潔記録
+      // 一時記憶：同一失敗の連打は新ページを増やさず1行へ圧縮集約（自己ループ防止）
       const nowTimeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
       if (!Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = [];
-      ROBOT.diaryPages.push({
-        turn: ST.turnSequenceNo,
-        time: nowTimeStr,
-        text: actionRes.physicalResult
-      });
+      const rawResult = String(actionRes.physicalResult || '');
+      const lastPage = ROBOT.diaryPages[ROBOT.diaryPages.length - 1];
+      const lastBase = lastPage ? String(lastPage.baseText || lastPage.text || '') : '';
+
+      if (!actionRes.ok && lastPage && lastBase === rawResult) {
+        const nextCount = (Number(lastPage.repeatCount) || 1) + 1;
+        lastPage.turn = ST.turnSequenceNo;
+        lastPage.time = nowTimeStr;
+        lastPage.baseText = rawResult;
+        lastPage.repeatCount = nextCount;
+        lastPage.text = `${rawResult}（×${nextCount}回連続失敗）`;
+      } else {
+        ROBOT.diaryPages.push({
+          turn: ST.turnSequenceNo,
+          time: nowTimeStr,
+          baseText: rawResult,
+          repeatCount: 1,
+          text: rawResult
+        });
+      }
       while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) ROBOT.diaryPages.shift();
 
       ST.lastTurnWasMoving = Boolean(actionRes.moved);
@@ -422,7 +444,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '6.5-solo-exchange-spot',
+    version: '6.6-medium-reasoning-dedup',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
