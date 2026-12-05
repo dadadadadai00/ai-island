@@ -1,6 +1,7 @@
 // ============================================================================
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準による厳密移動＆距離判定
+// ・足元コア中央値による接地判定（外周角での空中浮き防止）＆両足直下プローブ
 // ・掘った土の周囲散らばり物理／素手持ち運び（体格連動上限）／積み上げ＆出口閉塞
 // ・完全詰み時の蹴り崩し脱出（push）／体格別基礎代謝＆回復／冒険MAX(200)滝落下
 // ============================================================================
@@ -21,7 +22,6 @@
     DEFAULT_SLEEP_TURNS: 8
   };
 
-  // --- 環境・アイテムの性質タグ定義 ---
   const ITEM_TAGS = AE.ITEM_TAGS = {
     soil:   { id: 'soil',   name: '土の塊',     tags: ['持てる', '置ける', '積める', '渡せる', '投げられる', '自然'] },
     apple:  { id: 'apple',  name: 'リンゴ',     tags: ['持てる', '置ける', '渡せる', '投げられる', '食べられる', '甘い'] },
@@ -188,7 +188,7 @@
       moveStep: 6 - wRank,
       safeDropH: hRank,
       maxStackHeight: hRank * 2,
-      carryCap: Math.max(2, hRank * wRank + 2), // 体格連動（極小1×1=3個 〜 巨大5×5=27個）
+      carryCap: Math.max(2, hRank * wRank + 2),
       throwMaxDist: hRank + 1,
       baseThirstDrain: Math.round(1 + sizeAvg),
       baseHungerDrain: Math.round(1 + sizeAvg),
@@ -308,35 +308,42 @@
       .some(s => totalSubY >= s.floorSubY && totalSubY < s.floorSubY + s.count);
   }
 
-  // 掘った土の散らばり先決定（穴の中に詰め戻さず、手前・周囲の空き床へ転がり散らばる）
+  // 任意の3Dワールド(wx, wz)の直下の床Yを正確に取得（両足IK＆浮き防止用）
+  function getGroundYAtWorldXZ(wx, wz, refSubY = 0) {
+    const ax = Math.round(wx / CONST.SUB_SIZE + 2);
+    const az = Math.round(wz / CONST.SUB_SIZE + 2);
+    if (!isInsideLandAbs(ax, az)) return null;
+    const areaId = getCurAreaId();
+    // 頭上の屋根へ吸われないよう、現在足元+2分割から下向きに探索
+    const probeStart = Math.round(refSubY) + 3;
+    const solid = findFloorSubYBelow(ax, az, probeStart);
+    const loose = getLooseSoilAtFloor(ax, az, solid, areaId);
+    return (solid + loose) * CONST.SUB_SIZE;
+  }
+
+  // 掘った土の散らばり先決定
   function findScatterLandingSpot(dugAbsX, dugAbsZ, dugSubY, pAbsX, pAbsZ, baseSubY, stats, areaId, hooks = {}) {
     const candidates = [];
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
     const rMinX = pAbsX + minOff, rMaxX = pAbsX + maxOff;
     const rMinZ = pAbsZ + minOff, rMaxZ = pAbsZ + maxOff;
 
-    // キャラ周囲1〜2分割の陸地床を候補として収集（キャラ自身の足元は避ける）
     for (let ox = minOff - 2; ox <= maxOff + 2; ox++) {
       for (let oz = minOff - 2; oz <= maxOff + 2; oz++) {
         const cx = pAbsX + ox, cz = pAbsZ + oz;
         if (!isInsideLandAbs(cx, cz)) continue;
         if (cx >= rMinX && cx <= rMaxX && cz >= rMinZ && cz <= rMaxZ) continue;
-        // 掘った穴の座標そのものは後回し（まず手前の開けた床へ転がす）
         if (cx === dugAbsX && cz === dugAbsZ) continue;
-        // 住人や湧き水スポットの上には落とさない
         if (typeof hooks.checkOverlapObstacle === 'function') {
           const obs = hooks.checkOverlapObstacle(cx, cz, 1);
           if (obs && obs.blocked) continue;
         }
-        // キャラの足元付近で空気が開いている床を探す
         if (hasSolidTerrainAtAbsSubY(cx, baseSubY, cz)) continue;
         const fy = findFloorSubYBelow(cx, cz, baseSubY + 1);
         const curCnt = getLooseSoilAtFloor(cx, cz, fy, areaId);
-        // 天井がつかえるほど埋まっていれば除外
         if (hasSolidTerrainAtAbsSubY(cx, fy + curCnt, cz)) continue;
         const distFromDug = Math.hypot(cx - dugAbsX, cz - dugAbsZ);
         const distFromPlayer = getFootprintEdgeDist(pAbsX, pAbsZ, stats.wRank, cx, cz, 1);
-        // すでに積まれている数が少ない床を優先して周囲へ均等に散らばらせる
         const score = curCnt * 10 + distFromPlayer * 2.5 + distFromDug;
         candidates.push({ absX: cx, absZ: cz, floorSubY: fy, score });
       }
@@ -346,8 +353,6 @@
       candidates.sort((a, b) => a.score - b.score);
       return candidates[0];
     }
-
-    // 周囲が完全に囲まれている・空きがない場合のみ、掘った場所の床へ落とす
     return {
       absX: dugAbsX,
       absZ: dugAbsZ,
@@ -368,20 +373,30 @@
     });
   }
 
-  function computeFootprintFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
+  // 足元コア（外周端ではなく両足・重心直下）の中央値で接地高さを計算（空中浮き防止）
+  function computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
     const areaId = getCurAreaId();
-    const { minOff, maxOff } = getFootprintBounds(wRank);
-    let highest = getMinSubY();
+    const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
+    const minOff = w >= 3 ? -1 : 0;
+    const maxOff = w >= 3 ? 1 : (w === 2 ? 1 : 0);
+    const samples = [];
+
     for (let ox = minOff; ox <= maxOff; ox++) {
       for (let oz = minOff; oz <= maxOff; oz++) {
         const cx = centerAbsX + ox, cz = centerAbsZ + oz;
         if (!isInsideLandAbs(cx, cz)) continue;
         const solid = findFloorSubYBelow(cx, cz, hintSubY);
         const loose = getLooseSoilAtFloor(cx, cz, solid, areaId);
-        if (solid + loose > highest) highest = solid + loose;
+        samples.push(solid + loose);
       }
     }
-    return highest;
+    if (!samples.length) return getMinSubY();
+    samples.sort((a, b) => a - b);
+    return samples[Math.floor((samples.length - 1) / 2)];
+  }
+
+  function computeFootprintFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
+    return computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
   }
 
   function getRobotBaseSubY() {
@@ -390,7 +405,7 @@
     if (Number.isFinite(r.subY)) return Math.round(r.subY);
     const stats = getBodyStats();
     const { absX, absZ } = getRobotAbsPos();
-    const fy = computeFootprintFloorSubY(absX, absZ, stats.wRank, 20);
+    const fy = computeSupportFloorSubY(absX, absZ, stats.wRank, 20);
     if (r) r.subY = fy;
     return fy;
   }
@@ -413,7 +428,7 @@
     return minClear;
   }
 
-  // --- 1分割ステップ評価（積み上げ土や散らばり土で出口を塞ぐと本当に出られなくなる） ---
+  // --- 1分割ステップ評価（壁衝突は外周幅で厳密判定・着地高さは足元コア中央値で浮き防止） ---
   function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}) {
     if (isBeyondWaterfallEdgeAbs(nextAbsX, nextAbsZ)) {
       if (isAdventureMax200()) {
@@ -439,8 +454,10 @@
 
     const areaId = getCurAreaId();
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
+    const coreMin = stats.wRank >= 3 ? -1 : 0;
+    const coreMax = stats.wRank >= 3 ? 1 : (stats.wRank === 2 ? 1 : 0);
     const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb;
-    let highestFloorY = getMinSubY();
+    const coreSamples = [];
 
     for (let ox = minOff; ox <= maxOff; ox++) {
       for (let oz = minOff; oz <= maxOff; oz++) {
@@ -470,16 +487,23 @@
           const looseBelow = getLooseSoilAtFloor(cx, cz, solidBelow, areaId);
           cellFloorY = Math.min(curBaseSubY, solidBelow + looseBelow);
         }
-        if (cellFloorY > highestFloorY) highestFloorY = cellFloorY;
+
+        if (ox >= coreMin && ox <= coreMax && oz >= coreMin && oz <= coreMax) {
+          coreSamples.push(cellFloorY);
+        }
       }
     }
 
-    const diffSub = highestFloorY - curBaseSubY;
+    if (!coreSamples.length) return { ok: false, reason: '足場がない' };
+    coreSamples.sort((a, b) => a - b);
+    const destFloorY = coreSamples[Math.floor((coreSamples.length - 1) / 2)];
+    const diffSub = destFloorY - curBaseSubY;
+
     if (diffSub > maxClimbUp) {
       return { ok: false, reason: `段差が急で登れない（+${diffSub}段）` };
     }
 
-    const clearance = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, highestFloorY, stats.wRank);
+    const clearance = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, destFloorY, stats.wRank);
     let nextPosture = (curPosture === 'swim' || curPosture === 'dive') ? 'stand' : curPosture;
     if (nextPosture === 'stand' && clearance < stats.standH) {
       if (clearance >= stats.crawlH) nextPosture = 'crawl';
@@ -496,7 +520,7 @@
       stepKind = (drop <= stats.safeDropH) ? 'safe_drop' : 'high_drop';
     }
 
-    return { ok: true, enterWater: false, destSubY: highestFloorY, nextPosture, diffSub, stepKind };
+    return { ok: true, enterWater: false, destSubY: destFloorY, nextPosture, diffSub, stepKind };
   }
 
   function applyAbsPositionToRobot(absX, absZ, subY, posture) {
@@ -512,7 +536,6 @@
     ROBOT.posture = posture;
   }
 
-  // 周囲センサー（頭上の屋根ではなく、キャラの足元高さ基準で正確に段差・散らばり土を検出）
   function getSurroundingsSummary() {
     const areaId = getCurAreaId();
     const stats = getBodyStats();
@@ -531,11 +554,10 @@
       const edge = getFrontEdgeOffset(d.dx, d.dz, stats.wRank);
       const tx = absX + edge.ox, tz = absZ + edge.oz;
       if (isBeyondWaterfallEdgeAbs(tx, tz)) {
-        notes.push(`${d.name}:外周の滝`);
+        notes.push(`${d.name}:滝`);
       } else if (isInsideSwimmableSeaAbs(tx, tz)) {
-        notes.push(`${d.name}:海(泳げる)`);
+        notes.push(`${d.name}:海`);
       } else {
-        // 目の前の足元高さ〜到達高さの床・散らばり土を正確に調べる
         const probeTop = baseSubY + stats.digReachH + 1;
         const floorY = findFloorSubYBelow(tx, tz, probeTop);
         const loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
@@ -543,20 +565,14 @@
         const hasWallAtFoot = hasSolidTerrainAtAbsSubY(tx, baseSubY, tz);
         const diff = effectiveTop - baseSubY;
 
-        if (hasWallAtFoot && diff > stats.climbMax) {
-          notes.push(`${d.name}:高い壁(+${diff}分割)`);
-        } else if (diff > 0) {
-          notes.push(`${d.name}:段差+${diff}分割${loose > 0 ? `(積み土${loose}個)` : ''}`);
-        } else if (diff < 0) {
-          notes.push(`${d.name}:段差${diff}分割`);
-        } else {
-          notes.push(`${d.name}:通行可`);
-        }
-        if (loose > 0) nearSoils.push(`${d.name}の床に散らばり土${loose}個(拾える/押せる)`);
+        if (hasWallAtFoot && diff > stats.climbMax) notes.push(`${d.name}:壁+${diff}`);
+        else if (diff > 0) notes.push(`${d.name}:+${diff}${loose > 0 ? `(土${loose})` : ''}`);
+        else if (diff < 0) notes.push(`${d.name}:${diff}`);
+        else notes.push(`${d.name}:平`);
+        if (loose > 0) nearSoils.push(`${d.name}土${loose}`);
       }
     });
 
-    // 斜め含む足元周囲1分割の散らばり土も拾える対象として把握
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
     let totalReachableSoil = 0;
     for (let ox = minOff - 1; ox <= maxOff + 1; ox++) {
@@ -574,11 +590,9 @@
       const meta = ITEM_TAGS[it.id] || { name: it.id, tags: [] };
       const d = getFootprintEdgeDist(absX, absZ, stats.wRank, it.absX, it.absZ, 1);
       const dirLbl = getRelativeDirName(absX, absZ, stats.wRank, it.absX, it.absZ, 1);
-      return `${meta.name}×${it.count}(${dirLbl}・フチ距離${d}分割)[${meta.tags.join('・')}]`;
+      return `${meta.name}×${it.count}(${dirLbl}${d})`;
     });
-    if (totalReachableSoil > 0) {
-      nearDrops.unshift(`散らばり土×${totalReachableSoil}(手の届く距離1分割以内・pickupで拾える)`);
-    }
+    if (totalReachableSoil > 0) nearDrops.unshift(`散らばり土×${totalReachableSoil}(距離1・pickup可)`);
 
     return {
       inWater: AE.state.inWater,
@@ -588,9 +602,9 @@
       absX, absZ, baseSubY,
       bagCount: AE.state.bag.length,
       carryCap: stats.carryCap,
-      bag: AE.state.bag.map(id => ITEM_TAGS[id] ? `${ITEM_TAGS[id].name}(${ITEM_TAGS[id].tags.join('/')})` : id),
-      surroundingsText: notes.join(' / ') || '平坦な地面',
-      nearbySoilText: nearSoils.join(' / ') || 'なし',
+      bag: AE.state.bag.map(id => ITEM_TAGS[id] ? ITEM_TAGS[id].name : id),
+      surroundingsText: notes.join(' '),
+      nearbySoilText: nearSoils.join(' ') || 'なし',
       nearbyItemsText: nearDrops.join('、') || 'なし'
     };
   }
@@ -611,16 +625,14 @@
       AE.state.talkStreak = 0;
       AE.state.lastTalkTargetId = null;
     }
-    if (action !== 'rest') {
-      AE.state.sleepTurnsLeft = 0;
-    }
+    if (action !== 'rest') AE.state.sleepTurnsLeft = 0;
 
     const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture'];
     if (directionalActions.includes(action) && dir && Number.isFinite(dir.rot) && typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.rotY = dir.rot;
     }
 
-    // 1. 歩く・登る・降りる（move）
+    // 1. move
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -645,19 +657,14 @@
           return {
             ok: true, gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
             actionLabel: '🌊 冒険心MAXで外洋を越え、大滝から落下した！',
-            physicalResult: 'キャラの特徴「ぼうけん(100)」と裏ゲージ「ぼうけん(100)」の合計200に達し、海を越えて滝から落下した（ゲームオーバー）'
+            physicalResult: 'ぼうけん合計200（MAX）に達し、海を越えて滝から落下した（ゲームオーバー）'
           };
         }
 
-        if (ev.enterWater) {
-          AE.state.inWater = true; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
-        } else if (AE.state.inWater) {
-          AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
-        }
+        if (ev.enterWater) { AE.state.inWater = true; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
+        else if (AE.state.inWater) { AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
 
-        if (ev.stepKind === 'high_drop') {
-          fallDamageTotal += computeFallDamage(-ev.diffSub, stats);
-        }
+        if (ev.stepKind === 'high_drop') fallDamageTotal += computeFallDamage(-ev.diffSub, stats);
 
         curX = nx; curZ = nz; curY = ev.destSubY; curPosture = ev.nextPosture;
         lastKind = ev.stepKind;
@@ -669,8 +676,8 @@
       if (moved > 0) {
         applyAbsPositionToRobot(curX, curZ, curY, curPosture);
         saveState();
-        const dmgText = fallDamageTotal > 0 ? `（高所落下で体力-${fallDamageTotal}）` : '';
-        const stopText = stopReason ? `。途中で${stopReason}のため停止` : '';
+        const dmgText = fallDamageTotal > 0 ? `（落下ダメージ-${fallDamageTotal}）` : '';
+        const stopText = stopReason ? `。途中で${stopReason}` : '';
         return {
           ok: true, moved: true, fallDamage: fallDamageTotal,
           energyCost: AE.state.inWater ? 5 : Math.max(1, Math.ceil(moved * 0.7)),
@@ -678,17 +685,17 @@
           hungerCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
           motionHint: AE.state.inWater ? 'swim' : lastKind,
           actionLabel: `👣 ${dName}へ${moved}分割移動${dmgText}`,
-          physicalResult: `${dName}へ${moved}分割ブロック移動した（上限${stats.moveStep}分割）${dmgText}${stopText}`
+          physicalResult: `${dName}へ${moved}分割移動した${dmgText}${stopText}`
         };
       }
       return {
         ok: false, moved: false, motionHint: 'blocked',
         actionLabel: `🚫 ${dName}へ進めなかった（${stopReason}）`,
-        physicalResult: `${dName}へ進もうとしたが、${stopReason}のため1分割も進めなかった`
+        physicalResult: `${dName}へ進めず（${stopReason}）`
       };
     }
 
-    // 2. 泳ぐ・潜る（swim / dive）
+    // 2. swim / dive
     if (action === 'swim' || action === 'dive') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (!AE.state.inWater) {
@@ -702,11 +709,11 @@
           return {
             ok: true, moved: true, energyCost: 5, thirstCost: 1, hungerCost: 2,
             motionHint: action === 'dive' ? 'dive' : 'swim',
-            actionLabel: action === 'dive' ? '🤿 海へ飛び込み水中へ潜った' : '🏊 海へ入り水面を泳ぎ始めた',
-            physicalResult: action === 'dive' ? '海へ入って水中へ潜った' : '海へ入って水面を泳ぎ始めた'
+            actionLabel: action === 'dive' ? '🤿 海へ潜った' : '🏊 海を泳ぎ始めた',
+            physicalResult: action === 'dive' ? '海へ入って水中へ潜った' : '海へ入って泳ぎ始めた'
           };
         }
-        return { ok: false, motionHint: 'idle', actionLabel: '🏊 ここは陸地のため泳げなかった', physicalResult: '足元に水がないため泳げなかった（島のフチの海まで1分割ずつ歩く必要がある）' };
+        return { ok: false, motionHint: 'idle', actionLabel: '🏊 ここは陸地のため泳げなかった', physicalResult: '陸地のため泳げなかった' };
       }
 
       if (action === 'dive') {
@@ -714,19 +721,19 @@
           AE.state.diveDepth = 0; AE.state.diveTurns = 0;
           applyAbsPositionToRobot(absX, absZ, CONST.WATER_SURFACE_SUB_Y, 'swim');
           saveState();
-          return { ok: true, energyCost: 3, motionHint: 'swim', actionLabel: '🏊 水面へ浮上した', physicalResult: '水中から水面へ浮上した' };
+          return { ok: true, energyCost: 3, motionHint: 'swim', actionLabel: '🏊 水面へ浮上した', physicalResult: '水面へ浮上した' };
         }
         AE.state.diveTurns = (AE.state.diveTurns || 0) + 1;
         if (AE.state.diveTurns > CONST.MAX_DIVE_TURNS) {
           AE.state.diveDepth = 0; AE.state.diveTurns = 0;
           applyAbsPositionToRobot(absX, absZ, CONST.WATER_SURFACE_SUB_Y, 'swim');
           saveState();
-          return { ok: true, energyCost: 5, motionHint: 'swim', actionLabel: '😮‍💨 息が苦しくなり自動で水面へ浮上した', physicalResult: '潜り続けて息が苦しくなったため自動で水面へ浮上した' };
+          return { ok: true, energyCost: 5, motionHint: 'swim', actionLabel: '😮‍💨 息継ぎのため自動で水面へ浮上した', physicalResult: '息が苦しくなり自動で水面へ浮上した' };
         }
         AE.state.diveDepth = Math.min(2, (AE.state.diveDepth || 0) + 1);
         applyAbsPositionToRobot(absX, absZ, CONST.WATER_SURFACE_SUB_Y - AE.state.diveDepth, 'dive');
         saveState();
-        return { ok: true, energyCost: 6, thirstCost: 1, hungerCost: 2, motionHint: 'dive', actionLabel: `🤿 水中（深さ${AE.state.diveDepth}）へ潜った`, physicalResult: `海中の深さ${AE.state.diveDepth}まで潜った` };
+        return { ok: true, energyCost: 6, thirstCost: 1, hungerCost: 2, motionHint: 'dive', actionLabel: `🤿 深さ${AE.state.diveDepth}へ潜った`, physicalResult: `海中の深さ${AE.state.diveDepth}へ潜った` };
       }
 
       const nx = absX + dx, nz = absZ + dz;
@@ -736,63 +743,63 @@
           saveState();
           return {
             ok: true, gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
-            actionLabel: '🌊 冒険心MAXで外洋を越え、大滝から落下した！',
-            physicalResult: 'ぼうけん合計200（MAX）に達し、外洋を越えて大滝から落下した（ゲームオーバー）'
+            actionLabel: '🌊 冒険心MAXで大滝から落下した！',
+            physicalResult: 'ぼうけん合計200（MAX）で大滝から落下した（ゲームオーバー）'
           };
         }
-        return { ok: false, motionHint: 'swim', actionLabel: '🌊 外洋の滝の強い流れに押し戻された', physicalResult: '外洋の滝のフチは流れが強く押し戻された' };
+        return { ok: false, motionHint: 'swim', actionLabel: '🌊 滝の強い流れに押し戻された', physicalResult: '外洋の滝の強い流れに押し戻された' };
       }
       if (isInsideLandAbs(nx, nz)) {
         const ev = evaluateStepTarget(nx, nz, getRobotBaseSubY(), 'swim', stats, 0, hooks);
         if (!ev.ok) {
-          return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `海から岸へ上がろうとしたが、岸の高さ（${ev.reason}）が急で上がれなかった（素手で岸の上2段を削ると階段状に登れる）` };
+          return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `岸が高く上がれず（${ev.reason}・岸の上2段を素手で削ると登れる）` };
         }
         AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
         applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
         saveState();
-        return { ok: true, moved: true, energyCost: 4, motionHint: 'scramble_climb', actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ自力で上陸した` };
+        return { ok: true, moved: true, energyCost: 4, motionHint: 'scramble_climb', actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ上陸した` };
       }
       applyAbsPositionToRobot(nx, nz, CONST.WATER_SURFACE_SUB_Y - (AE.state.diveDepth || 0), AE.state.diveDepth > 0 ? 'dive' : 'swim');
       saveState();
-      return { ok: true, moved: true, energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: AE.state.diveDepth > 0 ? 'dive' : 'swim', actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `海の中を${dName}へ1分割泳いで進んだ` };
+      return { ok: true, moved: true, energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: AE.state.diveDepth > 0 ? 'dive' : 'swim', actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `${dName}へ1分割泳いだ` };
     }
 
-    // 3. 姿勢変更（posture）
+    // 3. posture
     if (action === 'posture') {
-      if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 水中では姿勢を変えられなかった', physicalResult: '泳いでいる最中のため陸上の姿勢切替はできなかった' };
+      if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 水中では姿勢を変えられなかった', physicalResult: '水中のため姿勢切替不可' };
       if (target === 'crouch' || target === 'crawl') {
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.posture = 'crawl';
-        return { ok: true, energyCost: 1, motionHint: 'crawl', actionLabel: '🧎 しゃがみ（ほふく）姿勢になった', physicalResult: '体を低くしてしゃがみ姿勢になった' };
+        return { ok: true, energyCost: 1, motionHint: 'crawl', actionLabel: '🧎 しゃがみ姿勢になった', physicalResult: 'しゃがみ姿勢になった' };
       }
       if (target === 'stand') {
         const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank);
-        if (clear < stats.standH) return { ok: false, motionHint: 'crawl', actionLabel: '🚫 天井が低く立ち上がれなかった', physicalResult: `頭上の空きが${clear}段しかないため立ち上がれなかった` };
+        if (clear < stats.standH) return { ok: false, motionHint: 'crawl', actionLabel: '🚫 天井が低く立てなかった', physicalResult: `頭上の空き${clear}段で立ち上がれず` };
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.posture = 'stand';
         return { ok: true, energyCost: 1, motionHint: 'stand', actionLabel: '🧍 立ち上がった', physicalResult: '立ち上がった' };
       }
       if (target === 'sit') {
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.posture = 'sit';
-        return { ok: true, energyCost: 0, motionHint: 'sit', actionLabel: '🪑 その場に腰を下ろして座った', physicalResult: 'その場に座った' };
+        return { ok: true, energyCost: 0, motionHint: 'sit', actionLabel: '🪑 座った', physicalResult: 'その場に座った' };
       }
       if (target === 'jump') {
         const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
         const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank);
-        if (clear <= stats.bodyHeight) return { ok: false, motionHint: 'idle', actionLabel: '🚫 天井がつかえてジャンプできなかった', physicalResult: '頭上に余裕がなくジャンプできなかった' };
+        if (clear <= stats.bodyHeight) return { ok: false, motionHint: 'idle', actionLabel: '🚫 天井がつかえジャンプ不可', physicalResult: '頭上余裕なしでジャンプ不可' };
         if (dx !== 0 || dz !== 0) {
           const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, hooks);
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
             applyAbsPositionToRobot(absX + dx, absZ + dz, ev.destSubY, ev.nextPosture);
             saveState();
-            return { ok: true, moved: true, energyCost: 5, thirstCost: 1, motionHint: 'jump', actionLabel: `🦘 ${dName}へジャンプした`, physicalResult: `${dName}方向へ1分割ジャンプして着地した` };
+            return { ok: true, moved: true, energyCost: 5, thirstCost: 1, motionHint: 'jump', actionLabel: `🦘 ${dName}へジャンプした`, physicalResult: `${dName}へ1分割ジャンプした` };
           }
         }
-        return { ok: true, energyCost: 4, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場で真上へジャンプした' };
+        return { ok: true, energyCost: 4, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場でジャンプした' };
       }
-      return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}の方を見渡した`, physicalResult: `${dName}の方へ顔を向けて周囲を見渡した` };
+      return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した` };
     }
 
-    // 4. 素手で掘る（dig：掘った土は穴の中に詰め戻さず、手前・周囲の床へ散らばる）
+    // 4. dig
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const { minOff, maxOff } = getFootprintBounds(stats.wRank);
@@ -822,18 +829,15 @@
           if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
           if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
           if (isWaterProtectedCell(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
-            hitProtected = true;
-            continue;
+            hitProtected = true; continue;
           }
           targets.push({ tx: tX.tile, tz: tZ.tile, lv: yInfo.lv, sx: tX.sub, sy: yInfo.sy, sz: tZ.sub, absX: cx, absZ: cz, subY: cy });
         }
       }
 
       if (!targets.length) {
-        const reason = hitProtected
-          ? '水面下の外周保護壁のため素手では削れなかった'
-          : `${dName}の手の届く範囲（高さ${stats.digReachH}段まで）に削れる土がなかった`;
-        return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}を素手で掘ろうとしたが空振りした`, physicalResult: reason };
+        const reason = hitProtected ? '水面下の保護壁で掘れず' : `${dName}の到達高${stats.digReachH}段以内に掘れる土なし`;
+        return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}を掘ったが空振り`, physicalResult: reason };
       }
 
       let dugCount = 0;
@@ -848,7 +852,6 @@
         if (!AE.state.dugCells[stateKey]) AE.state.dugCells[stateKey] = [];
         if (!AE.state.dugCells[stateKey].includes(tag)) AE.state.dugCells[stateKey].push(tag);
 
-        // 掘った土を周囲の空き床へ転がり散らばらせる
         const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, baseSubY, stats, areaId, hooks);
         addLooseSoilAtFloor(spot.absX, spot.absZ, spot.floorSubY, 1, areaId);
         dugCount++;
@@ -856,71 +859,56 @@
 
       saveState();
       return {
-        ok: true,
-        energyCost: dugCount >= 10 ? 7 : 4,
-        thirstCost: 2,
-        hungerCost: 2,
-        motionHint: 'dig',
+        ok: true, energyCost: dugCount >= 10 ? 7 : 4, thirstCost: 2, hungerCost: 2, motionHint: 'dig',
         actionLabel: `✋ ${dName}の土を${dugCount}分割掘り周囲へ散らばらせた`,
-        physicalResult: `素手で${dName}の表面から土を${dugCount}分割削り、削った土が周囲の床へ散らばった（pickupで拾って運べる）`
+        physicalResult: `${dName}を素手で${dugCount}分割掘り、土が周囲の床へ散らばった`
       };
     }
 
-    // 5. 置く・積む（place：土を優先して積む／target指定でアイテム選択可・周囲を囲むと出口が塞がる）
+    // 5. place
     if (action === 'place') {
       let placeIdx = -1;
       if (target && target !== 'none' && target !== 'front' && ITEM_TAGS[target]) {
         placeIdx = AE.state.bag.findIndex(id => id === target && hasTag(id, '置ける'));
       }
-      // 未指定時は積み上げ用の土（積めるタグ）を最優先
       if (placeIdx < 0) placeIdx = AE.state.bag.findIndex(id => hasTag(id, '積める'));
       if (placeIdx < 0) placeIdx = AE.state.bag.findIndex(id => hasTag(id, '置ける'));
-      if (placeIdx < 0) {
-        return { ok: false, motionHint: 'idle', actionLabel: '🟫 置ける土やアイテムを持っていなかった', physicalResult: '手元に置ける土やアイテムがなく置けなかった' };
-      }
+      if (placeIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🟫 置けるものを持っていない', physicalResult: '手元に置ける土やアイテムなし' };
 
       const itemId = AE.state.bag[placeIdx];
       const meta = ITEM_TAGS[itemId] || { name: itemId };
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 1);
       const edge = getFrontEdgeOffset(dx, dz, stats.wRank);
       const tx = absX + edge.ox, tz = absZ + edge.oz;
-      if (!isInsideLandAbs(tx, tz)) {
-        return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は海のため置けなかった`, physicalResult: `${dName}は海の上で足場がなく置けなかった` };
-      }
+      if (!isInsideLandAbs(tx, tz)) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は海のため置けず`, physicalResult: `${dName}は海の上で置けず` };
       if (typeof hooks.checkOverlapObstacle === 'function') {
         const obs = hooks.checkOverlapObstacle(tx, tz, 1);
-        if (obs && obs.blocked) {
-          return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は塞がっていて置けなかった`, physicalResult: `${dName}は${obs.reason}のため置けなかった` };
-        }
+        if (obs && obs.blocked) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は塞がっていて置けず`, physicalResult: `${dName}は${obs.reason}のため置けず` };
       }
 
       const floorY = findFloorSubYBelow(tx, tz, baseSubY + stats.digReachH);
       const curStack = getLooseSoilAtFloor(tx, tz, floorY, areaId);
       if (curStack >= stats.maxStackHeight) {
-        return { ok: false, motionHint: 'idle', actionLabel: `🟫 積み上限（${stats.maxStackHeight}段）でこれ以上積めなかった`, physicalResult: `${dName}は積み上限（${stats.maxStackHeight}段）に達していて置けなかった` };
+        return { ok: false, motionHint: 'idle', actionLabel: `🟫 積み上限(${stats.maxStackHeight}段)`, physicalResult: `${dName}は積み上限(${stats.maxStackHeight}段)で置けず` };
       }
       AE.state.bag.splice(placeIdx, 1);
-      if (itemId === 'soil') {
-        addLooseSoilAtFloor(tx, tz, floorY, 1, areaId);
-      } else {
-        AE.state.droppedItems.push({ id: itemId, areaId, absX: tx, absZ: tz, floorSubY: floorY + curStack, count: 1 });
-      }
+      if (itemId === 'soil') addLooseSoilAtFloor(tx, tz, floorY, 1, areaId);
+      else AE.state.droppedItems.push({ id: itemId, areaId, absX: tx, absZ: tz, floorSubY: floorY + curStack, count: 1 });
       saveState();
       const heightNow = curStack + 1;
-      const wallWarn = (itemId === 'soil' && heightNow > stats.climbMax) ? '（自分の背より高く積んだため壁になった）' : '';
+      const wallWarn = (itemId === 'soil' && heightNow > stats.climbMax) ? '(壁化)' : '';
       return {
         ok: true, energyCost: 2, motionHint: 'place',
-        actionLabel: `🟫 ${dName}へ${meta.name}を積んだ（計${heightNow}段）`,
-        physicalResult: `${dName}の目の前に${meta.name}を1個積み上げた（現在${heightNow}段）${wallWarn}`
+        actionLabel: `🟫 ${dName}へ${meta.name}を積んだ(計${heightNow}段)`,
+        physicalResult: `${dName}へ${meta.name}を積んだ(計${heightNow}段)${wallWarn}`
       };
     }
 
-    // 6. 拾う（pickup：フチ距離1分割以内・体格別持ち運び上限まで素手で持つ）
+    // 6. pickup
     if (action === 'pickup') {
       if (AE.state.bag.length >= stats.carryCap) {
-        return { ok: false, motionHint: 'idle', actionLabel: `🤲 両手がいっぱい（上限${stats.carryCap}個）で拾えなかった`, physicalResult: `体格の持ち運び上限（${stats.carryCap}個）に達していて拾えなかった` };
+        return { ok: false, motionHint: 'idle', actionLabel: `🤲 持ち運び上限(${stats.carryCap}個)`, physicalResult: `持ち運び上限(${stats.carryCap}個)で拾えず` };
       }
-      // 落ちているアイテム（フチ距離1分割以内）
       for (let i = AE.state.droppedItems.length - 1; i >= 0; i--) {
         const it = AE.state.droppedItems[i];
         if (it.areaId !== areaId || it.count <= 0 || !hasTag(it.id, '持てる')) continue;
@@ -931,20 +919,18 @@
           AE.state.bag.push(it.id);
           saveState();
           const meta = ITEM_TAGS[it.id] || { name: it.id };
-          return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 ${meta.name}を素手で拾った（${AE.state.bag.length}/${stats.carryCap}）`, physicalResult: `すぐそばの${meta.name}を素手で拾い上げた（所持${AE.state.bag.length}/${stats.carryCap}）` };
+          return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 ${meta.name}を拾った(${AE.state.bag.length}/${stats.carryCap})`, physicalResult: `${meta.name}を拾った(${AE.state.bag.length}/${stats.carryCap})` };
         }
       }
-      // ワールドアイテム（リンゴ等）
       if (typeof hooks.onPickupWorldItem === 'function') {
         const picked = hooks.onPickupWorldItem(absX, absZ, stats.wRank);
         if (picked && picked.picked) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(picked.faceAngle)) ROBOT.rotY = picked.faceAngle;
           AE.state.bag.push(picked.itemId);
           saveState();
-          return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 ${picked.itemName}を拾った（${AE.state.bag.length}/${stats.carryCap}）`, physicalResult: `足元そばの${picked.itemName}を素手で拾った（所持${AE.state.bag.length}/${stats.carryCap}）` };
+          return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 ${picked.itemName}を拾った(${AE.state.bag.length}/${stats.carryCap})`, physicalResult: `${picked.itemName}を拾った(${AE.state.bag.length}/${stats.carryCap})` };
         }
       }
-      // 周囲1分割以内の散らばり土
       const { minOff, maxOff } = getFootprintBounds(stats.wRank);
       for (let ox = minOff - 1; ox <= maxOff + 1; ox++) {
         for (let oz = minOff - 1; oz <= maxOff + 1; oz++) {
@@ -956,17 +942,17 @@
             addLooseSoilAtFloor(tx, tz, st.floorSubY, -1, areaId);
             AE.state.bag.push('soil');
             saveState();
-            return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 散らばり土を1個拾った（${AE.state.bag.length}/${stats.carryCap}）`, physicalResult: `手の届く距離1分割の散らばり土を1個拾った（所持${AE.state.bag.length}/${stats.carryCap}・移動してplaceで積める）` };
+            return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 散らばり土を拾った(${AE.state.bag.length}/${stats.carryCap})`, physicalResult: `散らばり土を1個拾った(${AE.state.bag.length}/${stats.carryCap})` };
           }
         }
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '🤲 手の届く距離1分割に拾えるものがなかった', physicalResult: '体のフチから距離1分割以内に拾えるものがなかった（近づく必要がある）' };
+      return { ok: false, motionHint: 'idle', actionLabel: '🤲 距離1分割に拾える物なし', physicalResult: '距離1分割以内に拾える物なし' };
     }
 
-    // 7. 渡す（give）
+    // 7. give
     if (action === 'give') {
       const giveIdx = AE.state.bag.findIndex(id => hasTag(id, '渡せる'));
-      if (giveIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🎁 渡せるものを何も持っていなかった', physicalResult: '誰かに渡せるアイテムを持っていなかった' };
+      if (giveIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🎁 渡せる物なし', physicalResult: '渡せる物なし' };
       const itemId = AE.state.bag[giveIdx];
       const meta = ITEM_TAGS[itemId] || { name: itemId };
       if (typeof hooks.onGiveToResident === 'function') {
@@ -977,28 +963,28 @@
           saveState();
           return {
             ok: true, energyCost: 1, fulfillmentGain: 8, motionHint: 'give', talkedResidentId: res.residentId,
-            actionLabel: `🎁 ${res.residentName}の方を向いて${meta.name}を渡した`,
-            physicalResult: `${res.residentName}のそば（距離${res.edgeDist}分割）で向き合って${meta.name}を渡し、喜ばれた`
+            actionLabel: `🎁 ${res.residentName}へ${meta.name}を渡した`,
+            physicalResult: `${res.residentName}と向き合って${meta.name}を渡した`
           };
         }
-        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🎁 相手が遠くて渡せなかった', physicalResult: res.tooFarNote };
+        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🎁 相手が遠くて渡せず', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '🎁 近く（距離2分割以内）に渡せる相手がいなかった', physicalResult: '体のフチから2分割ブロック以内に渡せる住人がいなかった' };
+      return { ok: false, motionHint: 'idle', actionLabel: '🎁 距離2分割に渡せる相手なし', physicalResult: '距離2分割以内に住人なし' };
     }
 
-    // 8. 投げる／押す・蹴る（throw / push：完全詰み時は目の前の積み土を蹴り崩して脱出）
+    // 8. throw / push
     if (action === 'throw' || action === 'push') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 1);
       if (action === 'throw') {
         const throwIdx = AE.state.bag.findIndex(id => hasTag(id, '投げられる'));
-        if (throwIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🎯 投げるものを持っていなかった', physicalResult: '手元に投げられるものを持っていなかった' };
+        if (throwIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🎯 投げる物なし', physicalResult: '投げられる物なし' };
         const itemId = AE.state.bag.splice(throwIdx, 1)[0];
         const meta = ITEM_TAGS[itemId] || { name: itemId };
-        let lx = absX, lz = absZ, hitWall = false;
+        let lx = absX, lz = absZ;
         for (let step = 1; step <= stats.throwMaxDist; step++) {
           const tx = absX + dx * step, tz = absZ + dz * step;
-          if (!isInsideLandAbs(tx, tz) && !isInsideSwimmableSeaAbs(tx, tz)) { hitWall = true; break; }
-          if (isInsideLandAbs(tx, tz) && hasSolidTerrainAtAbsSubY(tx, baseSubY + 1, tz)) { hitWall = true; break; }
+          if (!isInsideLandAbs(tx, tz) && !isInsideSwimmableSeaAbs(tx, tz)) break;
+          if (isInsideLandAbs(tx, tz) && hasSolidTerrainAtAbsSubY(tx, baseSubY + 1, tz)) break;
           lx = tx; lz = tz;
         }
         if (isInsideLandAbs(lx, lz)) {
@@ -1007,12 +993,9 @@
           else AE.state.droppedItems.push({ id: itemId, areaId, absX: lx, absZ: lz, floorSubY: fy, count: 1 });
         }
         saveState();
-        const dist = Math.max(Math.abs(lx - absX), Math.abs(lz - absZ));
-        const seaNote = isInsideSwimmableSeaAbs(lx, lz) ? '海へポチャンと落ちた' : `${dist}分割先へ着地した${hitWall ? '（壁に当たって手前落下）' : ''}`;
-        return { ok: true, energyCost: 4, thirstCost: 1, motionHint: 'throw', actionLabel: `🎯 ${dName}へ${meta.name}を投げた`, physicalResult: `${meta.name}を${dName}方向へ投げ、${seaNote}` };
+        return { ok: true, energyCost: 4, thirstCost: 1, motionHint: 'throw', actionLabel: `🎯 ${dName}へ${meta.name}を投げた`, physicalResult: `${meta.name}を${dName}へ投げた` };
       }
 
-      // push（目の前の散らばり土・積み土を押す／奥が塞がっていれば蹴り崩して脱出）
       const edge = getFrontEdgeOffset(dx, dz, stats.wRank);
       const px = absX + edge.ox, pz = absZ + edge.oz;
       const stacks = getLooseSoilStacksInColumn(px, pz, areaId);
@@ -1024,17 +1007,16 @@
           addLooseSoilAtFloor(px, pz, st.floorSubY, -1, areaId);
           addLooseSoilAtFloor(nx, nz, fy, 1, areaId);
           saveState();
-          return { ok: true, energyCost: 3, motionHint: 'push', actionLabel: `🦵 ${dName}の土を押し動かした`, physicalResult: `目の前の積み土・散らばり土を${dName}へ1分割押し動かした` };
+          return { ok: true, energyCost: 3, motionHint: 'push', actionLabel: `🦵 ${dName}の土を押した`, physicalResult: `${dName}の土を1分割押し動かした` };
         }
-        // 奥が塞がっていて押せない場合（閉じ込め脱出）：蹴り崩して1個粉砕
         addLooseSoilAtFloor(px, pz, st.floorSubY, -1, areaId);
         saveState();
-        return { ok: true, energyCost: 4, motionHint: 'push', actionLabel: `🦵 ${dName}の積み土を蹴り崩して隙間を作った`, physicalResult: `奥が塞がっていた${dName}の積み土を1個蹴り崩して出口を確保した` };
+        return { ok: true, energyCost: 4, motionHint: 'push', actionLabel: `🦵 ${dName}の積み土を蹴り崩した`, physicalResult: `${dName}の積み土を1個蹴り崩し出口を確保した` };
       }
-      return { ok: false, motionHint: 'push', actionLabel: `🦵 ${dName}に押せるものがなかった`, physicalResult: `${dName}に押し動かせる土や物がなかった` };
+      return { ok: false, motionHint: 'push', actionLabel: `🦵 ${dName}に押せる物なし`, physicalResult: `${dName}に押せる土なし` };
     }
 
-    // 9. 食べる（eat）
+    // 9. eat
     if (action === 'eat') {
       const eatIdx = AE.state.bag.findIndex(id => hasTag(id, '食べられる'));
       if (eatIdx >= 0) {
@@ -1043,8 +1025,8 @@
         saveState();
         return {
           ok: true, energyCost: 0, hungerGain: stats.eatHungerGain, healthGain: stats.eatHealthGain, fulfillmentGain: 6, motionHint: 'eat',
-          actionLabel: `🍎 ${meta.name}を食べた（空腹+${stats.eatHungerGain}）`,
-          physicalResult: `持っていた${meta.name}を食べ、体格に応じて空腹が+${stats.eatHungerGain}・体力が+${stats.eatHealthGain}回復した`
+          actionLabel: `🍎 ${meta.name}を食べた(空腹+${stats.eatHungerGain})`,
+          physicalResult: `${meta.name}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
         };
       }
       if (typeof hooks.onEatNearby === 'function') {
@@ -1053,19 +1035,19 @@
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
           return {
             ok: true, energyCost: 0, hungerGain: stats.eatHungerGain, healthGain: stats.eatHealthGain, fulfillmentGain: 6, motionHint: 'eat',
-            actionLabel: `🍎 そばの${res.foodName}を食べた（空腹+${stats.eatHungerGain}）`,
-            physicalResult: `距離${res.edgeDist}分割の${res.foodName}を食べ、体格に応じて空腹が+${stats.eatHungerGain}・体力が+${stats.eatHealthGain}回復した`
+            actionLabel: `🍎 ${res.foodName}を食べた(空腹+${stats.eatHungerGain})`,
+            physicalResult: `${res.foodName}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
           };
         }
-        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べ物が遠くて届かなかった', physicalResult: res.tooFarNote };
+        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べ物が遠くて届かず', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられるものがなかった', physicalResult: '手元にも体のフチから距離1分割以内にも食べられるものがなかった' };
+      return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし' };
     }
 
-    // 10. 飲む（drink）
+    // 10. drink
     if (action === 'drink') {
       if (AE.state.inWater) {
-        return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めなかった！', physicalResult: '海の水を飲もうとしたが、しょっぱくて飲めなかった（陸の湧き水スポットのフチまで行く必要がある）' };
+        return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（湧き水が必要）' };
       }
       if (typeof hooks.onDrinkFreshWater === 'function') {
         const res = hooks.onDrinkFreshWater(absX, absZ, stats.wRank);
@@ -1073,33 +1055,33 @@
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
           return {
             ok: true, energyCost: 0, thirstGain: stats.drinkThirstGain, healthGain: stats.drinkHealthGain, fulfillmentGain: 5, motionHint: 'drink',
-            actionLabel: `💧 湧き水を飲んだ（水分+${stats.drinkThirstGain}）`,
-            physicalResult: `湧き水スポットのフチ（距離${res.edgeDist}分割）で水を飲み、体格に応じて水分が+${stats.drinkThirstGain}・体力が+${stats.drinkHealthGain}回復した`
+            actionLabel: `💧 湧き水を飲んだ(水分+${stats.drinkThirstGain})`,
+            physicalResult: `湧き水を飲み水分+${stats.drinkThirstGain}・体力+${stats.drinkHealthGain}`
           };
         }
-        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '💧 湧き水が遠くて飲めなかった', physicalResult: res.tooFarNote };
+        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '💧 湧き水が遠くて飲めず', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '💧 近くに飲める真水がなかった', physicalResult: '湧き水スポットのフチ（距離1分割以内）に隣接していないため飲めなかった' };
+      return { ok: false, motionHint: 'idle', actionLabel: '💧 距離1分割に湧き水なし', physicalResult: '湧き水スポットのフチ(距離1分割以内)にいない' };
     }
 
-    // 11. 寝る・休む（rest）
+    // 11. rest
     if (action === 'rest') {
-      if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 海の中では眠れなかった', physicalResult: '泳いでいる最中のため眠れなかった（陸へ上がる必要がある）' };
+      if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可' };
       const startingNew = (AE.state.sleepTurnsLeft || 0) <= 0;
       if (startingNew) AE.state.sleepTurnsLeft = CONST.DEFAULT_SLEEP_TURNS - 1;
       else AE.state.sleepTurnsLeft = Math.max(0, AE.state.sleepTurnsLeft - 1);
       saveState();
       const progressNum = CONST.DEFAULT_SLEEP_TURNS - AE.state.sleepTurnsLeft;
-      const doneNote = AE.state.sleepTurnsLeft === 0 ? '（ぐっすり眠り終えた！）' : `（睡眠 ${progressNum}/${CONST.DEFAULT_SLEEP_TURNS}ターン目）`;
+      const doneNote = AE.state.sleepTurnsLeft === 0 ? '(起床)' : `(${progressNum}/${CONST.DEFAULT_SLEEP_TURNS}T)`;
       return {
         ok: true, isRestTurn: true, isSleepingTurn: true,
         energyGain: stats.sleepEnergyGain, healthGain: stats.sleepHealthGain, fulfillmentGain: 2, motionHint: 'rest',
         actionLabel: `💤 眠って休んだ${doneNote}`,
-        physicalResult: `その場で休養・睡眠をとった${doneNote}（元気+${stats.sleepEnergyGain}・体力+${stats.sleepHealthGain}）`
+        physicalResult: `休養・睡眠${doneNote}(元気+${stats.sleepEnergyGain}・体力+${stats.sleepHealthGain})`
       };
     }
 
-    // 12. 話す（talk）
+    // 12. talk
     if (action === 'talk') {
       if (typeof hooks.onTalkWithResident === 'function') {
         const res = hooks.onTalkWithResident(absX, absZ, stats.wRank);
@@ -1109,23 +1091,22 @@
           else { AE.state.lastTalkTargetId = res.residentId; AE.state.talkStreak = 1; }
           saveState();
           const fulGain = AE.state.talkStreak === 1 ? 3 : (AE.state.talkStreak === 2 ? 1 : 0);
-          const boreNote = AE.state.talkStreak >= 3 ? '（連続会話で少し話し飽きてきた）' : '';
           return {
             ok: true, energyCost: 1, fulfillmentGain: fulGain, motionHint: 'talk', talkedResidentId: res.residentId,
-            actionLabel: `💬 ${res.residentName}と向き合って話した（充実+${fulGain}）`,
-            physicalResult: `${res.residentName}と体のフチ距離${res.edgeDist}分割で互いに視線を合わせて会話した（充実+${fulGain}）${boreNote}`
+            actionLabel: `💬 ${res.residentName}と会話(充実+${fulGain})`,
+            physicalResult: `${res.residentName}と向き合って会話(充実+${fulGain})`
           };
         }
-        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '💬 相手が遠くて話しかけられなかった', physicalResult: res.tooFarNote };
+        if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '💬 相手が遠くて会話不可', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '💬 距離2分割以内に話せる相手がいなかった', physicalResult: '互いの体のフチが2分割ブロック以内にいる住人がいなかった（まず相手へ近づく必要がある）' };
+      return { ok: false, motionHint: 'idle', actionLabel: '💬 距離2分割に話せる相手なし', physicalResult: '距離2分割以内に住人なし' };
     }
 
     // play
     return {
       ok: true, energyCost: 4, thirstCost: 1, hungerCost: 1, fulfillmentGain: 10, motionHint: 'play',
-      actionLabel: '🎵 思い思いに遊んだ',
-      physicalResult: '周囲の景色や空気を感じながら気ままに遊んだ（充実+10）'
+      actionLabel: '🎵 気ままに遊んだ',
+      physicalResult: '気ままに遊んだ(充実+10)'
     };
   }
 
@@ -1232,6 +1213,8 @@
   AE.isAdventureMax200 = isAdventureMax200;
   AE.getRobotAbsPos = getRobotAbsPos;
   AE.getRobotBaseSubY = getRobotBaseSubY;
+  AE.getGroundYAtWorldXZ = getGroundYAtWorldXZ;
+  AE.computeSupportFloorSubY = computeSupportFloorSubY;
   AE.computeFootprintFloorSubY = computeFootprintFloorSubY;
   AE.isInsideLandAbs = isInsideLandAbs;
   AE.getSurroundingsSummary = getSurroundingsSummary;
