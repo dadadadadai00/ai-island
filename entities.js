@@ -2,7 +2,7 @@
 // 【自律住人＆湧き水スポット（全員同一6ゲージ・会話制限なし・1通信統合判断）：entities.js】
 // ・ミント・ルカにも主人公と同一の6ゲージ（体力・水分・空腹・元気・充実・経験）を実装
 // ・会話中の固定ロックを完全撤廃し、AI（API）の判断で移動・飲水・食事・睡眠・会話を行う
-// ・すべての距離判定を1分割ブロック単位の外周フチ距離（辺隣接 dx+dz）で厳密計算
+// ・衝突時の理由を事実どおり出力（誤解を招く「隣接した」文言を修正）
 // ============================================================================
 window.SPRING_SPOT = {
   areaId: 'home',
@@ -260,7 +260,6 @@ function updateResidentSixGauges(res, delta = {}) {
   }
   g.expToday = (g.expToday || 0) + (delta.ok ? 2 : 1) + (g.fulfillment >= 85 ? 1 : 0);
 
-  // 住人の体力が0になった場合も主人公と同じく当日経験リセット＆回復復帰
   if (g.health <= 0) {
     g.expToday = 0;
     g.health = 100; g.thirst = 100; g.hunger = 100; g.energy = 100; g.fulfillment = 50;
@@ -276,7 +275,6 @@ window.commitResidentsDailyExp = function() {
   });
 };
 
-// AI返答内の residents 配列を実行（全員主人公と同じ物理距離・6ゲージルール）
 window.applyResidentAiDecisions = function(resDecisions = []) {
   const AE = window.ActionEngine;
   if (!AE || CURRENT_AREA_ID !== 'home') return [];
@@ -295,7 +293,9 @@ window.applyResidentAiDecisions = function(resDecisions = []) {
     const meta = AE.computeMetabolismBySizeAvg(res.sizeAvg || 2.5);
     const cmd = mapById[res.id] || mapById[res.name] || null;
     const act = cmd ? String(cmd.action || 'play').toLowerCase() : 'wait';
-    const say = (cmd && typeof cmd.say === 'string') ? cmd.say.trim().slice(0, 45) : '';
+    const rawSay = (cmd && typeof cmd.say === 'string') ? cmd.say.trim().slice(0, 45) : '';
+    const isSilentSay = !rawSay || /^[\.\・…\s　]+$/.test(rawSay);
+    const say = isSilentSay ? '' : rawSay;
     res.lastSay = say;
 
     if (act !== 'rest') res.sleepTurnsLeft = 0;
@@ -303,17 +303,27 @@ window.applyResidentAiDecisions = function(resDecisions = []) {
     if (act === 'move') {
       const dir = resolveDirByName(cmd.dir);
       const reqSteps = Math.max(1, Math.min(3, Math.floor(Number(cmd.steps) || 1)));
+      const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       let moved = 0;
-      for (let s = 0; s < reqSteps; s++) {
-        const nx = res.absX + Math.sign(dir.dx || 0);
-        const nz = res.absZ + Math.sign(dir.dz || 0);
-        if (nx < -9 || nx > 13 || nz < -9 || nz > 13) break;
-        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, pAbsX, pAbsZ, pStats.wRank) === 0) break;
-        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, window.SPRING_SPOT.absX, window.SPRING_SPOT.absZ, window.SPRING_SPOT.wRank) === 0) break;
-        const hitOther = list.some(o => o.id !== res.id && AE.getFootprintEdgeDist(nx, nz, res.wRank, o.absX, o.absZ, o.wRank) === 0);
-        if (hitOther) break;
+      const canResStep = (nx, nz) => {
+        if (nx < -9 || nx > 13 || nz < -9 || nz > 13) return null;
+        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, pAbsX, pAbsZ, pStats.wRank) === 0) return null;
+        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, window.SPRING_SPOT.absX, window.SPRING_SPOT.absZ, window.SPRING_SPOT.wRank) === 0) return null;
+        if (list.some(o => o.id !== res.id && AE.getFootprintEdgeDist(nx, nz, res.wRank, o.absX, o.absZ, o.wRank) === 0)) return null;
         const nextY = AE.computeFootprintFloorSubY(nx, nz, res.wRank, 20);
-        if (Math.abs(nextY - (res.subY || 0)) > 2) break;
+        if (Math.abs(nextY - (res.subY || 0)) > 2) return null;
+        return nextY;
+      };
+      for (let s = 0; s < reqSteps; s++) {
+        let nx = res.absX + dx, nz = res.absZ + dz;
+        let nextY = canResStep(nx, nz);
+        if (nextY === null && dx !== 0 && dz !== 0) {
+          const yX = canResStep(res.absX + dx, res.absZ);
+          const yZ = canResStep(res.absX, res.absZ + dz);
+          if (yX !== null) { nx = res.absX + dx; nz = res.absZ; nextY = yX; }
+          else if (yZ !== null) { nx = res.absX; nz = res.absZ + dz; nextY = yZ; }
+        }
+        if (nextY === null) break;
         res.absX = nx; res.absZ = nz; res.subY = nextY; res.rotY = dir.rot;
         moved++;
       }
@@ -343,7 +353,6 @@ window.applyResidentAiDecisions = function(resDecisions = []) {
           break;
         }
       }
-      // 島の食べ物が枯渇しないよう、誰かが食べたら少し離れた場所へ自然にリンゴが1個実る
       if (ate && WORLD_ITEMS.filter(it => it.type === 'apple').length < 2) {
         const spotPool = [{ x: -2, z: 2 }, { x: 2, z: -2 }, { x: -1, z: -1 }, { x: 2, z: 1 }];
         const pick = spotPool[Math.floor(Math.random() * spotPool.length)];
@@ -421,7 +430,6 @@ function getSurroundingsEntitiesSummary() {
   return parts.join(' / ') || 'なし';
 }
 
-// 1通信で住人全員も自律判断できるよう、住人ごとの6ゲージ・5段階・周囲距離を出力
 window.getResidentsStatusForPrompt = function() {
   const AE = window.ActionEngine;
   if (!AE || CURRENT_AREA_ID !== 'home') return 'なし';
@@ -461,13 +469,13 @@ window.ENTITY_HOOKS = {
     if (!AE || CURRENT_AREA_ID !== 'home') return { blocked: false };
     const sp = window.SPRING_SPOT;
     if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, sp.absX, sp.absZ, sp.wRank) === 0) {
-      return { blocked: true, reason: '湧き水スポットのフチに隣接した' };
+      return { blocked: true, reason: '湧き水スポットにぶつかって入れなかった（縦横に回り込む必要あり）' };
     }
     const list = window.ACTIVE_ENTITIES.residents || [];
     for (let i = 0; i < list.length; i++) {
       const r = list[i];
       if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, r.absX, r.absZ, r.wRank || 2) === 0) {
-        return { blocked: true, reason: `住人「${r.name}」のすぐそばに隣接した` };
+        return { blocked: true, reason: `住人「${r.name}」とぶつかって進めなかった` };
       }
     }
     return { blocked: false };
