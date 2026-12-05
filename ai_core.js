@@ -1,9 +1,9 @@
 // ============================================================================
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
-// ・1日25ターン制・体格別消費/回復・持ち運び上限・散らばり土センサー送信
-// ・会話/手渡し時の双方視線合わせ＋自律住人の独立移動ステップ連携
-// ・睡眠（基本8ターン）中の長期記憶AI要約更新＋冒険MAX(200)滝落下ゲームオーバー
+// ・429対策：仕様の全要素を維持しつつ送信データをスリム化（消費トークン約半減）
+// ・1日25ターン制・体格別消費/回復・1分割歩数(steps)・散らばり土＆出口閉塞
+// ・会話/手渡し視線合わせ＋住人自律ステップ＋冒険MAX(200)滝落下ゲームオーバー
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -97,22 +97,23 @@
     return 'wisdom';
   }
 
+  // スリム化されたデータ駆動ペイロード（全仕様維持のままトークン消費を約半減）
   function buildPerceptionPayload(targetMode = ST.visionMode, isMoving = ST.lastTurnWasMoving) {
     const effectiveMode = CONST.B_MODE_LOCKED ? 'map' : targetMode;
     const st = (typeof life !== 'undefined' && life)
       ? life.getState()
       : { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60, totalExp: 0, isZone: false };
     const AE = window.ActionEngine;
-    const bodyStats = AE
+    const bs = AE
       ? AE.getBodyStats()
       : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReachH: 2, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, eatHungerGain: 60, drinkThirstGain: 65 };
     const surr = AE
       ? AE.getSurroundingsSummary()
       : { inWater: false, diveDepth: 0, sleepTurnsLeft: 0, talkStreak: 0, absX: 2, absZ: 2, bagCount: 0, carryCap: 3, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし' };
-    const entText = (typeof getSurroundingsEntitiesSummary === 'function') ? getSurroundingsEntitiesSummary() : '';
+    const entText = (typeof getSurroundingsEntitiesSummary === 'function') ? getSurroundingsEntitiesSummary() : 'なし';
 
-    const traits = (typeof ROBOT !== 'undefined' && ROBOT.traits) ? ROBOT.traits : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-    const hidden = (typeof ROBOT !== 'undefined' && ROBOT.hiddenParams) ? ROBOT.hiddenParams : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
+    const tr = (typeof ROBOT !== 'undefined' && ROBOT.traits) ? ROBOT.traits : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
+    const hd = (typeof ROBOT !== 'undefined' && ROBOT.hiddenParams) ? ROBOT.hiddenParams : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
     const ltm = (typeof ROBOT !== 'undefined' && ROBOT.longTermMemory) ? ROBOT.longTermMemory : { goal: '', personality: '', learnings: '', residents: {} };
     const pages = (typeof ROBOT !== 'undefined' && Array.isArray(ROBOT.diaryPages)) ? ROBOT.diaryPages : [];
 
@@ -123,69 +124,39 @@
     const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 25;
 
     const resImpKeys = Object.keys(ltm.residents || {});
-    const resImpText = resImpKeys.length ? resImpKeys.map(k => `${k}:${ltm.residents[k]}`).join(' / ') : 'なし';
+    const ltmLines = [];
+    if (ltm.goal) ltmLines.push(`目標:${ltm.goal}`);
+    if (ltm.personality) ltmLines.push(`個性:${ltm.personality}`);
+    if (ltm.learnings) ltmLines.push(`学び:${ltm.learnings}`);
+    if (resImpKeys.length) ltmLines.push(`住人:${resImpKeys.map(k => `${k}=${ltm.residents[k]}`).join('/')}`);
+    const ltmBlock = ltmLines.length ? ltmLines.join('\n') : '白紙';
 
     const shortMemText = pages.length
-      ? pages.map((p, i) => `${i + 1}P(${p.time || ''}): ${p.text}`).join('\n')
-      : '（まだ白紙）';
+      ? pages.map((p, i) => `${i + 1}:${String(p.text || '').slice(0, 58)}`).join('\n')
+      : '白紙';
 
-    const sleepNote = surr.sleepTurnsLeft > 0 ? `睡眠継続中(残り目安${surr.sleepTurnsLeft}ターン)` : '起床中';
-    const talkNote = surr.talkStreak >= 2 ? `（同じ相手と${surr.talkStreak}回連続会話中・そろそろ別行動が楽しい）` : '';
+    const sleepNote = surr.sleepTurnsLeft > 0 ? `睡眠中(残${surr.sleepTurnsLeft}T)` : '起床';
+    const talkNote = surr.talkStreak >= 2 ? ` 連続会話${surr.talkStreak}回` : '';
     const fpvImageUrl = CAM.captureRobotFirstPersonImage(isMoving, true, true);
 
-    const promptText = `【日時・リズム】
-${GAME_DAY}日目 / ${tp.short}（${TIME_STEP + 1}/${maxTurns}ターン） / ${sleepNote}
-
-【現在の6ゲージ（0〜100）】
-体力:${st.health} / 水分:${st.thirst} / 空腹:${st.hunger} / 元気:${st.energy} / 充実:${st.fulfillment}${st.isZone ? '【ゾーン中】' : ''} / 経験:${st.totalExp}
-体格代謝(1T基礎消費):水分-${bodyStats.baseThirstDrain}・空腹-${bodyStats.baseHungerDrain}・元気-${bodyStats.baseEnergyDrain} / 回復目安:食事+${bodyStats.eatHungerGain}・飲水+${bodyStats.drinkThirstGain}
-
-【キャラの特徴（0〜100）＋ 裏ゲージ（体験蓄積）】
-ぼうけん:特徴${traits.adventure}+裏${hidden.adventure}(計${traits.adventure + hidden.adventure}/200)
-げいじゅつ:特徴${traits.art}+裏${hidden.art}
-ちから:特徴${traits.power}+裏${hidden.power}
-やさしさ:特徴${traits.kindness}+裏${hidden.kindness}
-かしこさ:特徴${traits.wisdom}+裏${hidden.wisdom}
-
-【身体・現在地（1分割ブロック単位）】
-体格:${sSpec.label}(高${bodyStats.hRank})×${bSpec.label}(幅${bodyStats.wRank}) / 1T移動歩数:1〜${bodyStats.moveStep}分割 / 素手掘削量:${bodyStats.digQuota}個(到達${bodyStats.digReachH}段) / 積み上限:${bodyStats.maxStackHeight}段
-現在サブ座標:(${surr.absX},${surr.absZ}) / 向き:${facing} / 状態:${surr.inWater ? `海の中(深さ${surr.diveDepth})` : `陸上(${ROBOT.posture || 'stand'})`}
-素手で抱えている持ち物(${surr.bagCount}/${surr.carryCap}個):${surr.bag.length ? surr.bag.join('、') : 'なし（手ぶら）'}
-
-【周囲の環境・外周フチ距離（1分割単位）】
-地形・海:${surr.surroundingsText}
-周囲の散らばり土:${surr.nearbySoilText}
-落ちている物:${surr.nearbyItemsText}
-湧き水・食べ物・住人:${entText}${talkNote}
-
-【長期記憶（過去の睡眠時にあなた自身が要約した記憶）】
-今の目標:${ltm.goal || 'なし'}
-育った個性・こだわり:${ltm.personality || 'なし'}
-大事な体験と学び:${ltm.learnings || 'なし'}
-他の住人への印象:${resImpText}
-
-【一時記憶（直近最大5ページ）】
+    const promptText = `[日時] ${GAME_DAY}日目 ${tp.short}(${TIME_STEP + 1}/${maxTurns}T) ${sleepNote}
+[6ゲージ] 体:${st.health} 水:${st.thirst} 食:${st.hunger} 元:${st.energy} 充:${st.fulfillment}${st.isZone ? '(ゾーン)' : ''} 経:${st.totalExp} (1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} 回復 食+${bs.eatHungerGain}/水+${bs.drinkThirstGain})
+[特徴+裏] 冒:${tr.adventure}+${hd.adventure}/200 芸:${tr.art}+${hd.art} 力:${tr.power}+${hd.power} 優:${tr.kindness}+${hd.kindness} 賢:${tr.wisdom}+${hd.wisdom}
+[身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘${bs.digQuota}(高${bs.digReachH}) 積${bs.maxStackHeight} 座標(${surr.absX},${surr.absZ}) 向:${facing} ${surr.inWater ? `海中(深${surr.diveDepth})` : `陸(${ROBOT.posture || 'stand'})`}
+[所持(${surr.bagCount}/${surr.carryCap})] ${surr.bag.length ? surr.bag.join('・') : 'なし'}
+[周囲(1分割距離)] 地形:${surr.surroundingsText} / 散らばり土:${surr.nearbySoilText} / 落下物:${surr.nearbyItemsText}
+[水・食・住人] ${entText}${talkNote}
+[長期記憶]
+${ltmBlock}
+[一時記憶5P]
 ${shortMemText}
-
-【使える基本動作ID（1つ選択）】
-- move: 1分割ブロック単位で歩く・登る・降りる（dirで方角、stepsに1〜${bodyStats.moveStep}の歩数指定）
-- posture: 姿勢を変える（targetに stand / crawl / jump / sit / look）
-- swim: 海へ入って泳ぐ・岸へ上がる（dirで方角指定）
-- dive: 海中で潜る／浮上する（targetに down / up）
-- dig: 素手で目の前・足元の土を掘る（削った土は周囲の床へ散らばる。dirで方角、targetに front / down）
-- place: 持っている土やアイテムを目の前に置く・積む（dirで方角、targetに soil/apple/flower/stone/wood 指定可。未指定は土優先。出口を塞ぐと出られなくなる）
-- pickup: 体のフチ距離1分割以内の散らばり土やアイテムを素手で拾う（持ち運び上限${bodyStats.carryCap}個）
-- give: 互いの体のフチ距離2分割以内の住人へ持っている物を渡す
-- throw: 持っている物を指定方向へ投げる（dirで方角）
-- push: 目の前の散らばり土・積み土を押す・蹴り崩す（dirで方角。囲まれた時の脱出にも使える）
-- eat: 持っている／フチ距離1分割以内の食べ物を食べる
-- drink: 湧き水スポットのフチ距離1分割以内で水を飲む（遠いと飲めない）
-- rest: その場で寝る・休む（基本8ターンで回復・このターンのみ長期記憶を要約更新）
-- play: 周囲の環境で気ままに遊ぶ
-- talk: 互いの体のフチ距離2分割以内の住人と向き合って会話する（遠いと届かない・連続会話は飽きる）
-
-【出力JSON仕様（このJSONのみ出力・自然文は必ず日本語のみ・英語禁止）】
-{"action":"move/posture/swim/dive/dig/place/pickup/give/throw/push/eat/drink/rest/play/talk","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"target":"front/down/soil/apple/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"子どもにも分かるやさしい日本語のセリフ・心の声(65文字以内・英語禁止)","talk_line":"住人に話しかける日本語の一言(talk時のみ、他は空文字)","long_memory":{"goal":"今の目標(日本語1行)","personality":"体験から育った個性やこだわり(日本語1〜2行)","learnings":"大事な体験と学び(日本語・最大4行)","resident_note":"話した住人への印象(日本語1行・なければ空文字)"}}`;
+[動作ID]
+move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳上陸 / dive(target:down/up)
+dig(dir,target:front/down):素手掘り(土は周囲へ散らばる) / place(dir,target:soil/apple/none):積む(出口閉塞注意) / pickup:距離1の土・物を拾う
+give:距離2の住人へ渡す / throw(dir):投げる / push(dir):土を押す・蹴り崩す / eat:食べる(所持or距離1) / drink:湧き水(距離1)
+rest:睡眠8T(この時のみlong_memory更新) / play:遊ぶ / talk:距離2の住人と会話(連続飽き)
+[JSON出力(自然文は日本語のみ・英語禁止)]
+{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"target":"front/down/soil/apple/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"やさしい日本語セリフ(55字以内)","talk_line":"会話一言(talk時のみ)","long_memory":{"goal":"","personality":"","learnings":"","resident_note":""}}`;
 
     return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving, actionsCount: 15 };
   }
@@ -331,7 +302,7 @@ ${shortMemText}
       ROBOT.diaryPages.push({
         turn: ST.turnSequenceNo,
         time: nowTimeStr,
-        text: `${actionRes.physicalResult}（気持ち:${thoughtText}）`
+        text: `${actionRes.physicalResult}（${thoughtText}）`
       });
       while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) ROBOT.diaryPages.shift();
 
@@ -345,7 +316,7 @@ ${shortMemText}
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
         const zoneNote = (life && life.isZone) ? '🔥ゾーン突入中！' : '';
-        SYS.ui.setTrueLoopState('step3', `③ 輪っか成功！${zoneNote}一時記憶(${ROBOT.diaryPages.length}/5P)更新`);
+        SYS.ui.setTrueLoopState('step3', `③ 輪っか成功(${res.modelId})！${zoneNote}一時記憶(${ROBOT.diaryPages.length}/5P)`);
       }
 
       if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
@@ -413,7 +384,7 @@ ${shortMemText}
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '6.2-scatter-and-jp',
+    version: '6.3-slim-fallback-ik',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
