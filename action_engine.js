@@ -1,11 +1,10 @@
 // ============================================================================
 // 【共通動作エンジン：action_engine.js】
-// ・1分割ブロック（0.2単位）の外周フットプリント基準による厳密移動＆距離判定
-// ・辺隣接基準（dx + dz）で斜め離れでの飲水・拾う誤爆を防止
-// ・足元コア中央値による接地判定（外周角での空中浮き防止）＆両足直下プローブ
-// ・階段の段差を天井と誤認しない頭上クリアランス判定
-// ・掘った土の周囲散らばり物理／素手持ち運び（体格連動上限）／積み上げ＆出口閉塞
-// ・完全詰み時の蹴り崩し脱出（push）／体格別基礎代謝＆回復／冒険MAX(200)滝落下
+// ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
+// ・足元コア中央値による接地判定（空中浮き防止）＆両足直下プローブ
+// ・新5段階（危険・限界）による重動作のふらつき影響（非強制）・落下被弾点滅連動
+// ・会話回数制限なし（充実+2・各自の6ゲージ判断で自然に切り上げ）
+// ・掘った土の周囲散らばり／体格別持ち運び上限／積み上げ閉塞＆蹴り崩し脱出
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -47,9 +46,7 @@
       inWater: false,
       diveDepth: 0,
       diveTurns: 0,
-      sleepTurnsLeft: 0,
-      talkStreak: 0,
-      lastTalkTargetId: null
+      sleepTurnsLeft: 0
     };
   }
 
@@ -168,15 +165,34 @@
     };
   }
 
-  // --- 体格物理スペック ＆ 体格別・基礎代謝／回復／持ち運び上限 ---
+  // 体格平均値（1.0〜5.0）から基礎代謝・回復量を算出（主人公・住人共通式）
+  function computeMetabolismBySizeAvg(sizeAvg) {
+    const s = Math.max(1, Math.min(5, Number(sizeAvg) || 2));
+    return {
+      baseThirstDrain: Math.round(1 + s),
+      baseHungerDrain: Math.round(1 + s),
+      baseEnergyDrain: Math.max(1, Math.round(s * 0.6)),
+      starveHealthDrain: Math.round(3 + s),
+      sleepHealthGain: s <= 2 ? 3 : 2,
+      sleepEnergyGain: Math.round(12 - s * 0.8),
+      sleepThirstDrain: Math.max(1, Math.round(s * 0.5)),
+      sleepHungerDrain: Math.max(1, Math.round(s * 0.5)),
+      eatHungerGain: Math.round(70 - s * 10),
+      eatHealthGain: s <= 2 ? 6 : (s <= 3.5 ? 4 : 2),
+      drinkThirstGain: Math.round(75 - s * 10),
+      drinkHealthGain: s <= 2 ? 5 : (s <= 3.5 ? 3 : 2)
+    };
+  }
+
   function getBodyStats() {
     const r = (typeof ROBOT !== 'undefined' && ROBOT) ? ROBOT : {};
     const hRank = CONST.HEIGHT_RANK[r.sizeLevel || 'tiny'] || 1;
     const wRank = CONST.WIDTH_RANK[r.bodyType || 'slim1'] || 1;
     const isCrawl = (r.posture === 'crawl');
     const sizeAvg = (hRank + wRank) * 0.5;
+    const meta = computeMetabolismBySizeAvg(sizeAvg);
 
-    return {
+    return Object.assign({
       hRank,
       wRank,
       sizeAvg,
@@ -192,20 +208,8 @@
       safeDropH: hRank,
       maxStackHeight: hRank * 2,
       carryCap: Math.max(2, hRank * wRank + 2),
-      throwMaxDist: hRank + 1,
-      baseThirstDrain: Math.round(1 + sizeAvg),
-      baseHungerDrain: Math.round(1 + sizeAvg),
-      baseEnergyDrain: Math.max(1, Math.round(sizeAvg * 0.6)),
-      starveHealthDrain: Math.round(3 + sizeAvg),
-      sleepHealthGain: sizeAvg <= 2 ? 3 : 2,
-      sleepEnergyGain: Math.round(12 - sizeAvg * 0.8),
-      sleepThirstDrain: Math.max(1, Math.round(sizeAvg * 0.5)),
-      sleepHungerDrain: Math.max(1, Math.round(sizeAvg * 0.5)),
-      eatHungerGain: Math.round(70 - sizeAvg * 10),
-      eatHealthGain: sizeAvg <= 2 ? 6 : (sizeAvg <= 3.5 ? 4 : 2),
-      drinkThirstGain: Math.round(75 - sizeAvg * 10),
-      drinkHealthGain: sizeAvg <= 2 ? 5 : (sizeAvg <= 3.5 ? 3 : 2)
-    };
+      throwMaxDist: hRank + 1
+    }, meta);
   }
 
   function computeFallDamage(dropSubY, stats) {
@@ -230,6 +234,24 @@
     const sx = Number.isFinite(r.sx) ? Math.max(0, Math.min(4, Math.round(r.sx))) : 2;
     const sz = Number.isFinite(r.sz) ? Math.max(0, Math.min(4, Math.round(r.sz))) : 2;
     return { absX: gx * 5 + sx, absZ: gz * 5 + sz };
+  }
+
+  // 危険(1〜19)・限界(0)のゲージ状態による重動作ふらつき判定（非強制・生存行動は妨害しない）
+  function checkConditionFumble(action, target, lifeObj) {
+    if (!lifeObj) return null;
+    const heavyActions = ['dig', 'place', 'throw', 'push', 'swim', 'dive'];
+    const isHeavy = heavyActions.includes(action) || (action === 'posture' && target === 'jump');
+    if (!isHeavy) return null;
+
+    const minVital = Math.min(lifeObj.health ?? 100, lifeObj.thirst ?? 100, lifeObj.hunger ?? 100, lifeObj.energy ?? 100);
+    if (minVital >= 20) return null;
+
+    const failRate = minVital <= 0 ? 0.32 : 0.15;
+    if (Math.random() < failRate) {
+      const stateName = minVital <= 0 ? '限界' : '危険';
+      return `体調が${stateName}状態で力が入らず、ふらついて失敗した`;
+    }
+    return null;
   }
 
   // --- 地形・保護壁・散らばり土 ---
@@ -311,7 +333,6 @@
       .some(s => totalSubY >= s.floorSubY && totalSubY < s.floorSubY + s.count);
   }
 
-  // 任意の3Dワールド(wx, wz)の直下の床Yを正確に取得（両足IK＆浮き防止用）
   function getGroundYAtWorldXZ(wx, wz, refSubY = 0) {
     const ax = Math.round(wx / CONST.SUB_SIZE + 2);
     const az = Math.round(wz / CONST.SUB_SIZE + 2);
@@ -323,7 +344,6 @@
     return (solid + loose) * CONST.SUB_SIZE;
   }
 
-  // 掘った土の散らばり先決定
   function findScatterLandingSpot(dugAbsX, dugAbsZ, dugSubY, pAbsX, pAbsZ, baseSubY, stats, areaId, hooks = {}) {
     const candidates = [];
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
@@ -355,11 +375,7 @@
       candidates.sort((a, b) => a.score - b.score);
       return candidates[0];
     }
-    return {
-      absX: dugAbsX,
-      absZ: dugAbsZ,
-      floorSubY: findFloorSubYBelow(dugAbsX, dugAbsZ, dugSubY)
-    };
+    return { absX: dugAbsX, absZ: dugAbsZ, floorSubY: findFloorSubYBelow(dugAbsX, dugAbsZ, dugSubY) };
   }
 
   function syncDugCellsToChipMap() {
@@ -375,7 +391,6 @@
     });
   }
 
-  // 足元コア（外周端ではなく両足・重心直下）の中央値で接地高さを計算
   function computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
     const areaId = getCurAreaId();
     const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
@@ -412,7 +427,6 @@
     return fy;
   }
 
-  // 各マスの床面（最初の空気）から頭上の空きを測る（階段の段差を天井と誤認しない）
   function getCeilingClearanceSubAt(centerAbsX, centerAbsZ, footSubY, wRank, maxStepUp = 0) {
     const { minOff, maxOff } = getFootprintBounds(wRank);
     let minClear = 20;
@@ -439,7 +453,6 @@
     return minClear;
   }
 
-  // --- 1分割ステップ評価 ---
   function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}) {
     if (isBeyondWaterfallEdgeAbs(nextAbsX, nextAbsZ)) {
       if (isAdventureMax200()) {
@@ -610,7 +623,6 @@
       inWater: AE.state.inWater,
       diveDepth: AE.state.diveDepth,
       sleepTurnsLeft: AE.state.sleepTurnsLeft || 0,
-      talkStreak: AE.state.talkStreak || 0,
       absX, absZ, baseSubY,
       bagCount: AE.state.bag.length,
       carryCap: stats.carryCap,
@@ -627,21 +639,28 @@
     const dir = cmd.dir || { name: '南', dx: 0, dz: 1, rot: 0 };
     const target = String(cmd.target || '').toLowerCase();
     const reqStepsRaw = Number(cmd.steps || cmd.count || 0);
+    const lifeObj = cmd.lifeObj || (typeof life !== 'undefined' ? life : null);
     const stats = getBodyStats();
     const areaId = getCurAreaId();
     const { absX, absZ } = getRobotAbsPos();
     const baseSubY = getRobotBaseSubY();
     const dName = (dir && dir.name) ? dir.name.replace('(斜め)', '') : '正面';
 
-    if (action !== 'talk') {
-      AE.state.talkStreak = 0;
-      AE.state.lastTalkTargetId = null;
-    }
     if (action !== 'rest') AE.state.sleepTurnsLeft = 0;
 
     const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture'];
     if (directionalActions.includes(action) && dir && Number.isFinite(dir.rot) && typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.rotY = dir.rot;
+    }
+
+    // 危険・限界時の重動作ふらつき判定（非強制）
+    const fumbleReason = checkConditionFumble(action, target, lifeObj);
+    if (fumbleReason) {
+      return {
+        ok: false, energyCost: 2, motionHint: 'struggle',
+        actionLabel: `💫 ${fumbleReason}`,
+        physicalResult: `${action}を試みたが、${fumbleReason}`
+      };
     }
 
     // 1. move
@@ -1093,20 +1112,16 @@
       };
     }
 
-    // 12. talk
+    // 12. talk（会話回数制限なし・充実+2の穏やかな上昇のみ）
     if (action === 'talk') {
       if (typeof hooks.onTalkWithResident === 'function') {
         const res = hooks.onTalkWithResident(absX, absZ, stats.wRank);
         if (res && res.talked) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
-          if (AE.state.lastTalkTargetId === res.residentId) AE.state.talkStreak = (AE.state.talkStreak || 0) + 1;
-          else { AE.state.lastTalkTargetId = res.residentId; AE.state.talkStreak = 1; }
-          saveState();
-          const fulGain = AE.state.talkStreak === 1 ? 3 : (AE.state.talkStreak === 2 ? 1 : 0);
           return {
-            ok: true, energyCost: 1, fulfillmentGain: fulGain, motionHint: 'talk', talkedResidentId: res.residentId,
-            actionLabel: `💬 ${res.residentName}と会話(充実+${fulGain})`,
-            physicalResult: `${res.residentName}と向き合って会話(充実+${fulGain})`
+            ok: true, energyCost: 1, fulfillmentGain: 2, motionHint: 'talk', talkedResidentId: res.residentId,
+            actionLabel: `💬 ${res.residentName}と向き合って会話(充実+2)`,
+            physicalResult: `${res.residentName}と向き合って会話した(充実+2)`
           };
         }
         if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '💬 相手が遠くて会話不可', physicalResult: res.tooFarNote };
@@ -1154,6 +1169,11 @@
 
     if (lifeObj.thirst <= 0 || lifeObj.hunger <= 0 || lifeObj.energy <= 0) {
       lifeObj.health = Math.max(0, lifeObj.health - stats.starveHealthDrain);
+    }
+
+    // 落下ダメージ等の物理ダメージ発生時は体力ゲージを一時点滅（3回赤点滅して停止）
+    if ((actionRes.fallDamage || 0) > 0 && typeof window.triggerHealthDamageFlash === 'function') {
+      window.triggerHealthDamageFlash();
     }
 
     const isZone = lifeObj.fulfillment >= 85;
@@ -1207,7 +1227,7 @@
       robotObj.pos = { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 };
     }
     AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
-    AE.state.sleepTurnsLeft = 0; AE.state.talkStreak = 0; AE.state.lastTalkTargetId = null;
+    AE.state.sleepTurnsLeft = 0;
     saveState();
   }
 
@@ -1220,6 +1240,7 @@
   AE.getFootprintEdgeDist = getFootprintEdgeDist;
   AE.getAngleBetweenFootprints = getAngleBetweenFootprints;
   AE.getRelativeDirName = getRelativeDirName;
+  AE.computeMetabolismBySizeAvg = computeMetabolismBySizeAvg;
   AE.getBodyStats = getBodyStats;
   AE.computeFallDamage = computeFallDamage;
   AE.isAdventureMax200 = isAdventureMax200;
