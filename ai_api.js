@@ -1,8 +1,9 @@
 // ============================================================================
 // 【分割AI通信モジュール 1/4：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
-// ・HTTP 429発生時は即停止せず、利用可能な別モデルへ自動フォールバック
-// ・1通信で主人公＋全住人のJSONを受け取るため max_tokens=520・日本語固定
+// ・モデルを openai/gpt-oss-120b に完全固定（自動切替・別モデルキャッシュ居座りを廃止）
+// ・429（レート制限）やエラー時は別モデルへ逃げずそのまま停止表示
+// ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -10,6 +11,7 @@
   const CONST = SYS.CONST = {
     GROQ_CHAT_URL:          'https://api.groq.com/openai/v1/chat/completions',
     GROQ_MODELS_URL:        'https://api.groq.com/openai/v1/models',
+    FIXED_MODEL_ID:         'openai/gpt-oss-120b',
     TIMEOUT_MS:             24000,
     TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v7',
     VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v7',
@@ -19,6 +21,14 @@
     B_MODE_LOCKED:          true,
     PORTAL_TRAVEL_DISABLED: true
   };
+
+  // 旧バージョンの別モデルキャッシュ（qwen居座り等）を自動消去
+  if (typeof safeStorage !== 'undefined') {
+    safeStorage.removeItem('groq_text_model_cache_v6');
+    safeStorage.removeItem('groq_text_model_cache_v7');
+    safeStorage.removeItem('groq_vision_model_cache_v6');
+    safeStorage.removeItem('groq_vision_model_cache_v7');
+  }
 
   const initComm = (typeof safeStorage !== 'undefined') && (safeStorage.getItem('ai_comm_enabled') === '1');
   const initVision = CONST.B_MODE_LOCKED
@@ -45,44 +55,10 @@
     }
   };
 
-  let cachedTextModels    = [];
-  let cachedVisionModels  = [];
-  let lastAllActiveModels = [];
-
   function escapeHtml(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
-  function isUsableChatModel(id) {
-    const s = String(id || '').toLowerCase();
-    if (!s) return false;
-    const ng = ['whisper', 'tts', 'playai', 'orpheus', 'guard', 'safeguard', 'moderation', 'embed', 'rerank', 'distil-whisper'];
-    return !ng.some(w => s.includes(w));
-  }
-
-  function scoreVisionModel(id) {
-    const s = String(id || '').toLowerCase();
-    if (!isUsableChatModel(s)) return -1;
-    if (s.includes('vision')) return 105;
-    if (s.includes('-vl') || s.includes('vl-')) return 100;
-    if (s.includes('gemma-3') || s.includes('gemma3')) return 90;
-    return 0;
-  }
-
-  function scoreTextModel(id) {
-    const s = String(id || '').toLowerCase();
-    if (s.includes('allam')) return 10;
-    if (s.includes('gpt-oss-120b')) return 105;
-    if (s.includes('llama-3.3') && s.includes('70b')) return 102;
-    if (s.includes('qwen3.8') || s.includes('qwen3')) return 96;
-    if (s.includes('llama-3.1') && s.includes('8b')) return 92;
-    if (s.includes('gpt-oss-20b')) return 90;
-    if (s.includes('gpt-oss')) return 88;
-    if (s.includes('qwen')) return 85;
-    if (s.includes('llama')) return 80;
-    return 50;
   }
 
   function getManualModelOverride() {
@@ -90,67 +66,19 @@
     return (safeStorage.getItem(CONST.MANUAL_MODEL_KEY) || '').trim();
   }
 
-  function clearModelCache() {
-    cachedTextModels = [];
-    cachedVisionModels = [];
+  function getTargetModelId() {
+    return getManualModelOverride() || CONST.FIXED_MODEL_ID;
   }
 
-  async function fetchAvailableModels(key, wantVision, forceRefresh = false) {
-    const manual = getManualModelOverride();
-    if (!forceRefresh) {
-      if (wantVision && cachedVisionModels.length) {
-        return manual ? [manual, ...cachedVisionModels.filter(x => x !== manual)] : cachedVisionModels;
-      }
-      if (!wantVision && cachedTextModels.length) {
-        return manual ? [manual, ...cachedTextModels.filter(x => x !== manual)] : cachedTextModels;
-      }
+  function clearModelCache() {
+    if (typeof safeStorage !== 'undefined') {
+      safeStorage.removeItem(CONST.TEXT_MODEL_CACHE_KEY);
+      safeStorage.removeItem(CONST.VISION_MODEL_CACHE_KEY);
     }
+  }
 
-    const cacheKey = wantVision ? CONST.VISION_MODEL_CACHE_KEY : CONST.TEXT_MODEL_CACHE_KEY;
-    const savedModel = (!forceRefresh && typeof safeStorage !== 'undefined')
-      ? (safeStorage.getItem(cacheKey) || '').trim() : '';
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 9000);
-    let allActive = [];
-    try {
-      const res = await fetch(CONST.GROQ_MODELS_URL, {
-        method: 'GET',
-        headers: { 'Authorization': `Bearer ${key}` },
-        signal: controller.signal
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const json = await res.json();
-        allActive = (Array.isArray(json.data) ? json.data : [])
-          .filter(m => m && m.id && m.active !== false && isUsableChatModel(m.id))
-          .map(m => m.id);
-        lastAllActiveModels = allActive.slice();
-      }
-    } catch (e) {
-      clearTimeout(timer);
-    }
-
-    let ordered = [];
-    if (allActive.length) {
-      if (wantVision) {
-        const high = allActive.filter(id => scoreVisionModel(id) > 0).sort((a, b) => scoreVisionModel(b) - scoreVisionModel(a));
-        const rest = allActive.filter(id => scoreVisionModel(id) <= 0).sort((a, b) => scoreTextModel(b) - scoreTextModel(a));
-        ordered = [...high, ...rest];
-      } else {
-        ordered = allActive.slice().sort((a, b) => scoreTextModel(b) - scoreTextModel(a));
-      }
-      if (savedModel && ordered.includes(savedModel)) {
-        ordered = [savedModel, ...ordered.filter(x => x !== savedModel)];
-      }
-    } else {
-      ordered = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile'];
-      if (savedModel) ordered = [savedModel, ...ordered.filter(x => x !== savedModel)];
-    }
-
-    if (wantVision) cachedVisionModels = ordered;
-    else cachedTextModels = ordered;
-    return manual ? [manual, ...ordered.filter(x => x !== manual)] : ordered;
+  async function fetchAvailableModels() {
+    return [getTargetModelId()];
   }
 
   function extractJsonFromText(raw) {
@@ -212,55 +140,22 @@
     if (!key) return { ok: false, reason: 'Groq APIキー未設定' };
 
     const wantVision = (payload.mode === 'image');
-    const cacheKey = wantVision ? CONST.VISION_MODEL_CACHE_KEY : CONST.TEXT_MODEL_CACHE_KEY;
-    let models = await fetchAvailableModels(key, wantVision, false);
-    let lastError = '', lastRaw = '', triedModels = [];
+    const modelId = getTargetModelId();
 
-    const maxTries = Math.min(models.length, 6);
-    for (let i = 0; i < maxTries; i++) {
-      const mId = models[i];
-      if (!mId || triedModels.includes(mId)) continue;
-      triedModels.push(mId);
-
-      let res = await callGroqApi(key, mId, payload.promptText, payload.sendImageUrl, !wantVision);
-      if (!res.ok && res.status === 400 && !wantVision) {
-        res = await callGroqApi(key, mId, payload.promptText, null, false);
-      }
-      if (res.ok) {
-        if (typeof safeStorage !== 'undefined') safeStorage.setItem(cacheKey, mId);
-        return res;
-      }
-
-      lastError = `[${mId}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`;
-      if (res.raw) lastRaw = res.raw;
-
-      if (res.status === 401) break;
-      if (res.status === 429 && typeof safeStorage !== 'undefined') {
-        if (safeStorage.getItem(cacheKey) === mId) safeStorage.removeItem(cacheKey);
-        continue;
-      }
-      if (res.status === 404 && i === 0 && !getManualModelOverride()) {
-        if (typeof safeStorage !== 'undefined') safeStorage.removeItem(cacheKey);
-        const refreshed = await fetchAvailableModels(key, wantVision, true);
-        if (refreshed.length) {
-          models = refreshed.filter(x => !triedModels.includes(x));
-          i = -1;
-          continue;
-        }
-      }
+    let res = await callGroqApi(key, modelId, payload.promptText, payload.sendImageUrl, !wantVision);
+    if (!res.ok && res.status === 400 && !wantVision) {
+      res = await callGroqApi(key, modelId, payload.promptText, null, false);
     }
+    if (res.ok) return res;
 
-    const availNote = lastAllActiveModels.length
-      ? `\n利用可能モデル(${lastAllActiveModels.length}件): ${lastAllActiveModels.slice(0, 10).join(', ')}`
-      : '';
     return {
       ok: false,
-      reason: `${lastError || '通信失敗'}（試行:${triedModels.join(' → ')}）${availNote}`,
-      lastRaw,
-      lastModelId: triedModels[triedModels.length - 1] || '-'
+      reason: `[${modelId}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`,
+      lastRaw: res.raw || '',
+      lastModelId: modelId
     };
   }
 
-  SYS.api = { escapeHtml, getManualModelOverride, clearModelCache, fetchAvailableModels, extractJsonFromText, requestDecision };
+  SYS.api = { escapeHtml, getManualModelOverride, getTargetModelId, clearModelCache, fetchAvailableModels, extractJsonFromText, requestDecision };
   if (window.DebugGuard) window.DebugGuard.markLoaded('ai_api.js');
 })();
