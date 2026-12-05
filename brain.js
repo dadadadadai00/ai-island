@@ -3,6 +3,7 @@
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーション定義を完全保持
 // ・新5段階基準（70〜100:良好 / 40〜69:普通 / 20〜39:注意 / 1〜19:危険 / 0:限界）
 // ・他の住人（ミント・ルカ）の表示・非表示フラグ管理（デフォルト非表示）
+// ・Groq使用モデルの手動固定プルダウン連動（groq_manual_model_v1）
 // ・初期リンゴを1個に絞り、交換所（土5個＝リンゴ1個）の進捗を日記帳へ連動
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
@@ -135,6 +136,33 @@ const safeStorage = {
   getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   removeItem(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+
+// 🧠 Groq使用モデルの手動固定管理（ai_api.jsの MANUAL_MODEL_KEY と連動）
+const GROQ_MANUAL_MODEL_STORAGE_KEY = 'groq_manual_model_v1';
+const GROQ_MODEL_CHOICES = {
+  'openai/gpt-oss-120b': 'openai/gpt-oss-120b（主人公向き）',
+  'openai/gpt-oss-20b':  'openai/gpt-oss-20b（シンプルキャラ・敵向き）',
+  'qwen/qwen3.8-27b':    'qwen/qwen3.8-27b（会話・住人・店員向き）'
+};
+
+function getSelectedGroqModelId() {
+  const saved = (safeStorage.getItem(GROQ_MANUAL_MODEL_STORAGE_KEY) || '').trim();
+  return GROQ_MODEL_CHOICES[saved] ? saved : 'openai/gpt-oss-120b';
+}
+
+function syncGroqModelSelectUI() {
+  const sel = document.getElementById('setting-groq-model');
+  if (sel) sel.value = getSelectedGroqModelId();
+}
+
+window.onGroqModelChange = function(modelId) {
+  const chosen = GROQ_MODEL_CHOICES[modelId] ? modelId : 'openai/gpt-oss-120b';
+  safeStorage.setItem(GROQ_MANUAL_MODEL_STORAGE_KEY, chosen);
+  syncGroqModelSelectUI();
+  if (typeof showToast === 'function') {
+    showToast(`🧠 モデル固定：${GROQ_MODEL_CHOICES[chosen]}`);
+  }
 };
 
 // 🏝️ 他の住人（ミント・ルカ）の表示フラグ（デフォルト非表示：false）
@@ -928,6 +956,7 @@ function openModal(id) {
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncResidentsToggleUI();
+    syncGroqModelSelectUI();
     const camSel = document.getElementById('setting-cam-style');
     if (camSel) camSel.value = CAM_VISUAL_STYLE;
     const sizeSel = document.getElementById('setting-size-level');
@@ -1069,6 +1098,11 @@ function saveSettings() {
     window.SHOW_RESIDENTS = Boolean(resChk.checked);
     safeStorage.setItem('show_residents_v1', window.SHOW_RESIDENTS ? '1' : '0');
     syncResidentsToggleUI();
+  }
+  const modelSel = document.getElementById('setting-groq-model');
+  if (modelSel && GROQ_MODEL_CHOICES[modelSel.value]) {
+    safeStorage.setItem(GROQ_MANUAL_MODEL_STORAGE_KEY, modelSel.value);
+    syncGroqModelSelectUI();
   }
   CAM_VISUAL_STYLE = document.getElementById('setting-cam-style').value || 'hide';
   safeStorage.setItem('cam_visual_style_v15', CAM_VISUAL_STYLE);
