@@ -1,8 +1,8 @@
 // ============================================================================
 // 【分割AI通信モジュール 1/4：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
-// ・HTTP 429（TPM制限）発生時は即停止せず、利用可能な別モデルへ自動フォールバック
-// ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定（英語化防止）
+// ・HTTP 429発生時は即停止せず、利用可能な別モデルへ自動フォールバック
+// ・1通信で主人公＋全住人のJSONを受け取るため max_tokens=520・日本語固定
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -71,7 +71,6 @@
     return 0;
   }
 
-  // 日本語出力・JSON安定性の高いモデルを優先（allam系は最下位）
   function scoreTextModel(id) {
     const s = String(id || '').toLowerCase();
     if (s.includes('allam')) return 10;
@@ -172,13 +171,13 @@
 
       const formatSpecMsg = {
         role: 'system',
-        content: 'JSON1個のみ出力。thought・talk_line・long_memoryは必ず日本語のみ(英語禁止)。'
+        content: 'JSON1個のみ出力。thought・talk_line・long_memory・residents内のsayは必ず自然な日本語のみ(英語禁止)。'
       };
 
       const body = {
         model: modelId,
         messages: [formatSpecMsg, { role: 'user', content: userContent }],
-        max_tokens: 360,
+        max_tokens: 520,
         temperature: 0.55
       };
       if (useJsonFormat && !sendImageUrl) body.response_format = { type: 'json_object' };
@@ -235,7 +234,6 @@
       lastError = `[${mId}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`;
       if (res.raw) lastRaw = res.raw;
 
-      // 認証エラー(401)のみ即停止。429(レート制限)は別モデルへ自動フォールバックして続行
       if (res.status === 401) break;
       if (res.status === 429 && typeof safeStorage !== 'undefined') {
         if (safeStorage.getItem(cacheKey) === mId) safeStorage.removeItem(cacheKey);
