@@ -1,9 +1,9 @@
 // ============================================================================
 // 【コア①：20種モーション・5×5体格定義・新6ゲージ・0スタート特徴＆記憶コア】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーション定義を完全保持
-// ・新・基本6ゲージ（体力・水分・空腹・元気・充実・経験）5段階管理
+// ・新・基本6ゲージ（体力・水分・空腹・元気・充実・経験）5段階管理・1日25ターン制
 // ・キャラの特徴＆裏ゲージ（5項目）は初期化時すべて0スタート（裏は操作不可）
-// ・非プロンプト3層記憶（特徴＆裏ゲージ・一時記憶5P・睡眠時AI要約の長期記憶）
+// ・1分割サブ座標を壊さない座標管理＋日記帳への体格別代謝表示
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -73,8 +73,18 @@ DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; }
 let OBS_MODE = 'free';
 let AI_MEMORY = [];
 let currentDiaryTab = 'base';
+const TURNS_PER_DAY = 25; // 1日25ターン（朝・昼・夕・夜・深夜 × 各5ターン）
 
 function updateModeUI() {}
+
+function getTimePeriodInfo(step = TIME_STEP) {
+  const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
+  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   skyHex: 0x0f1d36, starOpacity: 0.55 };
+  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   skyHex: 0x152c52, starOpacity: 0.40 };
+  if (s < 15) return { label: '🌇 夕方', short: '夕方', skyHex: 0x1e1638, starOpacity: 0.78 };
+  if (s < 20) return { label: '🌙 夜',   short: '夜',   skyHex: 0x070d19, starOpacity: 0.95 };
+  return             { label: '🌌 深夜', short: '深夜', skyHex: 0x030712, starOpacity: 1.00 };
+}
 
 function getExpressionSpec(key) {
   return DEFAULT_EXPRESSIONS.find(e => e.key === key) || DEFAULT_EXPRESSIONS[0];
@@ -227,7 +237,6 @@ function getSubVoxelColorHex(lv, sy) {
   return SPACE_COLORS.wetSoilLv5;
 }
 
-// 水面下(sy=0〜2)のみ保護し、水面より上の岸2段(sy=3,4)は極小でも素手で削って自力上陸できる
 function isWaterFacingOuterSubVoxel(gx, gz, lv, sx, sy, sz) {
   if (lv > 0) return false;
   if (lv === 0 && sy >= 3) return false;
@@ -306,28 +315,18 @@ function createZeroRobotState() {
     posture: 'stand',
     emotion: 'normal',
     bulbEmotion: null,
-    // キャラの特徴（ユーザー調整可・初期化0スタート）
     traits: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    // 裏ゲージ（操作不可・初期化0スタート・ゲームオーバー時全0リセット）
     hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    // AI自身が睡眠時に要約・更新する長期記憶（初期白紙）
-    longTermMemory: {
-      goal: '',
-      personality: '',
-      learnings: '',
-      residents: {}
-    },
-    // 一時記憶（最大5ページ）
+    longTermMemory: { goal: '', personality: '', learnings: '', residents: {} },
     diaryPages: []
   };
 }
 
 let ROBOT = createZeroRobotState();
-let WORLD_ITEMS = [{ type: 'apple', x: -1, z: 1 }, { type: 'apple', x: 1, z: 0 }];
+let WORLD_ITEMS = [{ type: 'apple', x: -1, z: -1 }, { type: 'apple', x: 2, z: 1 }];
 
-// 既存3Dアニメーション（world.js）との後方互換合算パラメータ取得
 function getEffectiveParams() {
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
   const h = ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -349,13 +348,21 @@ function applyRobotBulbColor() {
   }
 }
 
+// 1分割ブロック移動を壊さずにサブ座標(0〜4)と足元高さ(subY)だけ整合させる
 function clampCharSubPosForBodySize() {
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const maxOff = bSpec.wallOffsetSub ?? 1.68;
-  const curSx = Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2;
-  const curSz = Number.isFinite(ROBOT.pos.sz) ? ROBOT.pos.sz : 2;
-  ROBOT.pos.sx = Math.max(2 - maxOff, Math.min(2 + maxOff, curSx));
-  ROBOT.pos.sz = Math.max(2 - maxOff, Math.min(2 + maxOff, curSz));
+  if (!ROBOT || !ROBOT.pos) return;
+  ROBOT.pos.sx = Math.max(0, Math.min(4, Math.round(Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2)));
+  ROBOT.pos.sz = Math.max(0, Math.min(4, Math.round(Number.isFinite(ROBOT.pos.sz) ? ROBOT.pos.sz : 2)));
+  if (window.ActionEngine && typeof window.ActionEngine.computeFootprintFloorSubY === 'function') {
+    const AE = window.ActionEngine;
+    if (!AE.state || !AE.state.inWater) {
+      const stats = AE.getBodyStats();
+      const { absX, absZ } = AE.getRobotAbsPos();
+      if (AE.isInsideLandAbs(absX, absZ)) {
+        ROBOT.pos.subY = AE.computeFootprintFloorSubY(absX, absZ, stats.wRank, 20);
+      }
+    }
+  }
 }
 
 function carveCrawlTunnelBlock(gx, gz, lv, tunnelWidth = 3, tunnelHeight = 2) {
@@ -383,7 +390,6 @@ function initDefaultSpaceCore() {
   HEIGHT_MAP['0,-2'] = 1;
   CHIP_MAP = {};
   WATER_MAP = {};
-  // 北側に1段ずつの練習階段を用意
   CHIP_MAP['0,-1,1'] = {};
   for (let sz = 4; sz >= 1; sz--) {
     for (let sy = 5 - sz; sy < 5; sy++) {
@@ -433,7 +439,7 @@ function applyLoadedWorldData(d) {
   if (Array.isArray(d.bag)) BAG = d.bag;
   if (Array.isArray(d.logs) && d.logs.length) DIARY_LOGS = d.logs;
   GAME_DAY = Math.max(1, Number(d.day) || 1);
-  TIME_STEP = Math.max(0, Math.min(19, Number(d.time) || 0));
+  TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(d.time) || 0));
   if (d.lastMessage && typeof d.lastMessage === 'string') {
     const msgEl = document.getElementById('message-box');
     if (msgEl) msgEl.innerText = d.lastMessage;
@@ -504,6 +510,7 @@ function saveWorldState() {
 async function resetGameDirectly() {
   safeStorage.removeItem('ais_island_v30_core');
   safeStorage.removeItem('ais_island_action_state_v1');
+  safeStorage.removeItem('ais_island_action_state_v2');
   safeStorage.removeItem('island_spacecore_v15');
   safeStorage.removeItem('rules_dig_state_v7_0_clean');
   if (firestoreDocRef) {
@@ -513,7 +520,7 @@ async function resetGameDirectly() {
 }
 
 // ============================================================================
-// 【空間・座標・体格クリアランスヘルパー（world.js ＆ entities.js 連携用）】
+// 【空間・座標・体格クリアランスヘルパー】
 // ============================================================================
 function getEffectiveClearanceSpecs() {
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
@@ -626,6 +633,7 @@ function isAdjacentToCarvedCavity(chippedSet, sx, sy, sz) {
 }
 
 function getRobotHeightLevel() {
+  if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater) return -99;
   const { x, z } = ROBOT.pos;
   if (x < -2 || x > 2 || z < -2 || z > 2) return -99;
   return Number.isFinite(ROBOT.pos.lv) ? ROBOT.pos.lv : (HEIGHT_MAP[`${x},${z}`] ?? 0);
@@ -654,7 +662,6 @@ function getStyleShortName() {
   return '観察窓ガラス';
 }
 
-// 予備ターン実行（ai_core.js 読込前に呼ばれた場合のみ停止通知）
 async function executeTurn() {
   showToast('⏸️ 通信コア読込待機中または通信OFFです');
 }
@@ -870,6 +877,7 @@ function quickStackSubStep() {
   const { x, z } = ROBOT.pos;
   if (x < -2 || x > 2 || z < -2 || z > 2) return;
   if (!addSubStepFootholdAt(x, z, 1)) { showToast('ここは地上上限（5段目）です'); closeFanMenu(); return; }
+  clampCharSubPosForBodySize();
   ROBOT.posture = getSafePostureAt(x, z, ROBOT.pos.lv);
   if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
   if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
@@ -916,12 +924,17 @@ function renderDiaryModal() {
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
   const eSpec = getExpressionSpec(ROBOT.emotion);
   const rigName = ROBOT.rigType === 'stick' ? '🦴3D骨組み' : '🎲サイコロ箱型';
-  const digQuota = sSpec.subH * bSpec.reqWidth;
+  const bStats = window.ActionEngine ? window.ActionEngine.getBodyStats() : null;
+  const digQuota = bStats ? bStats.digQuota : (sSpec.subH * bSpec.reqWidth);
+  const stepMax = bStats ? bStats.moveStep : (6 - bSpec.reqWidth);
+  const metaNote = bStats
+    ? ` / 基礎消費(水-${bStats.baseThirstDrain}・食-${bStats.baseHungerDrain}・元-${bStats.baseEnergyDrain}) / 回復(食+${bStats.eatHungerGain}・水+${bStats.drinkThirstGain})`
+    : '';
 
   document.getElementById('diary-emo-icon').innerText = eSpec.icon;
-  document.getElementById('diary-robo-name').innerText = `${ROBOT.unitModel}号機（${rigName}・生存 ${GAME_DAY}日目）`;
+  document.getElementById('diary-robo-name').innerText = `${ROBOT.unitModel}号機（${rigName}・生存 ${GAME_DAY}日目 ${TIME_STEP + 1}/${TURNS_PER_DAY}T）`;
   document.getElementById('diary-robo-height').innerText = `現在：${formatHeightText(getRobotHeightLevel())} / 高さ：${sSpec.label}(${sSpec.subH}) / 太さ：${bSpec.label}(${bSpec.reqWidth})`;
-  document.getElementById('diary-step-rule').innerText = `🪜 階段:${sSpec.stairMax}段 / 🧗 よじ登り:${sSpec.subH}段 / ✋ 素手掘り:${digQuota}個(到達${sSpec.subH + 1}段)`;
+  document.getElementById('diary-step-rule').innerText = `👣 1T歩数:${stepMax}分割 / 🪜 階段:${sSpec.stairMax} / ✋ 素手掘り:${digQuota}個(到達${sSpec.subH + 1}段)${metaNote}`;
 
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
