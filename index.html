@@ -13,7 +13,6 @@
     #status-panel { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); width: 95%; max-width: 430px; background: rgba(255,255,255,0.96); border-radius: 16px; box-shadow: 0 4px 18px rgba(0,0,0,0.28); padding: 8px 10px; z-index: 10; transition: opacity 0.3s, transform 0.3s; }
     #status-panel.sky-hidden { opacity: 0; pointer-events: none; transform: translate(-50%, -20px); }
 
-    /* ▼ 新・基本6ゲージ（3列×2段・漢字統一） */
     .gauge-grid-6 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
     .gauge-box { background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 9px; padding: 4px 6px; text-align: center; transition: border-color 0.25s, box-shadow 0.25s, background-color 0.25s; }
     .gauge-title { font-size: 10.5px; font-weight: 900; color: #1e293b; margin-bottom: 3px; white-space: nowrap; display: flex; justify-content: space-between; align-items: center; }
@@ -27,7 +26,6 @@
     #bar-fulfillment { background: #10b981; }
     #bar-exp         { background: #eab308; }
 
-    /* ✨ 充実85以上＝ゾーン突入時の点滅演出 */
     @keyframes zonePulse {
       0%, 100% { border-color: #10b981; box-shadow: 0 0 0 0 rgba(16,185,129,0.0); background: #f0fdf4; }
       50%      { border-color: #f59e0b; box-shadow: 0 0 10px rgba(245,158,11,0.65); background: #fefce8; }
@@ -35,7 +33,6 @@
     .gauge-box.zone-active { animation: zonePulse 1.1s infinite ease-in-out; }
     .gauge-box.zone-active .gauge-title { color: #b45309; }
 
-    /* ⚠️ 残り20未満（危険・限界）のゆっくり継続点滅（経験は除外） */
     @keyframes gaugeSlowBlink {
       0%, 100% { border-color: #f59e0b; background: #fffbeb; box-shadow: 0 0 0 0 rgba(245,158,11,0.0); }
       50%      { border-color: #ea580c; background: #ffedd5; box-shadow: 0 0 9px rgba(234,88,12,0.55); }
@@ -43,7 +40,6 @@
     .gauge-box.danger-blink { animation: gaugeSlowBlink 2.0s infinite ease-in-out; }
     .gauge-box.danger-blink .gauge-stage-tag { color: #c2410c; font-weight: 900; }
 
-    /* 🚨 体力ゲージ専用：赤くゆっくり継続点滅（最優先） */
     @keyframes healthRedSlowBlink {
       0%, 100% { border-color: #ef4444; background: #fef2f2; box-shadow: 0 0 0 0 rgba(239,68,68,0.0); }
       50%      { border-color: #dc2626; background: #fee2e2; box-shadow: 0 0 12px rgba(220,38,38,0.75); }
@@ -52,7 +48,6 @@
     .gauge-box.health-danger-blink .gauge-title,
     .gauge-box.health-danger-blink .gauge-stage-tag { color: #b91c1c; font-weight: 900; }
 
-    /* 💥 落下ダメージ等の物理被弾時：3回赤く点滅して止まる */
     @keyframes healthHitFlash {
       0%, 100% { border-color: #e2e8f0; background: #f8fafc; box-shadow: none; }
       50%      { border-color: #dc2626; background: #fecaca; box-shadow: 0 0 12px rgba(220,38,38,0.85); }
@@ -61,7 +56,7 @@
 
     .robot-status-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding-top: 5px; border-top: 1px solid #f1f5f9; gap: 4px; flex-wrap: nowrap; }
     .area-info-row { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; padding-top: 4px; border-top: 1px dashed #e2e8f0; gap: 6px; font-size: 10px; font-weight: 800; }
-    .area-pill { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 66%; }
+    .area-pill { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
     .pet-pill { background: #fdf2f8; color: #be185d; border: 1px solid #fbcfe8; padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
     .status-left-group { display: flex; align-items: center; gap: 4px; flex-shrink: 1; min-width: 0; }
     .status-right-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
@@ -100,7 +95,6 @@
     .btn-think:disabled { opacity: 0.6; pointer-events: none; }
     #toast { position: fixed; top: 156px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: bold; opacity: 0; pointer-events: none; transition: opacity 0.3s; z-index: 100; white-space: nowrap; }
 
-    /* ▼ モーダル共通 */
     .modal-overlay { position: fixed; inset: 0; width: 100%; height: 100dvh; background: rgba(15,23,42,0.75); z-index: 50; display: none; justify-content: center; align-items: center; padding: 12px 0; }
     .modal-overlay.active { display: flex; }
     .modal-content { background: #fff; width: 94%; max-width: 416px; max-height: calc(100dvh - 28px); border-radius: 18px; padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 28px rgba(0,0,0,0.35); position: relative; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; }
@@ -132,14 +126,18 @@
     .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; }
     .setting-input.locked-dark { background: #1e293b; color: #64748b; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
     .comm-toggle-card { background: #f5f3ff; border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .comm-toggle-card.resident-card { background: #f0fdf4; border-color: #86efac; }
     .comm-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .comm-toggle-title { font-size: 12px; font-weight: 900; color: #4c1d95; }
+    .comm-toggle-card.resident-card .comm-toggle-title { color: #166534; }
     .comm-toggle-sub { font-size: 10px; font-weight: 700; color: #6d28d9; }
+    .comm-toggle-card.resident-card .comm-toggle-sub { color: #15803d; }
     .toggle-switch { position: relative; display: inline-block; width: 48px; height: 26px; flex-shrink: 0; }
     .toggle-switch input { opacity: 0; width: 0; height: 0; }
     .toggle-slider { position: absolute; cursor: pointer; inset: 0; background: #94a3b8; transition: 0.25s; border-radius: 26px; }
     .toggle-slider::before { position: absolute; content: ""; height: 20px; width: 20px; left: 3px; bottom: 3px; background: #fff; transition: 0.25s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.25); }
     .toggle-switch input:checked + .toggle-slider { background: #7c3aed; }
+    .comm-toggle-card.resident-card .toggle-switch input:checked + .toggle-slider { background: #16a34a; }
     .toggle-switch input:checked + .toggle-slider::before { transform: translateX(22px); }
     .btn-primary { background: #3b82f6; color: #fff; border: none; padding: 11px; border-radius: 10px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; }
     .btn-accent { background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); color: #fff; border: none; padding: 11px; border-radius: 12px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; box-shadow: 0 3px 10px rgba(109,40,217,0.3); }
@@ -218,7 +216,7 @@
   </div>
   <div class="area-info-row">
     <span class="area-pill" id="ui-area-name">🏠 マイホーム（パステル島・創作保存）</span>
-    <span class="pet-pill" id="ui-pet-badge">🏝️ 自律住人：ミント・ルカ</span>
+    <span class="pet-pill" id="ui-pet-badge">🏝️ 単独観察中（住人非表示）</span>
   </div>
 </div>
 
@@ -279,7 +277,7 @@
     <div class="area-diary-box" style="flex-shrink:0;">
       <div style="min-width:0;">
         <div id="diary-area-label">📍 🏠 マイホーム（パステル島・創作保存ON）</div>
-        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🏝️ 自律住人：ミント・ルカと生活</div>
+        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🏝️ 単独観察中（住人非表示） / 🍎 交換所：土 0/5個</div>
       </div>
       <button type="button" class="btn-mini-home" onclick="if(window.switchAreaById){window.switchAreaById('home', true);} closeModal('modal-diary');">🏠 住居へ戻る</button>
     </div>
@@ -423,6 +421,18 @@
     <div id="settings-scroll-body" data-allow-inner-scroll="1">
       <div id="settings-tab-panel-chara" class="settings-tab-panel">
         <button type="button" class="btn-accent" onclick="openExpressionModalFromSettings()">🎭 キャラ基本表現（20種モーション・3D骨組み切替）</button>
+
+        <!-- 🏝️ 住人（ミント・ルカ）の表示・非表示トグル（デフォルトOFF） -->
+        <div class="comm-toggle-card resident-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="residents-toggle-label">🏝️ 他の住人（ミント・ルカ）：非表示</div>
+            <div class="comm-toggle-sub">OFFで1号機だけの単独検証（通信・表示・衝突も除外）</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-show-residents" onchange="if(window.toggleShowResidents){window.toggleShowResidents(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
 
         <div class="setting-group">
           <label class="setting-label">🗺️ 第1段階エリア切替（マイホーム・天1・地1）</label>
