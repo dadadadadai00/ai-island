@@ -1,8 +1,9 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
-// ・新・基本6ゲージ（3列×2段）＆充実85以上ゾーン点滅UI連動
-// ・湧き水スポット・素手で掘った散らばり土・落下アイテム・泳ぎ/潜り3D表現
+// ・1分割ブロック（0.2単位）の外周フットプリント中心＆高さと3D表示を完全同期
+// ・湧き水スポットを window.SPRING_SPOT（3×3サブ座標）へ正確配置
+// ・1日25ターン（朝・昼・夕・夜・深夜 × 各5ターン）＆新6ゲージUI連動
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -94,7 +95,7 @@ const macroOutlineMat = new THREE.LineBasicMaterial({ color: 0x1e293b, transpare
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
-// 💧 湧き水スポット（マイホーム淡水補給拠点）
+// 💧 湧き水スポット（SPRING_SPOTの3×3サブ座標フットプリントと完全一致）
 const springWaterGroup = new THREE.Group();
 scene.add(springWaterGroup);
 let springRippleMesh = null;
@@ -104,22 +105,26 @@ function buildSpringWaterSpot() {
   const areaId = (typeof CURRENT_AREA_ID !== 'undefined') ? CURRENT_AREA_ID : 'home';
   if (areaId !== 'home') return;
 
-  const sx = 1, sz = -1;
-  const baseY = getSurfaceYAt(sx, sz, null, 3);
+  const sp = window.SPRING_SPOT || { absX: 7, absZ: -3, wRank: 3 };
+  const AE = window.ActionEngine;
+  const rect = AE ? AE.getFootprintRect(sp.absX, sp.absZ, sp.wRank) : { centerWX: 1.0, centerWZ: -1.0 };
+  const baseSubY = AE ? AE.computeFootprintFloorSubY(sp.absX, sp.absZ, sp.wRank, 20) : 0;
+  const baseY = baseSubY * 0.20;
+
   const rimMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
-  const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.14, 16), rimMat);
-  rim.position.set(sx, baseY + 0.07, sz);
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 0.14, 16), rimMat);
+  rim.position.set(rect.centerWX, baseY + 0.07, rect.centerWZ);
 
   const waterMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.25 });
-  const pool = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.15, 16), waterMat);
-  pool.position.set(sx, baseY + 0.075, sz);
+  const pool = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.15, 16), waterMat);
+  pool.position.set(rect.centerWX, baseY + 0.075, rect.centerWZ);
 
   springRippleMesh = new THREE.Mesh(
-    new THREE.RingGeometry(0.10, 0.16, 20),
+    new THREE.RingGeometry(0.08, 0.13, 20),
     new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
   );
   springRippleMesh.rotation.x = -Math.PI / 2;
-  springRippleMesh.position.set(sx, baseY + 0.16, sz);
+  springRippleMesh.position.set(rect.centerWX, baseY + 0.16, rect.centerWZ);
 
   springWaterGroup.add(rim, pool, springRippleMesh);
 }
@@ -199,36 +204,34 @@ function rebuildTerrainAndItems() {
   if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
   if (glassSubMesh.instanceColor) glassSubMesh.instanceColor.needsUpdate = true;
 
-  // ワールド上の食べ物・オブジェクト描画
   WORLD_ITEMS.forEach(it => {
-    const topY = getSurfaceYAt(it.x, it.z, null, 3);
+    const topY = getSurfaceYAt(it.x, it.z, null, 1);
     let mesh;
     if (it.type === 'apple') {
       mesh = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.36), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
-      body.position.y = 0.17;
-      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.10, 0.08), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
-      stem.position.y = 0.38;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.24), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
+      body.position.y = 0.11;
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.06), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      stem.position.y = 0.25;
       mesh.add(body, stem);
     } else if (it.type === 'flower') {
       mesh = new THREE.Group();
-      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.06), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
-      stem.position.y = 0.12;
-      const petal = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.10, 0.24), new THREE.MeshLambertMaterial({ color: 0xf472b6 }));
-      petal.position.y = 0.26;
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.20, 0.05), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      stem.position.y = 0.10;
+      const petal = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.08, 0.20), new THREE.MeshLambertMaterial({ color: 0xf472b6 }));
+      petal.position.y = 0.22;
       mesh.add(stem, petal);
     } else if (it.type === 'stone') {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.32), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
-      mesh.position.y = 0.12;
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.24), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+      mesh.position.y = 0.09;
     } else {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.16), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
-      mesh.position.y = 0.07;
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.14), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
+      mesh.position.y = 0.06;
     }
     mesh.position.set(it.x, topY, it.z);
     itemGroup.add(mesh);
   });
 
-  // 素手で掘った散らばり土＆置いたアイテムの3D描画（ActionEngine連動）
   if (window.ActionEngine && window.ActionEngine.state) {
     const curArea = (typeof CURRENT_AREA_ID !== 'undefined') ? CURRENT_AREA_ID : 'home';
     const soilMat = new THREE.MeshLambertMaterial({ color: 0xc28b59 });
@@ -255,8 +258,8 @@ function rebuildTerrainAndItems() {
       const wz = (it.absZ - 2) * 0.20;
       const wy = (it.floorSubY || 0) * 0.20;
       const col = it.id === 'apple' ? 0xf87171 : (it.id === 'flower' ? 0xf472b6 : (it.id === 'stone' ? 0x94a3b8 : 0xd4a373));
-      const dropMesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), new THREE.MeshLambertMaterial({ color: col }));
-      dropMesh.position.set(wx, wy + 0.11, wz);
+      const dropMesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.20, 0.20), new THREE.MeshLambertMaterial({ color: col }));
+      dropMesh.position.set(wx, wy + 0.10, wz);
       itemGroup.add(dropMesh);
     });
   }
@@ -592,15 +595,22 @@ const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matSt
 stickFootR.position.set(0, -0.02, 0.03);
 SB.ankleR.add(stickFootR);
 
+// 1分割ブロック外周フットプリント基準の厳密な3Dワールド座標計算
 function getTargetCharacterWorldPos() {
+  const AE = window.ActionEngine;
+  if (AE && typeof AE.getFootprintRect === 'function') {
+    const stats = AE.getBodyStats();
+    const { absX, absZ } = AE.getRobotAbsPos();
+    const rect = AE.getFootprintRect(absX, absZ, stats.wRank);
+    const inWater = Boolean(AE.state && AE.state.inWater);
+    const baseSubY = AE.getRobotBaseSubY();
+    const baseY = inWater ? (baseSubY * 0.20 - 0.10) : (baseSubY * 0.20);
+    return { x: rect.centerWX, y: baseY, z: rect.centerWZ, inWater };
+  }
   const gx = ROBOT.pos.x, gz = ROBOT.pos.z;
   const subX = ((ROBOT.pos.sx ?? 2) - 2) * 0.20, subZ = ((ROBOT.pos.sz ?? 2) - 2) * 0.20;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const inWater = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater);
-  const baseY = inWater
-    ? ((window.ActionEngine.getRobotBaseSubY() * 0.20) - 0.10)
-    : getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth);
-  return { x: gx + subX, y: baseY, z: gz + subZ, inWater };
+  return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false };
 }
 
 function syncRobot3DPosition(instant = false) {
@@ -641,9 +651,9 @@ function updateRobotUnifiedAnimation(t) {
     visualPosInitialized = true;
   } else {
     const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
-    currentVisualPos.x += (target.x - currentVisualPos.x) * 0.14;
-    currentVisualPos.y += (target.y - currentVisualPos.y) * 0.14;
-    currentVisualPos.z += (target.z - currentVisualPos.z) * 0.14;
+    currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
+    currentVisualPos.y += (target.y - currentVisualPos.y) * 0.16;
+    currentVisualPos.z += (target.z - currentVisualPos.z) * 0.16;
     if (dist > 0.002) cameraDirty = true;
   }
   robotGroup.position.copy(currentVisualPos);
@@ -652,7 +662,7 @@ function updateRobotUnifiedAnimation(t) {
   let diffRot = targetRotY - robotGroup.rotation.y;
   while (diffRot > Math.PI) diffRot -= Math.PI * 2;
   while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-  robotGroup.rotation.y += diffRot * 0.18;
+  robotGroup.rotation.y += diffRot * 0.22;
 
   const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
@@ -730,7 +740,7 @@ function updateRobotUnifiedAnimation(t) {
     armLDX = wave * 0.06; armRDX = -wave * 0.06;
   }
 
-  // 🏊 サイコロ箱型リグのアニメーション（水中泳ぎにも対応）
+  // 🎲 サイコロ箱型リグ
   if (ROBOT.rigType !== 'stick') {
     boxTool.visible = Boolean(eSpec.tool);
     if (isSwim) {
@@ -754,7 +764,7 @@ function updateRobotUnifiedAnimation(t) {
     return;
   }
 
-  // 🦴 本番3D骨組みリグ（stickRigGroup）の連動アニメーション
+  // 🦴 本番3D骨組みリグ（stickRigGroup）
   stickTool.visible = Boolean(eSpec.tool);
   if (isSwim) {
     const sw = Math.sin(t * 7.5);
@@ -1021,7 +1031,7 @@ function updateAllCamerasTransform() {
   syncCameraButtonsUI();
 }
 
-// --- 新・基本6ゲージ（3列×2段・漢字統一・ゾーン点滅）＆UI更新 ---
+// --- 新・基本6ゲージ（3列×2段・漢字統一・ゾーン点滅）＆1日25ターンUI更新 ---
 function updateEnvironmentAndUI() {
   const st = life.getState();
   const hLevel = getRobotHeightLevel();
@@ -1060,15 +1070,16 @@ function updateEnvironmentAndUI() {
   document.getElementById('ui-robot-id').innerText = `${rigBadge}・${ROBOT.unitModel}号機`;
   document.getElementById('ui-days').innerText = `🌱 ${GAME_DAY}日目`;
 
-  let timeLabel = '☀️ 朝', skyHex = 0x0f1d36, starOpacity = 0.55;
-  if (TIME_STEP >= 17) { timeLabel = '🌌 深淵'; skyHex = 0x030712; starOpacity = 1.0; }
-  else if (TIME_STEP >= 13) { timeLabel = '🌙 夜'; skyHex = 0x070d19; starOpacity = 0.95; }
-  else if (TIME_STEP >= 9) { timeLabel = '🌇 夕方'; skyHex = 0x1e1638; starOpacity = 0.78; }
-  else if (TIME_STEP >= 4) { timeLabel = '🌤️ 昼'; skyHex = 0x152c52; starOpacity = 0.45; }
-  if (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') starOpacity = Math.min(1.0, starOpacity + 0.25);
-
-  scene.background.setHex(skyHex); starMat.opacity = starOpacity;
-  document.getElementById('ui-time').innerText = timeLabel;
+  const tp = (typeof getTimePeriodInfo === 'function')
+    ? getTimePeriodInfo(TIME_STEP)
+    : { label: '☀️ 朝', skyHex: 0x0f1d36, starOpacity: 0.55 };
+  let starOpacity = tp.starOpacity;
+  if (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') {
+    starOpacity = Math.min(1.0, starOpacity + 0.25);
+  }
+  scene.background.setHex(tp.skyHex);
+  starMat.opacity = starOpacity;
+  document.getElementById('ui-time').innerText = `${tp.label} ${TIME_STEP + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 25}`;
 
   const postureOrEmoIcon = ROBOT.posture === 'crawl'
     ? '🐛ほふく'
@@ -1226,7 +1237,7 @@ document.getElementById('btn-spin').onclick = () => {
     window.ActionEngine.state.bag.push(picked.type);
     window.ActionEngine.saveState();
   }
-  life.fulfillment = Math.min(100, life.fulfillment + 20);
+  life.fulfillment = Math.min(100, life.fulfillment + 15);
   ROBOT.emotion = 'joy';
   const resText = document.getElementById('gacha-result-text');
   if (resText) resText.innerText = `${picked.icon} ${picked.name}`;
@@ -1234,7 +1245,6 @@ document.getElementById('btn-spin').onclick = () => {
   showToast(`${picked.icon} ゲット！`);
 };
 
-// 安全ガード付き初期値反映
 const camStyleEl = document.getElementById('setting-cam-style');
 if (camStyleEl) camStyleEl.value = CAM_VISUAL_STYLE;
 const sizeSelEl = document.getElementById('setting-size-level');
