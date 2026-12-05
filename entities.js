@@ -3,6 +3,7 @@
 // ・島の西端に「分割土5個→リンゴ1個 交換所（EXCHANGE_SPOT）」を配置
 // ・無料リンゴの自動リスポーンを廃止（初期1個のみ・以降は交換所で自力調達）
 // ・設定の「他の住人表示（デフォルトOFF）」に完全連動（非表示時は3D・衝突・AI送信から除外）
+// ・遠距離アクション失敗時に「moveで近づく必要あり」の物理事実を明確に返却
 // ============================================================================
 window.SPRING_SPOT = {
   areaId: 'home',
@@ -15,7 +16,7 @@ window.SPRING_SPOT = {
 window.EXCHANGE_SPOT = {
   areaId: 'home',
   name: '土→リンゴ交換所',
-  absX: -8,   // 島の西端（占有: absX=-8..-7, absZ=2..3、周囲に通行スペース確保）
+  absX: -8,
   absZ: 2,
   wRank: 2,
   needSoil: 5
@@ -526,7 +527,7 @@ window.ENTITY_HOOKS = {
     }
     return {
       canExchange: false,
-      tooFarNote: `土→リンゴ交換所まで体のフチ距離${edgeDist}分割（${dirLbl}方向）離れていて交換できなかった（辺隣接の距離1以内が必要）`
+      tooFarNote: `土→リンゴ交換所は${dirLbl}方向へ距離${edgeDist}分割も離れているためここでは交換できない（まずmoveで${dirLbl}へ移動して距離1まで近づく必要あり）`
     };
   },
 
@@ -542,7 +543,7 @@ window.ENTITY_HOOKS = {
     }
     return {
       drank: false,
-      tooFarNote: `湧き水スポットまで体のフチ距離${edgeDist}分割（${dirLbl}方向）離れていて飲めなかった（辺隣接の距離1以内が必要）`
+      tooFarNote: `湧き水スポットは${dirLbl}方向へ距離${edgeDist}分割も離れているためここでは飲めない（まずmoveで${dirLbl}へ移動して距離1まで近づく必要あり）`
     };
   },
 
@@ -567,7 +568,7 @@ window.ENTITY_HOOKS = {
       }
     }
     if (nearestDist < 999) {
-      return { ate: false, tooFarNote: `一番近いリンゴまで距離${nearestDist}分割（${nearestDir}方向）離れていて食べられず` };
+      return { ate: false, tooFarNote: `一番近いリンゴは${nearestDir}方向へ距離${nearestDist}分割も離れているためここでは食べられない（まずmoveで${nearestDir}へ移動して距離1まで近づく必要あり）` };
     }
     return { ate: false };
   },
@@ -598,7 +599,7 @@ window.ENTITY_HOOKS = {
     const res = hit.resident;
     if (!hit.withinRange) {
       const dirLbl = AE.getRelativeDirName(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
-      return { accepted: false, tooFarNote: `「${res.name}」まで距離${hit.edgeDist}分割（${dirLbl}方向）離れていて渡せず` };
+      return { accepted: false, tooFarNote: `「${res.name}」は${dirLbl}方向へ距離${hit.edgeDist}分割離れているためここでは渡せない（まずmoveで${dirLbl}へ近づく必要あり）` };
     }
     const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
     res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank || 2, pAbsX, pAbsZ, pWidth);
@@ -620,7 +621,7 @@ window.ENTITY_HOOKS = {
     const res = hit.resident;
     if (!hit.withinRange) {
       const dirLbl = AE.getRelativeDirName(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
-      return { talked: false, tooFarNote: `「${res.name}」まで距離${hit.edgeDist}分割（${dirLbl}方向）離れていて会話できず` };
+      return { talked: false, tooFarNote: `「${res.name}」は${dirLbl}方向へ距離${hit.edgeDist}分割離れているためここでは話せない（まずmoveで${dirLbl}へ近づく必要あり）` };
     }
     const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
     res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank || 2, pAbsX, pAbsZ, pWidth);
