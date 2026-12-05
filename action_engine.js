@@ -1,6 +1,7 @@
 // ============================================================================
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準による厳密移動＆距離判定
+// ・辺隣接基準（dx + dz）で斜め離れでの飲水・拾う誤爆を防止
 // ・足元コア中央値による接地判定（外周角での空中浮き防止）＆両足直下プローブ
 // ・階段の段差を天井と誤認しない頭上クリアランス判定
 // ・掘った土の周囲散らばり物理／素手持ち運び（体格連動上限）／積み上げ＆出口閉塞
@@ -133,12 +134,13 @@
     };
   }
 
+  // 外周フチ距離（辺どうし隣接=1、斜め角どうし=2、重なり=0）
   function getFootprintEdgeDist(ax, az, wA, bx, bz, wB) {
     const rA = getFootprintRect(ax, az, wA);
     const rB = getFootprintRect(bx, bz, wB);
     const dx = Math.max(0, rB.minX - rA.maxX, rA.minX - rB.maxX);
     const dz = Math.max(0, rB.minZ - rA.maxZ, rA.minZ - rB.maxZ);
-    return Math.max(dx, dz);
+    return dx + dz;
   }
 
   function getAngleBetweenFootprints(ax, az, wA, bx, bz, wB) {
@@ -512,7 +514,6 @@
       return { ok: false, reason: `段差が急で登れない（+${diffSub}段）` };
     }
 
-    // 下り段差でも外周端に残る階段上段を天井と誤認しないよう、最大段差ぶんの床面を許容
     const stepUpTol = Math.max(maxClimbUp, Math.max(0, curBaseSubY - destFloorY) + maxClimbUp);
     const clearance = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, destFloorY, stats.wRank, stepUpTol);
     let nextPosture = (curPosture === 'swim' || curPosture === 'dive') ? 'stand' : curPosture;
