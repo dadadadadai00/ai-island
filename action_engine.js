@@ -2,10 +2,11 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・斜め移動時の角すべり（縦横スライド回り込み）対応
+// ・平地でも dig で目の前の地面（1〜2段下）を素直に掘削可能（湧き水・交換所真下は保護）
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
 // ・足元コア中央値による接地判定（空中浮き防止）＆両足直下プローブ
 // ・新5段階（危険・限界）による重動作のふらつき影響（非強制）・落下被弾点滅連動
-// ・睡眠中は充実を増やさず体力・元気回復に専念（寝ただけでゾーン突入を防止）
+// ・睡眠中は充実を増やさず体力・元気回復に専念
 // ・掘った土の周囲散らばり／体格別持ち運び上限／積み上げ閉塞＆蹴り崩し脱出
 // ============================================================================
 (function initActionEngine() {
@@ -639,14 +640,13 @@
     };
   }
 
-  // --- 交換所（分割土5個 → リンゴ1個・複数回預け入れ対応）の共通実行 ---
   function runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks) {
     if (typeof hooks.onExchangeAtSpot !== 'function') {
       return { ok: false, motionHint: 'idle', actionLabel: '🍎 ここに交換所はない', physicalResult: 'このエリアに交換所がない' };
     }
     const check = hooks.onExchangeAtSpot(absX, absZ, stats.wRank);
     if (!check || !check.canExchange) {
-      const note = (check && check.tooFarNote) ? check.tooFarNote : '交換所のフチ（距離1分割以内）まで近づく必要がある';
+      const note = (check && check.tooFarNote) ? check.tooFarNote : '交換所のフチ（距離1分割以内）まで移動して近づく必要あり';
       return { ok: false, motionHint: 'idle', actionLabel: '🍎 交換所が遠くて届かず', physicalResult: note };
     }
     if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(check.faceAngle)) {
@@ -659,11 +659,10 @@
       return {
         ok: false, motionHint: 'idle',
         actionLabel: `🍎 交換用の土を持っていない(現在${AE.state.exchangeSoilDeposited || 0}/${needTotal})`,
-        physicalResult: `交換所に着いたが土の塊を持っていなかった（現在預け${AE.state.exchangeSoilDeposited || 0}/${needTotal}個。地面をdigで掘りpickupで拾う必要あり）`
+        physicalResult: `交換所に着いたが土の塊を持っていなかった（現在預け${AE.state.exchangeSoilDeposited || 0}/${needTotal}個。まずdigで地面を掘りpickupで土を拾う必要あり）`
       };
     }
 
-    // 持っている土をすべて投入し、5個たまるごとにリンゴ1個へ交換
     let removed = 0;
     for (let i = AE.state.bag.length - 1; i >= 0; i--) {
       if (AE.state.bag[i] === 'soil') {
@@ -734,12 +733,12 @@
       };
     }
 
-    // 0. exchange（西端の交換所で土5個→リンゴ1個）
+    // 0. exchange
     if (action === 'exchange') {
       return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks);
     }
 
-    // 1. move（斜め移動の角すべり対応）
+    // 1. move
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -926,7 +925,7 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した` };
     }
 
-    // 4. dig
+    // 4. dig（正面に壁がなければ平地の目の前の地面1〜2段下を自動で掘削・施設真下は保護）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const { minOff, maxOff } = getFootprintBounds(stats.wRank);
@@ -944,26 +943,41 @@
       const seen = new Set();
       let hitProtected = false;
       const maxH = stats.digReachH - 1;
-      const minH = (target === 'down' || target === 'under') ? -1 : 0;
+      const wantDown = (target === 'down' || target === 'under');
 
-      for (let h = maxH; h >= minH && targets.length < stats.digQuota; h--) {
-        for (let i = 0; i < frontCells.length && targets.length < stats.digQuota; i++) {
-          const cx = frontCells[i].absX, cz = frontCells[i].absZ, cy = baseSubY + h;
-          const key = `${cx},${cy},${cz}`;
-          if (seen.has(key) || !isInsideLandAbs(cx, cz)) continue;
-          seen.add(key);
-          const tX = absToTile(cx), tZ = absToTile(cz), yInfo = subYToLvSy(cy);
-          if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
-          if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
-          if (isWaterProtectedCell(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
-            hitProtected = true; continue;
+      const collectAtHeights = (hFrom, hTo) => {
+        for (let h = hFrom; h >= hTo && targets.length < stats.digQuota; h--) {
+          for (let i = 0; i < frontCells.length && targets.length < stats.digQuota; i++) {
+            const cx = frontCells[i].absX, cz = frontCells[i].absZ, cy = baseSubY + h;
+            const key = `${cx},${cy},${cz}`;
+            if (seen.has(key) || !isInsideLandAbs(cx, cz)) continue;
+            seen.add(key);
+            // 湧き水・交換所・住人の真下を掘らないよう保護
+            if (h < 0 && typeof hooks.checkOverlapObstacle === 'function') {
+              const obs = hooks.checkOverlapObstacle(cx, cz, 1);
+              if (obs && obs.blocked) continue;
+            }
+            const tX = absToTile(cx), tZ = absToTile(cz), yInfo = subYToLvSy(cy);
+            if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
+            if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
+            if (isWaterProtectedCell(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
+              hitProtected = true; continue;
+            }
+            targets.push({ tx: tX.tile, tz: tZ.tile, lv: yInfo.lv, sx: tX.sub, sy: yInfo.sy, sz: tZ.sub, absX: cx, absZ: cz, subY: cy });
           }
-          targets.push({ tx: tX.tile, tz: tZ.tile, lv: yInfo.lv, sx: tX.sub, sy: yInfo.sy, sz: tZ.sub, absX: cx, absZ: cz, subY: cy });
         }
+      };
+
+      if (wantDown) {
+        collectAtHeights(-1, -2);
+        if (!targets.length) collectAtHeights(maxH, 0);
+      } else {
+        collectAtHeights(maxH, 0);
+        if (!targets.length) collectAtHeights(-1, -2);
       }
 
       if (!targets.length) {
-        const reason = hitProtected ? '水面下の保護壁で掘れず' : `${dName}の到達高${stats.digReachH}段以内に掘れる土なし（足元を掘るならtarget:down）`;
+        const reason = hitProtected ? '水面下の保護壁で掘れず' : `${dName}の正面・地面に掘れる土なし（別の方角へ向き直す必要あり）`;
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}を掘ったが空振り`, physicalResult: reason };
       }
 
@@ -988,7 +1002,7 @@
       return {
         ok: true, energyCost: dugCount >= 10 ? 7 : 4, thirstCost: 2, hungerCost: 2, motionHint: 'dig',
         actionLabel: `✋ ${dName}の土を${dugCount}分割掘り周囲へ散らばらせた`,
-        physicalResult: `${dName}を素手で${dugCount}分割掘り、土が周囲の床へ散らばった`
+        physicalResult: `${dName}を素手で${dugCount}分割掘り、土が周囲の床へ散らばった（pickupで拾える）`
       };
     }
 
@@ -1076,7 +1090,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '🤲 距離1分割に拾える物なし', physicalResult: '距離1分割以内に拾える物なし' };
     }
 
-    // 7. give（交換所の隣で土を持っていれば自動で交換所へ預ける／住人がいれば手渡し）
+    // 7. give
     if (action === 'give') {
       if (typeof hooks.onExchangeAtSpot === 'function' && AE.state.bag.includes('soil')) {
         const exCheck = hooks.onExchangeAtSpot(absX, absZ, stats.wRank);
@@ -1162,7 +1176,6 @@
           physicalResult: `${meta.name}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
         };
       }
-      // 落ちているリンゴ（交換所で持ちきれず足元へ落ちた分含む）
       for (let i = AE.state.droppedItems.length - 1; i >= 0; i--) {
         const it = AE.state.droppedItems[i];
         if (it.areaId !== areaId || it.count <= 0 || !hasTag(it.id, '食べられる')) continue;
@@ -1190,13 +1203,13 @@
         }
         if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べ物が遠くて届かず', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし（西端の交換所で土5個→リンゴ1個に交換できる）' };
+      return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし（digで土を掘りpickupで拾い、西端の交換所で土5個→リンゴ1個に交換できる）' };
     }
 
     // 10. drink
     if (action === 'drink') {
       if (AE.state.inWater) {
-        return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（湧き水が必要）' };
+        return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（陸の湧き水スポットへ移動する必要あり）' };
       }
       if (typeof hooks.onDrinkFreshWater === 'function') {
         const res = hooks.onDrinkFreshWater(absX, absZ, stats.wRank);
@@ -1213,7 +1226,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💧 距離1分割に湧き水なし', physicalResult: '湧き水スポットのフチ(距離1分割以内)にいない' };
     }
 
-    // 11. rest（睡眠中は充実を増やさず体力・元気回復に専念）
+    // 11. rest
     if (action === 'rest') {
       if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可' };
       const startingNew = (AE.state.sleepTurnsLeft || 0) <= 0;
