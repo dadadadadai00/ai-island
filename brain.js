@@ -2,7 +2,8 @@
 // 【コア①：20種モーション・5×5体格定義・新6ゲージ5段階管理・0スタート特徴＆記憶コア】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーション定義を完全保持
 // ・新5段階基準（70〜100:良好 / 40〜69:普通 / 20〜39:注意 / 1〜19:危険 / 0:限界）
-// ・1日25ターン制・キャラの特徴＆裏ゲージ0スタート・日記帳に住人6ゲージも表示
+// ・他の住人（ミント・ルカ）の表示・非表示フラグ管理（デフォルト非表示）
+// ・初期リンゴを1個に絞り、交換所（土5個＝リンゴ1個）の進捗を日記帳へ連動
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -20,7 +21,7 @@ const DEFAULT_EXPRESSIONS = [
   { key: 'swing_v',  icon: '✋', label: '縦に振る・掘る', bulb: 0xfb923c, words: '素手掘り、叩く、削る、下に掘る', tool: false },
   { key: 'swing_h',  icon: '🌊', label: '横に払う・泳ぐ', bulb: 0x2dd4bf, words: '泳ぐ、潜る、水をかく、払う', tool: false },
   { key: 'pickup',   icon: '🤲', label: '拾う・置く',     bulb: 0xa3e635, words: 'しゃがむ、拾う、置く、着地ポーズ' },
-  { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24, words: '運ぶ、積む、差し出す、渡す' },
+  { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24, words: '運ぶ、積む、差し出す、渡す、交換' },
   { key: 'push',     icon: '🦵', label: '押す・蹴る',     bulb: 0xf87171, words: '押す、蹴る、どかす、突っ張る' },
   { key: 'run',      icon: '🏃', label: '走る・急ぐ',     bulb: 0x38bdf8, words: 'ダッシュ、急ぐ、運動、駆け足、走る' },
   { key: 'peek',     icon: '🔍', label: 'のぞき込む',     bulb: 0xc084fc, words: '下を見る、観察、キョロキョロ、探す' },
@@ -134,6 +135,36 @@ const safeStorage = {
   getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   removeItem(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+
+// 🏝️ 他の住人（ミント・ルカ）の表示フラグ（デフォルト非表示：false）
+window.SHOW_RESIDENTS = (safeStorage.getItem('show_residents_v1') === '1');
+window.isResidentsVisible = function() {
+  return Boolean(window.SHOW_RESIDENTS);
+};
+
+function syncResidentsToggleUI() {
+  const isOn = Boolean(window.SHOW_RESIDENTS);
+  const chk = document.getElementById('setting-show-residents');
+  if (chk) chk.checked = isOn;
+  const lbl = document.getElementById('residents-toggle-label');
+  if (lbl) {
+    lbl.innerText = isOn
+      ? '🏝️ 他の住人（ミント・ルカ）：表示 ON'
+      : '🏝️ 他の住人（ミント・ルカ）：非表示（デフォルト）';
+  }
+}
+
+window.toggleShowResidents = function(isOn) {
+  window.SHOW_RESIDENTS = Boolean(isOn);
+  safeStorage.setItem('show_residents_v1', window.SHOW_RESIDENTS ? '1' : '0');
+  syncResidentsToggleUI();
+  if (typeof renderResidents3D === 'function') renderResidents3D();
+  if (typeof updateAreaAndPetBadgeUI === 'function') updateAreaAndPetBadgeUI();
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  if (typeof showToast === 'function') {
+    showToast(window.SHOW_RESIDENTS ? '🏝️ 他の住人を表示しました' : '🏝️ 他の住人を非表示にしました（1体検証）');
+  }
 };
 
 // ============================================================================
@@ -328,7 +359,8 @@ function createZeroRobotState() {
 }
 
 let ROBOT = createZeroRobotState();
-let WORLD_ITEMS = [{ type: 'apple', x: -1, z: -1 }, { type: 'apple', x: 2, z: 1 }];
+// 初期リンゴは1個のみ（食べ終えたら西端の交換所で土5個→リンゴ1個を自力で調達）
+let WORLD_ITEMS = [{ type: 'apple', x: -1, z: -1 }];
 
 function getEffectiveParams() {
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -895,6 +927,7 @@ function openModal(id) {
   if (id === 'modal-diary') renderDiaryModal();
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
+    syncResidentsToggleUI();
     const camSel = document.getElementById('setting-cam-style');
     if (camSel) camSel.value = CAM_VISUAL_STYLE;
     const sizeSel = document.getElementById('setting-size-level');
@@ -955,13 +988,19 @@ function renderDiaryModal() {
     ].join('');
   }
 
-  // 住人たちの6ゲージも日記帳に表示
   const dpEl = document.getElementById('diary-pet-label');
-  if (dpEl && window.ACTIVE_ENTITIES && Array.isArray(window.ACTIVE_ENTITIES.residents) && window.ACTIVE_ENTITIES.residents.length) {
-    dpEl.innerText = window.ACTIVE_ENTITIES.residents.map(r => {
-      const g = r.gauges || { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60 };
-      return `${r.icon}${r.name}(体${g.health}/水${g.thirst}/食${g.hunger}/元${g.energy})`;
-    }).join(' ／ ');
+  if (dpEl) {
+    const exDep = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.exchangeSoilDeposited || 0) : 0;
+    const exText = `🍎 西端交換所：土 ${exDep}/5個`;
+    if (window.isResidentsVisible() && window.ACTIVE_ENTITIES && Array.isArray(window.ACTIVE_ENTITIES.residents) && window.ACTIVE_ENTITIES.residents.length) {
+      const resStr = window.ACTIVE_ENTITIES.residents.map(r => {
+        const g = r.gauges || { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60 };
+        return `${r.icon}${r.name}(体${g.health}/水${g.thirst}/食${g.hunger}/元${g.energy})`;
+      }).join(' ／ ');
+      dpEl.innerText = `${resStr} ｜ ${exText}`;
+    } else {
+      dpEl.innerText = `🏝️ 単独観察中（住人非表示） ｜ ${exText}`;
+    }
   }
 
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -1025,6 +1064,12 @@ function renderDiaryModal() {
 }
 
 function saveSettings() {
+  const resChk = document.getElementById('setting-show-residents');
+  if (resChk) {
+    window.SHOW_RESIDENTS = Boolean(resChk.checked);
+    safeStorage.setItem('show_residents_v1', window.SHOW_RESIDENTS ? '1' : '0');
+    syncResidentsToggleUI();
+  }
   CAM_VISUAL_STYLE = document.getElementById('setting-cam-style').value || 'hide';
   safeStorage.setItem('cam_visual_style_v15', CAM_VISUAL_STYLE);
   ROBOT.sizeLevel = normalizeSizeKey(document.getElementById('setting-size-level').value);
@@ -1038,6 +1083,7 @@ function saveSettings() {
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  if (typeof updateAreaAndPetBadgeUI === 'function') updateAreaAndPetBadgeUI();
   saveWorldState();
   closeModal('modal-settings');
   showToast('⚙️ 設定を保存しました');
