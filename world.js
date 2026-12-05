@@ -2,7 +2,8 @@
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
 // ・両足直下の床高さをプローブし、体は垂直のまま高い側の片足だけ膝を曲げる簡易2関節IK
-// ・1分割ブロック（0.2単位）の厳密座標同期＆1日25ターン・新6ゲージUI連動
+// ・新5段階ラベル（良好/普通/注意/危険/限界）＆残り20未満ゆっくり点滅・体力赤点滅優先
+// ・落下ダメージ等の物理ダメージ発生時は体力ゲージを3回赤点滅して停止
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -21,6 +22,7 @@ let fpvYawOffset = 0, fpvPitch = -0.06, fpvZoomFactor = 1.0;
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let currentFootLiftL = 0, currentFootLiftR = 0;
+let healthFlashTimer = null;
 
 function resetFpvToRobotFront() {
   fpvYawOffset = 0;
@@ -611,7 +613,6 @@ function computeLegIK(liftWorld, scaleY) {
   return { hip, knee, ankle };
 }
 
-// 両足直下プローブ付き・3Dワールド座標＆左右の片足曲げ量計算
 function getTargetCharacterWorldPos(useInstantRot = false) {
   const AE = window.ActionEngine;
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
@@ -645,12 +646,10 @@ function getTargetCharacterWorldPos(useInstantRot = false) {
         const highY = Math.max(yL, yR);
         const diff = highY - lowY;
         if (diff <= maxBend) {
-          // 低い方の足でしっかり接地し、高い側の片足だけ段差ぶん曲げる
           groundY = lowY;
           footLiftL = Math.max(0, yL - lowY);
           footLiftR = Math.max(0, yR - lowY);
         } else {
-          // 急な崖のフチでは重心（または高い足）で接地し、宙に浮かないようにする
           groundY = (yC !== null) ? Math.max(lowY, Math.min(highY, yC)) : highY;
           footLiftL = Math.max(0, Math.min(maxBend, yL - groundY));
           footLiftR = Math.max(0, Math.min(maxBend, yR - groundY));
@@ -804,7 +803,6 @@ function updateRobotUnifiedAnimation(t) {
 
   const allowFootIK = !isSwim && ROBOT.posture !== 'crawl' && p.mode !== 'sit' && p.mode !== 'sleep' && p.mode !== 'jump';
 
-  // 🎲 サイコロ箱型リグ
   if (ROBOT.rigType !== 'stick') {
     boxTool.visible = Boolean(eSpec.tool);
     if (isSwim) {
@@ -834,7 +832,6 @@ function updateRobotUnifiedAnimation(t) {
     return;
   }
 
-  // 🦴 本番3D骨組みリグ（stickRigGroup）
   stickTool.visible = Boolean(eSpec.tool);
   if (isSwim) {
     const sw = Math.sin(t * 7.5);
@@ -1104,6 +1101,21 @@ function updateAllCamerasTransform() {
   syncCameraButtonsUI();
 }
 
+// 💥 落下ダメージ・物理ダメージ時の一時点滅（3回赤点滅して停止・体力19以下は赤継続点滅優先）
+window.triggerHealthDamageFlash = function() {
+  const box = document.getElementById('gauge-box-health');
+  if (!box) return;
+  if (healthFlashTimer) { clearTimeout(healthFlashTimer); healthFlashTimer = null; }
+  box.classList.remove('health-hit-flash');
+  void box.offsetWidth; // リフローで再発火
+  box.classList.add('health-hit-flash');
+  healthFlashTimer = setTimeout(() => {
+    box.classList.remove('health-hit-flash');
+    healthFlashTimer = null;
+  }, 1350);
+};
+
+// --- 新・基本6ゲージ（5段階状態＆残り20未満ゆっくり点滅・体力赤点滅優先・経験除外） ---
 function updateEnvironmentAndUI() {
   const st = life.getState();
   const hLevel = getRobotHeightLevel();
@@ -1116,9 +1128,22 @@ function updateEnvironmentAndUI() {
     const vEl = document.getElementById(`val-${key}`);
     const bEl = document.getElementById(`bar-${key}`);
     const sEl = document.getElementById(`stg-${key}`);
+    const box = document.getElementById(`gauge-box-${key}`);
+    const info = (typeof getGaugeStatusInfo === 'function')
+      ? getGaugeStatusInfo(val)
+      : { label: val < 20 ? '危険' : '普通', isLow: val < 20 };
+
     if (vEl) vEl.innerText = val;
     if (bEl) bEl.style.width = `${Math.max(0, Math.min(100, val))}%`;
-    if (sEl) sEl.innerText = `${getFiveStageLevel(val)}/5`;
+    if (sEl) sEl.innerText = info.label;
+    if (box) {
+      if (key === 'health') {
+        box.classList.toggle('health-danger-blink', Boolean(info.isLow));
+        box.classList.remove('danger-blink');
+      } else {
+        box.classList.toggle('danger-blink', Boolean(info.isLow));
+      }
+    }
   }
 
   setSixGauge('health', st.health);
@@ -1132,12 +1157,15 @@ function updateEnvironmentAndUI() {
   if (fulBox) fulBox.classList.toggle('zone-active', Boolean(st.isZone));
   if (fulStg && st.isZone) fulStg.innerText = '🔥ゾーン';
 
+  // 経験ゲージは点滅対象外
   const expValEl = document.getElementById('val-exp');
   const expBarEl = document.getElementById('bar-exp');
   const expStgEl = document.getElementById('stg-exp');
+  const expBox = document.getElementById('gauge-box-exp');
   if (expValEl) expValEl.innerText = st.totalExp;
   if (expBarEl) expBarEl.style.width = `${Math.min(100, (st.totalExp % 100))}%`;
   if (expStgEl) expStgEl.innerText = `当日+${st.expToday}`;
+  if (expBox) expBox.classList.remove('danger-blink', 'health-danger-blink');
 
   document.getElementById('ui-robot-id').innerText = `${rigBadge}・${ROBOT.unitModel}号機`;
   document.getElementById('ui-days').innerText = `🌱 ${GAME_DAY}日目`;
