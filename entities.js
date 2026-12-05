@@ -1,8 +1,8 @@
 // ============================================================================
-// 【自律住人＆湧き水スポット（全員同一6ゲージ・会話制限なし・1通信統合判断）：entities.js】
-// ・ミント・ルカにも主人公と同一の6ゲージ（体力・水分・空腹・元気・充実・経験）を実装
-// ・会話中の固定ロックを完全撤廃し、AI（API）の判断で移動・飲水・食事・睡眠・会話を行う
-// ・衝突時の理由を事実どおり出力（誤解を招く「隣接した」文言を修正）
+// 【自律住人・湧き水スポット・西端交換所：entities.js】
+// ・島の西端に「分割土5個→リンゴ1個 交換所（EXCHANGE_SPOT）」を配置
+// ・無料リンゴの自動リスポーンを廃止（初期1個のみ・以降は交換所で自力調達）
+// ・設定の「他の住人表示（デフォルトOFF）」に完全連動（非表示時は3D・衝突・AI送信から除外）
 // ============================================================================
 window.SPRING_SPOT = {
   areaId: 'home',
@@ -10,6 +10,15 @@ window.SPRING_SPOT = {
   absX: 7,
   absZ: -3,
   wRank: 3
+};
+
+window.EXCHANGE_SPOT = {
+  areaId: 'home',
+  name: '土→リンゴ交換所',
+  absX: -8,   // 島の西端（占有: absX=-8..-7, absZ=2..3、周囲に通行スペース確保）
+  absZ: 2,
+  wRank: 2,
+  needSoil: 5
 };
 
 function createDefaultResidentGauges() {
@@ -22,6 +31,10 @@ function createDefaultResidentGauges() {
     expConfirmed: 0,
     expToday: 0
   };
+}
+
+function isResidentsShown() {
+  return (typeof window.isResidentsVisible === 'function') ? window.isResidentsVisible() : false;
 }
 
 window.ENTITY_DB = {
@@ -50,7 +63,7 @@ function getCurrentAreaDef() {
       spawn: { x: 0, z: 0, lv: 0 },
       defaultHeight: 0,
       heights: { '0,-1': 1, '0,-2': 1 },
-      items: [{ type: 'apple', x: -1, z: -1 }, { type: 'apple', x: 2, z: 1 }],
+      items: [{ type: 'apple', x: -1, z: -1 }],
       portals: []
     };
   }
@@ -174,15 +187,24 @@ function updateAreaAndPetBadgeUI() {
   const areaDef = getCurrentAreaDef();
   const aEl = document.getElementById('ui-area-name');
   if (aEl) aEl.innerText = areaDef.name;
-  const resNames = (window.ACTIVE_ENTITIES.residents || []).map(r => r.name).join('・');
   const pEl = document.getElementById('ui-pet-badge');
-  if (pEl) pEl.innerText = resNames ? `🏝️ 自律住人：${resNames}` : '🏝️ 単独探索エリア';
+  const exDep = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.exchangeSoilDeposited || 0) : 0;
+  if (pEl) {
+    if (CURRENT_AREA_ID !== 'home') {
+      pEl.innerText = '🏝️ 単独探索エリア';
+    } else if (isResidentsShown()) {
+      const resNames = (window.ACTIVE_ENTITIES.residents || []).map(r => r.name).join('・');
+      pEl.innerText = `🏝️ ${resNames}｜🍎${exDep}/5`;
+    } else {
+      pEl.innerText = `🍎 交換所 土${exDep}/5`;
+    }
+  }
   const daEl = document.getElementById('diary-area-label');
   if (daEl) daEl.innerText = `📍 ${areaDef.name}${areaDef.persistent ? '（創作保存ON）' : ''}`;
 }
 
 // ============================================================================
-// 【自律住人の3D描画】
+// 【自律住人の3D描画（設定OFF時は完全非表示）】
 // ============================================================================
 const residentGroup = new THREE.Group();
 if (typeof scene !== 'undefined' && scene) scene.add(residentGroup);
@@ -191,6 +213,8 @@ const residentMeshesById = {};
 function renderResidents3D() {
   while (residentGroup.children.length) residentGroup.remove(residentGroup.children[0]);
   Object.keys(residentMeshesById).forEach(k => delete residentMeshesById[k]);
+
+  if (!isResidentsShown()) return;
 
   const AE = window.ActionEngine;
   const list = window.ACTIVE_ENTITIES.residents || [];
@@ -220,7 +244,7 @@ function renderResidents3D() {
 }
 
 // ============================================================================
-// 【住人の6ゲージ更新＆1通信統合AI判断の実行（会話回数制限・移動ロックなし）】
+// 【住人の6ゲージ更新＆AI判断実行（住人表示ON時のみ稼働）】
 // ============================================================================
 function resolveDirByName(dirName) {
   if (typeof ALL_DIRS !== 'undefined' && ALL_DIRS.length && typeof dirName === 'string') {
@@ -268,6 +292,7 @@ function updateResidentSixGauges(res, delta = {}) {
 }
 
 window.commitResidentsDailyExp = function() {
+  if (!isResidentsShown()) return;
   (window.ACTIVE_ENTITIES.residents || []).forEach(r => {
     if (!r.gauges) return;
     r.gauges.expConfirmed = (r.gauges.expConfirmed || 0) + (r.gauges.expToday || 0);
@@ -277,7 +302,7 @@ window.commitResidentsDailyExp = function() {
 
 window.applyResidentAiDecisions = function(resDecisions = []) {
   const AE = window.ActionEngine;
-  if (!AE || CURRENT_AREA_ID !== 'home') return [];
+  if (!AE || CURRENT_AREA_ID !== 'home' || !isResidentsShown()) return [];
   const pStats = AE.getBodyStats();
   const { absX: pAbsX, absZ: pAbsZ } = AE.getRobotAbsPos();
   const list = window.ACTIVE_ENTITIES.residents || [];
@@ -309,6 +334,7 @@ window.applyResidentAiDecisions = function(resDecisions = []) {
         if (nx < -9 || nx > 13 || nz < -9 || nz > 13) return null;
         if (AE.getFootprintEdgeDist(nx, nz, res.wRank, pAbsX, pAbsZ, pStats.wRank) === 0) return null;
         if (AE.getFootprintEdgeDist(nx, nz, res.wRank, window.SPRING_SPOT.absX, window.SPRING_SPOT.absZ, window.SPRING_SPOT.wRank) === 0) return null;
+        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, window.EXCHANGE_SPOT.absX, window.EXCHANGE_SPOT.absZ, window.EXCHANGE_SPOT.wRank) === 0) return null;
         if (list.some(o => o.id !== res.id && AE.getFootprintEdgeDist(nx, nz, res.wRank, o.absX, o.absZ, o.wRank) === 0)) return null;
         const nextY = AE.computeFootprintFloorSubY(nx, nz, res.wRank, 20);
         if (Math.abs(nextY - (res.subY || 0)) > 2) return null;
@@ -353,17 +379,12 @@ window.applyResidentAiDecisions = function(resDecisions = []) {
           break;
         }
       }
-      if (ate && WORLD_ITEMS.filter(it => it.type === 'apple').length < 2) {
-        const spotPool = [{ x: -2, z: 2 }, { x: 2, z: -2 }, { x: -1, z: -1 }, { x: 2, z: 1 }];
-        const pick = spotPool[Math.floor(Math.random() * spotPool.length)];
-        WORLD_ITEMS.push({ type: 'apple', x: pick.x, z: pick.z });
-      }
       res.activity = ate ? 'リンゴを食べた' : '近くに食べ物がなかった';
       updateResidentSixGauges(res, ate ? { ok: true, hungerGain: meta.eatHungerGain, healthGain: meta.eatHealthGain, fulfillmentGain: 5 } : { ok: false });
     } else if (act === 'rest') {
       res.sleepTurnsLeft = (res.sleepTurnsLeft || 0) <= 0 ? 7 : Math.max(0, res.sleepTurnsLeft - 1);
       res.activity = `休養・睡眠中(残${res.sleepTurnsLeft}T)`;
-      updateResidentSixGauges(res, { ok: true, isSleeping: true, energyGain: meta.sleepEnergyGain, healthGain: meta.sleepHealthGain, fulfillmentGain: 2 });
+      updateResidentSixGauges(res, { ok: true, isSleeping: true, energyGain: meta.sleepEnergyGain, healthGain: meta.sleepHealthGain, fulfillmentGain: 0 });
     } else if (act === 'talk') {
       const distP = AE.getFootprintEdgeDist(res.absX, res.absZ, res.wRank, pAbsX, pAbsZ, pStats.wRank);
       if (distP <= 2) {
@@ -394,7 +415,7 @@ window.applyResidentAiDecisions = function(resDecisions = []) {
 
 function findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, maxEdgeDist = 2) {
   const AE = window.ActionEngine;
-  if (!AE) return null;
+  if (!AE || !isResidentsShown()) return null;
   const list = window.ACTIVE_ENTITIES.residents || [];
   let best = null, bestDist = 999;
   list.forEach(r => {
@@ -416,7 +437,13 @@ function getSurroundingsEntitiesSummary() {
     const sp = window.SPRING_SPOT;
     const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, sp.absX, sp.absZ, sp.wRank);
     const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, sp.absX, sp.absZ, sp.wRank);
-    parts.push(`湧き水(${dirLbl}${d}・距離1で飲水可)`);
+    parts.push(`湧き水(${dirLbl}${d}・距離1でdrink可)`);
+
+    const ex = window.EXCHANGE_SPOT;
+    const dEx = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, ex.absX, ex.absZ, ex.wRank);
+    const dirEx = AE.getRelativeDirName(absX, absZ, stats.wRank, ex.absX, ex.absZ, ex.wRank);
+    const dep = (AE.state && AE.state.exchangeSoilDeposited) ? AE.state.exchangeSoilDeposited : 0;
+    parts.push(`土→リンゴ交換所(${dirEx}${dEx}・距離1でexchange可・預け済${dep}/${ex.needSoil})`);
   }
 
   (WORLD_ITEMS || []).forEach(it => {
@@ -432,7 +459,7 @@ function getSurroundingsEntitiesSummary() {
 
 window.getResidentsStatusForPrompt = function() {
   const AE = window.ActionEngine;
-  if (!AE || CURRENT_AREA_ID !== 'home') return 'なし';
+  if (!AE || CURRENT_AREA_ID !== 'home' || !isResidentsShown()) return '';
   const stats = AE.getBodyStats();
   const { absX: pAbsX, absZ: pAbsZ } = AE.getRobotAbsPos();
   const sp = window.SPRING_SPOT;
@@ -459,7 +486,7 @@ window.getResidentsStatusForPrompt = function() {
     const sayNote = r.lastSay ? ` 直前発言「${r.lastSay}」` : '';
     return `- ${r.id}(${r.name}): 1号機から${dirFromP}距離${dP}(本人から1号機は${dirToP}) / 湧き水:${dirW}${dW} / 食:${nearFood} / 体:${g.health}(${stLbl(g.health)}) 水:${g.thirst}(${stLbl(g.thirst)}) 食:${g.hunger}(${stLbl(g.hunger)}) 元:${g.energy}(${stLbl(g.energy)}) 充:${g.fulfillment} / ${r.activity}${sayNote}`;
   });
-  return lines.join('\n') || 'なし';
+  return lines.join('\n');
 };
 
 // --- ActionEngine 連携フック ---
@@ -471,14 +498,36 @@ window.ENTITY_HOOKS = {
     if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, sp.absX, sp.absZ, sp.wRank) === 0) {
       return { blocked: true, reason: '湧き水スポットにぶつかって入れなかった（縦横に回り込む必要あり）' };
     }
-    const list = window.ACTIVE_ENTITIES.residents || [];
-    for (let i = 0; i < list.length; i++) {
-      const r = list[i];
-      if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, r.absX, r.absZ, r.wRank || 2) === 0) {
-        return { blocked: true, reason: `住人「${r.name}」とぶつかって進めなかった` };
+    const ex = window.EXCHANGE_SPOT;
+    if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, ex.absX, ex.absZ, ex.wRank) === 0) {
+      return { blocked: true, reason: '交換所のカウンターにぶつかって入れなかった' };
+    }
+    if (isResidentsShown()) {
+      const list = window.ACTIVE_ENTITIES.residents || [];
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, r.absX, r.absZ, r.wRank || 2) === 0) {
+          return { blocked: true, reason: `住人「${r.name}」とぶつかって進めなかった` };
+        }
       }
     }
     return { blocked: false };
+  },
+
+  onExchangeAtSpot(pAbsX, pAbsZ, pWidth) {
+    const AE = window.ActionEngine;
+    if (!AE || CURRENT_AREA_ID !== 'home') return { canExchange: false };
+    const ex = window.EXCHANGE_SPOT;
+    const edgeDist = AE.getFootprintEdgeDist(pAbsX, pAbsZ, pWidth, ex.absX, ex.absZ, ex.wRank);
+    const dirLbl = AE.getRelativeDirName(pAbsX, pAbsZ, pWidth, ex.absX, ex.absZ, ex.wRank);
+    if (edgeDist <= 1) {
+      const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, ex.absX, ex.absZ, ex.wRank);
+      return { canExchange: true, edgeDist, faceAngle, needSoil: ex.needSoil || 5 };
+    }
+    return {
+      canExchange: false,
+      tooFarNote: `土→リンゴ交換所まで体のフチ距離${edgeDist}分割（${dirLbl}方向）離れていて交換できなかった（辺隣接の距離1以内が必要）`
+    };
   },
 
   onDrinkFreshWater(pAbsX, pAbsZ, pWidth) {
@@ -509,11 +558,6 @@ window.ENTITY_HOOKS = {
       if (d <= 1) {
         const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, ix, iz, 1);
         WORLD_ITEMS.splice(i, 1);
-        if (WORLD_ITEMS.filter(w => w.type === 'apple').length < 2) {
-          const spotPool = [{ x: -2, z: 2 }, { x: 2, z: -2 }, { x: -1, z: -1 }, { x: 2, z: 1 }];
-          const pick = spotPool[Math.floor(Math.random() * spotPool.length)];
-          WORLD_ITEMS.push({ type: 'apple', x: pick.x, z: pick.z });
-        }
         if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
         return { ate: true, foodName: 'リンゴ', edgeDist: d, faceAngle };
       }
@@ -548,7 +592,7 @@ window.ENTITY_HOOKS = {
 
   onGiveToResident(itemId, meta, pAbsX, pAbsZ, pWidth) {
     const AE = window.ActionEngine;
-    if (!AE) return { accepted: false };
+    if (!AE || !isResidentsShown()) return { accepted: false };
     const hit = findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, 2);
     if (!hit) return { accepted: false };
     const res = hit.resident;
@@ -570,7 +614,7 @@ window.ENTITY_HOOKS = {
 
   onTalkWithResident(pAbsX, pAbsZ, pWidth, playerLine = '') {
     const AE = window.ActionEngine;
-    if (!AE) return { talked: false };
+    if (!AE || !isResidentsShown()) return { talked: false };
     const hit = findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, 2);
     if (!hit) return { talked: false };
     const res = hit.resident;
@@ -593,6 +637,7 @@ if (typeof rebuildTerrainAndItems === 'function') {
   rebuildTerrainAndItems = function() {
     _origRebuild();
     renderResidents3D();
+    updateAreaAndPetBadgeUI();
   };
   rebuildTerrainAndItems();
 }
@@ -658,6 +703,7 @@ if (typeof updateRobotUnifiedAnimation === 'function') {
   const _origAnim = updateRobotUnifiedAnimation;
   updateRobotUnifiedAnimation = function(t) {
     _origAnim(t);
+    if (!isResidentsShown()) return;
     const AE = window.ActionEngine;
     (window.ACTIVE_ENTITIES.residents || []).forEach((res, idx) => {
       const g = residentMeshesById[res.id];
