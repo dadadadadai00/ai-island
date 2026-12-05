@@ -1,8 +1,7 @@
 // ============================================================================
 // 【分割AI通信モジュール 1/4：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
-// ・毎ターン会話履歴ゼロリセット＋アプリ側3層記憶送信
-// ・長期記憶要約（睡眠時）と台本なし会話向けに max_tokens を余裕確保
+// ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定（英語化防止）
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -166,7 +165,18 @@
         ? [{ type: 'text', text: promptText }, { type: 'image_url', image_url: { url: sendImageUrl } }]
         : promptText;
 
-      const body = { model: modelId, messages: [{ role: 'user', content: userContent }], max_tokens: 620, temperature: 0.55 };
+      // 通信出力仕様（日本語固定・JSON形式厳守のみ。人格や行動の命令は入れない）
+      const formatSpecMsg = {
+        role: 'system',
+        content: '出力は指定されたJSONオブジェクト1つのみ。JSON内の自然文フィールド（thought, talk_line, long_memory内の各項目）は必ず自然な日本語のみで書き、英語や英単語を混ぜないこと。'
+      };
+
+      const body = {
+        model: modelId,
+        messages: [formatSpecMsg, { role: 'user', content: userContent }],
+        max_tokens: 620,
+        temperature: 0.55
+      };
       if (useJsonFormat && !sendImageUrl) body.response_format = { type: 'json_object' };
 
       const res = await fetch(CONST.GROQ_CHAT_URL, {
