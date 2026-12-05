@@ -1,9 +1,9 @@
 // ============================================================================
 // 【自律住人・湧き水スポット・西端交換所：entities.js】
 // ・島の西端に「分割土5個→リンゴ1個 交換所（EXCHANGE_SPOT）」を配置
-// ・無料リンゴの自動リスポーンを廃止（初期1個のみ・以降は交換所で自力調達）
+// ・外周の水はすべて海水扱い（飲水不可・水分補給は島内の湧き水スポットのみ）
+// ・環境サマリーで現在距離・海上状態に応じた実行可否（今drink可／不可等）を明記
 // ・設定の「他の住人表示（デフォルトOFF）」に完全連動（非表示時は3D・衝突・AI送信から除外）
-// ・遠距離アクション失敗時に「moveで近づく必要あり」の物理事実を明確に返却
 // ============================================================================
 window.SPRING_SPOT = {
   areaId: 'home',
@@ -427,24 +427,32 @@ function findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, maxEdgeDist = 2) {
   return { resident: best, edgeDist: bestDist, withinRange: bestDist <= maxEdgeDist };
 }
 
+// 現在の距離と海上/陸上状態に応じた「今できる・今できない」をそのまま明記
 function getSurroundingsEntitiesSummary() {
   const AE = window.ActionEngine;
   if (!AE) return 'なし';
   const stats = AE.getBodyStats();
   const { absX, absZ } = AE.getRobotAbsPos();
+  const inWater = Boolean(AE.state && AE.state.inWater);
   const parts = [];
 
   if (CURRENT_AREA_ID === 'home') {
     const sp = window.SPRING_SPOT;
     const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, sp.absX, sp.absZ, sp.wRank);
     const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, sp.absX, sp.absZ, sp.wRank);
-    parts.push(`湧き水(${dirLbl}${d}・距離1でdrink可)`);
+    const drinkState = (!inWater && d <= 1)
+      ? '今drink可'
+      : (inWater ? '海上のため今drink不可' : '遠くて今drink不可');
+    parts.push(`湧き水(${dirLbl}${d}・${drinkState})`);
 
     const ex = window.EXCHANGE_SPOT;
     const dEx = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, ex.absX, ex.absZ, ex.wRank);
     const dirEx = AE.getRelativeDirName(absX, absZ, stats.wRank, ex.absX, ex.absZ, ex.wRank);
     const dep = (AE.state && AE.state.exchangeSoilDeposited) ? AE.state.exchangeSoilDeposited : 0;
-    parts.push(`土→リンゴ交換所(${dirEx}${dEx}・距離1でexchange可・預け済${dep}/${ex.needSoil})`);
+    const exState = (!inWater && dEx <= 1)
+      ? '今exchange可'
+      : (inWater ? '海上のため今exchange不可' : '遠くて今exchange不可');
+    parts.push(`土→リンゴ交換所(${dirEx}${dEx}・${exState}・預け済${dep}/${ex.needSoil})`);
   }
 
   (WORLD_ITEMS || []).forEach(it => {
@@ -452,7 +460,10 @@ function getSurroundingsEntitiesSummary() {
     const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, ix, iz, 1);
     const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, ix, iz, 1);
     const name = it.type === 'apple' ? 'リンゴ' : it.type;
-    parts.push(`${name}(${dirLbl}${d}・距離1で食/拾)`);
+    const itemState = (!inWater && d <= 1)
+      ? '今eat/pickup可'
+      : (inWater ? '海上のため今届かず' : '遠くて今eat/pickup不可');
+    parts.push(`${name}(${dirLbl}${d}・${itemState})`);
   });
 
   return parts.join(' / ') || 'なし';
