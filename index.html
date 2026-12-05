@@ -123,7 +123,7 @@
     .bag-slot.filled { border: 1px solid #93c5fd; background: #eff6ff; }
     .setting-group { display: flex; flex-direction: column; gap: 4px; }
     .setting-label { font-size: 12px; font-weight: bold; color: #475569; }
-    .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; }
+    .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #fff; color: #1e293b; }
     .setting-input.locked-dark { background: #1e293b; color: #64748b; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
     .comm-toggle-card { background: #f5f3ff; border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .comm-toggle-card.resident-card { background: #f0fdf4; border-color: #86efac; }
@@ -486,6 +486,15 @@
             <input type="checkbox" id="setting-ai-comm-toggle" onchange="if(window.toggleAiCommSwitch){window.toggleAiCommSwitch(this.checked);}">
             <span class="toggle-slider"></span>
           </label>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-label">🧠 使用するGroqモデル（手動固定・自動切替なし）</label>
+          <select id="setting-groq-model" class="setting-input" onchange="if(window.onGroqModelChange){window.onGroqModelChange(this.value);}">
+            <option value="openai/gpt-oss-120b">openai/gpt-oss-120b（主人公向き）</option>
+            <option value="openai/gpt-oss-20b">openai/gpt-oss-20b（シンプルキャラ・敵向き）</option>
+            <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b（会話・住人・店員向き）</option>
+          </select>
         </div>
 
         <div class="setting-group">
