@@ -2,7 +2,7 @@
 // 【分割AI通信モジュール 1/4：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
 // ・モデルを openai/gpt-oss-120b に完全固定（自動切替・別モデルキャッシュ居座りを廃止）
-// ・推論トークンによるJSON途中切れ対策（reasoning_effort: low / max_tokens: 1400）
+// ・推論精度とJSON安定出力の両立（reasoning_effort: medium / max_tokens: 1800）
 // ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定
 // ============================================================================
 (function initAiApiModule() {
@@ -12,7 +12,7 @@
     GROQ_CHAT_URL:          'https://api.groq.com/openai/v1/chat/completions',
     GROQ_MODELS_URL:        'https://api.groq.com/openai/v1/models',
     FIXED_MODEL_ID:         'openai/gpt-oss-120b',
-    TIMEOUT_MS:             24000,
+    TIMEOUT_MS:             28000,
     TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v7',
     VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v7',
     MANUAL_MODEL_KEY:       'groq_manual_model_v1',
@@ -89,7 +89,7 @@
     try { return JSON.parse(match[0]); } catch (e) { return null; }
   }
 
-  async function callGroqApi(key, modelId, promptText, sendImageUrl, useJsonFormat, useLowReasoning) {
+  async function callGroqApi(key, modelId, promptText, sendImageUrl, useJsonFormat, reasoningEffort) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CONST.TIMEOUT_MS);
     try {
@@ -105,11 +105,11 @@
       const body = {
         model: modelId,
         messages: [formatSpecMsg, { role: 'user', content: userContent }],
-        max_tokens: 1400,
+        max_tokens: 1800,
         temperature: 0.55
       };
-      if (useLowReasoning && String(modelId || '').toLowerCase().includes('gpt-oss')) {
-        body.reasoning_effort = 'low';
+      if (reasoningEffort && String(modelId || '').toLowerCase().includes('gpt-oss')) {
+        body.reasoning_effort = reasoningEffort;
       }
       if (useJsonFormat && !sendImageUrl) {
         body.response_format = { type: 'json_object' };
@@ -154,9 +154,9 @@
     const wantVision = (payload.mode === 'image');
     const modelId = getTargetModelId();
 
-    let res = await callGroqApi(key, modelId, payload.promptText, payload.sendImageUrl, !wantVision, true);
+    let res = await callGroqApi(key, modelId, payload.promptText, payload.sendImageUrl, !wantVision, 'medium');
     if (!res.ok && res.status === 400 && !wantVision) {
-      res = await callGroqApi(key, modelId, payload.promptText, null, false, false);
+      res = await callGroqApi(key, modelId, payload.promptText, null, false, null);
     }
     if (res.ok) return res;
 
