@@ -1,6 +1,7 @@
 // ============================================================================
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
+// ・斜め移動時の角すべり（縦横スライド回り込み）対応
 // ・足元コア中央値による接地判定（空中浮き防止）＆両足直下プローブ
 // ・新5段階（危険・限界）による重動作のふらつき影響（非強制）・落下被弾点滅連動
 // ・会話回数制限なし（充実+2・各自の6ゲージ判断で自然に切り上げ）
@@ -165,7 +166,6 @@
     };
   }
 
-  // 体格平均値（1.0〜5.0）から基礎代謝・回復量を算出（主人公・住人共通式）
   function computeMetabolismBySizeAvg(sizeAvg) {
     const s = Math.max(1, Math.min(5, Number(sizeAvg) || 2));
     return {
@@ -236,7 +236,6 @@
     return { absX: gx * 5 + sx, absZ: gz * 5 + sz };
   }
 
-  // 危険(1〜19)・限界(0)のゲージ状態による重動作ふらつき判定（非強制・生存行動は妨害しない）
   function checkConditionFumble(action, target, lifeObj) {
     if (!lifeObj) return null;
     const heavyActions = ['dig', 'place', 'throw', 'push', 'swim', 'dive'];
@@ -653,7 +652,6 @@
       ROBOT.rotY = dir.rot;
     }
 
-    // 危険・限界時の重動作ふらつき判定（非強制）
     const fumbleReason = checkConditionFumble(action, target, lifeObj);
     if (fumbleReason) {
       return {
@@ -663,7 +661,7 @@
       };
     }
 
-    // 1. move
+    // 1. move（斜め移動の角すべり対応）
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -676,10 +674,30 @@
       let curX = absX, curZ = absZ, curY = baseSubY;
       let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
       let moved = 0, fallDamageTotal = 0, stopReason = '', lastKind = 'walk';
+      let slidCorner = false;
 
       for (let s = 0; s < reqSteps; s++) {
-        const nx = curX + dx, nz = curZ + dz;
-        const ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, hooks);
+        let nx = curX + dx, nz = curZ + dz;
+        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, hooks);
+
+        // 斜め移動で角にぶつかった場合、縦・横の開いている方（段差が小さい方）へ1分割スライド
+        if (!ev.ok && dx !== 0 && dz !== 0) {
+          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, hooks);
+          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, hooks);
+          if (evX.ok && evZ.ok) {
+            if (Math.abs(evX.diffSub || 0) <= Math.abs(evZ.diffSub || 0)) {
+              nx = curX + dx; nz = curZ; ev = evX;
+            } else {
+              nx = curX; nz = curZ + dz; ev = evZ;
+            }
+            slidCorner = true;
+          } else if (evX.ok) {
+            nx = curX + dx; nz = curZ; ev = evX; slidCorner = true;
+          } else if (evZ.ok) {
+            nx = curX; nz = curZ + dz; ev = evZ; slidCorner = true;
+          }
+        }
+
         if (!ev.ok) { stopReason = ev.reason; break; }
 
         if (ev.waterfallGameOver) {
@@ -708,6 +726,7 @@
         applyAbsPositionToRobot(curX, curZ, curY, curPosture);
         saveState();
         const dmgText = fallDamageTotal > 0 ? `（落下ダメージ-${fallDamageTotal}）` : '';
+        const slideNote = slidCorner ? '（角を避けて回り込み）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
         return {
           ok: true, moved: true, fallDamage: fallDamageTotal,
@@ -715,8 +734,8 @@
           thirstCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
           hungerCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
           motionHint: AE.state.inWater ? 'swim' : lastKind,
-          actionLabel: `👣 ${dName}へ${moved}分割移動${dmgText}`,
-          physicalResult: `${dName}へ${moved}分割移動した${dmgText}${stopText}`
+          actionLabel: `👣 ${dName}へ${moved}分割移動${slideNote}${dmgText}`,
+          physicalResult: `${dName}へ${moved}分割移動した${slideNote}${dmgText}${stopText}`
         };
       }
       return {
@@ -1112,7 +1131,7 @@
       };
     }
 
-    // 12. talk（会話回数制限なし・充実+2の穏やかな上昇のみ）
+    // 12. talk
     if (action === 'talk') {
       if (typeof hooks.onTalkWithResident === 'function') {
         const res = hooks.onTalkWithResident(absX, absZ, stats.wRank);
@@ -1171,7 +1190,6 @@
       lifeObj.health = Math.max(0, lifeObj.health - stats.starveHealthDrain);
     }
 
-    // 落下ダメージ等の物理ダメージ発生時は体力ゲージを一時点滅（3回赤点滅して停止）
     if ((actionRes.fallDamage || 0) > 0 && typeof window.triggerHealthDamageFlash === 'function') {
       window.triggerHealthDamageFlash();
     }
