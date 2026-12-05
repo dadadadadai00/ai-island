@@ -1,9 +1,9 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
+// ・島の西端に「分割土5個→リンゴ1個 交換所」の3Dカウンター＆進捗表示を配置
 // ・両足直下の床高さをプローブし、体は垂直のまま高い側の片足だけ膝を曲げる簡易2関節IK
 // ・新5段階ラベル（良好/普通/注意/危険/限界）＆残り20未満ゆっくり点滅・体力赤点滅優先
-// ・落下ダメージ等の物理ダメージ発生時は体力ゲージを3回赤点滅して停止
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -129,6 +129,71 @@ function buildSpringWaterSpot() {
   springRippleMesh.position.set(rect.centerWX, baseY + 0.16, rect.centerWZ);
 
   springWaterGroup.add(rim, pool, springRippleMesh);
+}
+
+// 🍎 島の西端：分割土ブロック5個 → リンゴ1個 交換所
+const exchangeSpotGroup = new THREE.Group();
+scene.add(exchangeSpotGroup);
+
+function buildExchangeSpot() {
+  while (exchangeSpotGroup.children.length) exchangeSpotGroup.remove(exchangeSpotGroup.children[0]);
+  const areaId = (typeof CURRENT_AREA_ID !== 'undefined') ? CURRENT_AREA_ID : 'home';
+  if (areaId !== 'home') return;
+
+  const ex = window.EXCHANGE_SPOT || { absX: -8, absZ: 2, wRank: 2, needSoil: 5 };
+  const AE = window.ActionEngine;
+  const rect = AE ? AE.getFootprintRect(ex.absX, ex.absZ, ex.wRank) : { centerWX: -1.9, centerWZ: 0.1 };
+  const baseSubY = AE ? AE.computeFootprintFloorSubY(ex.absX, ex.absZ, ex.wRank, 20) : 0;
+  const baseY = baseSubY * 0.20;
+  const deposited = (AE && AE.state && Number.isFinite(AE.state.exchangeSoilDeposited)) ? AE.state.exchangeSoilDeposited : 0;
+
+  const g = new THREE.Group();
+  g.position.set(rect.centerWX, baseY, rect.centerWZ);
+
+  // 木の交換カウンター台
+  const counterMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
+  const counterTopMat = new THREE.MeshLambertMaterial({ color: 0xfef3c7 });
+  const counter = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.26, 0.40), counterMat);
+  counter.position.y = 0.13;
+  const topBoard = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.05, 0.44), counterTopMat);
+  topBoard.position.y = 0.285;
+  g.add(counter, topBoard);
+
+  // 目印の赤いリンゴ模型（奥側）
+  const appleBody = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.13, 0.14), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
+  appleBody.position.set(-0.08, 0.375, -0.08);
+  const appleStem = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.06, 0.04), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+  appleStem.position.set(-0.08, 0.46, -0.08);
+  g.add(appleBody, appleStem);
+
+  // 看板スプライト（土5→🍎1 と現在の預け個数）
+  const c = document.createElement('canvas');
+  c.width = 192; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(255, 251, 235, 0.95)';
+  ctx.strokeStyle = '#d97706';
+  ctx.lineWidth = 5;
+  ctx.fillRect(4, 4, 184, 56);
+  ctx.strokeRect(4, 4, 184, 56);
+  ctx.fillStyle = '#92400e';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`土5→🍎 (${deposited}/5)`, 96, 33);
+  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+  sign.scale.set(0.86, 0.29, 1);
+  sign.position.set(0, 0.72, 0);
+  g.add(sign);
+
+  // すでに預けられた土ブロック（1〜4個）をカウンター上に積んで可視化
+  const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
+  for (let i = 0; i < Math.min(4, deposited); i++) {
+    const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.08, 0.10), soilMat);
+    sCube.position.set(0.10, 0.35 + i * 0.085, 0.08);
+    g.add(sCube);
+  }
+
+  exchangeSpotGroup.add(g);
 }
 
 const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -267,6 +332,7 @@ function rebuildTerrainAndItems() {
   }
 
   buildSpringWaterSpot();
+  buildExchangeSpot();
 }
 
 const seaCanvas = document.createElement('canvas');
@@ -1101,13 +1167,12 @@ function updateAllCamerasTransform() {
   syncCameraButtonsUI();
 }
 
-// 💥 落下ダメージ・物理ダメージ時の一時点滅（3回赤点滅して停止・体力19以下は赤継続点滅優先）
 window.triggerHealthDamageFlash = function() {
   const box = document.getElementById('gauge-box-health');
   if (!box) return;
   if (healthFlashTimer) { clearTimeout(healthFlashTimer); healthFlashTimer = null; }
   box.classList.remove('health-hit-flash');
-  void box.offsetWidth; // リフローで再発火
+  void box.offsetWidth;
   box.classList.add('health-hit-flash');
   healthFlashTimer = setTimeout(() => {
     box.classList.remove('health-hit-flash');
@@ -1115,7 +1180,6 @@ window.triggerHealthDamageFlash = function() {
   }, 1350);
 };
 
-// --- 新・基本6ゲージ（5段階状態＆残り20未満ゆっくり点滅・体力赤点滅優先・経験除外） ---
 function updateEnvironmentAndUI() {
   const st = life.getState();
   const hLevel = getRobotHeightLevel();
@@ -1157,7 +1221,6 @@ function updateEnvironmentAndUI() {
   if (fulBox) fulBox.classList.toggle('zone-active', Boolean(st.isZone));
   if (fulStg && st.isZone) fulStg.innerText = '🔥ゾーン';
 
-  // 経験ゲージは点滅対象外
   const expValEl = document.getElementById('val-exp');
   const expBarEl = document.getElementById('bar-exp');
   const expStgEl = document.getElementById('stg-exp');
@@ -1350,6 +1413,7 @@ const bodySelEl = document.getElementById('setting-body-type');
 if (bodySelEl) bodySelEl.value = ROBOT.bodyType;
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
+if (typeof syncResidentsToggleUI === 'function') syncResidentsToggleUI();
 
 if (window.ActionEngine && typeof window.ActionEngine.loadState === 'function') {
   window.ActionEngine.loadState();
