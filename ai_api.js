@@ -1,6 +1,7 @@
 // ============================================================================
 // 【分割AI通信モジュール 1/4：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
+// ・HTTP 429（TPM制限）発生時は即停止せず、利用可能な別モデルへ自動フォールバック
 // ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定（英語化防止）
 // ============================================================================
 (function initAiApiModule() {
@@ -10,8 +11,8 @@
     GROQ_CHAT_URL:          'https://api.groq.com/openai/v1/chat/completions',
     GROQ_MODELS_URL:        'https://api.groq.com/openai/v1/models',
     TIMEOUT_MS:             24000,
-    TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v6',
-    VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v6',
+    TEXT_MODEL_CACHE_KEY:   'groq_text_model_cache_v7',
+    VISION_MODEL_CACHE_KEY: 'groq_vision_model_cache_v7',
     MANUAL_MODEL_KEY:       'groq_manual_model_v1',
     VISION_MODE_KEY:        'ai_vision_mode_v1',
     MAX_SHORT_MEMORY:       5,
@@ -70,11 +71,15 @@
     return 0;
   }
 
+  // 日本語出力・JSON安定性の高いモデルを優先（allam系は最下位）
   function scoreTextModel(id) {
     const s = String(id || '').toLowerCase();
+    if (s.includes('allam')) return 10;
     if (s.includes('gpt-oss-120b')) return 105;
-    if (s.includes('llama-3.3') && s.includes('70b')) return 100;
+    if (s.includes('llama-3.3') && s.includes('70b')) return 102;
+    if (s.includes('qwen3.8') || s.includes('qwen3')) return 96;
     if (s.includes('llama-3.1') && s.includes('8b')) return 92;
+    if (s.includes('gpt-oss-20b')) return 90;
     if (s.includes('gpt-oss')) return 88;
     if (s.includes('qwen')) return 85;
     if (s.includes('llama')) return 80;
@@ -140,7 +145,7 @@
         ordered = [savedModel, ...ordered.filter(x => x !== savedModel)];
       }
     } else {
-      ordered = ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+      ordered = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile'];
       if (savedModel) ordered = [savedModel, ...ordered.filter(x => x !== savedModel)];
     }
 
@@ -165,16 +170,15 @@
         ? [{ type: 'text', text: promptText }, { type: 'image_url', image_url: { url: sendImageUrl } }]
         : promptText;
 
-      // 通信出力仕様（日本語固定・JSON形式厳守のみ。人格や行動の命令は入れない）
       const formatSpecMsg = {
         role: 'system',
-        content: '出力は指定されたJSONオブジェクト1つのみ。JSON内の自然文フィールド（thought, talk_line, long_memory内の各項目）は必ず自然な日本語のみで書き、英語や英単語を混ぜないこと。'
+        content: 'JSON1個のみ出力。thought・talk_line・long_memoryは必ず日本語のみ(英語禁止)。'
       };
 
       const body = {
         model: modelId,
         messages: [formatSpecMsg, { role: 'user', content: userContent }],
-        max_tokens: 620,
+        max_tokens: 360,
         temperature: 0.55
       };
       if (useJsonFormat && !sendImageUrl) body.response_format = { type: 'json_object' };
@@ -216,7 +220,9 @@
     const maxTries = Math.min(models.length, 6);
     for (let i = 0; i < maxTries; i++) {
       const mId = models[i];
+      if (!mId || triedModels.includes(mId)) continue;
       triedModels.push(mId);
+
       let res = await callGroqApi(key, mId, payload.promptText, payload.sendImageUrl, !wantVision);
       if (!res.ok && res.status === 400 && !wantVision) {
         res = await callGroqApi(key, mId, payload.promptText, null, false);
@@ -228,7 +234,13 @@
 
       lastError = `[${mId}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`;
       if (res.raw) lastRaw = res.raw;
-      if (res.status === 401 || res.status === 429) break;
+
+      // 認証エラー(401)のみ即停止。429(レート制限)は別モデルへ自動フォールバックして続行
+      if (res.status === 401) break;
+      if (res.status === 429 && typeof safeStorage !== 'undefined') {
+        if (safeStorage.getItem(cacheKey) === mId) safeStorage.removeItem(cacheKey);
+        continue;
+      }
       if (res.status === 404 && i === 0 && !getManualModelOverride()) {
         if (typeof safeStorage !== 'undefined') safeStorage.removeItem(cacheKey);
         const refreshed = await fetchAvailableModels(key, wantVision, true);
@@ -245,7 +257,7 @@
       : '';
     return {
       ok: false,
-      reason: `${lastError || '通信失敗'}${availNote}`,
+      reason: `${lastError || '通信失敗'}（試行:${triedModels.join(' → ')}）${availNote}`,
       lastRaw,
       lastModelId: triedModels[triedModels.length - 1] || '-'
     };
