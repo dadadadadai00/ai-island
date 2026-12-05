@@ -2,9 +2,10 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・斜め移動時の角すべり（縦横スライド回り込み）対応
+// ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
 // ・足元コア中央値による接地判定（空中浮き防止）＆両足直下プローブ
 // ・新5段階（危険・限界）による重動作のふらつき影響（非強制）・落下被弾点滅連動
-// ・会話回数制限なし（充実+2・各自の6ゲージ判断で自然に切り上げ）
+// ・睡眠中は充実を増やさず体力・元気回復に専念（寝ただけでゾーン突入を防止）
 // ・掘った土の周囲散らばり／体格別持ち運び上限／積み上げ閉塞＆蹴り崩し脱出
 // ============================================================================
 (function initActionEngine() {
@@ -21,11 +22,12 @@
     SEA_SWIM_MIN_ABS: -18,
     SEA_SWIM_MAX_ABS: 22,
     MAX_DIVE_TURNS: 3,
-    DEFAULT_SLEEP_TURNS: 8
+    DEFAULT_SLEEP_TURNS: 8,
+    EXCHANGE_NEED_SOIL: 5
   };
 
   const ITEM_TAGS = AE.ITEM_TAGS = {
-    soil:   { id: 'soil',   name: '土の塊',     tags: ['持てる', '置ける', '積める', '渡せる', '投げられる', '自然'] },
+    soil:   { id: 'soil',   name: '土の塊',     tags: ['持てる', '置ける', '積める', '渡せる', '投げられる', '交換できる', '自然'] },
     apple:  { id: 'apple',  name: 'リンゴ',     tags: ['持てる', '置ける', '渡せる', '投げられる', '食べられる', '甘い'] },
     water:  { id: 'water',  name: '湧き水',     tags: ['飲める', '冷たい', '清潔'] },
     flower: { id: 'flower', name: 'パステル花', tags: ['持てる', '置ける', '渡せる', '投げられる', 'きれい'] },
@@ -47,7 +49,8 @@
       inWater: false,
       diveDepth: 0,
       diveTurns: 0,
-      sleepTurnsLeft: 0
+      sleepTurnsLeft: 0,
+      exchangeSoilDeposited: 0
     };
   }
 
@@ -70,6 +73,7 @@
         AE.state = Object.assign(createDefaultWorldState(), parsed || {});
         if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
         if (!Array.isArray(AE.state.droppedItems)) AE.state.droppedItems = [];
+        if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
       }
     } catch (e) {
       AE.state = createDefaultWorldState();
@@ -132,7 +136,6 @@
     };
   }
 
-  // 外周フチ距離（辺どうし隣接=1、斜め角どうし=2、重なり=0）
   function getFootprintEdgeDist(ax, az, wA, bx, bz, wB) {
     const rA = getFootprintRect(ax, az, wA);
     const rB = getFootprintRect(bx, bz, wB);
@@ -618,10 +621,14 @@
     });
     if (totalReachableSoil > 0) nearDrops.unshift(`散らばり土×${totalReachableSoil}(距離1・pickup可)`);
 
+    const soilInBag = AE.state.bag.filter(id => id === 'soil').length;
+
     return {
       inWater: AE.state.inWater,
       diveDepth: AE.state.diveDepth,
       sleepTurnsLeft: AE.state.sleepTurnsLeft || 0,
+      exchangeSoilDeposited: AE.state.exchangeSoilDeposited || 0,
+      soilInBag,
       absX, absZ, baseSubY,
       bagCount: AE.state.bag.length,
       carryCap: stats.carryCap,
@@ -632,7 +639,73 @@
     };
   }
 
-  // --- 基本12アクション実行ハブ ---
+  // --- 交換所（分割土5個 → リンゴ1個・複数回預け入れ対応）の共通実行 ---
+  function runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks) {
+    if (typeof hooks.onExchangeAtSpot !== 'function') {
+      return { ok: false, motionHint: 'idle', actionLabel: '🍎 ここに交換所はない', physicalResult: 'このエリアに交換所がない' };
+    }
+    const check = hooks.onExchangeAtSpot(absX, absZ, stats.wRank);
+    if (!check || !check.canExchange) {
+      const note = (check && check.tooFarNote) ? check.tooFarNote : '交換所のフチ（距離1分割以内）まで近づく必要がある';
+      return { ok: false, motionHint: 'idle', actionLabel: '🍎 交換所が遠くて届かず', physicalResult: note };
+    }
+    if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(check.faceAngle)) {
+      ROBOT.rotY = check.faceAngle;
+    }
+
+    const needTotal = check.needSoil || CONST.EXCHANGE_NEED_SOIL;
+    const heldSoils = AE.state.bag.filter(id => id === 'soil').length;
+    if (heldSoils <= 0) {
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: `🍎 交換用の土を持っていない(現在${AE.state.exchangeSoilDeposited || 0}/${needTotal})`,
+        physicalResult: `交換所に着いたが土の塊を持っていなかった（現在預け${AE.state.exchangeSoilDeposited || 0}/${needTotal}個。地面をdigで掘りpickupで拾う必要あり）`
+      };
+    }
+
+    // 持っている土をすべて投入し、5個たまるごとにリンゴ1個へ交換
+    let removed = 0;
+    for (let i = AE.state.bag.length - 1; i >= 0; i--) {
+      if (AE.state.bag[i] === 'soil') {
+        AE.state.bag.splice(i, 1);
+        removed++;
+      }
+    }
+
+    const totalNow = (AE.state.exchangeSoilDeposited || 0) + removed;
+    const applesEarned = Math.floor(totalNow / needTotal);
+    const remainSoil = totalNow % needTotal;
+    AE.state.exchangeSoilDeposited = remainSoil;
+
+    let droppedCount = 0;
+    for (let a = 0; a < applesEarned; a++) {
+      if (AE.state.bag.length < stats.carryCap) {
+        AE.state.bag.push('apple');
+      } else {
+        AE.state.droppedItems.push({ id: 'apple', areaId, absX, absZ, floorSubY: baseSubY, count: 1 });
+        droppedCount++;
+      }
+    }
+    saveState();
+
+    if (applesEarned > 0) {
+      const dropNote = droppedCount > 0 ? `（持ちきれず${droppedCount}個は足元へ）` : '（手持ちに入った）';
+      return {
+        ok: true, energyCost: 1, fulfillmentGain: 10, motionHint: 'joy',
+        actionLabel: `🍎 土${removed}個を交換しリンゴ×${applesEarned}獲得！(残${remainSoil}/${needTotal})`,
+        physicalResult: `交換所へ土を${removed}個預けて累計${needTotal}個達成し、リンゴを${applesEarned}個獲得した${dropNote}（次の交換まで土${remainSoil}/${needTotal}）`
+      };
+    }
+
+    const moreNeed = needTotal - remainSoil;
+    return {
+      ok: true, energyCost: 1, fulfillmentGain: 3, motionHint: 'carry',
+      actionLabel: `🟫 交換所へ土${removed}個を預けた(${remainSoil}/${needTotal}・あと${moreNeed}個)`,
+      physicalResult: `交換所へ土を${removed}個預けた（現在${remainSoil}/${needTotal}個。あと${moreNeed}個預けるとリンゴ1個と交換できる）`
+    };
+  }
+
+  // --- 基本アクション実行ハブ ---
   function executeAction(cmd = {}, hooks = {}) {
     const action = String(cmd.action || 'rest').toLowerCase();
     const dir = cmd.dir || { name: '南', dx: 0, dz: 1, rot: 0 };
@@ -661,6 +734,11 @@
       };
     }
 
+    // 0. exchange（西端の交換所で土5個→リンゴ1個）
+    if (action === 'exchange') {
+      return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks);
+    }
+
     // 1. move（斜め移動の角すべり対応）
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
@@ -680,7 +758,6 @@
         let nx = curX + dx, nz = curZ + dz;
         let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, hooks);
 
-        // 斜め移動で角にぶつかった場合、縦・横の開いている方（段差が小さい方）へ1分割スライド
         if (!ev.ok && dx !== 0 && dz !== 0) {
           const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, hooks);
           const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, hooks);
@@ -886,7 +963,7 @@
       }
 
       if (!targets.length) {
-        const reason = hitProtected ? '水面下の保護壁で掘れず' : `${dName}の到達高${stats.digReachH}段以内に掘れる土なし`;
+        const reason = hitProtected ? '水面下の保護壁で掘れず' : `${dName}の到達高${stats.digReachH}段以内に掘れる土なし（足元を掘るならtarget:down）`;
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}を掘ったが空振り`, physicalResult: reason };
       }
 
@@ -999,8 +1076,14 @@
       return { ok: false, motionHint: 'idle', actionLabel: '🤲 距離1分割に拾える物なし', physicalResult: '距離1分割以内に拾える物なし' };
     }
 
-    // 7. give
+    // 7. give（交換所の隣で土を持っていれば自動で交換所へ預ける／住人がいれば手渡し）
     if (action === 'give') {
+      if (typeof hooks.onExchangeAtSpot === 'function' && AE.state.bag.includes('soil')) {
+        const exCheck = hooks.onExchangeAtSpot(absX, absZ, stats.wRank);
+        if (exCheck && exCheck.canExchange) {
+          return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks);
+        }
+      }
       const giveIdx = AE.state.bag.findIndex(id => hasTag(id, '渡せる'));
       if (giveIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🎁 渡せる物なし', physicalResult: '渡せる物なし' };
       const itemId = AE.state.bag[giveIdx];
@@ -1019,7 +1102,7 @@
         }
         if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🎁 相手が遠くて渡せず', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '🎁 距離2分割に渡せる相手なし', physicalResult: '距離2分割以内に住人なし' };
+      return { ok: false, motionHint: 'idle', actionLabel: '🎁 近くに渡せる相手・交換所なし', physicalResult: '距離以内に渡せる住人・交換所なし' };
     }
 
     // 8. throw / push
@@ -1079,6 +1162,22 @@
           physicalResult: `${meta.name}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
         };
       }
+      // 落ちているリンゴ（交換所で持ちきれず足元へ落ちた分含む）
+      for (let i = AE.state.droppedItems.length - 1; i >= 0; i--) {
+        const it = AE.state.droppedItems[i];
+        if (it.areaId !== areaId || it.count <= 0 || !hasTag(it.id, '食べられる')) continue;
+        if (getFootprintEdgeDist(absX, absZ, stats.wRank, it.absX, it.absZ, 1) <= 1) {
+          it.count -= 1;
+          if (it.count <= 0) AE.state.droppedItems.splice(i, 1);
+          saveState();
+          const meta = ITEM_TAGS[it.id] || { name: it.id };
+          return {
+            ok: true, energyCost: 0, hungerGain: stats.eatHungerGain, healthGain: stats.eatHealthGain, fulfillmentGain: 6, motionHint: 'eat',
+            actionLabel: `🍎 足元の${meta.name}を食べた(空腹+${stats.eatHungerGain})`,
+            physicalResult: `足元の${meta.name}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
+          };
+        }
+      }
       if (typeof hooks.onEatNearby === 'function') {
         const res = hooks.onEatNearby(absX, absZ, stats.wRank);
         if (res && res.ate) {
@@ -1091,7 +1190,7 @@
         }
         if (res && res.tooFarNote) return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べ物が遠くて届かず', physicalResult: res.tooFarNote };
       }
-      return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし' };
+      return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし（西端の交換所で土5個→リンゴ1個に交換できる）' };
     }
 
     // 10. drink
@@ -1114,7 +1213,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💧 距離1分割に湧き水なし', physicalResult: '湧き水スポットのフチ(距離1分割以内)にいない' };
     }
 
-    // 11. rest
+    // 11. rest（睡眠中は充実を増やさず体力・元気回復に専念）
     if (action === 'rest') {
       if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可' };
       const startingNew = (AE.state.sleepTurnsLeft || 0) <= 0;
@@ -1125,7 +1224,7 @@
       const doneNote = AE.state.sleepTurnsLeft === 0 ? '(起床)' : `(${progressNum}/${CONST.DEFAULT_SLEEP_TURNS}T)`;
       return {
         ok: true, isRestTurn: true, isSleepingTurn: true,
-        energyGain: stats.sleepEnergyGain, healthGain: stats.sleepHealthGain, fulfillmentGain: 2, motionHint: 'rest',
+        energyGain: stats.sleepEnergyGain, healthGain: stats.sleepHealthGain, fulfillmentGain: 0, motionHint: 'rest',
         actionLabel: `💤 眠って休んだ${doneNote}`,
         physicalResult: `休養・睡眠${doneNote}(元気+${stats.sleepEnergyGain}・体力+${stats.sleepHealthGain})`
       };
