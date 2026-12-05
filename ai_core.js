@@ -1,8 +1,9 @@
 // ============================================================================
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
-// ・毎ターン会話履歴ゼロリセット＋3層記憶（特徴＆裏ゲージ・一時5P・睡眠時AI要約長期記憶）
-// ・共通動作エンジン（ActionEngine）全12アクション実行＋新6ゲージ＋滝落下/体力0ゲームオーバー
+// ・1日25ターン制・体格別消費/回復データ送信・1分割ブロック歩数(steps)指定
+// ・会話/手渡し時の双方視線合わせ＋自律住人の独立移動ステップ連携
+// ・睡眠（基本8ターン）中の長期記憶AI要約更新＋冒険MAX(200)滝落下ゲームオーバー
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -59,9 +60,7 @@
     ST.lastTurnWasMoving = false;
     ST.turnSequenceNo = 0;
     ST.lastTurnAudit.hasData = false;
-    if (typeof ROBOT !== 'undefined') {
-      ROBOT.diaryPages = [];
-    }
+    if (typeof ROBOT !== 'undefined') ROBOT.diaryPages = [];
   }
 
   function getMotionDisplayName(emotionId) {
@@ -90,7 +89,6 @@
     return best;
   }
 
-  // アクションに対応する裏ゲージ分野マッピング
   function getHiddenFieldForAction(actionId) {
     if (actionId === 'move' || actionId === 'swim' || actionId === 'dive') return 'adventure';
     if (actionId === 'play' || actionId === 'posture') return 'art';
@@ -99,13 +97,19 @@
     return 'wisdom';
   }
 
-  // 非プロンプト・データ駆動プロンプト生成（事実データ＋3層記憶＋通信仕様のみ）
+  // 非プロンプト・事実データ＆3層記憶ペイロード構築
   function buildPerceptionPayload(targetMode = ST.visionMode, isMoving = ST.lastTurnWasMoving) {
     const effectiveMode = CONST.B_MODE_LOCKED ? 'map' : targetMode;
-    const st = (typeof life !== 'undefined' && life) ? life.getState() : { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60, totalExp: 0, isZone: false };
+    const st = (typeof life !== 'undefined' && life)
+      ? life.getState()
+      : { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60, totalExp: 0, isZone: false };
     const AE = window.ActionEngine;
-    const bodyStats = AE ? AE.getBodyStats() : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReachH: 2 };
-    const surr = AE ? AE.getSurroundingsSummary() : { inWater: false, diveDepth: 0, bag: [], surroundingsText: '', nearbyItemsText: '' };
+    const bodyStats = AE
+      ? AE.getBodyStats()
+      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReachH: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, eatHungerGain: 60, drinkThirstGain: 65 };
+    const surr = AE
+      ? AE.getSurroundingsSummary()
+      : { inWater: false, diveDepth: 0, sleepTurnsLeft: 0, talkStreak: 0, absX: 2, absZ: 2, bag: [], surroundingsText: '', nearbyItemsText: '' };
     const entText = (typeof getSurroundingsEntitiesSummary === 'function') ? getSurroundingsEntitiesSummary() : '';
 
     const traits = (typeof ROBOT !== 'undefined' && ROBOT.traits) ? ROBOT.traits : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -116,6 +120,8 @@
     const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) ? SIZE_SPECS[ROBOT.sizeLevel] : { label: '極小' };
     const bSpec = (typeof BODY_SPECS !== 'undefined' && BODY_SPECS[ROBOT.bodyType]) ? BODY_SPECS[ROBOT.bodyType] : { label: 'やせっちょ' };
     const facing = CAM.rotToShortDirName(ROBOT.rotY || 0);
+    const tp = (typeof getTimePeriodInfo === 'function') ? getTimePeriodInfo(TIME_STEP) : { short: '朝' };
+    const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 25;
 
     const resImpKeys = Object.keys(ltm.residents || {});
     const resImpText = resImpKeys.length ? resImpKeys.map(k => `${k}:${ltm.residents[k]}`).join(' / ') : 'なし';
@@ -124,10 +130,16 @@
       ? pages.map((p, i) => `${i + 1}P(${p.time || ''}): ${p.text}`).join('\n')
       : '（まだ白紙）';
 
+    const sleepNote = surr.sleepTurnsLeft > 0 ? `睡眠継続中(残り目安${surr.sleepTurnsLeft}ターン)` : '起床中';
+    const talkNote = surr.talkStreak >= 2 ? `（同じ相手と${surr.talkStreak}回連続会話中・そろそろ別行動が楽しい）` : '';
     const fpvImageUrl = CAM.captureRobotFirstPersonImage(isMoving, true, true);
 
-    const promptText = `【現在の6ゲージ（0〜100）】
-体力:${st.health} / 水分:${st.thirst} / 空腹:${st.hunger} / 元気:${st.energy} / 充実:${st.fulfillment}${st.isZone ? '【現在ゾーン突入中・絶好調】' : ''} / 経験:${st.totalExp}
+    const promptText = `【日時・リズム】
+${GAME_DAY}日目 / ${tp.short}（${TIME_STEP + 1}/${maxTurns}ターン） / ${sleepNote}
+
+【現在の6ゲージ（0〜100）】
+体力:${st.health} / 水分:${st.thirst} / 空腹:${st.hunger} / 元気:${st.energy} / 充実:${st.fulfillment}${st.isZone ? '【ゾーン中】' : ''} / 経験:${st.totalExp}
+体格代謝(1T基礎消費):水分-${bodyStats.baseThirstDrain}・空腹-${bodyStats.baseHungerDrain}・元気-${bodyStats.baseEnergyDrain} / 回復目安:食事+${bodyStats.eatHungerGain}・飲水+${bodyStats.drinkThirstGain}
 
 【キャラの特徴（0〜100）＋ 裏ゲージ（体験蓄積）】
 ぼうけん:特徴${traits.adventure}+裏${hidden.adventure}(計${traits.adventure + hidden.adventure}/200)
@@ -136,17 +148,17 @@
 やさしさ:特徴${traits.kindness}+裏${hidden.kindness}
 かしこさ:特徴${traits.wisdom}+裏${hidden.wisdom}
 
-【身体・現在地】
-体格:${sSpec.label}(高${bodyStats.hRank})×${bSpec.label}(幅${bodyStats.wRank}) / 歩数上限:${bodyStats.moveStep} / 素手掘削量:${bodyStats.digQuota}個(到達${bodyStats.digReachH}段)
-向き:${facing} / 状態:${surr.inWater ? `海の中(深さ${surr.diveDepth})` : `陸上(${ROBOT.posture || 'stand'})`}
+【身体・現在地（1分割ブロック単位）】
+体格:${sSpec.label}(高${bodyStats.hRank})×${bSpec.label}(幅${bodyStats.wRank}) / 1T移動歩数:1〜${bodyStats.moveStep}分割 / 素手掘削量:${bodyStats.digQuota}個(到達${bodyStats.digReachH}段)
+現在サブ座標:(${surr.absX},${surr.absZ}) / 向き:${facing} / 状態:${surr.inWater ? `海の中(深さ${surr.diveDepth})` : `陸上(${ROBOT.posture || 'stand'})`}
 素手で抱えている持ち物:${surr.bag.length ? surr.bag.join('、') : 'なし（手ぶら）'}
 
-【周囲の環境・性質タグ】
+【周囲の環境・外周フチ距離（1分割単位）】
 地形・海:${surr.surroundingsText}
 落ちている物:${surr.nearbyItemsText}
-湧き水・住人:${entText}
+湧き水・食べ物・住人:${entText}${talkNote}
 
-【長期記憶（あなたが過去の睡眠時に要約した記憶）】
+【長期記憶（過去の睡眠時にあなた自身が要約した記憶）】
 今の目標:${ltm.goal || 'なし'}
 育った個性・こだわり:${ltm.personality || 'なし'}
 大事な体験と学び:${ltm.learnings || 'なし'}
@@ -156,24 +168,24 @@
 ${shortMemText}
 
 【使える基本動作ID（1つ選択）】
-- move: 歩く・登る・降りる（dirで方角指定）
+- move: 1分割ブロック単位で歩く・登る・降りる（dirで方角、stepsに1〜${bodyStats.moveStep}の歩数指定）
 - posture: 姿勢を変える（targetに stand / crawl / jump / sit / look）
 - swim: 海へ入って泳ぐ・岸へ上がる（dirで方角指定）
-- dive: 海中で深く潜る／浮上する（targetに down / up）
+- dive: 海中で潜る／浮上する（targetに down / up）
 - dig: 素手で目の前・足元の土を掘る（dirで方角、targetに front / down）
 - place: 持っている土やアイテムを目の前に置く・積む（dirで方角）
-- pickup: 近くの土やアイテムを素手で拾う
-- give: 隣の住人に持っている物を渡す
+- pickup: 体のフチ距離1分割以内の土やアイテムを素手で拾う
+- give: 互いの体のフチ距離2分割以内の住人へ持っている物を渡す
 - throw: 持っている物を指定方向へ投げる（dirで方角）
 - push: 目の前の散らばり土を押す・蹴り飛ばす（dirで方角）
-- eat: 持っている／近くの食べ物を食べる
-- drink: 近くの湧き水（淡水）を飲む
-- rest: その場で寝る・休む（元気と体力を回復し、このターンのみ長期記憶を要約更新する）
-- play: 気ままに遊ぶ
-- talk: 近くの住人と台本なしで自由に会話する
+- eat: 持っている／フチ距離1分割以内の食べ物を食べる
+- drink: 湧き水スポットのフチ距離1分割以内で水を飲む（遠いと飲めない）
+- rest: その場で寝る・休む（基本8ターンで回復・このターンのみ長期記憶を要約更新）
+- play: 周囲の環境で気ままに遊ぶ
+- talk: 互いの体のフチ距離2分割以内の住人と向き合って会話する（遠いと届かない・連続会話は飽きる）
 
 【出力JSON仕様（このJSONのみ出力・説明文禁止）】
-{"action":"move/posture/swim/dive/dig/place/pickup/give/throw/push/eat/drink/rest/play/talk","dir":"北/南/東/西/北西/北東/南西/南東","target":"front/down/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"子どもにも分かるやさしい言葉のセリフ・心の声(65文字以内)","talk_line":"住人に話しかける一言(talk時のみ、他は空文字)","long_memory":{"goal":"今の目標(1行)","personality":"体験から育った個性やこだわり(1〜2行)","learnings":"大事な体験と学び(最大4行)","resident_note":"話した住人への印象1行(なければ空文字)"}}`;
+{"action":"move/posture/swim/dive/dig/place/pickup/give/throw/push/eat/drink/rest/play/talk","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"target":"front/down/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"子どもにも分かるやさしい言葉のセリフ・心の声(65文字以内)","talk_line":"住人に話しかける一言(talk時のみ、他は空文字)","long_memory":{"goal":"今の目標(1行)","personality":"体験から育った個性やこだわり(1〜2行)","learnings":"大事な体験と学び(最大4行)","resident_note":"話した住人への印象1行(なければ空文字)"}}`;
 
     return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving, actionsCount: 15 };
   }
@@ -204,7 +216,7 @@ ${shortMemText}
 
     try {
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-        SYS.ui.setTrueLoopState('step1', '① 現在の6ゲージ・周囲・3層記憶を整理中…');
+        SYS.ui.setTrueLoopState('step1', '① 6ゲージ・外周フチ距離・3層記憶を整理中…');
       }
 
       const isMovingBefore = ST.lastTurnWasMoving;
@@ -237,9 +249,10 @@ ${shortMemText}
         return;
       }
 
-      // 通信成功：時間経過と共通動作エンジン実行
+      // 1日25ターン進行
       ST.turnSequenceNo++;
-      if (++TIME_STEP >= 20) {
+      const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 25;
+      if (++TIME_STEP >= maxTurns) {
         TIME_STEP = 0;
         GAME_DAY++;
         if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
@@ -249,36 +262,39 @@ ${shortMemText}
       }
 
       const dec = res.data || {};
-      const prevPos = {
-        x: ROBOT.pos.x, z: ROBOT.pos.z, lv: ROBOT.pos.lv,
-        sx: Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2,
-        sz: Number.isFinite(ROBOT.pos.sz) ? ROBOT.pos.sz : 2
-      };
       const dir = findDirByShortName(dec.dir);
       const dirShort = dir.name.replace('(斜め)', '');
       const actionId = String(dec.action || 'rest').trim().toLowerCase();
       const targetStr = String(dec.target || '').trim().toLowerCase();
+      const stepsNum = (Number.isFinite(Number(dec.steps)) && Number(dec.steps) > 0)
+        ? Math.floor(Number(dec.steps)) : 0;
       const talkLine = (typeof dec.talk_line === 'string') ? dec.talk_line.trim() : '';
 
+      // 厳密サブ座標＆視線合わせフック接続
       const hooks = Object.assign({}, window.ENTITY_HOOKS || {});
-      if (talkLine && hooks.onTalkWithResident) {
+      if (hooks.onTalkWithResident) {
         const origTalk = hooks.onTalkWithResident;
-        hooks.onTalkWithResident = () => origTalk(talkLine);
+        hooks.onTalkWithResident = (pAbsX, pAbsZ, pWidth) => origTalk(pAbsX, pAbsZ, pWidth, talkLine);
       }
 
       const AE = window.ActionEngine;
       const actionRes = AE
-        ? AE.executeAction({ action: actionId, dir, target: targetStr }, hooks)
+        ? AE.executeAction({ action: actionId, dir, target: targetStr, steps: stepsNum }, hooks)
         : { ok: true, actionLabel: `🔄 ${actionId}`, physicalResult: `${actionId}を実行した` };
 
-      // 6ゲージ・経験・ゾーン・裏ゲージ更新
+      // 6ゲージ・体格代謝・経験・ゾーン・裏ゲージ更新
       if (AE) {
         AE.updateSixGaugesAndExp(life, actionRes);
         const hiddenField = getHiddenFieldForAction(actionId);
         AE.updateHiddenParamWithStreak(ROBOT, hiddenField, Boolean(actionRes.ok));
       }
 
-      // 睡眠・休憩（rest）時のみ、AI自身の要約で長期記憶を更新（追加通信ゼロ）
+      // 他の住人も独立した生活リズムで島内を移動（今会話した相手だけは向き合ったまま停止）
+      if (typeof window.stepResidentsAutonomousTurn === 'function') {
+        window.stepResidentsAutonomousTurn(actionRes.talkedResidentId || null);
+      }
+
+      // 睡眠・休憩（rest）時のみ、AI自身の要約で長期記憶を更新（追加API通信ゼロ）
       if (actionRes.isRestTurn && dec.long_memory && typeof dec.long_memory === 'object') {
         ROBOT.longTermMemory = ROBOT.longTermMemory || { goal: '', personality: '', learnings: '', residents: {} };
         if (typeof dec.long_memory.goal === 'string' && dec.long_memory.goal.trim()) {
@@ -291,21 +307,27 @@ ${shortMemText}
           ROBOT.longTermMemory.learnings = dec.long_memory.learnings.trim().slice(0, 240);
         }
         if (typeof dec.long_memory.resident_note === 'string' && dec.long_memory.resident_note.trim()) {
-          const nearRes = (typeof findNearestResident === 'function') ? findNearestResident(2) : null;
-          const rName = nearRes ? nearRes.name : '島の住人';
+          let rName = '島の住人';
+          if (AE && typeof findNearestResidentByEdge === 'function') {
+            const { absX, absZ } = AE.getRobotAbsPos();
+            const hit = findNearestResidentByEdge(absX, absZ, AE.getBodyStats().wRank, 10);
+            if (hit && hit.resident) rName = hit.resident.name;
+          }
           ROBOT.longTermMemory.residents = ROBOT.longTermMemory.residents || {};
           ROBOT.longTermMemory.residents[rName] = dec.long_memory.resident_note.trim().slice(0, 80);
         }
       }
 
-      const reqEmo = typeof dec.emotion === 'string' ? dec.emotion.trim() : 'normal';
-      ROBOT.emotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[reqEmo]) ? reqEmo : 'normal';
+      const reqEmo = typeof dec.emotion === 'string' ? dec.emotion.trim() : '';
+      let finalEmo = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[reqEmo]) ? reqEmo : 'normal';
+      if (actionId === 'rest' && finalEmo === 'normal') finalEmo = 'sleep';
+      ROBOT.emotion = finalEmo;
       ROBOT.bulbEmotion = null;
 
       let thoughtText = (typeof dec.thought === 'string' && dec.thought.trim())
         ? dec.thought.trim()
         : 'まわりを見ながら、自分のペースで動いてみたよ！';
-      if (talkLine && actionId === 'talk') {
+      if (talkLine && actionId === 'talk' && actionRes.ok) {
         thoughtText = `「${talkLine}」${thoughtText}`;
       }
 
@@ -316,9 +338,7 @@ ${shortMemText}
         time: nowTimeStr,
         text: `${actionRes.physicalResult}（気持ち:${thoughtText}）`
       });
-      while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) {
-        ROBOT.diaryPages.shift();
-      }
+      while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) ROBOT.diaryPages.shift();
 
       ST.lastTurnWasMoving = Boolean(actionRes.moved);
       DIARY_LOGS.push(`📖 ${GAME_DAY}日目：${actionRes.physicalResult}`);
@@ -351,7 +371,7 @@ ${shortMemText}
         promptText: payload.promptText, rawResponse: res.raw || '-', parsedJson: dec,
         actionId, dirName: dirShort,
         subVal: '-', targetVal: targetStr || '-', shapeVal: '-', faceVal: '-',
-        itemName: '-', countVal: '-',
+        itemName: '-', countVal: stepsNum > 0 ? String(stepsNum) : '-',
         goalText: ROBOT.longTermMemory?.goal || `一時記憶 ${ROBOT.diaryPages.length}/5P`,
         emotionId: ROBOT.emotion, motionLabel: getMotionDisplayName(ROBOT.emotion),
         thoughtText, actionLabel: actionRes.actionLabel, physicalResult: actionRes.physicalResult, error: ''
@@ -368,9 +388,7 @@ ${shortMemText}
         if (typeof showToast === 'function') showToast(reasonLabel);
 
         setTimeout(() => {
-          if (AE && typeof AE.handleGameOverReset === 'function') {
-            AE.handleGameOverReset(ROBOT, life);
-          }
+          if (AE && typeof AE.handleGameOverReset === 'function') AE.handleGameOverReset(ROBOT, life);
           if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
           if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
           if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
@@ -401,7 +419,7 @@ ${shortMemText}
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '6.0-naked-action-core',
+    version: '6.1-subvoxel-rhythm',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
