@@ -2,7 +2,7 @@
 // 【分割AI通信モジュール 1/4：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復なし）
 // ・モデルを openai/gpt-oss-120b に完全固定（自動切替・別モデルキャッシュ居座りを廃止）
-// ・429（レート制限）やエラー時は別モデルへ逃げずそのまま停止表示
+// ・推論トークンによるJSON途中切れ対策（reasoning_effort: low / max_tokens: 1400）
 // ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定
 // ============================================================================
 (function initAiApiModule() {
@@ -89,7 +89,7 @@
     try { return JSON.parse(match[0]); } catch (e) { return null; }
   }
 
-  async function callGroqApi(key, modelId, promptText, sendImageUrl, useJsonFormat) {
+  async function callGroqApi(key, modelId, promptText, sendImageUrl, useJsonFormat, useLowReasoning) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CONST.TIMEOUT_MS);
     try {
@@ -105,10 +105,15 @@
       const body = {
         model: modelId,
         messages: [formatSpecMsg, { role: 'user', content: userContent }],
-        max_tokens: 520,
+        max_tokens: 1400,
         temperature: 0.55
       };
-      if (useJsonFormat && !sendImageUrl) body.response_format = { type: 'json_object' };
+      if (useLowReasoning && String(modelId || '').toLowerCase().includes('gpt-oss')) {
+        body.reasoning_effort = 'low';
+      }
+      if (useJsonFormat && !sendImageUrl) {
+        body.response_format = { type: 'json_object' };
+      }
 
       const res = await fetch(CONST.GROQ_CHAT_URL, {
         method: 'POST',
@@ -125,9 +130,16 @@
       }
 
       const data = await res.json();
-      const raw = data.choices?.[0]?.message?.content || '';
+      const choice = data.choices?.[0] || {};
+      const raw = choice.message?.content || '';
+      const finishReason = choice.finish_reason || '';
       const parsed = extractJsonFromText(raw);
-      if (!parsed || typeof parsed !== 'object') return { ok: false, status: 200, detail: 'JSON解析失敗', raw };
+      if (!parsed || typeof parsed !== 'object') {
+        const detail = finishReason === 'length'
+          ? '通信200成功・返答JSONが出力上限で途中切れ'
+          : '通信200成功・JSON解析失敗';
+        return { ok: false, status: 200, detail, raw };
+      }
       return { ok: true, data: parsed, raw, modelId };
     } catch (e) {
       clearTimeout(timer);
@@ -142,9 +154,9 @@
     const wantVision = (payload.mode === 'image');
     const modelId = getTargetModelId();
 
-    let res = await callGroqApi(key, modelId, payload.promptText, payload.sendImageUrl, !wantVision);
+    let res = await callGroqApi(key, modelId, payload.promptText, payload.sendImageUrl, !wantVision, true);
     if (!res.ok && res.status === 400 && !wantVision) {
-      res = await callGroqApi(key, modelId, payload.promptText, null, false);
+      res = await callGroqApi(key, modelId, payload.promptText, null, false, false);
     }
     if (res.ok) return res;
 
