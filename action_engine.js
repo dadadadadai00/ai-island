@@ -2,6 +2,7 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準による厳密移動＆距離判定
 // ・足元コア中央値による接地判定（外周角での空中浮き防止）＆両足直下プローブ
+// ・階段の段差を天井と誤認しない頭上クリアランス判定
 // ・掘った土の周囲散らばり物理／素手持ち運び（体格連動上限）／積み上げ＆出口閉塞
 // ・完全詰み時の蹴り崩し脱出（push）／体格別基礎代謝＆回復／冒険MAX(200)滝落下
 // ============================================================================
@@ -314,7 +315,6 @@
     const az = Math.round(wz / CONST.SUB_SIZE + 2);
     if (!isInsideLandAbs(ax, az)) return null;
     const areaId = getCurAreaId();
-    // 頭上の屋根へ吸われないよう、現在足元+2分割から下向きに探索
     const probeStart = Math.round(refSubY) + 3;
     const solid = findFloorSubYBelow(ax, az, probeStart);
     const loose = getLooseSoilAtFloor(ax, az, solid, areaId);
@@ -373,7 +373,7 @@
     });
   }
 
-  // 足元コア（外周端ではなく両足・重心直下）の中央値で接地高さを計算（空中浮き防止）
+  // 足元コア（外周端ではなく両足・重心直下）の中央値で接地高さを計算
   function computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
     const areaId = getCurAreaId();
     const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
@@ -410,16 +410,25 @@
     return fy;
   }
 
-  function getCeilingClearanceSubAt(centerAbsX, centerAbsZ, footSubY, wRank) {
+  // 各マスの床面（最初の空気）から頭上の空きを測る（階段の段差を天井と誤認しない）
+  function getCeilingClearanceSubAt(centerAbsX, centerAbsZ, footSubY, wRank, maxStepUp = 0) {
     const { minOff, maxOff } = getFootprintBounds(wRank);
     let minClear = 20;
     for (let ox = minOff; ox <= maxOff; ox++) {
       for (let oz = minOff; oz <= maxOff; oz++) {
         const cx = centerAbsX + ox, cz = centerAbsZ + oz;
-        if (!isInsideLandAbs(cx, cz)) return 20;
+        if (!isInsideLandAbs(cx, cz)) continue;
+        let startY = null;
+        for (let up = 0; up <= maxStepUp; up++) {
+          if (!hasSolidTerrainAtAbsSubY(cx, footSubY + up, cz)) {
+            startY = footSubY + up;
+            break;
+          }
+        }
+        if (startY === null) return 0;
         let clearHere = 0;
         for (let h = 0; h < 20; h++) {
-          if (hasSolidTerrainAtAbsSubY(cx, footSubY + h, cz)) break;
+          if (hasSolidTerrainAtAbsSubY(cx, startY + h, cz)) break;
           clearHere++;
         }
         if (clearHere < minClear) minClear = clearHere;
@@ -428,7 +437,7 @@
     return minClear;
   }
 
-  // --- 1分割ステップ評価（壁衝突は外周幅で厳密判定・着地高さは足元コア中央値で浮き防止） ---
+  // --- 1分割ステップ評価 ---
   function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}) {
     if (isBeyondWaterfallEdgeAbs(nextAbsX, nextAbsZ)) {
       if (isAdventureMax200()) {
@@ -503,7 +512,9 @@
       return { ok: false, reason: `段差が急で登れない（+${diffSub}段）` };
     }
 
-    const clearance = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, destFloorY, stats.wRank);
+    // 下り段差でも外周端に残る階段上段を天井と誤認しないよう、最大段差ぶんの床面を許容
+    const stepUpTol = Math.max(maxClimbUp, Math.max(0, curBaseSubY - destFloorY) + maxClimbUp);
+    const clearance = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, destFloorY, stats.wRank, stepUpTol);
     let nextPosture = (curPosture === 'swim' || curPosture === 'dive') ? 'stand' : curPosture;
     if (nextPosture === 'stand' && clearance < stats.standH) {
       if (clearance >= stats.crawlH) nextPosture = 'crawl';
@@ -772,7 +783,7 @@
         return { ok: true, energyCost: 1, motionHint: 'crawl', actionLabel: '🧎 しゃがみ姿勢になった', physicalResult: 'しゃがみ姿勢になった' };
       }
       if (target === 'stand') {
-        const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank);
+        const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank, stats.climbMax);
         if (clear < stats.standH) return { ok: false, motionHint: 'crawl', actionLabel: '🚫 天井が低く立てなかった', physicalResult: `頭上の空き${clear}段で立ち上がれず` };
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.posture = 'stand';
         return { ok: true, energyCost: 1, motionHint: 'stand', actionLabel: '🧍 立ち上がった', physicalResult: '立ち上がった' };
@@ -783,7 +794,7 @@
       }
       if (target === 'jump') {
         const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
-        const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank);
+        const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank, stats.climbMax);
         if (clear <= stats.bodyHeight) return { ok: false, motionHint: 'idle', actionLabel: '🚫 天井がつかえジャンプ不可', physicalResult: '頭上余裕なしでジャンプ不可' };
         if (dx !== 0 || dz !== 0) {
           const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, hooks);
