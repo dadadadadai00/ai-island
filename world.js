@@ -1,9 +1,8 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
-// ・1分割ブロック（0.2単位）の外周フットプリント中心＆高さと3D表示を完全同期
-// ・湧き水スポットを window.SPRING_SPOT（3×3サブ座標）へ正確配置
-// ・1日25ターン（朝・昼・夕・夜・深夜 × 各5ターン）＆新6ゲージUI連動
+// ・両足直下の床高さをプローブし、体は垂直のまま高い側の片足だけ膝を曲げる簡易2関節IK
+// ・1分割ブロック（0.2単位）の厳密座標同期＆1日25ターン・新6ゲージUI連動
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -21,6 +20,7 @@ let fpvYawOffset = 0, fpvPitch = -0.06, fpvZoomFactor = 1.0;
 
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
+let currentFootLiftL = 0, currentFootLiftR = 0;
 
 function resetFpvToRobotFront() {
   fpvYawOffset = 0;
@@ -95,7 +95,7 @@ const macroOutlineMat = new THREE.LineBasicMaterial({ color: 0x1e293b, transpare
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
-// 💧 湧き水スポット（SPRING_SPOTの3×3サブ座標フットプリントと完全一致）
+// 💧 湧き水スポット
 const springWaterGroup = new THREE.Group();
 scene.add(springWaterGroup);
 let springRippleMesh = null;
@@ -595,31 +595,88 @@ const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matSt
 stickFootR.position.set(0, -0.02, 0.03);
 SB.ankleR.add(stickFootR);
 
-// 1分割ブロック外周フットプリント基準の厳密な3Dワールド座標計算
-function getTargetCharacterWorldPos() {
+// --- 2関節解析IK：体は垂直のまま、高い段の片足だけ股関節・膝・足首を曲げる ---
+function computeLegIK(liftWorld, scaleY) {
+  if (!Number.isFinite(liftWorld) || liftWorld <= 0.005 || scaleY <= 0.05) {
+    return { hip: 0, knee: 0, ankle: 0 };
+  }
+  const L1 = 0.17, L2 = 0.16, D0 = L1 + L2;
+  const h = Math.min(0.25, liftWorld / scaleY);
+  const D = Math.max(0.075, D0 - h);
+  const cosA = Math.max(-1, Math.min(1, (L1 * L1 + D * D - L2 * L2) / (2 * L1 * D)));
+  const cosB = Math.max(-1, Math.min(1, (L1 * L1 + L2 * L2 - D * D) / (2 * L1 * L2)));
+  const hip = -Math.acos(cosA);
+  const knee = Math.PI - Math.acos(cosB);
+  const ankle = -(hip + knee);
+  return { hip, knee, ankle };
+}
+
+// 両足直下プローブ付き・3Dワールド座標＆左右の片足曲げ量計算
+function getTargetCharacterWorldPos(useInstantRot = false) {
   const AE = window.ActionEngine;
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
+
   if (AE && typeof AE.getFootprintRect === 'function') {
     const stats = AE.getBodyStats();
     const { absX, absZ } = AE.getRobotAbsPos();
     const rect = AE.getFootprintRect(absX, absZ, stats.wRank);
     const inWater = Boolean(AE.state && AE.state.inWater);
     const baseSubY = AE.getRobotBaseSubY();
-    const baseY = inWater ? (baseSubY * 0.20 - 0.10) : (baseSubY * 0.20);
-    return { x: rect.centerWX, y: baseY, z: rect.centerWZ, inWater };
+    let groundY = inWater ? (baseSubY * 0.20 - 0.10) : (baseSubY * 0.20);
+    let footLiftL = 0, footLiftR = 0;
+
+    if (!inWater && ROBOT.posture !== 'crawl' && typeof AE.getGroundYAtWorldXZ === 'function') {
+      const rot = useInstantRot ? (ROBOT.rotY || 0) : (robotGroup.rotation.y || 0);
+      const cosR = Math.cos(rot), sinR = Math.sin(rot);
+      const footOff = 0.11 * bSpec.scaleX;
+      const lx = rect.centerWX - footOff * cosR;
+      const lz = rect.centerWZ + footOff * sinR;
+      const rx = rect.centerWX + footOff * cosR;
+      const rz = rect.centerWZ - footOff * sinR;
+
+      const yL = AE.getGroundYAtWorldXZ(lx, lz, baseSubY);
+      const yR = AE.getGroundYAtWorldXZ(rx, rz, baseSubY);
+      const yC = AE.getGroundYAtWorldXZ(rect.centerWX, rect.centerWZ, baseSubY);
+      const maxBend = Math.min(0.40, 0.34 * sSpec.scaleY);
+
+      if (yL !== null && yR !== null) {
+        const lowY = Math.min(yL, yR);
+        const highY = Math.max(yL, yR);
+        const diff = highY - lowY;
+        if (diff <= maxBend) {
+          // 低い方の足でしっかり接地し、高い側の片足だけ段差ぶん曲げる
+          groundY = lowY;
+          footLiftL = Math.max(0, yL - lowY);
+          footLiftR = Math.max(0, yR - lowY);
+        } else {
+          // 急な崖のフチでは重心（または高い足）で接地し、宙に浮かないようにする
+          groundY = (yC !== null) ? Math.max(lowY, Math.min(highY, yC)) : highY;
+          footLiftL = Math.max(0, Math.min(maxBend, yL - groundY));
+          footLiftR = Math.max(0, Math.min(maxBend, yR - groundY));
+        }
+      } else if (yC !== null) {
+        groundY = yC;
+      }
+    }
+
+    return { x: rect.centerWX, y: groundY, z: rect.centerWZ, inWater, footLiftL, footLiftR };
   }
+
   const gx = ROBOT.pos.x, gz = ROBOT.pos.z;
   const subX = ((ROBOT.pos.sx ?? 2) - 2) * 0.20, subZ = ((ROBOT.pos.sz ?? 2) - 2) * 0.20;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false };
+  return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false, footLiftL: 0, footLiftR: 0 };
 }
 
 function syncRobot3DPosition(instant = false) {
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const target = getTargetCharacterWorldPos();
+  const target = getTargetCharacterWorldPos(true);
 
   if (instant || !visualPosInitialized) {
     currentVisualPos.set(target.x, target.y, target.z);
+    currentFootLiftL = target.footLiftL || 0;
+    currentFootLiftR = target.footLiftR || 0;
     robotGroup.position.copy(currentVisualPos);
     robotGroup.rotation.y = ROBOT.rotY || 0;
     visualPosInitialized = true;
@@ -644,16 +701,21 @@ function syncRobot3DPosition(instant = false) {
 }
 
 function updateRobotUnifiedAnimation(t) {
-  const target = getTargetCharacterWorldPos();
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const target = getTargetCharacterWorldPos(false);
 
   if (!visualPosInitialized) {
     currentVisualPos.set(target.x, target.y, target.z);
+    currentFootLiftL = target.footLiftL || 0;
+    currentFootLiftR = target.footLiftR || 0;
     visualPosInitialized = true;
   } else {
     const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
     currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
     currentVisualPos.y += (target.y - currentVisualPos.y) * 0.16;
     currentVisualPos.z += (target.z - currentVisualPos.z) * 0.16;
+    currentFootLiftL += ((target.footLiftL || 0) - currentFootLiftL) * 0.22;
+    currentFootLiftR += ((target.footLiftR || 0) - currentFootLiftR) * 0.22;
     if (dist > 0.002) cameraDirty = true;
   }
   robotGroup.position.copy(currentVisualPos);
@@ -740,6 +802,8 @@ function updateRobotUnifiedAnimation(t) {
     armLDX = wave * 0.06; armRDX = -wave * 0.06;
   }
 
+  const allowFootIK = !isSwim && ROBOT.posture !== 'crawl' && p.mode !== 'sit' && p.mode !== 'sleep' && p.mode !== 'jump';
+
   // 🎲 サイコロ箱型リグ
   if (ROBOT.rigType !== 'stick') {
     boxTool.visible = Boolean(eSpec.tool);
@@ -750,17 +814,23 @@ function updateRobotUnifiedAnimation(t) {
       boxHeadPivot.rotation.set(-Math.PI / 2.6, 0, 0);
       boxArmLPivot.rotation.set(-2.3 + sw * 0.65, 0, 0.35);
       boxArmRPivot.rotation.set(-2.3 - sw * 0.65, 0, -0.35);
+      boxLegLPivot.position.y = 0.15;
+      boxLegRPivot.position.y = 0.15;
       boxLegLPivot.rotation.set(-sw * 0.55, 0, 0);
       boxLegRPivot.rotation.set(sw * 0.55, 0, 0);
       return;
     }
+    const bLiftL = allowFootIK ? Math.min(0.14, currentFootLiftL / sSpec.scaleY) : 0;
+    const bLiftR = allowFootIK ? Math.min(0.14, currentFootLiftR / sSpec.scaleY) : 0;
     boxRigGroup.position.set(0, Math.max(-0.09, dy), 0);
     boxRigGroup.rotation.set(p.bodyX * 0.5, bodyRotY, bodyRotZ);
     boxHeadPivot.rotation.set(ROBOT.posture === 'crawl' ? -Math.PI / 3 : p.headX, headRotY, headRotZ);
     boxArmLPivot.rotation.set(p.shLX + armLDX, 0, p.shLZ);
     boxArmRPivot.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ);
-    boxLegLPivot.rotation.set(p.mode === 'stomp' ? legLDX : (p.hipX * 0.7 + legLDX), 0, 0);
-    boxLegRPivot.rotation.set(p.mode === 'stomp' ? legRDX : (p.hipX * 0.7 + legRDX), 0, 0);
+    boxLegLPivot.position.y = 0.15 + bLiftL;
+    boxLegRPivot.position.y = 0.15 + bLiftR;
+    boxLegLPivot.rotation.set((p.mode === 'stomp' ? legLDX : (p.hipX * 0.7 + legLDX)) - bLiftL * 2.4, 0, 0);
+    boxLegRPivot.rotation.set((p.mode === 'stomp' ? legRDX : (p.hipX * 0.7 + legRDX)) - bLiftR * 2.4, 0, 0);
     return;
   }
 
@@ -774,8 +844,8 @@ function updateRobotUnifiedAnimation(t) {
     SB.head.rotation.set(-Math.PI / 2.5, 0, 0);
     SB.shoulderL.rotation.set(-2.45 + sw * 0.75, 0, 0.35); SB.elbowL.rotation.set(-0.35, 0, 0);
     SB.shoulderR.rotation.set(-2.45 - sw * 0.75, 0, -0.35); SB.elbowR.rotation.set(-0.35, 0, 0);
-    SB.hipL.rotation.set(-0.2 - sw * 0.55, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.4, 0, 0);
-    SB.hipR.rotation.set(-0.2 + sw * 0.55, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.4, 0, 0);
+    SB.hipL.rotation.set(-0.2 - sw * 0.55, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.4, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.2 + sw * 0.55, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.4, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
     return;
   }
 
@@ -787,8 +857,8 @@ function updateRobotUnifiedAnimation(t) {
     SB.head.rotation.set(-Math.PI / 2.8, 0, 0);
     SB.shoulderL.rotation.set(-2.1 + cw * 0.4, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0);
     SB.shoulderR.rotation.set(-2.1 - cw * 0.4, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0);
-    SB.hipL.rotation.set(-0.4 - cw * 0.35, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0);
-    SB.hipR.rotation.set(-0.4 + cw * 0.35, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0);
+    SB.hipL.rotation.set(-0.4 - cw * 0.35, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.4 + cw * 0.35, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
     return;
   }
 
@@ -806,18 +876,21 @@ function updateRobotUnifiedAnimation(t) {
   SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0);
   SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
 
-  const hL = (p.mode === 'stomp') ? legLDX : (p.hipX + legLDX);
-  const hR = (p.mode === 'stomp') ? legRDX : (p.hipX + legRDX);
-  const kL = (p.mode === 'stomp') ? (-legLDX * 1.4) : (p.kneeX + Math.max(0, -legLDX));
-  const kR = (p.mode === 'stomp') ? (-legRDX * 1.4) : (p.kneeX + Math.max(0, -legRDX));
+  const ikL = allowFootIK ? computeLegIK(currentFootLiftL, sSpec.scaleY) : { hip: 0, knee: 0, ankle: 0 };
+  const ikR = allowFootIK ? computeLegIK(currentFootLiftR, sSpec.scaleY) : { hip: 0, knee: 0, ankle: 0 };
+
+  const hL = (p.mode === 'stomp' ? legLDX : (p.hipX + legLDX)) + ikL.hip;
+  const hR = (p.mode === 'stomp' ? legRDX : (p.hipX + legRDX)) + ikR.hip;
+  const kL = (p.mode === 'stomp' ? (-legLDX * 1.4) : (p.kneeX + Math.max(0, -legLDX))) + ikL.knee;
+  const kR = (p.mode === 'stomp' ? (-legRDX * 1.4) : (p.kneeX + Math.max(0, -legRDX))) + ikR.knee;
 
   SB.hipL.rotation.set(hL, 0, 0);
   SB.kneeL.rotation.set(kL, 0, 0);
-  SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
+  SB.ankleL.rotation.set(ikL.knee > 0.02 ? ikL.ankle : (-kL * 0.35), 0, 0);
 
   SB.hipR.rotation.set(hR, 0, 0);
   SB.kneeR.rotation.set(kR, 0, 0);
-  SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
+  SB.ankleR.rotation.set(ikR.knee > 0.02 ? ikR.ankle : (-kR * 0.35), 0, 0);
 }
 
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
@@ -1031,7 +1104,6 @@ function updateAllCamerasTransform() {
   syncCameraButtonsUI();
 }
 
-// --- 新・基本6ゲージ（3列×2段・漢字統一・ゾーン点滅）＆1日25ターンUI更新 ---
 function updateEnvironmentAndUI() {
   const st = life.getState();
   const hLevel = getRobotHeightLevel();
@@ -1098,9 +1170,6 @@ function updateEnvironmentAndUI() {
   document.getElementById('ai-status').innerText = getActiveBrainBadgeText();
 }
 
-// ============================================================================
-// UIボタンイベント・タッチ＆ピンチ操作・メインアニメーションループ
-// ============================================================================
 document.getElementById('cam-ground-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
   camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
