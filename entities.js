@@ -1,21 +1,33 @@
 // ============================================================================
-// 【自律住人＆湧き水スポット（厳密サブ座標・視線合わせ・独立生活）：entities.js】
-// ・すべての距離判定を1分割ブロック単位の外周フチ距離（ActionEngine）で厳密計算
-// ・湧き水（距離1分割以内）・会話＆手渡し（距離2分割以内＋双方視線合わせ）
-// ・住人（ミント・ルカ）も独立した生活リズムで島内を1分割単位で移動
+// 【自律住人＆湧き水スポット（全員同一6ゲージ・会話制限なし・1通信統合判断）：entities.js】
+// ・ミント・ルカにも主人公と同一の6ゲージ（体力・水分・空腹・元気・充実・経験）を実装
+// ・会話中の固定ロックを完全撤廃し、AI（API）の判断で移動・飲水・食事・睡眠・会話を行う
+// ・すべての距離判定を1分割ブロック単位の外周フチ距離（辺隣接 dx+dz）で厳密計算
 // ============================================================================
 window.SPRING_SPOT = {
   areaId: 'home',
   name: '湧き水スポット',
-  absX: 7,   // タイル(1, -1)の中央サブ座標（占有: absX=6..8, absZ=-4..-2）
+  absX: 7,
   absZ: -3,
   wRank: 3
 };
 
+function createDefaultResidentGauges() {
+  return {
+    health: 100,
+    thirst: 100,
+    hunger: 100,
+    energy: 100,
+    fulfillment: 60,
+    expConfirmed: 0,
+    expToday: 0
+  };
+}
+
 window.ENTITY_DB = {
   residents: [
-    { id: 'mint', name: 'ミント', icon: '🌿', color: 0x6ee7b7, absX: -3, absZ: 7, wRank: 2, rotY: 0,       traits: 'のんびり屋で自然や水辺を眺めるのが好きな住人' },
-    { id: 'luca', name: 'ルカ',   icon: '🔭', color: 0x93c5fd, absX: 7,  absZ: 7, wRank: 2, rotY: Math.PI, traits: '好奇心が強く地形や空の変化を気にする住人' }
+    { id: 'mint', name: 'ミント', icon: '🌿', color: 0x6ee7b7, absX: -3, absZ: 7, wRank: 2, sizeAvg: 2.0, rotY: 0,       traits: 'のんびり屋で水辺や植物を眺めるのが好きな住人' },
+    { id: 'luca', name: 'ルカ',   icon: '🔭', color: 0x93c5fd, absX: 7,  absZ: 7, wRank: 2, sizeAvg: 2.5, rotY: Math.PI, traits: '好奇心が強く地形や空の変化を気にする住人' }
   ]
 };
 
@@ -67,9 +79,13 @@ window.spawnAreaEntities = function(areaDef) {
   window.ACTIVE_ENTITIES.residents = window.ENTITY_DB.residents.map(r => {
     const obj = {
       id: r.id, name: r.name, icon: r.icon, color: r.color,
-      absX: r.absX, absZ: r.absZ, wRank: r.wRank || 2, rotY: r.rotY || 0, subY: 0,
+      absX: r.absX, absZ: r.absZ, wRank: r.wRank || 2, sizeAvg: r.sizeAvg || 2.5,
+      rotY: r.rotY || 0, subY: 0,
       traits: r.traits,
-      activity: '島を散歩中',
+      gauges: createDefaultResidentGauges(),
+      sleepTurnsLeft: 0,
+      activity: '島で過ごしている',
+      lastSay: '',
       impressionOfPlayer: 'まだあまり話していない',
       recentChats: []
     };
@@ -163,12 +179,10 @@ function updateAreaAndPetBadgeUI() {
   if (pEl) pEl.innerText = resNames ? `🏝️ 自律住人：${resNames}` : '🏝️ 単独探索エリア';
   const daEl = document.getElementById('diary-area-label');
   if (daEl) daEl.innerText = `📍 ${areaDef.name}${areaDef.persistent ? '（創作保存ON）' : ''}`;
-  const dpEl = document.getElementById('diary-pet-label');
-  if (dpEl) dpEl.innerText = resNames ? `🏝️ 島の自律住人：${resNames}` : '🏝️ このエリアには他の住人はいません';
 }
 
 // ============================================================================
-// 【自律住人の3D描画（厳密サブ座標＆視線連動）】
+// 【自律住人の3D描画】
 // ============================================================================
 const residentGroup = new THREE.Group();
 if (typeof scene !== 'undefined' && scene) scene.add(residentGroup);
@@ -205,51 +219,168 @@ function renderResidents3D() {
   });
 }
 
-// 住人の独立した生活リズム（毎ターン1〜2分割ブロック自律移動・重なり回避）
-window.stepResidentsAutonomousTurn = function(lockedResidentId = null) {
+// ============================================================================
+// 【住人の6ゲージ更新＆1通信統合AI判断の実行（会話回数制限・移動ロックなし）】
+// ============================================================================
+function resolveDirByName(dirName) {
+  if (typeof ALL_DIRS !== 'undefined' && ALL_DIRS.length && typeof dirName === 'string') {
+    const clean = dirName.trim();
+    const hit = ALL_DIRS.find(d => d.name.replace('(斜め)', '') === clean || d.name === clean);
+    if (hit) return hit;
+  }
+  return { name: '南', dx: 0, dz: 1, rot: 0 };
+}
+
+function updateResidentSixGauges(res, delta = {}) {
   const AE = window.ActionEngine;
-  if (!AE || CURRENT_AREA_ID !== 'home') return;
-  const stats = AE.getBodyStats();
+  res.gauges = Object.assign(createDefaultResidentGauges(), res.gauges || {});
+  const g = res.gauges;
+  const meta = AE ? AE.computeMetabolismBySizeAvg(res.sizeAvg || 2.5) : {
+    baseThirstDrain: 4, baseHungerDrain: 4, baseEnergyDrain: 2, starveHealthDrain: 6,
+    sleepThirstDrain: 1, sleepHungerDrain: 1
+  };
+
+  if (delta.isSleeping) {
+    g.thirst = Math.max(0, g.thirst - meta.sleepThirstDrain);
+    g.hunger = Math.max(0, g.hunger - meta.sleepHungerDrain);
+  } else {
+    g.thirst = Math.max(0, g.thirst - meta.baseThirstDrain - (delta.thirstCost || 0));
+    g.hunger = Math.max(0, g.hunger - meta.baseHungerDrain - (delta.hungerCost || 0));
+    g.energy = Math.max(0, g.energy - meta.baseEnergyDrain - (delta.energyCost || 0));
+  }
+
+  g.energy      = Math.min(100, Math.max(0, g.energy + (delta.energyGain || 0)));
+  g.thirst      = Math.min(100, Math.max(0, g.thirst + (delta.thirstGain || 0)));
+  g.hunger      = Math.min(100, Math.max(0, g.hunger + (delta.hungerGain || 0)));
+  g.fulfillment = Math.min(100, Math.max(0, g.fulfillment + (delta.fulfillmentGain || 0) - (delta.isSleeping ? 0 : 1)));
+  g.health      = Math.min(100, Math.max(0, g.health + (delta.healthGain || 0)));
+
+  if (g.thirst <= 0 || g.hunger <= 0 || g.energy <= 0) {
+    g.health = Math.max(0, g.health - meta.starveHealthDrain);
+  }
+  g.expToday = (g.expToday || 0) + (delta.ok ? 2 : 1) + (g.fulfillment >= 85 ? 1 : 0);
+
+  // 住人の体力が0になった場合も主人公と同じく当日経験リセット＆回復復帰
+  if (g.health <= 0) {
+    g.expToday = 0;
+    g.health = 100; g.thirst = 100; g.hunger = 100; g.energy = 100; g.fulfillment = 50;
+    res.activity = '力尽きて休養後に復帰した';
+  }
+}
+
+window.commitResidentsDailyExp = function() {
+  (window.ACTIVE_ENTITIES.residents || []).forEach(r => {
+    if (!r.gauges) return;
+    r.gauges.expConfirmed = (r.gauges.expConfirmed || 0) + (r.gauges.expToday || 0);
+    r.gauges.expToday = 0;
+  });
+};
+
+// AI返答内の residents 配列を実行（全員主人公と同じ物理距離・6ゲージルール）
+window.applyResidentAiDecisions = function(resDecisions = []) {
+  const AE = window.ActionEngine;
+  if (!AE || CURRENT_AREA_ID !== 'home') return [];
+  const pStats = AE.getBodyStats();
   const { absX: pAbsX, absZ: pAbsZ } = AE.getRobotAbsPos();
   const list = window.ACTIVE_ENTITIES.residents || [];
-  const dirs = [
-    { dx: 1, dz: 0, rot: Math.PI / 2 },
-    { dx: -1, dz: 0, rot: -Math.PI / 2 },
-    { dx: 0, dz: 1, rot: 0 },
-    { dx: 0, dz: -1, rot: Math.PI }
-  ];
+  const mapById = {};
+  (Array.isArray(resDecisions) ? resDecisions : []).forEach(d => {
+    if (d && d.id) mapById[String(d.id).toLowerCase()] = d;
+  });
+
+  const replies = [];
 
   list.forEach(res => {
-    if (res.id === lockedResidentId) {
-      res.activity = '1号機と会話中';
-      return;
+    res.gauges = Object.assign(createDefaultResidentGauges(), res.gauges || {});
+    const meta = AE.computeMetabolismBySizeAvg(res.sizeAvg || 2.5);
+    const cmd = mapById[res.id] || mapById[res.name] || null;
+    const act = cmd ? String(cmd.action || 'play').toLowerCase() : 'wait';
+    const say = (cmd && typeof cmd.say === 'string') ? cmd.say.trim().slice(0, 45) : '';
+    res.lastSay = say;
+
+    if (act !== 'rest') res.sleepTurnsLeft = 0;
+
+    if (act === 'move') {
+      const dir = resolveDirByName(cmd.dir);
+      const reqSteps = Math.max(1, Math.min(3, Math.floor(Number(cmd.steps) || 1)));
+      let moved = 0;
+      for (let s = 0; s < reqSteps; s++) {
+        const nx = res.absX + Math.sign(dir.dx || 0);
+        const nz = res.absZ + Math.sign(dir.dz || 0);
+        if (nx < -9 || nx > 13 || nz < -9 || nz > 13) break;
+        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, pAbsX, pAbsZ, pStats.wRank) === 0) break;
+        if (AE.getFootprintEdgeDist(nx, nz, res.wRank, window.SPRING_SPOT.absX, window.SPRING_SPOT.absZ, window.SPRING_SPOT.wRank) === 0) break;
+        const hitOther = list.some(o => o.id !== res.id && AE.getFootprintEdgeDist(nx, nz, res.wRank, o.absX, o.absZ, o.wRank) === 0);
+        if (hitOther) break;
+        const nextY = AE.computeFootprintFloorSubY(nx, nz, res.wRank, 20);
+        if (Math.abs(nextY - (res.subY || 0)) > 2) break;
+        res.absX = nx; res.absZ = nz; res.subY = nextY; res.rotY = dir.rot;
+        moved++;
+      }
+      res.activity = moved > 0 ? `${dir.name.replace('(斜め)', '')}へ${moved}分割移動` : '道がつかえて立ち止まった';
+      updateResidentSixGauges(res, { ok: moved > 0, energyCost: Math.max(1, moved) });
+    } else if (act === 'drink') {
+      const sp = window.SPRING_SPOT;
+      const d = AE.getFootprintEdgeDist(res.absX, res.absZ, res.wRank, sp.absX, sp.absZ, sp.wRank);
+      if (d <= 1) {
+        res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank, sp.absX, sp.absZ, sp.wRank);
+        res.activity = '湧き水を飲んだ';
+        updateResidentSixGauges(res, { ok: true, thirstGain: meta.drinkThirstGain, healthGain: meta.drinkHealthGain, fulfillmentGain: 4 });
+      } else {
+        res.activity = '湧き水に届かず飲めなかった';
+        updateResidentSixGauges(res, { ok: false });
+      }
+    } else if (act === 'eat') {
+      let ate = false;
+      for (let i = 0; i < WORLD_ITEMS.length; i++) {
+        const it = WORLD_ITEMS[i];
+        if (it.type !== 'apple') continue;
+        const ix = it.x * 5 + 2, iz = it.z * 5 + 2;
+        if (AE.getFootprintEdgeDist(res.absX, res.absZ, res.wRank, ix, iz, 1) <= 1) {
+          res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank, ix, iz, 1);
+          WORLD_ITEMS.splice(i, 1);
+          ate = true;
+          break;
+        }
+      }
+      // 島の食べ物が枯渇しないよう、誰かが食べたら少し離れた場所へ自然にリンゴが1個実る
+      if (ate && WORLD_ITEMS.filter(it => it.type === 'apple').length < 2) {
+        const spotPool = [{ x: -2, z: 2 }, { x: 2, z: -2 }, { x: -1, z: -1 }, { x: 2, z: 1 }];
+        const pick = spotPool[Math.floor(Math.random() * spotPool.length)];
+        WORLD_ITEMS.push({ type: 'apple', x: pick.x, z: pick.z });
+      }
+      res.activity = ate ? 'リンゴを食べた' : '近くに食べ物がなかった';
+      updateResidentSixGauges(res, ate ? { ok: true, hungerGain: meta.eatHungerGain, healthGain: meta.eatHealthGain, fulfillmentGain: 5 } : { ok: false });
+    } else if (act === 'rest') {
+      res.sleepTurnsLeft = (res.sleepTurnsLeft || 0) <= 0 ? 7 : Math.max(0, res.sleepTurnsLeft - 1);
+      res.activity = `休養・睡眠中(残${res.sleepTurnsLeft}T)`;
+      updateResidentSixGauges(res, { ok: true, isSleeping: true, energyGain: meta.sleepEnergyGain, healthGain: meta.sleepHealthGain, fulfillmentGain: 2 });
+    } else if (act === 'talk') {
+      const distP = AE.getFootprintEdgeDist(res.absX, res.absZ, res.wRank, pAbsX, pAbsZ, pStats.wRank);
+      if (distP <= 2) {
+        res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank, pAbsX, pAbsZ, pStats.wRank);
+        res.activity = '1号機と向き合って会話した';
+        updateResidentSixGauges(res, { ok: true, energyCost: 1, fulfillmentGain: 2 });
+      } else {
+        res.activity = '近くでつぶやいた';
+        updateResidentSixGauges(res, { ok: false });
+      }
+    } else {
+      res.activity = act === 'play' ? '気ままに遊んだ' : '様子を見ていた';
+      updateResidentSixGauges(res, act === 'play' ? { ok: true, energyCost: 3, fulfillmentGain: 8 } : { ok: true });
     }
-    // 35%の確率でその場でひと休み・景色を眺める
-    if (Math.random() < 0.35) {
-      res.activity = '島でのんびり休憩中';
-      return;
-    }
-    const steps = Math.random() < 0.5 ? 1 : 2;
-    const d = dirs[Math.floor(Math.random() * dirs.length)];
-    for (let s = 0; s < steps; s++) {
-      const nx = res.absX + d.dx;
-      const nz = res.absZ + d.dz;
-      // 島の内側（余裕1分割残し）に収める
-      if (nx < -8 || nx > 12 || nz < -8 || nz > 12) break;
-      // プレイヤー・湧き水・他の住人と重ならない
-      if (AE.getFootprintEdgeDist(nx, nz, res.wRank, pAbsX, pAbsZ, stats.wRank) === 0) break;
-      if (AE.getFootprintEdgeDist(nx, nz, res.wRank, window.SPRING_SPOT.absX, window.SPRING_SPOT.absZ, window.SPRING_SPOT.wRank) === 0) break;
-      const hitOther = list.some(o => o.id !== res.id && AE.getFootprintEdgeDist(nx, nz, res.wRank, o.absX, o.absZ, o.wRank) === 0);
-      if (hitOther) break;
-      const nextSubY = AE.computeFootprintFloorSubY(nx, nz, res.wRank, 20);
-      if (Math.abs(nextSubY - (res.subY || 0)) > 2) break;
-      res.absX = nx;
-      res.absZ = nz;
-      res.subY = nextSubY;
-      res.rotY = d.rot;
-      res.activity = '島を散歩中';
+
+    if (say) {
+      res.recentChats.push(`${res.name}「${say}」`);
+      if (res.recentChats.length > 4) res.recentChats.shift();
+      const distP = AE.getFootprintEdgeDist(res.absX, res.absZ, res.wRank, pAbsX, pAbsZ, pStats.wRank);
+      if (distP <= 4 || act === 'talk') {
+        replies.push({ id: res.id, name: res.name, icon: res.icon, say, action: act });
+      }
     }
   });
+
+  return replies;
 };
 
 function findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, maxEdgeDist = 2) {
@@ -259,10 +390,7 @@ function findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, maxEdgeDist = 2) {
   let best = null, bestDist = 999;
   list.forEach(r => {
     const d = AE.getFootprintEdgeDist(pAbsX, pAbsZ, pWidth, r.absX, r.absZ, r.wRank || 2);
-    if (d < bestDist) {
-      bestDist = d;
-      best = r;
-    }
+    if (d < bestDist) { bestDist = d; best = r; }
   });
   if (!best) return null;
   return { resident: best, edgeDist: bestDist, withinRange: bestDist <= maxEdgeDist };
@@ -279,7 +407,7 @@ function getSurroundingsEntitiesSummary() {
     const sp = window.SPRING_SPOT;
     const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, sp.absX, sp.absZ, sp.wRank);
     const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, sp.absX, sp.absZ, sp.wRank);
-    parts.push(`湧き水スポット(${dirLbl}・体のフチ距離${d}分割 / 距離1分割以内で飲水可)`);
+    parts.push(`湧き水(${dirLbl}${d}・距離1で飲水可)`);
   }
 
   (WORLD_ITEMS || []).forEach(it => {
@@ -287,19 +415,46 @@ function getSurroundingsEntitiesSummary() {
     const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, ix, iz, 1);
     const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, ix, iz, 1);
     const name = it.type === 'apple' ? 'リンゴ' : it.type;
-    parts.push(`${name}(${dirLbl}・フチ距離${d}分割 / 距離1分割以内で食事・拾う可)`);
-  });
-
-  (window.ACTIVE_ENTITIES.residents || []).forEach(r => {
-    const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, r.absX, r.absZ, r.wRank || 2);
-    const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, r.absX, r.absZ, r.wRank || 2);
-    parts.push(`住人「${r.name}」(${dirLbl}・フチ距離${d}分割 / 距離2分割以内で会話・手渡し可 / ${r.activity})`);
+    parts.push(`${name}(${dirLbl}${d}・距離1で食/拾)`);
   });
 
   return parts.join(' / ') || 'なし';
 }
 
-// --- ActionEngine 連携フック（厳密な外周フチ距離判定＆視線合わせ） ---
+// 1通信で住人全員も自律判断できるよう、住人ごとの6ゲージ・5段階・周囲距離を出力
+window.getResidentsStatusForPrompt = function() {
+  const AE = window.ActionEngine;
+  if (!AE || CURRENT_AREA_ID !== 'home') return 'なし';
+  const stats = AE.getBodyStats();
+  const { absX: pAbsX, absZ: pAbsZ } = AE.getRobotAbsPos();
+  const sp = window.SPRING_SPOT;
+  const stLbl = (v) => (typeof getGaugeStatusInfo === 'function') ? getGaugeStatusInfo(v).label : '';
+
+  const lines = (window.ACTIVE_ENTITIES.residents || []).map(r => {
+    const g = Object.assign(createDefaultResidentGauges(), r.gauges || {});
+    const dP = AE.getFootprintEdgeDist(r.absX, r.absZ, r.wRank, pAbsX, pAbsZ, stats.wRank);
+    const dirToP = AE.getRelativeDirName(r.absX, r.absZ, r.wRank, pAbsX, pAbsZ, stats.wRank);
+    const dirFromP = AE.getRelativeDirName(pAbsX, pAbsZ, stats.wRank, r.absX, r.absZ, r.wRank);
+    const dW = AE.getFootprintEdgeDist(r.absX, r.absZ, r.wRank, sp.absX, sp.absZ, sp.wRank);
+    const dirW = AE.getRelativeDirName(r.absX, r.absZ, r.wRank, sp.absX, sp.absZ, sp.wRank);
+
+    let nearFood = 'なし';
+    let bestFD = 999, bestFDir = '';
+    (WORLD_ITEMS || []).forEach(it => {
+      if (it.type !== 'apple') return;
+      const ix = it.x * 5 + 2, iz = it.z * 5 + 2;
+      const df = AE.getFootprintEdgeDist(r.absX, r.absZ, r.wRank, ix, iz, 1);
+      if (df < bestFD) { bestFD = df; bestFDir = AE.getRelativeDirName(r.absX, r.absZ, r.wRank, ix, iz, 1); }
+    });
+    if (bestFD < 999) nearFood = `リンゴ${bestFDir}${bestFD}`;
+
+    const sayNote = r.lastSay ? ` 直前発言「${r.lastSay}」` : '';
+    return `- ${r.id}(${r.name}): 1号機から${dirFromP}距離${dP}(本人から1号機は${dirToP}) / 湧き水:${dirW}${dW} / 食:${nearFood} / 体:${g.health}(${stLbl(g.health)}) 水:${g.thirst}(${stLbl(g.thirst)}) 食:${g.hunger}(${stLbl(g.hunger)}) 元:${g.energy}(${stLbl(g.energy)}) 充:${g.fulfillment} / ${r.activity}${sayNote}`;
+  });
+  return lines.join('\n') || 'なし';
+};
+
+// --- ActionEngine 連携フック ---
 window.ENTITY_HOOKS = {
   checkOverlapObstacle(nextAbsX, nextAbsZ, pWidth) {
     const AE = window.ActionEngine;
@@ -330,7 +485,7 @@ window.ENTITY_HOOKS = {
     }
     return {
       drank: false,
-      tooFarNote: `湧き水スポットまで体のフチ距離${edgeDist}分割（${dirLbl}方向）離れていて飲めなかった（距離1分割以内まで近づく必要がある）`
+      tooFarNote: `湧き水スポットまで体のフチ距離${edgeDist}分割（${dirLbl}方向）離れていて飲めなかった（辺隣接の距離1以内が必要）`
     };
   },
 
@@ -346,6 +501,11 @@ window.ENTITY_HOOKS = {
       if (d <= 1) {
         const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, ix, iz, 1);
         WORLD_ITEMS.splice(i, 1);
+        if (WORLD_ITEMS.filter(w => w.type === 'apple').length < 2) {
+          const spotPool = [{ x: -2, z: 2 }, { x: 2, z: -2 }, { x: -1, z: -1 }, { x: 2, z: 1 }];
+          const pick = spotPool[Math.floor(Math.random() * spotPool.length)];
+          WORLD_ITEMS.push({ type: 'apple', x: pick.x, z: pick.z });
+        }
         if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
         return { ate: true, foodName: 'リンゴ', edgeDist: d, faceAngle };
       }
@@ -355,10 +515,7 @@ window.ENTITY_HOOKS = {
       }
     }
     if (nearestDist < 999) {
-      return {
-        ate: false,
-        tooFarNote: `一番近いリンゴまで体のフチ距離${nearestDist}分割（${nearestDir}方向）離れていて食べられなかった（距離1分割以内まで近づく必要がある）`
-      };
+      return { ate: false, tooFarNote: `一番近いリンゴまで距離${nearestDist}分割（${nearestDir}方向）離れていて食べられず` };
     }
     return { ate: false };
   },
@@ -389,17 +546,17 @@ window.ENTITY_HOOKS = {
     const res = hit.resident;
     if (!hit.withinRange) {
       const dirLbl = AE.getRelativeDirName(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
-      return {
-        accepted: false,
-        tooFarNote: `一番近い「${res.name}」まで体のフチ距離${hit.edgeDist}分割（${dirLbl}方向）離れていて渡せなかった（距離2分割以内まで近づく必要がある）`
-      };
+      return { accepted: false, tooFarNote: `「${res.name}」まで距離${hit.edgeDist}分割（${dirLbl}方向）離れていて渡せず` };
     }
-    // 互いに相手の方角へ向き直る
     const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
     res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank || 2, pAbsX, pAbsZ, pWidth);
+    res.gauges = Object.assign(createDefaultResidentGauges(), res.gauges || {});
+    if (itemId === 'apple') {
+      const m = AE.computeMetabolismBySizeAvg(res.sizeAvg || 2.5);
+      res.gauges.hunger = Math.min(100, res.gauges.hunger + m.eatHungerGain);
+    }
+    res.gauges.fulfillment = Math.min(100, res.gauges.fulfillment + 10);
     res.impressionOfPlayer = `${meta.name}を分けてくれた親切な仲間`;
-    res.recentChats.push(`${meta.name}をもらって喜んだ`);
-    if (res.recentChats.length > 4) res.recentChats.shift();
     return { accepted: true, residentId: res.id, residentName: res.name, edgeDist: hit.edgeDist, faceAngle };
   },
 
@@ -411,15 +568,10 @@ window.ENTITY_HOOKS = {
     const res = hit.resident;
     if (!hit.withinRange) {
       const dirLbl = AE.getRelativeDirName(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
-      return {
-        talked: false,
-        tooFarNote: `一番近い「${res.name}」まで体のフチ距離${hit.edgeDist}分割（${dirLbl}方向）離れていて会話できなかった（互いのフチ距離2分割以内まで歩み寄る必要がある）`
-      };
+      return { talked: false, tooFarNote: `「${res.name}」まで距離${hit.edgeDist}分割（${dirLbl}方向）離れていて会話できず` };
     }
-    // 互いに相手の方角へ向き直って視線を合わせる
     const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, res.absX, res.absZ, res.wRank || 2);
     res.rotY = AE.getAngleBetweenFootprints(res.absX, res.absZ, res.wRank || 2, pAbsX, pAbsZ, pWidth);
-    res.impressionOfPlayer = '向き合って話してくれる気の合う仲間';
     if (playerLine) {
       res.recentChats.push(`1号機「${playerLine}」`);
       if (res.recentChats.length > 4) res.recentChats.shift();
@@ -466,7 +618,8 @@ if (typeof applyLoadedWorldData === 'function') {
     window.spawnAreaEntities(getCurrentAreaDef());
     if (Array.isArray(d.residents) && d.residents.length && CURRENT_AREA_ID === 'home') {
       window.ACTIVE_ENTITIES.residents = d.residents.map(r => Object.assign({
-        absX: -3, absZ: 7, wRank: 2, rotY: 0, subY: 0, activity: '島を散歩中'
+        absX: -3, absZ: 7, wRank: 2, sizeAvg: 2.5, rotY: 0, subY: 0,
+        gauges: createDefaultResidentGauges(), sleepTurnsLeft: 0, activity: '島で過ごしている', lastSay: ''
       }, r));
       window.ACTIVE_ENTITIES.residents.forEach(syncResidentFloorSubY);
     }
@@ -493,7 +646,6 @@ window.spawnAreaEntities(getCurrentAreaDef());
 renderResidents3D();
 updateAreaAndPetBadgeUI();
 
-// 住人の滑らかなサブ座標移動 ＆ 向き（res.rotY）の補間アニメーション
 if (typeof updateRobotUnifiedAnimation === 'function') {
   const _origAnim = updateRobotUnifiedAnimation;
   updateRobotUnifiedAnimation = function(t) {
