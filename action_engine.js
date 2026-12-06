@@ -1,13 +1,11 @@
 // ============================================================================
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
+// ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
 // ・斜め移動時の角すべり（縦横スライド回り込み）対応
-// ・平地でも dig で目の前の地面（1〜2段下）を素直に掘削可能（湧き水・交換所真下は保護）
+// ・平地でも dig で目の前の地面（1〜2段下）を掘削可能（施設・住人占有マスは理由付き保護）
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
-// ・足元コア中央値による接地判定（空中浮き防止）＆両足直下プローブ
-// ・新5段階（危険・限界）による重動作のふらつき影響（非強制）・落下被弾点滅連動
-// ・睡眠中は充実を増やさず体力・元気回復に専念
-// ・掘った土の周囲散らばり／体格別持ち運び上限／積み上げ閉塞＆蹴り崩し脱出
+// ・oil / grass を含む全アイテムの性質タグ駆動・統合セーブ（exportState / importState）対応
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -33,7 +31,9 @@
     water:  { id: 'water',  name: '湧き水',     tags: ['飲める', '冷たい', '清潔'] },
     flower: { id: 'flower', name: 'パステル花', tags: ['持てる', '置ける', '渡せる', '投げられる', 'きれい'] },
     stone:  { id: 'stone',  name: '丸い石',     tags: ['持てる', '置ける', '渡せる', '投げられる', '硬い'] },
-    wood:   { id: 'wood',   name: '流木',       tags: ['持てる', '置ける', '渡せる', '投げられる', '浮かぶ'] }
+    wood:   { id: 'wood',   name: '流木',       tags: ['持てる', '置ける', '渡せる', '投げられる', '浮かぶ'] },
+    oil:    { id: 'oil',    name: 'オイル',     tags: ['持てる', '置ける', '渡せる', '投げられる', 'すべる'] },
+    grass:  { id: 'grass',  name: '草ブロック', tags: ['持てる', '置ける', '渡せる', '投げられる', '自然'] }
   };
 
   function hasTag(itemId, tag) {
@@ -57,24 +57,47 @@
 
   AE.state = createDefaultWorldState();
 
+  function exportState() {
+    return JSON.parse(JSON.stringify(AE.state));
+  }
+
+  function importState(saved) {
+    const base = createDefaultWorldState();
+    if (saved && typeof saved === 'object') {
+      AE.state = Object.assign(base, JSON.parse(JSON.stringify(saved)));
+      if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
+      if (!Array.isArray(AE.state.droppedItems)) AE.state.droppedItems = [];
+      if (!AE.state.dugCells || typeof AE.state.dugCells !== 'object') AE.state.dugCells = {};
+      if (!AE.state.worldSubSoils || typeof AE.state.worldSubSoils !== 'object') AE.state.worldSubSoils = {};
+      if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
+    } else {
+      AE.state = base;
+    }
+    syncDugCellsToChipMap();
+  }
+
   function saveState() {
     try {
-      if (typeof safeStorage !== 'undefined') safeStorage.setItem(CONST.STORAGE_KEY, JSON.stringify(AE.state));
-      else if (typeof localStorage !== 'undefined') localStorage.setItem(CONST.STORAGE_KEY, JSON.stringify(AE.state));
+      const json = JSON.stringify(AE.state);
+      if (typeof safeStorage !== 'undefined') safeStorage.setItem(CONST.STORAGE_KEY, json);
+      else if (typeof localStorage !== 'undefined') localStorage.setItem(CONST.STORAGE_KEY, json);
     } catch (e) {}
   }
 
   function loadState() {
     try {
+      if (window._PENDING_LOADED_WORLD_DATA && window._PENDING_LOADED_WORLD_DATA.actionState) {
+        importState(window._PENDING_LOADED_WORLD_DATA.actionState);
+        saveState();
+        return;
+      }
       const raw = (typeof safeStorage !== 'undefined')
         ? safeStorage.getItem(CONST.STORAGE_KEY)
         : (typeof localStorage !== 'undefined' ? localStorage.getItem(CONST.STORAGE_KEY) : null);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        AE.state = Object.assign(createDefaultWorldState(), parsed || {});
-        if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
-        if (!Array.isArray(AE.state.droppedItems)) AE.state.droppedItems = [];
-        if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
+        importState(JSON.parse(raw));
+      } else {
+        AE.state = createDefaultWorldState();
       }
     } catch (e) {
       AE.state = createDefaultWorldState();
@@ -85,6 +108,22 @@
   function resetState() {
     AE.state = createDefaultWorldState();
     saveState();
+  }
+
+  // --- 障害物ラベル抽出（共通窓口） ---
+  function extractObstacleShortLabel(obs) {
+    if (!obs || !obs.blocked) return '';
+    if (obs.shortLabel) return String(obs.shortLabel);
+    const r = String(obs.reason || '');
+    if (r.includes('交換所')) return '交換所';
+    if (r.includes('湧き水')) return '湧き水';
+    const m = r.match(/住人「([^」]+)」/);
+    if (m && m[1]) return m[1];
+    return '障害物';
+  }
+
+  function resolveHooks(hooks) {
+    return Object.assign({}, window.ENTITY_HOOKS || {}, hooks || {});
   }
 
   // --- 座標・フットプリント外周距離ヘルパー ---
@@ -168,6 +207,15 @@
       ox: dx > 0 ? (maxOff + 1) : (dx < 0 ? (minOff - 1) : 0),
       oz: dz > 0 ? (maxOff + 1) : (dz < 0 ? (minOff - 1) : 0)
     };
+  }
+
+  function getNearestLandShoreInfo(absX, absZ, wRank = 1) {
+    if (isInsideLandAbs(absX, absZ)) return null;
+    const cx = Math.max(-10, Math.min(14, Math.round(absX)));
+    const cz = Math.max(-10, Math.min(14, Math.round(absZ)));
+    const dist = Math.max(1, getFootprintEdgeDist(absX, absZ, wRank, cx, cz, 1));
+    const dirName = getRelativeDirName(absX, absZ, wRank, cx, cz, 1);
+    return { absX: cx, absZ: cz, dist, dirName };
   }
 
   function computeMetabolismBySizeAvg(sizeAvg) {
@@ -348,6 +396,7 @@
   }
 
   function findScatterLandingSpot(dugAbsX, dugAbsZ, dugSubY, pAbsX, pAbsZ, baseSubY, stats, areaId, hooks = {}) {
+    const effHooks = resolveHooks(hooks);
     const candidates = [];
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
     const rMinX = pAbsX + minOff, rMaxX = pAbsX + maxOff;
@@ -359,8 +408,8 @@
         if (!isInsideLandAbs(cx, cz)) continue;
         if (cx >= rMinX && cx <= rMaxX && cz >= rMinZ && cz <= rMaxZ) continue;
         if (cx === dugAbsX && cz === dugAbsZ) continue;
-        if (typeof hooks.checkOverlapObstacle === 'function') {
-          const obs = hooks.checkOverlapObstacle(cx, cz, 1);
+        if (typeof effHooks.checkOverlapObstacle === 'function') {
+          const obs = effHooks.checkOverlapObstacle(cx, cz, 1);
           if (obs && obs.blocked) continue;
         }
         if (hasSolidTerrainAtAbsSubY(cx, baseSubY, cz)) continue;
@@ -457,6 +506,7 @@
   }
 
   function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}) {
+    const effHooks = resolveHooks(hooks);
     if (isBeyondWaterfallEdgeAbs(nextAbsX, nextAbsZ)) {
       if (isAdventureMax200()) {
         return { ok: true, waterfallGameOver: true, destSubY: -25, nextPosture: 'stand', diffSub: -20, stepKind: 'waterfall_fall' };
@@ -464,8 +514,8 @@
       return { ok: false, reason: '外洋の滝の強い水流に押し戻された' };
     }
 
-    if (typeof hooks.checkOverlapObstacle === 'function') {
-      const obs = hooks.checkOverlapObstacle(nextAbsX, nextAbsZ, stats.wRank);
+    if (typeof effHooks.checkOverlapObstacle === 'function') {
+      const obs = effHooks.checkOverlapObstacle(nextAbsX, nextAbsZ, stats.wRank);
       if (obs && obs.blocked) {
         return { ok: false, reason: obs.reason || '目の前の物体・住人にぶつかった' };
       }
@@ -564,7 +614,9 @@
     ROBOT.posture = posture;
   }
 
-  function getSurroundingsSummary() {
+  // --- AI視界サマリー（移動・掘削と同一の障害物窓口を参照） ---
+  function getSurroundingsSummary(hooks = {}) {
+    const effHooks = resolveHooks(hooks);
     const areaId = getCurAreaId();
     const stats = getBodyStats();
     const { absX, absZ } = getRobotAbsPos();
@@ -579,26 +631,41 @@
     const notes = [];
     const nearSoils = [];
     dirs.forEach(d => {
+      const stepX = absX + d.dx;
+      const stepZ = absZ + d.dz;
       const edge = getFrontEdgeOffset(d.dx, d.dz, stats.wRank);
       const tx = absX + edge.ox, tz = absZ + edge.oz;
-      if (isBeyondWaterfallEdgeAbs(tx, tz)) {
-        notes.push(`${d.name}:滝`);
-      } else if (isInsideSwimmableSeaAbs(tx, tz)) {
-        notes.push(`${d.name}:海`);
-      } else {
-        const probeTop = baseSubY + stats.digReachH + 1;
-        const floorY = findFloorSubYBelow(tx, tz, probeTop);
-        const loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
-        const effectiveTop = floorY + loose;
-        const hasWallAtFoot = hasSolidTerrainAtAbsSubY(tx, baseSubY, tz);
-        const diff = effectiveTop - baseSubY;
 
-        if (hasWallAtFoot && diff > stats.climbMax) notes.push(`${d.name}:壁+${diff}`);
-        else if (diff > 0) notes.push(`${d.name}:+${diff}${loose > 0 ? `(土${loose})` : ''}`);
-        else if (diff < 0) notes.push(`${d.name}:${diff}`);
-        else notes.push(`${d.name}:平`);
-        if (loose > 0) nearSoils.push(`${d.name}土${loose}`);
+      if (isBeyondWaterfallEdgeAbs(stepX, stepZ) || isBeyondWaterfallEdgeAbs(tx, tz)) {
+        notes.push(`${d.name}:滝`);
+        return;
       }
+
+      if (typeof effHooks.checkOverlapObstacle === 'function') {
+        const obs = effHooks.checkOverlapObstacle(stepX, stepZ, stats.wRank);
+        if (obs && obs.blocked) {
+          notes.push(`${d.name}:${extractObstacleShortLabel(obs)}(進入不可)`);
+          return;
+        }
+      }
+
+      if (isInsideSwimmableSeaAbs(tx, tz)) {
+        notes.push(`${d.name}:海`);
+        return;
+      }
+
+      const probeTop = baseSubY + stats.digReachH + 1;
+      const floorY = findFloorSubYBelow(tx, tz, probeTop);
+      const loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
+      const effectiveTop = floorY + loose;
+      const hasWallAtFoot = hasSolidTerrainAtAbsSubY(tx, baseSubY, tz);
+      const diff = effectiveTop - baseSubY;
+
+      if (hasWallAtFoot && diff > stats.climbMax) notes.push(`${d.name}:壁+${diff}`);
+      else if (diff > 0) notes.push(`${d.name}:+${diff}${loose > 0 ? `(土${loose})` : ''}`);
+      else if (diff < 0) notes.push(`${d.name}:${diff}`);
+      else notes.push(`${d.name}:平`);
+      if (loose > 0) nearSoils.push(`${d.name}土${loose}`);
     });
 
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
@@ -618,11 +685,13 @@
       const meta = ITEM_TAGS[it.id] || { name: it.id, tags: [] };
       const d = getFootprintEdgeDist(absX, absZ, stats.wRank, it.absX, it.absZ, 1);
       const dirLbl = getRelativeDirName(absX, absZ, stats.wRank, it.absX, it.absZ, 1);
-      return `${meta.name}×${it.count}(${dirLbl}${d})`;
+      const reachTag = (!AE.state.inWater && d <= 1) ? 'pickup可' : '遠';
+      return `${meta.name}×${it.count}(${dirLbl}${d}・${reachTag})`;
     });
     if (totalReachableSoil > 0) nearDrops.unshift(`散らばり土×${totalReachableSoil}(距離1・pickup可)`);
 
     const soilInBag = AE.state.bag.filter(id => id === 'soil').length;
+    const shoreInfo = AE.state.inWater ? getNearestLandShoreInfo(absX, absZ, stats.wRank) : null;
 
     return {
       inWater: AE.state.inWater,
@@ -636,15 +705,16 @@
       bag: AE.state.bag.map(id => ITEM_TAGS[id] ? ITEM_TAGS[id].name : id),
       surroundingsText: notes.join(' '),
       nearbySoilText: nearSoils.join(' ') || 'なし',
-      nearbyItemsText: nearDrops.join('、') || 'なし'
+      nearbyItemsText: nearDrops.join('、') || 'なし',
+      nearestShoreText: shoreInfo ? `最寄りの島の岸は${shoreInfo.dirName}方向へ${shoreInfo.dist}分割先` : ''
     };
   }
 
-  function runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks) {
-    if (typeof hooks.onExchangeAtSpot !== 'function') {
+  function runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks) {
+    if (typeof effHooks.onExchangeAtSpot !== 'function') {
       return { ok: false, motionHint: 'idle', actionLabel: '🍎 ここに交換所はない', physicalResult: 'このエリアに交換所がない' };
     }
-    const check = hooks.onExchangeAtSpot(absX, absZ, stats.wRank);
+    const check = effHooks.onExchangeAtSpot(absX, absZ, stats.wRank);
     if (!check || !check.canExchange) {
       const note = (check && check.tooFarNote) ? check.tooFarNote : '交換所のフチ（距離1分割以内）まで移動して近づく必要あり';
       return { ok: false, motionHint: 'idle', actionLabel: '🍎 交換所が遠くて届かず', physicalResult: note };
@@ -706,6 +776,7 @@
 
   // --- 基本アクション実行ハブ ---
   function executeAction(cmd = {}, hooks = {}) {
+    const effHooks = resolveHooks(hooks);
     const action = String(cmd.action || 'rest').toLowerCase();
     const dir = cmd.dir || { name: '南', dx: 0, dz: 1, rot: 0 };
     const target = String(cmd.target || '').toLowerCase();
@@ -735,7 +806,7 @@
 
     // 0. exchange
     if (action === 'exchange') {
-      return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks);
+      return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
     }
 
     // 1. move
@@ -755,11 +826,11 @@
 
       for (let s = 0; s < reqSteps; s++) {
         let nx = curX + dx, nz = curZ + dz;
-        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, hooks);
+        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, effHooks);
 
         if (!ev.ok && dx !== 0 && dz !== 0) {
-          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, hooks);
-          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, hooks);
+          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, effHooks);
+          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, effHooks);
           if (evX.ok && evZ.ok) {
             if (Math.abs(evX.diffSub || 0) <= Math.abs(evZ.diffSub || 0)) {
               nx = curX + dx; nz = curZ; ev = evX;
@@ -876,7 +947,7 @@
         return { ok: false, motionHint: 'swim', actionLabel: '🌊 滝の強い流れに押し戻された', physicalResult: '外洋の滝の強い流れに押し戻された' };
       }
       if (isInsideLandAbs(nx, nz)) {
-        const ev = evaluateStepTarget(nx, nz, getRobotBaseSubY(), 'swim', stats, 0, hooks);
+        const ev = evaluateStepTarget(nx, nz, getRobotBaseSubY(), 'swim', stats, 0, effHooks);
         if (!ev.ok) {
           return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `岸が高く上がれず（${ev.reason}・岸の上2段を素手で削ると登れる）` };
         }
@@ -912,7 +983,7 @@
         const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank, stats.climbMax);
         if (clear <= stats.bodyHeight) return { ok: false, motionHint: 'idle', actionLabel: '🚫 天井がつかえジャンプ不可', physicalResult: '頭上余裕なしでジャンプ不可' };
         if (dx !== 0 || dz !== 0) {
-          const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, hooks);
+          const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, effHooks);
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
             applyAbsPositionToRobot(absX + dx, absZ + dz, ev.destSubY, ev.nextPosture);
@@ -925,7 +996,7 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した` };
     }
 
-    // 4. dig（正面に壁がなければ平地の目の前の地面1〜2段下を自動で掘削・施設真下は保護）
+    // 4. dig（共通窓口で施設・住人占有マスを保護し、正確な理由を返す）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const { minOff, maxOff } = getFootprintBounds(stats.wRank);
@@ -942,6 +1013,7 @@
       const targets = [];
       const seen = new Set();
       let hitProtected = false;
+      let hitObstacleLabel = '';
       const maxH = stats.digReachH - 1;
       const wantDown = (target === 'down' || target === 'under');
 
@@ -952,11 +1024,15 @@
             const key = `${cx},${cy},${cz}`;
             if (seen.has(key) || !isInsideLandAbs(cx, cz)) continue;
             seen.add(key);
-            // 湧き水・交換所・住人の真下を掘らないよう保護
-            if (h < 0 && typeof hooks.checkOverlapObstacle === 'function') {
-              const obs = hooks.checkOverlapObstacle(cx, cz, 1);
-              if (obs && obs.blocked) continue;
+
+            if (typeof effHooks.checkOverlapObstacle === 'function') {
+              const obs = effHooks.checkOverlapObstacle(cx, cz, 1);
+              if (obs && obs.blocked) {
+                if (!hitObstacleLabel) hitObstacleLabel = extractObstacleShortLabel(obs);
+                continue;
+              }
             }
+
             const tX = absToTile(cx), tZ = absToTile(cz), yInfo = subYToLvSy(cy);
             if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
             if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
@@ -977,8 +1053,15 @@
       }
 
       if (!targets.length) {
-        const reason = hitProtected ? '水面下の保護壁で掘れず' : `${dName}の正面・地面に掘れる土なし（別の方角へ向き直す必要あり）`;
-        return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}を掘ったが空振り`, physicalResult: reason };
+        let reason;
+        if (hitObstacleLabel) {
+          reason = `${dName}には${hitObstacleLabel}があり下は掘れない（別の方角へ向き直して掘る必要あり）`;
+        } else if (hitProtected) {
+          reason = '水面下の保護壁で掘れず（島の内側方向を掘る必要あり）';
+        } else {
+          reason = `${dName}の正面・地面に掘れる土なし（別の方角へ向き直す必要あり）`;
+        }
+        return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}は掘れなかった`, physicalResult: reason };
       }
 
       let dugCount = 0;
@@ -993,7 +1076,7 @@
         if (!AE.state.dugCells[stateKey]) AE.state.dugCells[stateKey] = [];
         if (!AE.state.dugCells[stateKey].includes(tag)) AE.state.dugCells[stateKey].push(tag);
 
-        const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, baseSubY, stats, areaId, hooks);
+        const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, baseSubY, stats, areaId, effHooks);
         addLooseSoilAtFloor(spot.absX, spot.absZ, spot.floorSubY, 1, areaId);
         dugCount++;
       });
@@ -1022,9 +1105,9 @@
       const edge = getFrontEdgeOffset(dx, dz, stats.wRank);
       const tx = absX + edge.ox, tz = absZ + edge.oz;
       if (!isInsideLandAbs(tx, tz)) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は海のため置けず`, physicalResult: `${dName}は海の上で置けず` };
-      if (typeof hooks.checkOverlapObstacle === 'function') {
-        const obs = hooks.checkOverlapObstacle(tx, tz, 1);
-        if (obs && obs.blocked) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は塞がっていて置けず`, physicalResult: `${dName}は${obs.reason}のため置けず` };
+      if (typeof effHooks.checkOverlapObstacle === 'function') {
+        const obs = effHooks.checkOverlapObstacle(tx, tz, 1);
+        if (obs && obs.blocked) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は塞がっていて置けず`, physicalResult: `${dName}は${extractObstacleShortLabel(obs)}があり置けず` };
       }
 
       const floorY = findFloorSubYBelow(tx, tz, baseSubY + stats.digReachH);
@@ -1063,8 +1146,8 @@
           return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 ${meta.name}を拾った(${AE.state.bag.length}/${stats.carryCap})`, physicalResult: `${meta.name}を拾った(${AE.state.bag.length}/${stats.carryCap})` };
         }
       }
-      if (typeof hooks.onPickupWorldItem === 'function') {
-        const picked = hooks.onPickupWorldItem(absX, absZ, stats.wRank);
+      if (typeof effHooks.onPickupWorldItem === 'function') {
+        const picked = effHooks.onPickupWorldItem(absX, absZ, stats.wRank);
         if (picked && picked.picked) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(picked.faceAngle)) ROBOT.rotY = picked.faceAngle;
           AE.state.bag.push(picked.itemId);
@@ -1092,18 +1175,18 @@
 
     // 7. give
     if (action === 'give') {
-      if (typeof hooks.onExchangeAtSpot === 'function' && AE.state.bag.includes('soil')) {
-        const exCheck = hooks.onExchangeAtSpot(absX, absZ, stats.wRank);
+      if (typeof effHooks.onExchangeAtSpot === 'function' && AE.state.bag.includes('soil')) {
+        const exCheck = effHooks.onExchangeAtSpot(absX, absZ, stats.wRank);
         if (exCheck && exCheck.canExchange) {
-          return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, hooks);
+          return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
         }
       }
       const giveIdx = AE.state.bag.findIndex(id => hasTag(id, '渡せる'));
       if (giveIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🎁 渡せる物なし', physicalResult: '渡せる物なし' };
       const itemId = AE.state.bag[giveIdx];
       const meta = ITEM_TAGS[itemId] || { name: itemId };
-      if (typeof hooks.onGiveToResident === 'function') {
-        const res = hooks.onGiveToResident(itemId, meta, absX, absZ, stats.wRank);
+      if (typeof effHooks.onGiveToResident === 'function') {
+        const res = effHooks.onGiveToResident(itemId, meta, absX, absZ, stats.wRank);
         if (res && res.accepted) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
           AE.state.bag.splice(giveIdx, 1);
@@ -1191,8 +1274,8 @@
           };
         }
       }
-      if (typeof hooks.onEatNearby === 'function') {
-        const res = hooks.onEatNearby(absX, absZ, stats.wRank);
+      if (typeof effHooks.onEatNearby === 'function') {
+        const res = effHooks.onEatNearby(absX, absZ, stats.wRank);
         if (res && res.ate) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
           return {
@@ -1211,8 +1294,8 @@
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（陸の湧き水スポットへ移動する必要あり）' };
       }
-      if (typeof hooks.onDrinkFreshWater === 'function') {
-        const res = hooks.onDrinkFreshWater(absX, absZ, stats.wRank);
+      if (typeof effHooks.onDrinkFreshWater === 'function') {
+        const res = effHooks.onDrinkFreshWater(absX, absZ, stats.wRank);
         if (res && res.drank) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
           return {
@@ -1245,8 +1328,8 @@
 
     // 12. talk
     if (action === 'talk') {
-      if (typeof hooks.onTalkWithResident === 'function') {
-        const res = hooks.onTalkWithResident(absX, absZ, stats.wRank);
+      if (typeof effHooks.onTalkWithResident === 'function') {
+        const res = effHooks.onTalkWithResident(absX, absZ, stats.wRank);
         if (res && res.talked) {
           if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
           return {
@@ -1362,6 +1445,8 @@
   }
 
   AE.hasTag = hasTag;
+  AE.exportState = exportState;
+  AE.importState = importState;
   AE.saveState = saveState;
   AE.loadState = loadState;
   AE.resetState = resetState;
@@ -1370,12 +1455,14 @@
   AE.getFootprintEdgeDist = getFootprintEdgeDist;
   AE.getAngleBetweenFootprints = getAngleBetweenFootprints;
   AE.getRelativeDirName = getRelativeDirName;
+  AE.getNearestLandShoreInfo = getNearestLandShoreInfo;
   AE.computeMetabolismBySizeAvg = computeMetabolismBySizeAvg;
   AE.getBodyStats = getBodyStats;
   AE.computeFallDamage = computeFallDamage;
   AE.isAdventureMax200 = isAdventureMax200;
   AE.getRobotAbsPos = getRobotAbsPos;
   AE.getRobotBaseSubY = getRobotBaseSubY;
+  AE.hasSolidTerrainAtAbsSubY = hasSolidTerrainAtAbsSubY;
   AE.getGroundYAtWorldXZ = getGroundYAtWorldXZ;
   AE.computeSupportFloorSubY = computeSupportFloorSubY;
   AE.computeFootprintFloorSubY = computeFootprintFloorSubY;
