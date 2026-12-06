@@ -1,10 +1,9 @@
 // ============================================================================
 // 【独立ビジュアルモジュール：sky_time.js】
+// ・本体 GAME_DAY / TIME_STEP（1日25ターン）へ完全一本化（fetch/クリック横取り廃止）
+// ・#ui-time のターン数表記（1/25）を上書き消去しないクリーン設計
 // ・Androidネイティブ(Kotlin)コンパス（自動持ち方1本化）＆純正GPSへ直結
-// ・ロック機能なし・右縦列アイコンは「🧭ホログラム表示ON/OFF」1本化
-// ・①ゲーム：通常操作＆通常UI
-// ・②天体観察前：指でぐりぐり操作／スマホ方角と画面方角が一致で青・ズレで赤＆パステルピンク／上部ゲージゆっくりスライド非表示
-// ・③天体観察時：追従カメラ初期角度＆キャラ背面基準で全カメラを実機コンパス方位へ統一＋上下見上げ／上部ゲージ最初から非表示
+// ・①ゲーム / ②天体観察前 / ③天体観察時 の3モード＆二重球体スクリーンを維持
 // ============================================================================
 (function initSkyTimeModule() {
   if (typeof THREE === 'undefined' || typeof scene === 'undefined') return;
@@ -22,7 +21,6 @@
     viewMode: 'anime',          // 'anime'(①ゲーム) | 'pre_obs'(②天体観察前) | 'obs'(③天体観察時)
     compassStyle: 'kid',        // 'precision'(高精度コンパス) | 'kid'(子ども向け磁石吸着コンパス)
     obsConstLines: true,
-    turnCount: 0,
     lat: 35.68,
     lon: 139.77,
     gpsApplied: false
@@ -37,7 +35,6 @@
         if (['anime', 'pre_obs', 'obs'].includes(parsed.viewMode)) state.viewMode = parsed.viewMode;
         if (['precision', 'kid'].includes(parsed.compassStyle)) state.compassStyle = parsed.compassStyle;
         if (typeof parsed.obsConstLines === 'boolean') state.obsConstLines = parsed.obsConstLines;
-        if (Number.isFinite(parsed.turnCount) && parsed.turnCount >= 0) state.turnCount = Math.floor(parsed.turnCount);
         if (Number.isFinite(parsed.lat)) state.lat = parsed.lat;
         if (Number.isFinite(parsed.lon)) state.lon = parsed.lon;
         if (typeof parsed.gpsApplied === 'boolean') state.gpsApplied = parsed.gpsApplied;
@@ -68,83 +65,41 @@
     { name: 'ペガスス座', stars: [[23.08,15.21],[23.06,28.08],[0.14,29.09],[0.22,15.18]], lines: [[0,1],[1,2],[2,3],[3,0]] }
   ];
 
-  // --- 「今すぐ考える」ボタン・自動思考・初期化との連動フック ---
-  let lastAdvanceAt = 0;
+  // --- 本体 TIME_STEP / GAME_DAY への単一参照（独自ターンカウント廃止） ---
+  const PHASE_LABELS = ['朝', '昼', '夕', '夜', '深夜'];
+
+  function getCoreTurnState() {
+    const maxTurns = (typeof TURNS_PER_DAY !== 'undefined' && Number(TURNS_PER_DAY) > 0) ? Number(TURNS_PER_DAY) : 25;
+    const rawStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(Number(TIME_STEP))) ? Math.floor(Number(TIME_STEP)) : 0;
+    const step = Math.max(0, Math.min(maxTurns - 1, rawStep));
+    const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(Number(GAME_DAY))) ? Math.max(1, Math.floor(Number(GAME_DAY))) : 1;
+    const turnPhase = Math.floor(step / 5) % 5;
+    const subStep = step % 5;
+    return { day, step, maxTurns, turnPhase, subStep, totalTurn: (day - 1) * maxTurns + step };
+  }
 
   function advanceTurn() {
-  if (window.BATTLE_2D_ACTIVE) return;
-    const now = Date.now();
-    if (now - lastAdvanceAt < 2200) return;
-    lastAdvanceAt = now;
-    state.turnCount += 1;
-    saveState();
+    lastCalcKey = '';
     updateCelestialExhibit(true);
   }
 
   function resetTurns() {
-    state.turnCount = 0;
-    lastAdvanceAt = 0;
-    saveState();
+    lastCalcKey = '';
+    lastObsAltBucket = -999;
     updateCelestialExhibit(true);
   }
 
+  // カメラ切替ボタンタップ時のみ、③観察時の追加見上げ角を0（ゲーム初期角度）へリセット
   document.addEventListener('click', (e) => {
     const target = e.target && e.target.closest ? e.target.closest('button, .side-circle-btn') : e.target;
     if (!target) return;
-    const txt = (target.textContent || '').trim();
-    if (txt.includes('今すぐ考える')) {
-      advanceTurn();
-    } else if (txt.includes('最初からやり直す') || txt.includes('初期化')) {
-      setTimeout(resetTurns, 150);
-    }
-    // カメラ切替ボタンタップ時は③観察時の追加見上げ角を0（ゲーム初期角度）へリセット
     if (target.id === 'cam-ground-btn' || target.id === 'cam-ug-btn' || target.id === 'cam-fpv-btn') {
       nativeBridge.obsLookUpRad = 0;
     }
   }, true);
 
-  if (typeof window.fetch === 'function' && !window.fetch._skyTurnHooked) {
-    const _origFetch = window.fetch;
-    window.fetch = function() {
-      const p = _origFetch.apply(this, arguments);
-      try {
-        const url = String(arguments[0] || '');
-        if (url.includes('groq') || url.includes('openai') || url.includes('generativelanguage') || url.includes('/api/')) {
-          p.then(() => advanceTurn()).catch(() => {});
-        }
-      } catch (e) {}
-      return p;
-    };
-    window.fetch._skyTurnHooked = true;
-  }
-
-  if (typeof showToast === 'function' && !showToast._skyToastHooked) {
-    const _origToast = showToast;
-    window.showToast = function(msg) {
-      if (typeof msg === 'string' && msg.includes('初期化しました')) {
-        resetTurns();
-      }
-      return _origToast.apply(this, arguments);
-    };
-    window.showToast._skyToastHooked = true;
-  }
-
-  // --- 上部バッジ（#ui-time）の時間帯テキスト同期 ---
-  const PHASE_LABELS = ['朝', '昼', '夕', '夜', '深夜'];
-  function syncTopPhaseBadge(phaseIdx) {
-    const el = document.getElementById('ui-time');
-    if (!el) return;
-    const label = PHASE_LABELS[phaseIdx] || '朝';
-    const icon = phaseIdx === 0 ? '☀️ ' : (phaseIdx === 1 ? '🌤️ ' : (phaseIdx === 2 ? '🌇 ' : (phaseIdx === 3 ? '🌙 ' : '🌌 ')));
-    const nextText = icon + label;
-    if (el.textContent !== nextText) {
-      el.textContent = nextText;
-    }
-  }
-
   // ============================================================================
-  // --- 上部たいりょくゲージ枠（#status-panel）の表示制御 ---
-  // ・中央揃え(translateX(-50%))を常に維持し、①復帰後はインライン指定をクリアして元のCSSへ戻す
+  // --- 上部ゲージ枠（#status-panel）の表示制御 ---
   // ============================================================================
   let lastAppliedGaugeMode = null;
   let gaugeClearTimer = null;
@@ -214,7 +169,6 @@
         panel.style.pointerEvents = '';
       }, 560);
     } else if (state.viewMode === 'pre_obs') {
-      // ②天体観察前を開いた際：中央位置から上部へゆっくりスライドして非表示
       panel.style.visibility = 'visible';
       panel.style.pointerEvents = 'none';
       panel.style.transition = 'none';
@@ -229,7 +183,6 @@
         });
       });
     } else {
-      // ③天体観察時：最初から非表示
       panel.style.transition = 'none';
       panel.style.transform = 'translate(-50%, -150%)';
       panel.style.opacity = '0';
@@ -282,7 +235,6 @@
     accuracy: 2,
     postureSynced: false,
     preObsMismatch: false,
-    // ③天体観察時の追加見上げ角（0 = world.jsのゲーム初期角度そのまま）
     obsLookUpRad: 0,
     dragActive: false,
     dragPrevY: 0,
@@ -327,8 +279,6 @@
     return norm360(Math.atan2(tmpCamDir.x, -tmpCamDir.z) * DEG);
   }
 
-  // ③天体観察時（追従・地上カメラ）の上下見上げ拡張操作
-  // ・地面に潜らない高さ(camPhi上限付近)に達したあと、さらに下スワイプで空（天頂）まで見上げ可能
   window.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary) return;
     if (e.target && e.target.closest && e.target.closest('.modal-overlay, #bottom-panel, #side-icon-column, #fan-menu-wrapper, #btn-floating-obs-settings')) return;
@@ -354,7 +304,6 @@
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     } else if (dy < 0 && nativeBridge.obsLookUpRad > 0) {
       nativeBridge.obsLookUpRad = Math.max(0, nativeBridge.obsLookUpRad + dy * 0.0055);
-      // 追加見上げを戻している間は camPhi を上限に留めてガクつきを防ぐ
       if (typeof camPhi !== 'undefined') camPhi = Math.max(camPhi, phiMax);
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     }
@@ -380,7 +329,6 @@
       nativeBridge.isUpright = (d.up === 1);
       if (Number.isFinite(d.acc)) nativeBridge.accuracy = d.acc;
 
-      // 持ち方基準は自動判定（0）1本化
       if (!nativeBridge.postureSynced && typeof bridge.setPostureMode === 'function') {
         bridge.setPostureMode(0);
         nativeBridge.postureSynced = true;
@@ -399,7 +347,6 @@
     } catch (e) {}
   }
 
-  // --- 実機コンパス角度の安定化フィルタ（微細ブレ遮断＋滑らか追従） ---
   let lastSmoothMs = performance.now();
   function updateSmoothedCompassAzimuth(nowMs) {
     const dt = Math.min(0.05, Math.max(0.004, (nowMs - lastSmoothMs) / 1000));
@@ -417,7 +364,6 @@
     const diff = shortestAngleDiffDeg(rawAz, nativeBridge.smoothAzDeg);
     const absDiff = Math.abs(diff);
 
-    // 微細な磁気ノイズを無視して静止時のブレを止める
     const deadband = (state.compassStyle === 'kid') ? 2.2 : 1.2;
     if (absDiff < deadband) return;
 
@@ -428,7 +374,6 @@
     nativeBridge.smoothAzDeg = norm360(nativeBridge.smoothAzDeg + clampedDiff * alpha);
   }
 
-  // --- ③天体観察時専用：キャラのマップ位置を固定（向きはスマホ方角へ連動） ---
   function enforceObsPositionLock() {
     if (state.viewMode !== 'obs') {
       nativeBridge.lockedRobotPos = null;
@@ -463,12 +408,6 @@
     }
   }
 
-  // ============================================================================
-  // --- ③天体観察時：world.js の正式カメラ変数で全カメラ方位＆キャラ背面を統一 ---
-  // ・追従カメラ(camTheta) / 地上(camTheta) / 地下(camTheta) すべて camTheta = -azRad
-  // ・キャラ本体(ROBOT.rotY) ＆ キャラ視点(innerRobotCam) は Math.PI - azRad, fpvYawOffset = 0
-  // ・初期角度(camPhi)と距離(camRadius)は world.js のゲーム設定をそのまま使用
-  // ============================================================================
   function syncObsCameraAndRobotToCompass() {
     if (state.viewMode !== 'obs' || !nativeBridge.connected) return;
 
@@ -476,12 +415,10 @@
     const targetTheta = -azRad;
     const targetRobotRotY = Math.PI - azRad;
 
-    // キャラの向きをスマホ方角へ揃える（常にキャラの背中越しに同じ空を見る構図）
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.rotY = targetRobotRotY;
     }
 
-    // 追従・地上・地下カメラの水平角を統一（world.js本体のcamThetaを直接更新）
     if (typeof camTheta !== 'undefined') {
       if (Math.abs(camTheta - targetTheta) > 0.0005) {
         camTheta = targetTheta;
@@ -489,7 +426,6 @@
       }
     }
 
-    // キャラ視点（🤖内カメラ）の水平オフセットを0に保ち、キャラと同じスマホ方角を見る
     if (typeof manualCameraMode !== 'undefined' && manualCameraMode === 'robot') {
       if (typeof fpvYawOffset !== 'undefined' && Math.abs(fpvYawOffset) > 0.0005) {
         fpvYawOffset = 0;
@@ -498,7 +434,6 @@
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     }
 
-    // 追従・地上カメラで追加見上げ中は地面へ潜らないよう camPhi を水面上に保持
     if (nativeBridge.obsLookUpRad > 0.005) {
       const m = (typeof manualCameraMode !== 'undefined') ? manualCameraMode : null;
       if (m !== 'robot' && m !== 'underground' && typeof camPhi !== 'undefined') {
@@ -508,7 +443,6 @@
     }
   }
 
-  // ③天体観察時（追従・地上カメラ）の追加見上げチルト（obsLookUpRad > 0 のときだけ視線を上へ傾ける）
   function applyObsExtraLookUpIfNeeded() {
     if (state.viewMode !== 'obs') return;
     if (nativeBridge.obsLookUpRad <= 0.005) return;
@@ -577,7 +511,6 @@
       syncObsCameraAndRobotToCompass();
     }
 
-    // コンパスリングの固定・ズレ判定更新
     const compMod = window.CompassRingModule;
     const userCompOn = (compMod && typeof compMod.isUserEnabled === 'function') ? compMod.isUserEnabled() : false;
 
@@ -586,7 +519,6 @@
     }
 
     if (isPreObs && nativeBridge.connected) {
-      // ②天体観察前：スマホが向いている方角 vs 画面（カメラ）が向いている方角を比較
       const phoneAz = nativeBridge.smoothAzDeg;
       const screenAz = getScreenCameraAzimuthDeg();
       const diff = Math.abs(shortestAngleDiffDeg(phoneAz, screenAz));
@@ -613,7 +545,6 @@
     syncCompassHudBadge(showObsTools);
   }
 
-  // --- 上部方位HUDバッジ（②天体観察前 ＆ ③天体観察時） ---
   function syncCompassHudBadge(showHud) {
     let hud = document.getElementById('obs-compass-hud-badge');
     if (!showHud) {
@@ -666,7 +597,6 @@
     hud.style.display = 'block';
   }
 
-  // --- 右側縦列アイコン：「🧭ホログラム表示」のみ（旧📱・旧🎯は完全削除） ---
   function findRightSideIconContainer() {
     const sideCol = document.getElementById('side-icon-column');
     if (sideCol) {
@@ -701,7 +631,6 @@
   }
 
   function syncObsSideIcons(showIcons, isCompOn) {
-    // 旧📱・旧🎯アイコンが残っていればすべて削除
     ['btn-side-obs-gyro', 'btn-side-north-lock', 'btn-side-north-target'].forEach((oldId) => {
       const el = document.getElementById(oldId);
       if (el) el.remove();
@@ -815,46 +744,52 @@
   function resolveSkyMoment() {
     const now = new Date();
     const { realPhase, skyDayBase, times, nowH } = getRealTimeInfo(now);
-    const turn = state.turnCount;
-    const turnPhase = Math.floor(turn / 5) % 5;
-    const subStep = turn % 5;
+    const core = getCoreTurnState();
 
     if (state.viewMode === 'obs') {
       let moonMood = 'calm';
       if (realPhase === 3 && nowH < 22.0) moonMood = 'energetic';
       else if (realPhase === 4 && nowH >= 2.0) moonMood = 'sleepy';
-      return { date: now, phase: realPhase, subStep: 2, turn, times, moonMood, dayTag: '現実リアルタイム・暗転停止' };
+      return {
+        date: now, phase: realPhase, subStep: 2,
+        day: core.day, step: core.step, maxTurns: core.maxTurns, turn: core.totalTurn,
+        times, moonMood, dayTag: '現実リアルタイム・暗転停止'
+      };
     }
 
     if (state.viewMode === 'anime') {
-      const moonMood = turnPhase === 3 ? 'energetic' : 'sleepy';
-      return { date: now, phase: turnPhase, subStep, turn, times, moonMood, dayTag: 'ゲーム周期' };
+      const moonMood = core.turnPhase === 3 ? 'energetic' : 'sleepy';
+      return {
+        date: now, phase: core.turnPhase, subStep: core.subStep,
+        day: core.day, step: core.step, maxTurns: core.maxTurns, turn: core.totalTurn,
+        times, moonMood, dayTag: 'ゲーム周期'
+      };
     }
 
     const refBase = new Date(skyDayBase.getTime());
-    const isNextDay = Math.min(3, turnPhase) < Math.min(3, realPhase);
+    const isNextDay = Math.min(3, core.turnPhase) < Math.min(3, realPhase);
     if (isNextDay) refBase.setDate(refBase.getDate() + 1);
     const refTimes = calcSunriseSunsetLocal(refBase, state.lat, state.lon);
 
-    const stepRatio = subStep / 4;
+    const stepRatio = core.subStep / 4;
     let refDate;
     let moonMood = 'calm';
-    if (turnPhase === 0) {
+    if (core.turnPhase === 0) {
       const startH = refTimes.sunriseH + 0.25;
       const endH = Math.max(startH + 1.0, 10.2);
       const th = startH + (endH - startH) * stepRatio;
       refDate = new Date(refBase.getFullYear(), refBase.getMonth(), refBase.getDate(), Math.floor(th), Math.floor((th % 1) * 60), 0);
-    } else if (turnPhase === 1) {
+    } else if (core.turnPhase === 1) {
       const startH = 10.5;
       const endH = Math.max(startH + 1.5, refTimes.sunsetH - 1.6);
       const th = startH + (endH - startH) * stepRatio;
       refDate = new Date(refBase.getFullYear(), refBase.getMonth(), refBase.getDate(), Math.floor(th), Math.floor((th % 1) * 60), 0);
-    } else if (turnPhase === 2) {
+    } else if (core.turnPhase === 2) {
       const startH = refTimes.sunsetH - 1.4;
       const endH = refTimes.sunsetH - 0.15;
       const th = startH + (endH - startH) * stepRatio;
       refDate = new Date(refBase.getFullYear(), refBase.getMonth(), refBase.getDate(), Math.floor(th), Math.floor((th % 1) * 60), 0);
-    } else if (turnPhase === 3) {
+    } else if (core.turnPhase === 3) {
       const th = 19.0 + stepRatio * 4.5;
       refDate = new Date(refBase.getFullYear(), refBase.getMonth(), refBase.getDate(), Math.floor(th), Math.floor((th % 1) * 60), 0);
       moonMood = 'energetic';
@@ -865,7 +800,11 @@
       refDate = new Date(nextCal.getFullYear(), nextCal.getMonth(), nextCal.getDate(), Math.floor(th), Math.floor((th % 1) * 60), 0);
       moonMood = 'sleepy';
     }
-    return { date: refDate, phase: turnPhase, subStep, turn, times: refTimes, moonMood, dayTag: isNextDay ? '翌日空シミュ' : '当日空シミュ' };
+    return {
+      date: refDate, phase: core.turnPhase, subStep: core.subStep,
+      day: core.day, step: core.step, maxTurns: core.maxTurns, turn: core.totalTurn,
+      times: refTimes, moonMood, dayTag: isNextDay ? '翌日空シミュ' : '当日空シミュ'
+    };
   }
 
   // --- テクスチャ生成ユーティリティ ---
@@ -1203,7 +1142,6 @@
 
   skyRoot.traverse((obj) => { obj.frustumCulled = false; });
 
-  // --- カメラ画角(FOV)連動のサイズ自動補正 ---
   let baseSunScale = 3.1;
   let baseMoonScale = 2.9;
   let baseStarSize = 1.25;
@@ -1300,7 +1238,6 @@
     });
   }
 
-  // --- 天体・二重球体スクリーンのメイン更新 ---
   let lastCalcKey = '';
   let lastStatusText = '';
 
@@ -1335,9 +1272,8 @@
     }
 
     const moment = resolveSkyMoment();
-    syncTopPhaseBadge(moment.phase);
 
-    const key = `${state.viewMode}-${state.obsConstLines}-${moment.turn}-${moment.phase}-${moment.subStep}-${moment.dayTag}-${moment.date.getFullYear()}-${moment.date.getMonth()}-${moment.date.getDate()}-${moment.date.getHours()}-${Math.floor(moment.date.getMinutes() / 2)}-${state.lat.toFixed(2)}-${state.lon.toFixed(2)}`;
+    const key = `${state.viewMode}-${state.obsConstLines}-${moment.day}-${moment.step}-${moment.phase}-${moment.subStep}-${moment.dayTag}-${moment.date.getFullYear()}-${moment.date.getMonth()}-${moment.date.getDate()}-${moment.date.getHours()}-${Math.floor(moment.date.getMinutes() / 2)}-${state.lat.toFixed(2)}-${state.lon.toFixed(2)}`;
     if (!force && key === lastCalcKey) {
       applyDynamicCameraScales(performance.now() * 0.001);
       return;
@@ -1355,7 +1291,6 @@
 
     const isNight = isObs ? (sunPos.alt * DEG < -5.0) : (moment.phase >= 3);
 
-    // 0. 外側二重球体スクリーン表示
     if (isAnime) {
       const domeStyle = getStaticSkyDomeStyle('anime', moment.phase);
       innerSkyDome.visible = true;
@@ -1379,7 +1314,6 @@
       outerSpaceDome.visible = isNight;
     }
 
-    // 1. 軌道線
     const y = moment.date.getFullYear(), mo = moment.date.getMonth(), da = moment.date.getDate();
     if (isAnime) {
       sunOrbitLine.visible = false;
@@ -1398,7 +1332,6 @@
       moonOrbitMat.opacity = isNight ? 0.42 : 0.22;
     }
 
-    // 2. 太陽・月の配置
     currentRayMode = 'off';
     if (isAnime) {
       baseSunScale = 3.1;
@@ -1474,7 +1407,6 @@
       }
     }
 
-    // 3. 星座（夜〜深夜のみ表示）
     starGroup.visible = isNight;
     baseStarSize = isAnime ? 1.25 : 0.82;
     if (isNight) {
@@ -1509,13 +1441,14 @@
     applyDynamicCameraScales(performance.now() * 0.001);
 
     const mNames = { anime: '①ゲーム', pre_obs: '②天体観察前', obs: '③天体観察時' };
-    const turnProg = isObs ? `現在時刻(太陽高度 ${(sunPos.alt * DEG).toFixed(0)}°)` : `${moment.turn}T目・${PHASE_LABELS[moment.phase]}(${moment.subStep + 1}/5)`;
+    const turnProg = isObs
+      ? `現在時刻(太陽高度 ${(sunPos.alt * DEG).toFixed(0)}°)`
+      : `${moment.day}日目 ${moment.step + 1}/${moment.maxTurns}T・${PHASE_LABELS[moment.phase]}`;
     const gpsTag = state.gpsApplied ? `GPS(${state.lat.toFixed(2)}°N, ${state.lon.toFixed(2)}°E)` : '日本標準(35.7°N)';
     lastStatusText = `${mNames[state.viewMode]}｜${turnProg}｜日出${formatHM(moment.times.sunriseH)}・日入${formatHM(moment.times.sunsetH)}｜${gpsTag}`;
     syncSettingsUI();
   }
 
-  // --- 純正GPSリクエスト（Android Kotlin側へ要求） ---
   function triggerNativeGpsRequest() {
     const bridge = window.AndroidCompass;
     if (bridge && typeof bridge.requestGps === 'function') {
@@ -1543,14 +1476,12 @@
     }
   }
 
-  // --- モード切替共通処理（ゲーム用初期視点からスタート） ---
   function switchViewMode(nextMode) {
     if (!['anime', 'pre_obs', 'obs'].includes(nextMode)) return;
     state.viewMode = nextMode;
     nativeBridge.obsLookUpRad = 0;
     nativeBridge.preObsMismatch = false;
 
-    // 切替時はゲーム用初期角度へリセット
     if (typeof camPhi !== 'undefined') {
       const m = (typeof manualCameraMode !== 'undefined') ? manualCameraMode : null;
       camPhi = (m === 'ground') ? 0.88 : (m === 'underground' ? 1.45 : 0.95);
@@ -1568,7 +1499,6 @@
     updateCelestialExhibit(true);
   }
 
-  // --- 設定ページ「🔭 観察・空」タブ内UI統合（持ち方ボタン完全削除・自動1本化） ---
   function syncSettingsUI() {
     const obsPanel = document.getElementById('settings-tab-panel-obs');
     if (!obsPanel) return;
@@ -1582,7 +1512,6 @@
       box.id = 'env-skytime-unified-box';
       box.style.cssText = 'display:flex;flex-direction:column;gap:8px;text-align:left;';
       box.innerHTML = `
-        <!-- 1. 3モード切替 -->
         <div style="background:#f0f9ff;border:1.5px solid #7dd3fc;border-radius:11px;padding:8px 9px;display:flex;flex-direction:column;gap:6px;">
           <div style="font-size:11px;font-weight:900;color:#0369a1;">🔭 観察モード（二重外スクリーン切替）</div>
           <div style="display:flex;gap:4px;">
@@ -1593,7 +1522,6 @@
           <div id="sky-mode-rule-hint" style="font-size:9.5px;font-weight:700;color:#0369a1;line-height:1.4;"></div>
         </div>
 
-        <!-- 2. コンパス構造切替（持ち方は自動判定1本化） -->
         <div style="background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:11px;padding:8px 9px;display:flex;flex-direction:column;gap:6px;">
           <div style="font-size:11px;font-weight:900;color:#0f172a;">🧭 実機コンパスの構造切替（②観察前・③観察時）</div>
           <div style="display:flex;gap:5px;">
@@ -1602,7 +1530,6 @@
           </div>
         </div>
 
-        <!-- 3. ホログラム輪っか & 星座線表示 -->
         <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:7px 9px;display:flex;flex-direction:column;gap:6px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span style="font-size:10.5px;font-weight:800;color:#0f172a;">💠 3Dホログラムコンパス表示</span>
@@ -1614,7 +1541,6 @@
           </div>
         </div>
 
-        <!-- 4. GPS同期 & ステータス -->
         <div style="display:flex;align-items:center;gap:6px;">
           <button type="button" id="btn-gps-sync-sky" style="flex:1;padding:7px 8px;border-radius:8px;border:1px solid #38bdf8;background:#e0f2fe;color:#0369a1;font-size:10.5px;font-weight:900;cursor:pointer;">📍 GPSで現在地の空に合わせる</button>
           <button type="button" id="btn-gps-reset-sky" style="padding:7px 8px;border-radius:8px;border:1px solid #cbd5e1;background:#ffffff;color:#475569;font-size:10px;font-weight:800;cursor:pointer;">日本標準</button>
@@ -1624,9 +1550,7 @@
       obsPanel.insertBefore(box, obsPanel.firstChild);
 
       box.querySelectorAll('[data-skymode]').forEach((btn) => {
-        btn.onclick = () => {
-          switchViewMode(btn.getAttribute('data-skymode'));
-        };
+        btn.onclick = () => switchViewMode(btn.getAttribute('data-skymode'));
       });
 
       box.querySelectorAll('[data-compstyle]').forEach((btn) => {
@@ -1710,7 +1634,6 @@
     }
   }
 
-  // --- 毎フレーム監視 ---
   function animateSky(now) {
     hideLegacySkyObjects();
     updateCompassAndCameraLoop(now);
@@ -1721,14 +1644,16 @@
     requestAnimationFrame(animateSky);
   }
 
-  if (typeof updateEnvironmentAndUI === 'function') {
+  if (typeof updateEnvironmentAndUI === 'function' && !updateEnvironmentAndUI._skyBound) {
     const _origUpdateEnv = updateEnvironmentAndUI;
     updateEnvironmentAndUI = function() {
       const r = _origUpdateEnv.apply(this, arguments);
       updateCelestialExhibit(false);
       return r;
     };
+    updateEnvironmentAndUI._skyBound = true;
   }
+
   setInterval(() => {
     updateCelestialExhibit(false);
   }, 2000);
