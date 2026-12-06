@@ -2,8 +2,9 @@
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
 // ・住人非表示（デフォルト）時は1号機単独データ＆単独JSON枠へ最適化
-// ・外周海水の飲水不可・海上状態の物理事実を正確に提示
-// ・一時記憶で同一失敗が連続した場合は1行へ圧縮集約（×N回連続失敗）し自己ループを防止
+// ・共通窓口（ENTITY_HOOKS）経由で周囲地形・障害物・最寄り岸の物理事実を正確に提示
+// ・通信エラー停止時にキャラのモーションを通常へ戻し、もがき残りを防止
+// ・一時記憶で同一失敗が連続した場合は1行へ圧縮集約（×N回連続失敗）
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -18,6 +19,14 @@
     rotToShortDirName: (rot) => (typeof getDirNameFromRot === 'function' ? getDirNameFromRot(rot).replace('(斜め)', '') : '北')
   };
 
+  function resetRobotMotionOnStop() {
+    if (typeof ROBOT === 'undefined' || !ROBOT) return;
+    ROBOT.emotion = 'normal';
+    ROBOT.bulbEmotion = null;
+    if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  }
+
   function setEnabled(isOn) {
     ST.commEnabled = Boolean(isOn);
     window.AI_COMM_ENABLED = ST.commEnabled;
@@ -30,6 +39,7 @@
         ? '📡 通信 ON（実通信・自律思考稼働中）'
         : '⏸️ 通信 OFF（輪っか停止・ダミー行動なし）';
     }
+    if (!ST.commEnabled) resetRobotMotionOnStop();
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
       SYS.ui.setTrueLoopState(
         ST.commEnabled ? 'idle' : 'error',
@@ -108,14 +118,17 @@
       ? AE.getBodyStats()
       : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReachH: 2, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, eatHungerGain: 60, drinkThirstGain: 65 };
     const surr = AE
-      ? AE.getSurroundingsSummary()
-      : { inWater: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, soilInBag: 0, absX: 2, absZ: 2, bagCount: 0, carryCap: 3, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし' };
+      ? AE.getSurroundingsSummary(window.ENTITY_HOOKS || {})
+      : { inWater: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, soilInBag: 0, absX: 2, absZ: 2, bagCount: 0, carryCap: 3, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし', nearestShoreText: '' };
     const entText = (typeof getSurroundingsEntitiesSummary === 'function') ? getSurroundingsEntitiesSummary() : 'なし';
     const residentsBlock = showRes && (typeof window.getResidentsStatusForPrompt === 'function') ? window.getResidentsStatusForPrompt() : '';
 
     const stLbl = (v) => (typeof getGaugeStatusInfo === 'function') ? getGaugeStatusInfo(v).label : '';
     const condFacts = [];
-    if (surr.inWater) condFacts.push('現在海上（外側の水は海水のためdrink不可・swimで島の岸へ泳いで上陸可）');
+    if (surr.inWater) {
+      const shorePart = surr.nearestShoreText ? `・${surr.nearestShoreText}` : '';
+      condFacts.push(`現在海上（外側の水は海水のためdrink不可${shorePart}・swimで島の岸へ上陸可）`);
+    }
     if (st.thirst <= 0) condFacts.push(`水分が限界(0)で毎T体力-${bs.starveHealthDrain}`);
     else if (st.thirst < 40) condFacts.push(`水分あと約${Math.max(1, Math.ceil(st.thirst / Math.max(1, bs.baseThirstDrain)))}Tで限界0`);
     if (st.hunger <= 0) condFacts.push(`空腹が限界(0)で毎T体力-${bs.starveHealthDrain}`);
@@ -198,6 +211,7 @@ ${jsonSchemaLine}`;
 
   async function runTurn() {
     if (!ST.commEnabled) {
+      resetRobotMotionOnStop();
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
         SYS.ui.setTrueLoopState('error', '❌ 通信OFFのため輪っかが停止中（ダミー行動なし）');
       }
@@ -226,6 +240,7 @@ ${jsonSchemaLine}`;
 
       const res = await API.requestDecision(payload);
       if (!res.ok) {
+        resetRobotMotionOnStop();
         ST.lastTurnAudit = {
           hasData: true, turnNo: ST.turnSequenceNo + 1, time: new Date().toLocaleTimeString('ja-JP'),
           day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: payload.mode,
@@ -235,7 +250,7 @@ ${jsonSchemaLine}`;
           promptText: payload.promptText, rawResponse: res.lastRaw || '-', parsedJson: null,
           actionId: '-', dirName: '-', subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
           itemName: '-', countVal: '-', goalText: '',
-          emotionId: '-', motionLabel: '-',
+          emotionId: 'normal', motionLabel: getMotionDisplayName('normal'),
           thoughtText: '', actionLabel: '❌ 通信エラーで輪っか停止（回復なし）',
           physicalResult: '通信失敗のため行動・回復ともに停止', error: res.reason
         };
@@ -384,6 +399,9 @@ ${jsonSchemaLine}`;
       if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
       if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      if (window.SkyTimeModule && typeof window.SkyTimeModule.refresh === 'function') {
+        window.SkyTimeModule.refresh();
+      }
       if (typeof saveWorldState === 'function') saveWorldState();
 
       const afterImageUrl = CAM.captureRobotFirstPersonImage(ST.lastTurnWasMoving, true, true);
@@ -414,6 +432,7 @@ ${jsonSchemaLine}`;
 
         setTimeout(() => {
           if (AE && typeof AE.handleGameOverReset === 'function') AE.handleGameOverReset(ROBOT, life);
+          ROBOT.emotion = 'normal';
           if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
           if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
           if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
@@ -434,17 +453,10 @@ ${jsonSchemaLine}`;
   const actionBtn = document.getElementById('btn-action');
   if (actionBtn) actionBtn.onclick = () => window.executeTurn();
 
-  if (typeof getActiveBrainBadgeText === 'function') {
-    getActiveBrainBadgeText = function() {
-      if (ST.commEnabled && (safeStorage.getItem('api_groq') || '').trim()) return '🔄 輪っか稼働(実通信)';
-      if (ST.commEnabled) return '⚠️ Groqキー未設定';
-      return '⏸️ 通信OFF(輪っか停止)';
-    };
-  }
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '6.6-medium-reasoning-dedup',
+    version: '7.0-clean-base',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
