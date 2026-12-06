@@ -1,14 +1,13 @@
 // ============================================================================
 // 【分割AI通信モジュール 4/4：ai_monitor_ui.js】
 // ・1ターン答え合わせ2タブモーダル（送信データ・AI要約・実行結果のコピペ確認）
-// ・設定画面の「📡 通信・AI」タブ内コントロール配置・60秒間隔対応
+// ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・競合していた旧モデル手入力欄を廃止）
 // ・「本当の輪っか」可視化インジケーター（ゾーン🔥バッジ連動）
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
   if (!SYS || !SYS.state || !SYS.api || !SYS.core) return;
 
-  const CONST = SYS.CONST;
   const ST = SYS.state;
   const API = SYS.api;
   const CORE = SYS.core;
@@ -182,7 +181,7 @@
     if (ST.lastTurnAudit && ST.lastTurnAudit.error) {
       const is429 = String(ST.lastTurnAudit.error).includes('429');
       stopAutoPlay(is429
-        ? '⚠️ レート制限(429)で停止：⚙️設定で間隔を⑥60秒へ広げてください'
+        ? '⚠️ レート制限(429)で停止：⚙️設定で間隔を⑥60秒へ広げるか別モデルを選んでください'
         : '❌ 通信エラーのため輪っかと自動思考を停止しました');
       return;
     }
@@ -535,8 +534,6 @@
       group.innerHTML = `
         <label class="setting-label" style="color:#0369a1;">▶ 自動思考の実行間隔（6段階）</label>
         <select id="setting-auto-interval" class="setting-input">${intervalOptsHtml}</select>
-        <label class="setting-label" style="color:#0369a1;margin-top:2px;">🤖 Groqモデル手動指定（空欄で自動検出）</label>
-        <input id="setting-groq-manual-model" type="text" class="setting-input" placeholder="例: openai/gpt-oss-120b（空欄推奨）">
         <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">👁️ 1ターン答え合わせ・送信データを確認する</button>
       `;
       if (commCard && commCard.parentNode) commCard.parentNode.insertBefore(group, commCard.nextSibling);
@@ -547,18 +544,6 @@
         intSel.value = String(getAutoIntervalMs());
         intSel.addEventListener('change', () => {
           if (typeof safeStorage !== 'undefined') safeStorage.setItem(AUTO_INTERVAL_KEY, intSel.value);
-        });
-      }
-      const manualInput = document.getElementById('setting-groq-manual-model');
-      if (manualInput) {
-        manualInput.value = API.getManualModelOverride();
-        manualInput.addEventListener('change', () => {
-          const val = manualInput.value.trim();
-          if (typeof safeStorage !== 'undefined') {
-            if (val) safeStorage.setItem(CONST.MANUAL_MODEL_KEY, val);
-            else safeStorage.removeItem(CONST.MANUAL_MODEL_KEY);
-          }
-          API.clearModelCache();
         });
       }
       const openBtn = document.getElementById('btn-open-vision-mon-from-settings');
