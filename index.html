@@ -175,7 +175,7 @@
 <div id="canvas-container"></div>
 <div id="area-fade"></div>
 
-<!-- 上部パネル：新・基本6ゲージ（3列×2段・漢字統一・状態ラベル＆点滅対応） -->
+<!-- 上部パネル：新・基本6ゲージ（3列×2段・漢字統一・5段階管理＆点滅対応） -->
 <div id="status-panel">
   <div class="gauge-grid-6">
     <div class="gauge-box" id="gauge-box-health">
@@ -216,7 +216,7 @@
   </div>
   <div class="area-info-row">
     <span class="area-pill" id="ui-area-name">🏠 マイホーム（パステル島・創作保存）</span>
-    <span class="pet-pill" id="ui-pet-badge">🏝️ 単独観察中（住人非表示）</span>
+    <span class="pet-pill" id="ui-pet-badge">🍎 交換所 土0/5</span>
   </div>
 </div>
 
@@ -277,7 +277,7 @@
     <div class="area-diary-box" style="flex-shrink:0;">
       <div style="min-width:0;">
         <div id="diary-area-label">📍 🏠 マイホーム（パステル島・創作保存ON）</div>
-        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🏝️ 単独観察中（住人非表示） / 🍎 交換所：土 0/5個</div>
+        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🏝️ 単独観察中（住人非表示） ｜ 🍎 西端交換所：土 0/5個</div>
       </div>
       <button type="button" class="btn-mini-home" onclick="if(window.switchAreaById){window.switchAreaById('home', true);} closeModal('modal-diary');">🏠 住居へ戻る</button>
     </div>
@@ -425,7 +425,7 @@
         <!-- 🏝️ 住人（ミント・ルカ）の表示・非表示トグル（デフォルトOFF） -->
         <div class="comm-toggle-card resident-card">
           <div class="comm-toggle-text">
-            <div class="comm-toggle-title" id="residents-toggle-label">🏝️ 他の住人（ミント・ルカ）：非表示</div>
+            <div class="comm-toggle-title" id="residents-toggle-label">🏝️ 他の住人（ミント・ルカ）：非表示（デフォルト）</div>
             <div class="comm-toggle-sub">OFFで1号機だけの単独検証（通信・表示・衝突も除外）</div>
           </div>
           <label class="toggle-switch">
@@ -576,7 +576,6 @@
 <script src="world.js"></script>
 <script src="area_sky.js"></script>
 <script src="area_earth.js"></script>
-<script src="area_side.js"></script>
 <script src="entities.js"></script>
 <script src="ai_api.js"></script>
 <script src="ai_camera.js"></script>
