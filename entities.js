@@ -1,13 +1,14 @@
 // ============================================================================
-// 【自律住人・湧き水スポット・西端交換所：entities.js】
-// ・島の西端に「分割土5個→リンゴ1個 交換所（EXCHANGE_SPOT）」を配置
-// ・外周の水はすべて海水扱い（飲水不可・水分補給は島内の湧き水スポットのみ）
-// ・環境サマリーで現在距離・海上状態に応じた実行可否（今drink可／不可等）を明記
-// ・設定の「他の住人表示（デフォルトOFF）」に完全連動（非表示時は3D・衝突・AI送信から除外）
+// 【自律住人・湧き水スポット・西端交換所・エリア管理：entities.js】
+// ・障害物共通窓口（checkOverlapObstacle）が shortLabel を返し全処理と同期
+// ・土0個での「今exchange可」誤表示および非食品への「eat可」誤表示を排除
+// ・後付けセーブ上書きを廃止し、window.EntitiesModule で brain.js と正規連携
+// ・設定の「他の住人表示（デフォルトOFF）」に完全連動（非表示時は3D・衝突・AI送信除外）
 // ============================================================================
 window.SPRING_SPOT = {
   areaId: 'home',
   name: '湧き水スポット',
+  shortLabel: '湧き水',
   absX: 7,
   absZ: -3,
   wRank: 3
@@ -16,6 +17,7 @@ window.SPRING_SPOT = {
 window.EXCHANGE_SPOT = {
   areaId: 'home',
   name: '土→リンゴ交換所',
+  shortLabel: '交換所',
   absX: -8,
   absZ: 2,
   wRank: 2,
@@ -118,7 +120,8 @@ function saveHomeSnapshotIfHome() {
 }
 
 function applyAreaTerrainToWorld(areaDef) {
-  HEIGHT_MAP = {}; CHIP_MAP = {}; WATER_MAP = {};
+  HEIGHT_MAP = {};
+  CHIP_MAP = {};
   applyAreaPaletteToSpaceColors(areaDef);
 
   if (areaDef.persistent && HOME_SAVE_DATA && HOME_SAVE_DATA.heightMap) {
@@ -159,6 +162,9 @@ window.switchAreaById = function(targetAreaId, withFade = true) {
     ROBOT.pos.sx = 2; ROBOT.pos.sz = 2;
     ROBOT.pos.lv = HEIGHT_MAP[`${sp.x},${sp.z}`] ?? sp.lv ?? 0;
     if (window.ActionEngine) {
+      window.ActionEngine.state.inWater = false;
+      window.ActionEngine.state.diveDepth = 0;
+      window.ActionEngine.state.diveTurns = 0;
       const stats = window.ActionEngine.getBodyStats();
       ROBOT.pos.subY = window.ActionEngine.computeFootprintFloorSubY(sp.x * 5 + 2, sp.z * 5 + 2, stats.wRank, 20);
     }
@@ -203,6 +209,41 @@ function updateAreaAndPetBadgeUI() {
   const daEl = document.getElementById('diary-area-label');
   if (daEl) daEl.innerText = `📍 ${areaDef.name}${areaDef.persistent ? '（創作保存ON）' : ''}`;
 }
+
+// ============================================================================
+// 【統合セーブ／ロード窓口（brain.js から正規呼び出し）】
+// ============================================================================
+window.EntitiesModule = {
+  syncHomeSnapshot: saveHomeSnapshotIfHome,
+  exportState() {
+    saveHomeSnapshotIfHome();
+    return {
+      areaId: CURRENT_AREA_ID,
+      homeSave: HOME_SAVE_DATA ? JSON.parse(JSON.stringify(HOME_SAVE_DATA)) : null,
+      residents: JSON.parse(JSON.stringify(window.ACTIVE_ENTITIES.residents || []))
+    };
+  },
+  importState(data) {
+    if (!data || typeof data !== 'object') return;
+    if (data.homeSave && typeof data.homeSave === 'object') {
+      HOME_SAVE_DATA = JSON.parse(JSON.stringify(data.homeSave));
+    }
+    if (data.areaId && ['home', 'sky_1', 'earth_1'].includes(data.areaId)) {
+      CURRENT_AREA_ID = data.areaId;
+    }
+    applyAreaPaletteToSpaceColors(getCurrentAreaDef());
+    window.spawnAreaEntities(getCurrentAreaDef());
+    if (Array.isArray(data.residents) && data.residents.length && CURRENT_AREA_ID === 'home') {
+      window.ACTIVE_ENTITIES.residents = data.residents.map(r => Object.assign({
+        absX: -3, absZ: 7, wRank: 2, sizeAvg: 2.5, rotY: 0, subY: 0,
+        gauges: createDefaultResidentGauges(), sleepTurnsLeft: 0, activity: '島で過ごしている', lastSay: ''
+      }, r));
+      window.ACTIVE_ENTITIES.residents.forEach(syncResidentFloorSubY);
+    }
+    renderResidents3D();
+    updateAreaAndPetBadgeUI();
+  }
+};
 
 // ============================================================================
 // 【自律住人の3D描画（設定OFF時は完全非表示）】
@@ -427,13 +468,22 @@ function findNearestResidentByEdge(pAbsX, pAbsZ, pWidth, maxEdgeDist = 2) {
   return { resident: best, edgeDist: bestDist, withinRange: bestDist <= maxEdgeDist };
 }
 
-// 現在の距離と海上/陸上状態に応じた「今できる・今できない」をそのまま明記
+function getWorldItemLabel(typeId) {
+  const AE = window.ActionEngine;
+  if (AE && AE.ITEM_TAGS && AE.ITEM_TAGS[typeId]) return AE.ITEM_TAGS[typeId].name;
+  const fallback = { apple: 'リンゴ', flower: 'パステル花', stone: '丸い石', wood: '流木', oil: 'オイル', grass: '草ブロック' };
+  return fallback[typeId] || typeId;
+}
+
+// 現在の距離・所持土・海上状態に応じた正確な実行可否を明記
 function getSurroundingsEntitiesSummary() {
   const AE = window.ActionEngine;
   if (!AE) return 'なし';
   const stats = AE.getBodyStats();
   const { absX, absZ } = AE.getRobotAbsPos();
   const inWater = Boolean(AE.state && AE.state.inWater);
+  const soilInBag = (AE.state && Array.isArray(AE.state.bag))
+    ? AE.state.bag.filter(id => id === 'soil').length : 0;
   const parts = [];
 
   if (CURRENT_AREA_ID === 'home') {
@@ -449,9 +499,11 @@ function getSurroundingsEntitiesSummary() {
     const dEx = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, ex.absX, ex.absZ, ex.wRank);
     const dirEx = AE.getRelativeDirName(absX, absZ, stats.wRank, ex.absX, ex.absZ, ex.wRank);
     const dep = (AE.state && AE.state.exchangeSoilDeposited) ? AE.state.exchangeSoilDeposited : 0;
-    const exState = (!inWater && dEx <= 1)
-      ? '今exchange可'
-      : (inWater ? '海上のため今exchange不可' : '遠くて今exchange不可');
+    let exState;
+    if (inWater) exState = '海上のため今exchange不可';
+    else if (dEx > 1) exState = '遠くて今exchange不可';
+    else if (soilInBag <= 0) exState = '土0個のため今exchange不可';
+    else exState = '今exchange可';
     parts.push(`土→リンゴ交換所(${dirEx}${dEx}・${exState}・預け済${dep}/${ex.needSoil})`);
   }
 
@@ -459,10 +511,12 @@ function getSurroundingsEntitiesSummary() {
     const ix = it.x * 5 + 2, iz = it.z * 5 + 2;
     const d = AE.getFootprintEdgeDist(absX, absZ, stats.wRank, ix, iz, 1);
     const dirLbl = AE.getRelativeDirName(absX, absZ, stats.wRank, ix, iz, 1);
-    const name = it.type === 'apple' ? 'リンゴ' : it.type;
-    const itemState = (!inWater && d <= 1)
-      ? '今eat/pickup可'
-      : (inWater ? '海上のため今届かず' : '遠くて今eat/pickup不可');
+    const name = getWorldItemLabel(it.type);
+    const canEat = typeof AE.hasTag === 'function' ? AE.hasTag(it.type, '食べられる') : (it.type === 'apple');
+    let itemState;
+    if (inWater) itemState = '海上のため今届かず';
+    else if (d <= 1) itemState = canEat ? '今eat/pickup可' : '今pickup可';
+    else itemState = canEat ? '遠くて今eat/pickup不可' : '遠くて今pickup不可';
     parts.push(`${name}(${dirLbl}${d}・${itemState})`);
   });
 
@@ -501,25 +555,37 @@ window.getResidentsStatusForPrompt = function() {
   return lines.join('\n');
 };
 
-// --- ActionEngine 連携フック ---
+// --- ActionEngine 共通窓口フック（移動・掘削・設置・AI視界の単一情報源） ---
 window.ENTITY_HOOKS = {
   checkOverlapObstacle(nextAbsX, nextAbsZ, pWidth) {
     const AE = window.ActionEngine;
     if (!AE || CURRENT_AREA_ID !== 'home') return { blocked: false };
     const sp = window.SPRING_SPOT;
     if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, sp.absX, sp.absZ, sp.wRank) === 0) {
-      return { blocked: true, reason: '湧き水スポットにぶつかって入れなかった（縦横に回り込む必要あり）' };
+      return {
+        blocked: true,
+        shortLabel: sp.shortLabel || '湧き水',
+        reason: '湧き水スポットにぶつかって入れなかった（縦横に回り込む必要あり）'
+      };
     }
     const ex = window.EXCHANGE_SPOT;
     if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, ex.absX, ex.absZ, ex.wRank) === 0) {
-      return { blocked: true, reason: '交換所のカウンターにぶつかって入れなかった' };
+      return {
+        blocked: true,
+        shortLabel: ex.shortLabel || '交換所',
+        reason: '交換所のカウンターにぶつかって入れなかった'
+      };
     }
     if (isResidentsShown()) {
       const list = window.ACTIVE_ENTITIES.residents || [];
       for (let i = 0; i < list.length; i++) {
         const r = list[i];
         if (AE.getFootprintEdgeDist(nextAbsX, nextAbsZ, pWidth, r.absX, r.absZ, r.wRank || 2) === 0) {
-          return { blocked: true, reason: `住人「${r.name}」とぶつかって進めなかった` };
+          return {
+            blocked: true,
+            shortLabel: r.name,
+            reason: `住人「${r.name}」とぶつかって進めなかった`
+          };
         }
       }
     }
@@ -595,8 +661,7 @@ window.ENTITY_HOOKS = {
         const faceAngle = AE.getAngleBetweenFootprints(pAbsX, pAbsZ, pWidth, ix, iz, 1);
         WORLD_ITEMS.splice(i, 1);
         if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-        const nameMap = { apple: 'リンゴ', flower: 'パステル花', stone: '丸い石', wood: '流木' };
-        return { picked: true, itemId: it.type, itemName: nameMap[it.type] || it.type, faceAngle };
+        return { picked: true, itemId: it.type, itemName: getWorldItemLabel(it.type), faceAngle };
       }
     }
     return { picked: false };
@@ -644,74 +709,18 @@ window.ENTITY_HOOKS = {
   }
 };
 
-if (typeof rebuildTerrainAndItems === 'function') {
+// world.js（無改造維持）との3D描画・アニメーション同期（1回のみ接続）
+if (typeof rebuildTerrainAndItems === 'function' && !rebuildTerrainAndItems._entitiesBound) {
   const _origRebuild = rebuildTerrainAndItems;
   rebuildTerrainAndItems = function() {
     _origRebuild();
     renderResidents3D();
     updateAreaAndPetBadgeUI();
   };
-  rebuildTerrainAndItems();
+  rebuildTerrainAndItems._entitiesBound = true;
 }
 
-if (typeof saveWorldState === 'function') {
-  const _origSave = saveWorldState;
-  saveWorldState = function() {
-    saveHomeSnapshotIfHome();
-    _origSave();
-    try {
-      const raw = safeStorage.getItem('ais_island_v30_core');
-      if (raw) {
-        const obj = JSON.parse(raw);
-        obj.areaId = CURRENT_AREA_ID;
-        obj.homeSave = HOME_SAVE_DATA;
-        obj.residents = window.ACTIVE_ENTITIES.residents;
-        safeStorage.setItem('ais_island_v30_core', JSON.stringify(obj));
-      }
-    } catch (e) {}
-  };
-}
-
-if (typeof applyLoadedWorldData === 'function') {
-  const _origApply = applyLoadedWorldData;
-  applyLoadedWorldData = function(d) {
-    _origApply(d);
-    if (!d) return;
-    if (d.homeSave && typeof d.homeSave === 'object') HOME_SAVE_DATA = d.homeSave;
-    if (d.areaId && ['home', 'sky_1', 'earth_1'].includes(d.areaId)) CURRENT_AREA_ID = d.areaId;
-    applyAreaPaletteToSpaceColors(getCurrentAreaDef());
-    window.spawnAreaEntities(getCurrentAreaDef());
-    if (Array.isArray(d.residents) && d.residents.length && CURRENT_AREA_ID === 'home') {
-      window.ACTIVE_ENTITIES.residents = d.residents.map(r => Object.assign({
-        absX: -3, absZ: 7, wRank: 2, sizeAvg: 2.5, rotY: 0, subY: 0,
-        gauges: createDefaultResidentGauges(), sleepTurnsLeft: 0, activity: '島で過ごしている', lastSay: ''
-      }, r));
-      window.ACTIVE_ENTITIES.residents.forEach(syncResidentFloorSubY);
-    }
-    updateAreaAndPetBadgeUI();
-  };
-}
-
-if (typeof saveSettings === 'function') {
-  const _origSaveSettings = saveSettings;
-  saveSettings = function() {
-    const jumpEl = document.getElementById('setting-jump-area');
-    const jumpId = jumpEl ? jumpEl.value : '';
-    _origSaveSettings();
-    if (jumpId) {
-      if (jumpEl) jumpEl.value = '';
-      window.switchAreaById(jumpId, true);
-    }
-    updateAreaAndPetBadgeUI();
-  };
-}
-
-saveHomeSnapshotIfHome();
-window.spawnAreaEntities(getCurrentAreaDef());
-renderResidents3D();
-updateAreaAndPetBadgeUI();
-
-if (typeof updateRobotUnifiedAnimation === 'function') {
+if (typeof updateRobotUnifiedAnimation === 'function' && !updateRobotUnifiedAnimation._entitiesBound) {
   const _origAnim = updateRobotUnifiedAnimation;
   updateRobotUnifiedAnimation = function(t) {
     _origAnim(t);
@@ -732,4 +741,21 @@ if (typeof updateRobotUnifiedAnimation === 'function') {
       g.rotation.y += diff * 0.22;
     });
   };
+  updateRobotUnifiedAnimation._entitiesBound = true;
 }
+
+// 初期起動時の状態復元（brain.js が先行ロードしたデータがあれば反映）
+saveHomeSnapshotIfHome();
+if (window._PENDING_LOADED_WORLD_DATA) {
+  const pending = window._PENDING_LOADED_WORLD_DATA;
+  window.EntitiesModule.importState(pending.entitiesState || {
+    areaId: pending.areaId,
+    homeSave: pending.homeSave,
+    residents: pending.residents
+  });
+} else {
+  window.spawnAreaEntities(getCurrentAreaDef());
+  renderResidents3D();
+  updateAreaAndPetBadgeUI();
+}
+if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
