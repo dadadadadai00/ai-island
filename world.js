@@ -1,9 +1,9 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
-// ・島の西端に「分割土5個→リンゴ1個 交換所」の3Dカウンター＆進捗表示を配置
-// ・両足直下の床高さをプローブし、体は垂直のまま高い側の片足だけ膝を曲げる簡易2関節IK
-// ・新5段階ラベル（良好/普通/注意/危険/限界）＆残り20未満ゆっくり点滅・体力赤点滅優先
+// ・1分割ずつの定速じりじり歩行＋腕振り控えめ歩行モーション
+// ・到着後に感情モーションを5秒見せて自然体（ゆらゆら待機）へ自動復帰
+// ・座る(sit)／しゃがむ(crawl)／寝る(sleep)／水中は姿勢を維持し立ち上げない
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -23,6 +23,103 @@ let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let currentFootLiftL = 0, currentFootLiftR = 0;
 let healthFlashTimer = null;
+
+// --- 定速じりじり歩行＆5秒自然体復帰コントローラ ---
+const WALK_SPEED_WORLD = 0.46; // 1分割(0.20)あたり約0.43秒の穏やかな定速歩行
+let walkQueue = [];
+let isWalkingSteps = false;
+let currentWalkPosture = 'stand';
+let currentWalkInWater = false;
+let currentWalkRotY = Math.PI;
+let pendingArrivalMotion = null;
+let emotionRevertTimer = null;
+let scheduledRevertEmotion = null;
+let lastAnimElapsedTime = null;
+
+function clearEmotionRevertTimer() {
+  if (emotionRevertTimer) {
+    clearTimeout(emotionRevertTimer);
+    emotionRevertTimer = null;
+  }
+  scheduledRevertEmotion = null;
+}
+
+function clearWalkAnimationState() {
+  walkQueue = [];
+  isWalkingSteps = false;
+  pendingArrivalMotion = null;
+}
+
+function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
+  clearEmotionRevertTimer();
+  if (keepEmotion) return;
+  if (typeof ROBOT === 'undefined' || !ROBOT) return;
+  const emo = ROBOT.emotion || 'normal';
+  if (emo === 'normal' || emo === 'sleep') return;
+
+  const isSleeping = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0);
+  if (isSleeping) return;
+
+  scheduledRevertEmotion = emo;
+  const waitMs = Math.max(500, Number(holdMs) || 5000);
+  emotionRevertTimer = setTimeout(() => {
+    emotionRevertTimer = null;
+    if (isWalkingSteps) return;
+    const stillSleeping = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0);
+    if (stillSleeping || ROBOT.emotion === 'sleep') return;
+    if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) return;
+
+    // 姿勢(sit / crawl / swim / dive)は変えず、感情モーションだけ自然体(normal)へ戻す
+    ROBOT.emotion = 'normal';
+    ROBOT.bulbEmotion = null;
+    scheduledRevertEmotion = null;
+    if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  }, waitMs);
+}
+
+window.playRobotTurnMotion = function(opts = {}) {
+  clearEmotionRevertTimer();
+  const AE = window.ActionEngine;
+  const stats = AE ? AE.getBodyStats() : { wRank: 1 };
+  const rawPath = Array.isArray(opts.stepPath) ? opts.stepPath : [];
+  const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
+  const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
+  const keepEmotion = Boolean(opts.keepEmotion);
+
+  if (rawPath.length > 0 && AE && typeof AE.getFootprintRect === 'function') {
+    walkQueue = rawPath.map(st => {
+      const rect = AE.getFootprintRect(st.absX, st.absZ, stats.wRank);
+      const wy = st.inWater ? (st.subY * 0.20 - 0.10) : (st.subY * 0.20);
+      return {
+        x: rect.centerWX,
+        y: wy,
+        z: rect.centerWZ,
+        rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
+        posture: st.posture || 'stand',
+        inWater: Boolean(st.inWater)
+      };
+    });
+    isWalkingSteps = true;
+    currentWalkPosture = walkQueue[0].posture;
+    currentWalkInWater = walkQueue[0].inWater;
+    currentWalkRotY = walkQueue[0].rotY;
+    pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion };
+    // 移動中は自然体ベースで穏やかな歩行アニメを見せる
+    ROBOT.emotion = 'normal';
+    ROBOT.bulbEmotion = null;
+    if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    return;
+  }
+
+  clearWalkAnimationState();
+  ROBOT.emotion = finalEmotion;
+  ROBOT.bulbEmotion = null;
+  if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  scheduleEmotionRevertToNormal(holdMs, keepEmotion);
+};
 
 function resetFpvToRobotFront() {
   fpvYawOffset = 0;
@@ -150,7 +247,6 @@ function buildExchangeSpot() {
   const g = new THREE.Group();
   g.position.set(rect.centerWX, baseY, rect.centerWZ);
 
-  // 木の交換カウンター台
   const counterMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
   const counterTopMat = new THREE.MeshLambertMaterial({ color: 0xfef3c7 });
   const counter = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.26, 0.40), counterMat);
@@ -159,14 +255,12 @@ function buildExchangeSpot() {
   topBoard.position.y = 0.285;
   g.add(counter, topBoard);
 
-  // 目印の赤いリンゴ模型（奥側）
   const appleBody = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.13, 0.14), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
   appleBody.position.set(-0.08, 0.375, -0.08);
   const appleStem = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.06, 0.04), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
   appleStem.position.set(-0.08, 0.46, -0.08);
   g.add(appleBody, appleStem);
 
-  // 看板スプライト（土5→🍎1 と現在の預け個数）
   const c = document.createElement('canvas');
   c.width = 192; c.height = 64;
   const ctx = c.getContext('2d');
@@ -185,7 +279,6 @@ function buildExchangeSpot() {
   sign.position.set(0, 0.72, 0);
   g.add(sign);
 
-  // すでに預けられた土ブロック（1〜4個）をカウンター上に積んで可視化
   const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
   for (let i = 0; i < Math.min(4, deposited); i++) {
     const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.08, 0.10), soilMat);
@@ -291,6 +384,12 @@ function rebuildTerrainAndItems() {
     } else if (it.type === 'stone') {
       mesh = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.24), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
       mesh.position.y = 0.09;
+    } else if (it.type === 'oil') {
+      mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.24, 10), new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
+      mesh.position.y = 0.12;
+    } else if (it.type === 'grass') {
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.20, 0.22), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      mesh.position.y = 0.10;
     } else {
       mesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.14), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
       mesh.position.y = 0.06;
@@ -319,12 +418,13 @@ function rebuildTerrainAndItems() {
       }
     });
 
+    const dropColorMap = { apple: 0xf87171, flower: 0xf472b6, stone: 0x94a3b8, oil: 0xf59e0b, grass: 0x4ade80, wood: 0xd4a373 };
     (window.ActionEngine.state.droppedItems || []).forEach(it => {
       if (it.areaId !== curArea || it.count <= 0) return;
       const wx = (it.absX - 2) * 0.20;
       const wz = (it.absZ - 2) * 0.20;
       const wy = (it.floorSubY || 0) * 0.20;
-      const col = it.id === 'apple' ? 0xf87171 : (it.id === 'flower' ? 0xf472b6 : (it.id === 'stone' ? 0x94a3b8 : 0xd4a373));
+      const col = dropColorMap[it.id] || 0xd4a373;
       const dropMesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.20, 0.20), new THREE.MeshLambertMaterial({ color: col }));
       dropMesh.position.set(wx, wy + 0.10, wz);
       itemGroup.add(dropMesh);
@@ -733,12 +833,30 @@ function getTargetCharacterWorldPos(useInstantRot = false) {
   return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false, footLiftL: 0, footLiftR: 0 };
 }
 
+function applyRobotPoseGroupTransform(posture, inWater, sSpec) {
+  const isSwimOrCrawl = (posture === 'crawl' || posture === 'swim' || posture === 'dive' || inWater);
+  if (isSwimOrCrawl) {
+    robotPoseGroup.rotation.x = Math.PI / 2;
+    robotPoseGroup.position.set(0, 0.18 * sSpec.scaleY, -0.35 * sSpec.scaleY);
+  } else {
+    robotPoseGroup.rotation.x = 0;
+    robotPoseGroup.position.set(0, 0, 0);
+  }
+}
+
 function syncRobot3DPosition(instant = false) {
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
   const target = getTargetCharacterWorldPos(true);
 
+  // 手動で表現モーダルから別モーションへ切り替えた場合は旧復帰タイマーを解除
+  if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) {
+    clearEmotionRevertTimer();
+  }
+
   if (instant || !visualPosInitialized) {
+    clearWalkAnimationState();
+    clearEmotionRevertTimer();
     currentVisualPos.set(target.x, target.y, target.z);
     currentFootLiftL = target.footLiftL || 0;
     currentFootLiftR = target.footLiftR || 0;
@@ -753,19 +871,17 @@ function syncRobot3DPosition(instant = false) {
 
   robotPoseGroup.scale.set(bSpec.scaleX, sSpec.scaleY, bSpec.scaleZ);
 
-  const isSwimOrCrawl = (ROBOT.posture === 'crawl' || ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
-  if (isSwimOrCrawl) {
-    robotPoseGroup.rotation.x = Math.PI / 2;
-    robotPoseGroup.position.set(0, 0.18 * sSpec.scaleY, -0.35 * sSpec.scaleY);
-  } else {
-    robotPoseGroup.rotation.x = 0;
-    robotPoseGroup.position.set(0, 0, 0);
-  }
+  const activePosture = isWalkingSteps ? currentWalkPosture : ROBOT.posture;
+  const activeInWater = isWalkingSteps ? currentWalkInWater : target.inWater;
+  applyRobotPoseGroupTransform(activePosture, activeInWater, sSpec);
 
   applyRobotBulbColor();
 }
 
 function updateRobotUnifiedAnimation(t) {
+  const dt = (lastAnimElapsedTime === null) ? 0.016 : Math.min(0.05, Math.max(0.001, t - lastAnimElapsedTime));
+  lastAnimElapsedTime = t;
+
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const target = getTargetCharacterWorldPos(false);
 
@@ -774,6 +890,46 @@ function updateRobotUnifiedAnimation(t) {
     currentFootLiftL = target.footLiftL || 0;
     currentFootLiftR = target.footLiftR || 0;
     visualPosInitialized = true;
+  }
+
+  // --- 1分割ずつの定速じりじり移動処理 ---
+  if (isWalkingSteps && walkQueue.length > 0) {
+    const wp = walkQueue[0];
+    currentWalkPosture = wp.posture;
+    currentWalkInWater = wp.inWater;
+    currentWalkRotY = wp.rotY;
+
+    const dx = wp.x - currentVisualPos.x;
+    const dyW = wp.y - currentVisualPos.y;
+    const dz = wp.z - currentVisualPos.z;
+    const dist = Math.hypot(dx, dyW, dz);
+    const maxStepDist = WALK_SPEED_WORLD * dt;
+
+    if (dist <= maxStepDist || dist < 0.002) {
+      currentVisualPos.set(wp.x, wp.y, wp.z);
+      walkQueue.shift();
+      if (walkQueue.length === 0) {
+        isWalkingSteps = false;
+        const arrival = pendingArrivalMotion;
+        pendingArrivalMotion = null;
+        if (arrival) {
+          ROBOT.emotion = arrival.finalEmotion;
+          ROBOT.bulbEmotion = null;
+          if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+          if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+          scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
+        }
+      }
+    } else {
+      const ratio = maxStepDist / dist;
+      currentVisualPos.x += dx * ratio;
+      currentVisualPos.y += dyW * ratio;
+      currentVisualPos.z += dz * ratio;
+    }
+
+    currentFootLiftL *= 0.80;
+    currentFootLiftR *= 0.80;
+    cameraDirty = true;
   } else {
     const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
     currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
@@ -783,15 +939,72 @@ function updateRobotUnifiedAnimation(t) {
     currentFootLiftR += ((target.footLiftR || 0) - currentFootLiftR) * 0.22;
     if (dist > 0.002) cameraDirty = true;
   }
+
   robotGroup.position.copy(currentVisualPos);
 
-  let targetRotY = ROBOT.rotY || 0;
-  let diffRot = targetRotY - robotGroup.rotation.y;
+  const activePosture = isWalkingSteps ? currentWalkPosture : ROBOT.posture;
+  const activeInWater = isWalkingSteps ? currentWalkInWater : target.inWater;
+  applyRobotPoseGroupTransform(activePosture, activeInWater, sSpec);
+
+  const desiredRotY = isWalkingSteps ? currentWalkRotY : (ROBOT.rotY || 0);
+  let diffRot = desiredRotY - robotGroup.rotation.y;
   while (diffRot > Math.PI) diffRot -= Math.PI * 2;
   while (diffRot < -Math.PI) diffRot += Math.PI * 2;
   robotGroup.rotation.y += diffRot * 0.22;
 
-  const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
+  const isSwim = (activePosture === 'swim' || activePosture === 'dive' || activeInWater);
+  const isCrawl = (activePosture === 'crawl');
+  const isSitPosture = (!isSwim && !isCrawl && activePosture === 'sit');
+
+  // --- 歩行中（1分割ずつじりじり歩く・腕振り控えめ）専用モーション ---
+  if (isWalkingSteps && !isSwim && !isCrawl) {
+    const walkPhase = t * 6.4;
+    const wSin = Math.sin(walkPhase);
+    const wBounce = Math.abs(wSin) * 0.018;
+    const armSwing = wSin * 0.24; // 腕の振りを弱めた穏やかな歩き
+    const legSwing = wSin * 0.36;
+
+    if (ROBOT.rigType !== 'stick') {
+      boxTool.visible = false;
+      boxRigGroup.position.set(0, wBounce, 0);
+      boxRigGroup.rotation.set(0.05, 0, wSin * 0.03);
+      boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
+      boxArmLPivot.rotation.set(-armSwing, 0, 0.05);
+      boxArmRPivot.rotation.set(armSwing, 0, -0.05);
+      boxLegLPivot.position.y = 0.15;
+      boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(legSwing, 0, 0);
+      boxLegRPivot.rotation.set(-legSwing, 0, 0);
+      return;
+    }
+
+    stickTool.visible = false;
+    SB.pelvis.position.set(0, 0.38 + wBounce, 0);
+    SB.pelvis.rotation.set(0, wSin * 0.04, wSin * 0.03);
+    SB.chest.rotation.set(0.06, -wSin * 0.05, -wSin * 0.02);
+    SB.neck.rotation.set(-0.02, 0, 0);
+    SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
+
+    SB.shoulderL.rotation.set(-armSwing, 0, 0.06);
+    SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0);
+    SB.wristL.rotation.set(0, 0, 0);
+
+    SB.shoulderR.rotation.set(armSwing, 0, -0.06);
+    SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0);
+    SB.wristR.rotation.set(0, 0, 0);
+
+    const kL = 0.10 + Math.max(0, -wSin) * 0.34;
+    const kR = 0.10 + Math.max(0, wSin) * 0.34;
+    SB.hipL.rotation.set(legSwing - 0.06, 0, 0);
+    SB.kneeL.rotation.set(kL, 0, 0);
+    SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
+
+    SB.hipR.rotation.set(-legSwing - 0.06, 0, 0);
+    SB.kneeR.rotation.set(kR, 0, 0);
+    SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
+    return;
+  }
+
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
   const eSpec = getExpressionSpec(emoKey);
@@ -802,10 +1015,24 @@ function updateRobotUnifiedAnimation(t) {
   const cosW = Math.cos(phase);
   const absW = Math.abs(wave);
 
-  let dy = 0, bodyRotY = 0, bodyRotZ = 0, headRotY = 0, headRotZ = 0;
+  let dy = 0, bodyRotX = p.bodyX, bodyRotY = 0, bodyRotZ = 0, headRotX = p.headX, headRotY = 0, headRotZ = 0;
   let armLDX = 0, armRDX = 0, armRDZ = 0, elRDX = 0, legLDX = 0, legRDX = 0;
 
-  if (p.mode === 'jump') {
+  if (p.mode === 'breath') {
+    // 自然体（normal）：少しゆらゆら揺れながら待機しているイメージ
+    const sway1 = Math.sin(t * 1.45);
+    const sway2 = Math.sin(t * 0.85);
+    const breath = (Math.sin(t * 2.1) + 1) * 0.5;
+    dy = breath * 0.012;
+    bodyRotX = Math.sin(t * 1.1) * 0.025;
+    bodyRotY = sway2 * 0.055;
+    bodyRotZ = sway1 * 0.048;
+    headRotX = Math.sin(t * 1.05 + 0.5) * 0.03;
+    headRotY = Math.sin(t * 0.72) * 0.095;
+    headRotZ = -sway1 * 0.042;
+    armLDX = sway1 * 0.075;
+    armRDX = -sway1 * 0.075;
+  } else if (p.mode === 'jump') {
     dy = absW * p.bounce * powFactor;
     bodyRotY = Math.sin(phase * 0.5) * 0.18;
     armLDX = wave * 0.25 * powFactor; armRDX = -wave * 0.25 * powFactor;
@@ -850,9 +1077,11 @@ function updateRobotUnifiedAnimation(t) {
     armLDX = wave * 0.45 * powFactor; armRDX = -wave * 0.45 * powFactor;
     legLDX = wave * 0.35; legRDX = -wave * 0.35;
   } else if (p.mode === 'run') {
-    dy = absW * p.bounce;
-    armLDX = wave * 0.95; armRDX = -wave * 0.95;
-    legLDX = -wave * 0.95; legRDX = wave * 0.95;
+    // 感情としてrunを選んだ場合も極端にならないよう穏やかに調整
+    const softRun = Math.sin(t * 9.0);
+    dy = Math.abs(softRun) * 0.03;
+    armLDX = softRun * 0.45; armRDX = -softRun * 0.45;
+    legLDX = -softRun * 0.52; legRDX = softRun * 0.52;
   } else if (p.mode === 'peek') {
     headRotY = wave * 0.45; bodyRotY = wave * 0.20;
   } else if (p.mode === 'struggle') {
@@ -862,12 +1091,9 @@ function updateRobotUnifiedAnimation(t) {
     headRotZ = wave * 0.28;
     armLDX = wave * 0.95 * powFactor; armRDX = cosW * 0.95 * powFactor;
     legLDX = cosW * 0.85; legRDX = -wave * 0.85;
-  } else {
-    dy = absW * p.bounce;
-    armLDX = wave * 0.06; armRDX = -wave * 0.06;
   }
 
-  const allowFootIK = !isSwim && ROBOT.posture !== 'crawl' && p.mode !== 'sit' && p.mode !== 'sleep' && p.mode !== 'jump';
+  const allowFootIK = !isSwim && !isCrawl && !isSitPosture && p.mode !== 'sit' && p.mode !== 'sleep' && p.mode !== 'jump';
 
   if (ROBOT.rigType !== 'stick') {
     boxTool.visible = Boolean(eSpec.tool);
@@ -884,11 +1110,38 @@ function updateRobotUnifiedAnimation(t) {
       boxLegRPivot.rotation.set(sw * 0.55, 0, 0);
       return;
     }
+    if (isCrawl) {
+      const cw = isWalkingSteps ? Math.sin(t * 5.8) : Math.sin(t * 1.6) * 0.18;
+      boxRigGroup.position.set(0, cw * 0.015, 0);
+      boxRigGroup.rotation.set(0, cw * 0.08, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 3, Math.sin(t * 0.9) * 0.08, 0);
+      boxArmLPivot.rotation.set(-2.1 + cw * 0.35, 0, 0.15);
+      boxArmRPivot.rotation.set(-2.1 - cw * 0.35, 0, -0.15);
+      boxLegLPivot.position.y = 0.15;
+      boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(-cw * 0.35, 0, 0);
+      boxLegRPivot.rotation.set(cw * 0.35, 0, 0);
+      return;
+    }
+    if (isSitPosture) {
+      // 座り姿勢を保持（自然体に戻っても座ったまま少しゆらゆら待機）
+      boxRigGroup.position.set(0, -0.11 + Math.max(0, dy * 0.35), 0);
+      boxRigGroup.rotation.set(Math.max(0.08, bodyRotX * 0.4), bodyRotY, bodyRotZ);
+      boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
+      boxArmLPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armLDX * 0.5) : (p.shLX + armLDX), 0, p.shLZ);
+      boxArmRPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armRDX * 0.5) : (p.shRX + armRDX), 0, p.shRZ + armRDZ);
+      boxLegLPivot.position.y = 0.15;
+      boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(-1.35, 0, 0);
+      boxLegRPivot.rotation.set(-1.35, 0, 0);
+      return;
+    }
+
     const bLiftL = allowFootIK ? Math.min(0.14, currentFootLiftL / sSpec.scaleY) : 0;
     const bLiftR = allowFootIK ? Math.min(0.14, currentFootLiftR / sSpec.scaleY) : 0;
     boxRigGroup.position.set(0, Math.max(-0.09, dy), 0);
-    boxRigGroup.rotation.set(p.bodyX * 0.5, bodyRotY, bodyRotZ);
-    boxHeadPivot.rotation.set(ROBOT.posture === 'crawl' ? -Math.PI / 3 : p.headX, headRotY, headRotZ);
+    boxRigGroup.rotation.set(bodyRotX * 0.5, bodyRotY, bodyRotZ);
+    boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
     boxArmLPivot.rotation.set(p.shLX + armLDX, 0, p.shLZ);
     boxArmRPivot.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ);
     boxLegLPivot.position.y = 0.15 + bLiftL;
@@ -912,24 +1165,53 @@ function updateRobotUnifiedAnimation(t) {
     return;
   }
 
-  if (ROBOT.posture === 'crawl') {
-    const cw = Math.sin(t * 7);
-    SB.pelvis.position.set(0, 0.38 + cw * 0.02, 0);
+  if (isCrawl) {
+    // しゃがみ／ほふく維持：移動中は這い進み、静止中はゆっくり呼吸ゆらゆら待機
+    const cw = isWalkingSteps ? Math.sin(t * 5.8) : Math.sin(t * 1.6) * 0.16;
+    SB.pelvis.position.set(0, 0.38 + cw * 0.015, 0);
     SB.pelvis.rotation.set(0, 0, 0);
-    SB.chest.rotation.set(0, cw * 0.12, 0);
-    SB.head.rotation.set(-Math.PI / 2.8, 0, 0);
-    SB.shoulderL.rotation.set(-2.1 + cw * 0.4, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0);
-    SB.shoulderR.rotation.set(-2.1 - cw * 0.4, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0);
-    SB.hipL.rotation.set(-0.4 - cw * 0.35, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
-    SB.hipR.rotation.set(-0.4 + cw * 0.35, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    SB.chest.rotation.set(0, cw * 0.10, 0);
+    SB.neck.rotation.set(0, 0, 0);
+    SB.head.rotation.set(-Math.PI / 2.8, isWalkingSteps ? 0 : Math.sin(t * 0.8) * 0.10, 0);
+    SB.shoulderL.rotation.set(-2.1 + cw * 0.36, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.1 - cw * 0.36, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.4 - cw * 0.32, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.4 + cw * 0.32, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    return;
+  }
+
+  if (isSitPosture) {
+    // 座り姿勢を保持（自然体に戻っても座ったまま少しゆらゆら待機）
+    SB.pelvis.position.set(0, 0.27 + Math.max(0, dy * 0.4), 0);
+    SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
+    SB.chest.rotation.set(Math.max(0.08, bodyRotX), bodyRotY * 0.6, bodyRotZ * 0.5);
+    SB.neck.rotation.set(headRotX * 0.4, 0, 0);
+    SB.head.rotation.set(headRotX * 0.6, headRotY, headRotZ);
+
+    if (p.mode === 'breath') {
+      SB.shoulderL.rotation.set(-0.35 + armLDX * 0.5, 0, 0.10);
+      SB.elbowL.rotation.set(-0.65, 0, 0);
+      SB.shoulderR.rotation.set(-0.35 + armRDX * 0.5, 0, -0.10);
+      SB.elbowR.rotation.set(-0.65, 0, 0);
+    } else {
+      SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ);
+      SB.elbowL.rotation.set(p.elLX, 0, 0);
+      SB.shoulderR.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ);
+      SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0);
+    }
+    SB.wristL.rotation.set(0, 0, 0);
+    SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
+
+    SB.hipL.rotation.set(-1.40, 0, 0); SB.kneeL.rotation.set(0.85, 0, 0); SB.ankleL.rotation.set(0.20, 0, 0);
+    SB.hipR.rotation.set(-1.40, 0, 0); SB.kneeR.rotation.set(0.85, 0, 0); SB.ankleR.rotation.set(0.20, 0, 0);
     return;
   }
 
   SB.pelvis.position.set(0, 0.38 + dy, 0);
   SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
-  SB.chest.rotation.set(p.bodyX, bodyRotY * 0.6, bodyRotZ * 0.5);
-  SB.neck.rotation.set(p.headX * 0.4, 0, 0);
-  SB.head.rotation.set(p.headX * 0.6, headRotY, headRotZ);
+  SB.chest.rotation.set(bodyRotX, bodyRotY * 0.6, bodyRotZ * 0.5);
+  SB.neck.rotation.set(headRotX * 0.4, 0, 0);
+  SB.head.rotation.set(headRotX * 0.6, headRotY, headRotZ);
 
   SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ);
   SB.elbowL.rotation.set(p.elLX, 0, 0);
@@ -1244,9 +1526,18 @@ function updateEnvironmentAndUI() {
   starMat.opacity = starOpacity;
   document.getElementById('ui-time').innerText = `${tp.label} ${TIME_STEP + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 25}`;
 
-  const postureOrEmoIcon = ROBOT.posture === 'crawl'
-    ? '🐛ほふく'
-    : ((ROBOT.posture === 'swim' || ROBOT.posture === 'dive') ? '🏊泳ぎ' : `${eSpec.icon}${eSpec.label}`);
+  let postureOrEmoIcon;
+  if (isWalkingSteps && !currentWalkInWater && currentWalkPosture !== 'crawl') {
+    postureOrEmoIcon = '🚶歩き';
+  } else if (ROBOT.posture === 'crawl') {
+    postureOrEmoIcon = '🐛ほふく';
+  } else if (ROBOT.posture === 'swim' || ROBOT.posture === 'dive') {
+    postureOrEmoIcon = '🏊泳ぎ';
+  } else if (ROBOT.posture === 'sit') {
+    postureOrEmoIcon = ROBOT.emotion === 'normal' ? '🪑座り' : `🪑${eSpec.icon}${eSpec.label}`;
+  } else {
+    postureOrEmoIcon = `${eSpec.icon}${eSpec.label}`;
+  }
   document.getElementById('ui-mood').innerText = `${postureOrEmoIcon}(${sSpec.label}${sSpec.subH}・${bSpec.label}${bSpec.reqWidth})`;
 
   const facingName = getDirNameFromRot(ROBOT.rotY || 0);
@@ -1401,7 +1692,11 @@ document.getElementById('btn-spin').onclick = () => {
   ROBOT.emotion = 'joy';
   const resText = document.getElementById('gacha-result-text');
   if (resText) resText.innerText = `${picked.icon} ${picked.name}`;
-  rebuildTerrainAndItems(); syncRobot3DPosition(); cameraDirty = true; updateEnvironmentAndUI(); saveWorldState();
+  rebuildTerrainAndItems(); syncRobot3DPosition();
+  if (typeof window.playRobotTurnMotion === 'function') {
+    window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'joy', holdMs: 5000, keepEmotion: false });
+  }
+  cameraDirty = true; updateEnvironmentAndUI(); saveWorldState();
   showToast(`${picked.icon} ゲット！`);
 };
 
