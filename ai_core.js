@@ -3,6 +3,7 @@
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
 // ・住人非表示（デフォルト）時は1号機単独データ＆単独JSON枠へ最適化
 // ・共通窓口（ENTITY_HOOKS）経由で周囲地形・障害物・最寄り岸の物理事実を正確に提示
+// ・キャラの特徴5項目をフル表記で送信し、dig説明と実装のズレ（足元誤表記）を解消
 // ・1分割ずつの定速じりじり歩行 → 到着後5秒で自然体（ゆらゆら待機）へ自動復帰を連携
 // ・座る(sit)／しゃがむ(crawl)／寝る(rest)／水中は姿勢を維持し立ち上げない
 // ・通信エラー停止時に歩行・タイマー・モーションを安全リセット
@@ -185,7 +186,7 @@
 [1号機6ゲージ(70良好/40普通/20注意/1危険/0限界)]
 体:${st.health}(${stLbl(st.health)}) 水:${st.thirst}(${stLbl(st.thirst)}) 食:${st.hunger}(${stLbl(st.hunger)}) 元:${st.energy}(${stLbl(st.energy)}) 充:${st.fulfillment}(${st.isZone ? 'ゾーン' : stLbl(st.fulfillment)}) 経:${st.totalExp}
 (1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} 回復 食+${bs.eatHungerGain}/水+${bs.drinkThirstGain})${condLine}
-[特徴+裏] 冒:${tr.adventure}+${hd.adventure}/200 芸:${tr.art}+${hd.art} 力:${tr.power}+${hd.power} 優:${tr.kindness}+${hd.kindness} 賢:${tr.wisdom}+${hd.wisdom}
+[特徴+裏] ぼうけん:${tr.adventure}+${hd.adventure}/200 げいじゅつ:${tr.art}+${hd.art} ちから:${tr.power}+${hd.power} やさしさ:${tr.kindness}+${hd.kindness} かしこさ:${tr.wisdom}+${hd.wisdom}
 [身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘${bs.digQuota}(高${bs.digReachH}) 積${bs.maxStackHeight} 座標(${surr.absX},${surr.absZ}) 向:${facing} ${surr.inWater ? `海中(深${surr.diveDepth}・海水)` : `陸(${ROBOT.posture || 'stand'})`}
 [所持(${surr.bagCount}/${surr.carryCap})] ${surr.bag.length ? surr.bag.join('・') : 'なし'} (うち土:${surr.soilInBag}個)
 [周囲(1分割距離)] 地形:${surr.surroundingsText} / 散らばり土:${surr.nearbySoilText} / 落下物:${surr.nearbyItemsText} / 環境:${entText}${residentSection}
@@ -195,7 +196,7 @@ ${ltmBlock}
 ${shortMemText}
 [1号機動作ID]
 move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳上陸 / dive(target:down/up)
-dig(dir,target:front/down):素手掘り(前か足元downを掘り、土が周囲へ散らばる) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
+dig(dir,target:front/down):素手掘り(正面1マスの壁frontか正面1〜2段下の地面downを掘り、土が周囲へ散らばる) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
 exchange:交換所(距離1)へ持っている土を預ける(累計5個でリンゴ1個獲得・複数回預け可) / ${socialActionsLine}throw(dir):投げる / push(dir):土を押す・蹴り崩す
 eat:食べる(所持or距離1) / drink:湧き水(陸上・距離1のみ・海水不可) / rest:睡眠8T(この時のみlong_memory更新) / play:遊ぶ
 [JSON出力(自然文は日本語のみ・英語禁止)]
@@ -482,7 +483,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '7.1-walk-idle-5s',
+    version: '7.2-dig-fact-fix',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
