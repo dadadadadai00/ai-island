@@ -2,6 +2,7 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
+// ・移動時に1歩ごとの通過ルート配列（stepPath）を返し、3D側で1分割ずつ定速歩行連動
 // ・斜め移動時の角すべり（縦横スライド回り込み）対応
 // ・平地でも dig で目の前の地面（1〜2段下）を掘削可能（施設・住人占有マスは理由付き保護）
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
@@ -582,7 +583,7 @@
 
     const stepUpTol = Math.max(maxClimbUp, Math.max(0, curBaseSubY - destFloorY) + maxClimbUp);
     const clearance = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, destFloorY, stats.wRank, stepUpTol);
-    let nextPosture = (curPosture === 'swim' || curPosture === 'dive') ? 'stand' : curPosture;
+    let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
     if (nextPosture === 'stand' && clearance < stats.standH) {
       if (clearance >= stats.crawlH) nextPosture = 'crawl';
       else return { ok: false, reason: `天井が低すぎて入れない（空き${clearance}段）` };
@@ -809,7 +810,7 @@
       return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
     }
 
-    // 1. move
+    // 1. move（1歩ごとの通過マスを stepPath に記録して定速歩行へ連動）
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -823,6 +824,7 @@
       let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
       let moved = 0, fallDamageTotal = 0, stopReason = '', lastKind = 'walk';
       let slidCorner = false;
+      const stepPath = [];
 
       for (let s = 0; s < reqSteps; s++) {
         let nx = curX + dx, nz = curZ + dz;
@@ -847,11 +849,14 @@
 
         if (!ev.ok) { stopReason = ev.reason; break; }
 
+        const stepRotY = Math.atan2(nx - curX, nz - curZ);
+
         if (ev.waterfallGameOver) {
+          stepPath.push({ absX: nx, absZ: nz, subY: ev.destSubY, posture: 'fall', inWater: true, rotY: stepRotY });
           applyAbsPositionToRobot(nx, nz, ev.destSubY, 'fall');
           saveState();
           return {
-            ok: true, gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
+            ok: true, moved: true, stepPath, gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
             actionLabel: '🌊 冒険心MAXで外洋を越え、大滝から落下した！',
             physicalResult: 'ぼうけん合計200（MAX）に達し、海を越えて滝から落下した（ゲームオーバー）'
           };
@@ -866,17 +871,29 @@
         lastKind = ev.stepKind;
         moved++;
 
+        stepPath.push({
+          absX: curX,
+          absZ: curZ,
+          subY: curY,
+          posture: curPosture,
+          inWater: Boolean(AE.state.inWater),
+          rotY: stepRotY
+        });
+
         if (ev.stepKind === 'scramble_climb' || ev.stepKind === 'high_drop' || ev.stepKind === 'land_from_water') break;
       }
 
       if (moved > 0) {
+        if (typeof ROBOT !== 'undefined' && ROBOT && stepPath.length > 0) {
+          ROBOT.rotY = stepPath[stepPath.length - 1].rotY;
+        }
         applyAbsPositionToRobot(curX, curZ, curY, curPosture);
         saveState();
         const dmgText = fallDamageTotal > 0 ? `（落下ダメージ-${fallDamageTotal}）` : '';
         const slideNote = slidCorner ? '（角を避けて回り込み）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
         return {
-          ok: true, moved: true, fallDamage: fallDamageTotal,
+          ok: true, moved: true, stepPath, fallDamage: fallDamageTotal,
           energyCost: AE.state.inWater ? 5 : Math.max(1, Math.ceil(moved * 0.7)),
           thirstCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
           hungerCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
@@ -901,10 +918,14 @@
           AE.state.inWater = true;
           AE.state.diveDepth = (action === 'dive') ? 1 : 0;
           AE.state.diveTurns = (action === 'dive') ? 1 : 0;
-          applyAbsPositionToRobot(nx, nz, CONST.WATER_SURFACE_SUB_Y - AE.state.diveDepth, 'swim');
+          const subY = CONST.WATER_SURFACE_SUB_Y - AE.state.diveDepth;
+          const rotY = Math.atan2(nx - absX, nz - absZ);
+          applyAbsPositionToRobot(nx, nz, subY, 'swim');
           saveState();
           return {
-            ok: true, moved: true, energyCost: 5, thirstCost: 1, hungerCost: 2,
+            ok: true, moved: true,
+            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, rotY }],
+            energyCost: 5, thirstCost: 1, hungerCost: 2,
             motionHint: action === 'dive' ? 'dive' : 'swim',
             actionLabel: action === 'dive' ? '🤿 海へ潜った' : '🏊 海を泳ぎ始めた',
             physicalResult: action === 'dive' ? '海へ入って水中へ潜った' : '海へ入って泳ぎ始めた'
@@ -934,12 +955,15 @@
       }
 
       const nx = absX + dx, nz = absZ + dz;
+      const swimRotY = (dx !== 0 || dz !== 0) ? Math.atan2(dx, dz) : ((typeof ROBOT !== 'undefined' && ROBOT) ? (ROBOT.rotY || 0) : 0);
       if (isBeyondWaterfallEdgeAbs(nx, nz)) {
         if (isAdventureMax200()) {
           applyAbsPositionToRobot(nx, nz, -25, 'fall');
           saveState();
           return {
-            ok: true, gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
+            ok: true, moved: true,
+            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, rotY: swimRotY }],
+            gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
             actionLabel: '🌊 冒険心MAXで大滝から落下した！',
             physicalResult: 'ぼうけん合計200（MAX）で大滝から落下した（ゲームオーバー）'
           };
@@ -954,11 +978,23 @@
         AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
         applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
         saveState();
-        return { ok: true, moved: true, energyCost: 4, motionHint: 'scramble_climb', actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ上陸した` };
+        return {
+          ok: true, moved: true,
+          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, rotY: swimRotY }],
+          energyCost: 4, motionHint: 'scramble_climb',
+          actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ上陸した`
+        };
       }
-      applyAbsPositionToRobot(nx, nz, CONST.WATER_SURFACE_SUB_Y - (AE.state.diveDepth || 0), AE.state.diveDepth > 0 ? 'dive' : 'swim');
+      const nextSeaY = CONST.WATER_SURFACE_SUB_Y - (AE.state.diveDepth || 0);
+      const nextSeaPosture = AE.state.diveDepth > 0 ? 'dive' : 'swim';
+      applyAbsPositionToRobot(nx, nz, nextSeaY, nextSeaPosture);
       saveState();
-      return { ok: true, moved: true, energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: AE.state.diveDepth > 0 ? 'dive' : 'swim', actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `${dName}へ1分割泳いだ` };
+      return {
+        ok: true, moved: true,
+        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, rotY: swimRotY }],
+        energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: nextSeaPosture,
+        actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `${dName}へ1分割泳いだ`
+      };
     }
 
     // 3. posture
@@ -986,9 +1022,15 @@
           const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, effHooks);
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
+            const jRot = Math.atan2(dx, dz);
             applyAbsPositionToRobot(absX + dx, absZ + dz, ev.destSubY, ev.nextPosture);
             saveState();
-            return { ok: true, moved: true, energyCost: 5, thirstCost: 1, motionHint: 'jump', actionLabel: `🦘 ${dName}へジャンプした`, physicalResult: `${dName}へ1分割ジャンプした` };
+            return {
+              ok: true, moved: true,
+              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), rotY: jRot }],
+              energyCost: 5, thirstCost: 1, motionHint: 'jump',
+              actionLabel: `🦘 ${dName}へジャンプした`, physicalResult: `${dName}へ1分割ジャンプした`
+            };
           }
         }
         return { ok: true, energyCost: 4, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場でジャンプした' };
