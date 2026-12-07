@@ -1,7 +1,8 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
-// ・1分割ずつの定速じりじり歩行＋腕振り控えめ歩行モーション
+// ・1分割ずつの定速歩行＋段差貫通を防ぐL字よじ登り／逆L字落下／階段／入水・上陸モーション
+// ・体格（身長・太さ）に応じた動作スピード・足の上げ幅・着地衝撃吸収の自動連動
 // ・到着後に感情モーションを5秒見せて自然体（ゆらゆら待機）へ自動復帰
 // ・座る(sit)／しゃがむ(crawl)／寝る(sleep)／水中は姿勢を維持し立ち上げない
 // ============================================================================
@@ -24,17 +25,25 @@ let visualPosInitialized = false;
 let currentFootLiftL = 0, currentFootLiftR = 0;
 let healthFlashTimer = null;
 
-// --- 定速じりじり歩行＆5秒自然体復帰コントローラ ---
-const WALK_SPEED_WORLD = 0.46; // 1分割(0.20)あたり約0.43秒の穏やかな定速歩行
+// --- 1分割ステップ軌道・体型連動モーション＆5秒自然体復帰コントローラ ---
+const WALK_SPEED_WORLD = 0.46; // 平地1分割(0.20)あたり約0.43秒の穏やかな定速歩行
 let walkQueue = [];
+let activeStep = null;         // 現在再生中の1分割ステップ（始点・終点・歩種・進行度）
 let isWalkingSteps = false;
 let currentWalkPosture = 'stand';
 let currentWalkInWater = false;
 let currentWalkRotY = Math.PI;
+let currentWalkStepKind = 'flat';
+let currentPoseWaterBlend = 0; // 0:直立 〜 1:水平（泳ぎ／ほふく）
 let pendingArrivalMotion = null;
 let emotionRevertTimer = null;
 let scheduledRevertEmotion = null;
 let lastAnimElapsedTime = null;
+
+function smooth01(x) {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
 
 function clearEmotionRevertTimer() {
   if (emotionRevertTimer) {
@@ -46,7 +55,9 @@ function clearEmotionRevertTimer() {
 
 function clearWalkAnimationState() {
   walkQueue = [];
+  activeStep = null;
   isWalkingSteps = false;
+  currentWalkStepKind = 'flat';
   pendingArrivalMotion = null;
 }
 
@@ -78,6 +89,95 @@ function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
   }, waitMs);
 }
 
+function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank) {
+  const heavyMul = 0.88 + wRank * 0.06; // 太いほど少しどっしりゆっくり
+  const absDiff = Math.abs(diffSub || 0);
+
+  if (stepKind === 'scramble_climb') {
+    const heightEase = 1.24 - hRank * 0.07; // 背が低いほどよじ登りに時間がかかる
+    return Math.max(0.56, (0.40 + absDiff * 0.16 * heightEase) * heavyMul);
+  }
+  if (stepKind === 'land_from_water') {
+    return Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
+  }
+  if (stepKind === 'enter_water') {
+    return Math.max(0.52, 0.50 * heavyMul);
+  }
+  if (stepKind === 'stairs_up') {
+    return Math.max(0.38, (0.34 + absDiff * 0.09) * heavyMul);
+  }
+  if (stepKind === 'safe_drop') {
+    return Math.max(0.42, (0.34 + Math.sqrt(Math.max(1, absDiff)) * 0.13) * heavyMul);
+  }
+  if (stepKind === 'high_drop') {
+    return Math.max(0.58, (0.44 + Math.sqrt(Math.max(1, absDiff)) * 0.17) * heavyMul);
+  }
+  if (stepKind === 'jump_step') {
+    return Math.max(0.46, (0.40 + absDiff * 0.06) * heavyMul);
+  }
+  if (stepKind === 'waterfall_fall') {
+    return 0.95;
+  }
+  if (stepKind === 'swim') {
+    return Math.max(0.42, (Math.max(0.18, horizDist) / 0.40) * heavyMul);
+  }
+  return Math.max(0.34, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
+}
+
+function startNextQueuedStep() {
+  if (!walkQueue.length) {
+    activeStep = null;
+    isWalkingSteps = false;
+    currentWalkStepKind = 'flat';
+    const arrival = pendingArrivalMotion;
+    pendingArrivalMotion = null;
+    if (arrival) {
+      ROBOT.emotion = arrival.finalEmotion;
+      ROBOT.bulbEmotion = null;
+      if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+      if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
+    }
+    return false;
+  }
+
+  const next = walkQueue.shift();
+  const AE = window.ActionEngine;
+  const stats = AE ? AE.getBodyStats() : { hRank: 1, wRank: 1 };
+  const sx = currentVisualPos.x;
+  const sy = currentVisualPos.y;
+  const sz = currentVisualPos.z;
+  const horizDist = Math.hypot(next.x - sx, next.z - sz);
+  const diffSub = Number.isFinite(next.diffSub) ? next.diffSub : Math.round((next.y - sy) / 0.20);
+  let kind = next.stepKind || 'flat';
+  if ((kind === 'stairs_up' || kind === 'scramble_climb') && diffSub <= 0) kind = 'flat';
+  if ((kind === 'safe_drop' || kind === 'high_drop') && diffSub >= 0) kind = 'flat';
+
+  const duration = computeStepDurationSec(kind, diffSub, horizDist, stats.hRank, stats.wRank);
+
+  activeStep = {
+    sx, sy, sz,
+    ex: next.x, ey: next.y, ez: next.z,
+    rotY: next.rotY,
+    posture: next.posture,
+    inWater: next.inWater,
+    stepKind: kind,
+    diffSub,
+    hRank: stats.hRank,
+    wRank: stats.wRank,
+    elapsed: 0,
+    duration,
+    ghostLinear: Boolean(next.ghostLinear)
+  };
+
+  currentWalkPosture = next.posture;
+  currentWalkInWater = next.inWater;
+  currentWalkRotY = next.rotY;
+  currentWalkStepKind = kind;
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  return true;
+}
+
 window.playRobotTurnMotion = function(opts = {}) {
   clearEmotionRevertTimer();
   const AE = window.ActionEngine;
@@ -86,6 +186,7 @@ window.playRobotTurnMotion = function(opts = {}) {
   const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
   const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
   const keepEmotion = Boolean(opts.keepEmotion);
+  const ghostLinear = Boolean(opts.ghostLinear); // 将来のお化けキャラ等では直線すり抜けを再利用可能
 
   if (rawPath.length > 0 && AE && typeof AE.getFootprintRect === 'function') {
     walkQueue = rawPath.map(st => {
@@ -97,17 +198,17 @@ window.playRobotTurnMotion = function(opts = {}) {
         z: rect.centerWZ,
         rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
         posture: st.posture || 'stand',
-        inWater: Boolean(st.inWater)
+        inWater: Boolean(st.inWater),
+        stepKind: st.stepKind || 'flat',
+        diffSub: Number.isFinite(st.diffSub) ? st.diffSub : null,
+        ghostLinear
       };
     });
     isWalkingSteps = true;
-    currentWalkPosture = walkQueue[0].posture;
-    currentWalkInWater = walkQueue[0].inWater;
-    currentWalkRotY = walkQueue[0].rotY;
     pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion };
-    // 移動中は自然体ベースで穏やかな歩行アニメを見せる
     ROBOT.emotion = 'normal';
     ROBOT.bulbEmotion = null;
+    startNextQueuedStep();
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
     return;
@@ -120,6 +221,238 @@ window.playRobotTurnMotion = function(opts = {}) {
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
 };
+
+// 歩種ごとの自然な3D軌道座標（ブロック貫通を防止するL字・逆L字・放物線軌道）
+function evaluateActiveStepTrajectory(st, u, scaleY) {
+  const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, ghostLinear } = st;
+  const dx = ex - sx, dy = ey - sy, dz = ez - sz;
+
+  if (ghostLinear || stepKind === 'flat' || stepKind === 'swim') {
+    const hT = u;
+    const yT = u;
+    const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
+    return { x: sx + dx * hT, y: sy + dy * yT, z: sz + dz * hT, waterBlend, phaseTag: stepKind, localU: u };
+  }
+
+  // 階段・小段差登り：先に足を上げて高さを確保してから前へ踏み込む
+  if (stepKind === 'stairs_up') {
+    if (u < 0.48) {
+      const p = smooth01(u / 0.48);
+      const liftArc = Math.sin(p * Math.PI) * Math.min(0.05, 0.03 + scaleY * 0.03);
+      return {
+        x: sx + dx * (0.24 * p),
+        y: sy + dy * p + liftArc,
+        z: sz + dz * (0.24 * p),
+        waterBlend: st.posture === 'crawl' ? 1 : 0,
+        phaseTag: 'stairs_lift',
+        localU: p
+      };
+    }
+    const p = smooth01((u - 0.48) / 0.52);
+    return {
+      x: sx + dx * (0.24 + 0.76 * p),
+      y: ey,
+      z: sz + dz * (0.24 + 0.76 * p),
+      waterBlend: st.posture === 'crawl' ? 1 : 0,
+      phaseTag: 'stairs_step',
+      localU: p
+    };
+  }
+
+  // よじ登り（L字3段階：壁際接近 → 壁に沿って垂直上昇 → 上段へ乗り込み）
+  if (stepKind === 'scramble_climb') {
+    if (u < 0.18) {
+      const p = smooth01(u / 0.18);
+      return {
+        x: sx + dx * (0.16 * p),
+        y: sy,
+        z: sz + dz * (0.16 * p),
+        waterBlend: 0,
+        phaseTag: 'climb_approach',
+        localU: p
+      };
+    }
+    if (u < 0.76) {
+      const p = smooth01((u - 0.18) / 0.58);
+      return {
+        x: sx + dx * (0.16 + 0.08 * p),
+        y: sy + dy * p,
+        z: sz + dz * (0.16 + 0.08 * p),
+        waterBlend: 0,
+        phaseTag: 'climb_pull',
+        localU: p
+      };
+    }
+    const p = smooth01((u - 0.76) / 0.24);
+    const hop = Math.sin(p * Math.PI) * 0.025;
+    return {
+      x: sx + dx * (0.24 + 0.76 * p),
+      y: ey + hop,
+      z: sz + dz * (0.24 + 0.76 * p),
+      waterBlend: st.posture === 'crawl' ? p : 0,
+      phaseTag: 'climb_mantle',
+      localU: p
+    };
+  }
+
+  // 海から地上へ上がる（泳ぎ接近 → 岸へ手をかけて垂直引き上げ＆体起こし → 上陸）
+  if (stepKind === 'land_from_water') {
+    if (u < 0.24) {
+      const p = smooth01(u / 0.24);
+      return {
+        x: sx + dx * (0.20 * p),
+        y: sy,
+        z: sz + dz * (0.20 * p),
+        waterBlend: 1 - 0.25 * p,
+        phaseTag: 'land_approach',
+        localU: p
+      };
+    }
+    if (u < 0.76) {
+      const p = smooth01((u - 0.24) / 0.52);
+      return {
+        x: sx + dx * (0.20 + 0.08 * p),
+        y: sy + dy * p,
+        z: sz + dz * (0.20 + 0.08 * p),
+        waterBlend: Math.max(0, 0.75 * (1 - p)),
+        phaseTag: 'climb_pull',
+        localU: p
+      };
+    }
+    const p = smooth01((u - 0.76) / 0.24);
+    return {
+      x: sx + dx * (0.28 + 0.72 * p),
+      y: ey + Math.sin(p * Math.PI) * 0.02,
+      z: sz + dz * (0.28 + 0.72 * p),
+      waterBlend: st.posture === 'crawl' ? p : 0,
+      phaseTag: 'climb_mantle',
+      localU: p
+    };
+  }
+
+  // 段差を下りる／高所飛び降り（逆L字：フチから水平踏み出し → 重力落下 → 着地衝撃吸収）
+  if (stepKind === 'safe_drop' || stepKind === 'high_drop') {
+    const isHigh = (stepKind === 'high_drop');
+    const stepOutEnd = 0.34;
+    const fallEnd = isHigh ? 0.74 : 0.80;
+    if (u < stepOutEnd) {
+      const p = smooth01(u / stepOutEnd);
+      const smallHop = Math.sin(p * Math.PI) * Math.min(0.05, 0.025 + scaleY * 0.02);
+      return {
+        x: sx + dx * (0.74 * p),
+        y: sy + smallHop,
+        z: sz + dz * (0.74 * p),
+        waterBlend: st.posture === 'crawl' ? 1 : 0,
+        phaseTag: 'drop_stepout',
+        localU: p
+      };
+    }
+    if (u < fallEnd) {
+      const p = (u - stepOutEnd) / (fallEnd - stepOutEnd);
+      const grav = p * p; // 重力加速落下
+      return {
+        x: sx + dx * (0.74 + 0.26 * p),
+        y: sy + dy * grav,
+        z: sz + dz * (0.74 + 0.26 * p),
+        waterBlend: st.posture === 'crawl' ? 1 : 0,
+        phaseTag: isHigh ? 'drop_fall_high' : 'drop_fall',
+        localU: p
+      };
+    }
+    const p = (u - fallEnd) / (1 - fallEnd);
+    return {
+      x: ex,
+      y: ey,
+      z: ez,
+      waterBlend: st.posture === 'crawl' ? 1 : 0,
+      phaseTag: isHigh ? 'drop_land_high' : 'drop_land',
+      localU: p
+    };
+  }
+
+  // 陸から海へ入る（岸から軽く飛び込み → 着水沈み込み＆浮上して泳ぎ姿勢へ）
+  if (stepKind === 'enter_water') {
+    if (u < 0.36) {
+      const p = smooth01(u / 0.36);
+      const arc = Math.sin(p * Math.PI) * Math.min(0.08, 0.04 + scaleY * 0.04);
+      return {
+        x: sx + dx * (0.62 * p),
+        y: sy + arc,
+        z: sz + dz * (0.62 * p),
+        waterBlend: p * 0.55,
+        phaseTag: 'water_dive_out',
+        localU: p
+      };
+    }
+    if (u < 0.78) {
+      const p = (u - 0.36) / 0.42;
+      const grav = p * p;
+      return {
+        x: sx + dx * (0.62 + 0.38 * p),
+        y: sy + dy * grav,
+        z: sz + dz * (0.62 + 0.38 * p),
+        waterBlend: 0.55 + 0.45 * p,
+        phaseTag: 'water_splash',
+        localU: p
+      };
+    }
+    const p = (u - 0.78) / 0.22;
+    const dip = -Math.sin(p * Math.PI) * 0.06;
+    return {
+      x: ex,
+      y: ey + dip,
+      z: ez,
+      waterBlend: 1,
+      phaseTag: 'water_settle',
+      localU: p
+    };
+  }
+
+  // ジャンプ移動（登り時は先に高さを確保して放物線ジャンプ＋着地クッション）
+  if (stepKind === 'jump_step') {
+    const landStart = 0.82;
+    if (u < landStart) {
+      const p = u / landStart;
+      const hT = (diffSub > 0) ? Math.pow(p, 1.35) : p;
+      const apex = Math.max(sy, ey) + Math.max(0.14, 0.10 + scaleY * 0.14);
+      const baseY = sy + dy * smooth01(p);
+      const arc = 4 * p * (1 - p) * Math.max(0.08, apex - Math.max(sy, ey));
+      return {
+        x: sx + dx * hT,
+        y: baseY + arc,
+        z: sz + dz * hT,
+        waterBlend: st.inWater ? p : 0,
+        phaseTag: 'jump_air',
+        localU: p
+      };
+    }
+    const p = (u - landStart) / (1 - landStart);
+    return {
+      x: ex,
+      y: ey,
+      z: ez,
+      waterBlend: st.inWater ? 1 : 0,
+      phaseTag: 'drop_land',
+      localU: p
+    };
+  }
+
+  // 大滝落下
+  if (stepKind === 'waterfall_fall') {
+    const hT = Math.min(1, u * 2.2);
+    const grav = u * u;
+    return {
+      x: sx + dx * hT,
+      y: sy + dy * grav,
+      z: sz + dz * hT,
+      waterBlend: 0.4,
+      phaseTag: 'drop_fall_high',
+      localU: u
+    };
+  }
+
+  return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend: st.inWater ? 1 : 0, phaseTag: 'flat', localU: u };
+}
 
 function resetFpvToRobotFront() {
   fpvYawOffset = 0;
@@ -833,15 +1166,16 @@ function getTargetCharacterWorldPos(useInstantRot = false) {
   return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false, footLiftL: 0, footLiftR: 0 };
 }
 
+function applyRobotPoseGroupBlend(waterBlend, sSpec) {
+  const b = Math.max(0, Math.min(1, Number(waterBlend) || 0));
+  robotPoseGroup.rotation.x = (Math.PI / 2) * b;
+  robotPoseGroup.position.set(0, 0.18 * sSpec.scaleY * b, -0.35 * sSpec.scaleY * b);
+}
+
 function applyRobotPoseGroupTransform(posture, inWater, sSpec) {
   const isSwimOrCrawl = (posture === 'crawl' || posture === 'swim' || posture === 'dive' || inWater);
-  if (isSwimOrCrawl) {
-    robotPoseGroup.rotation.x = Math.PI / 2;
-    robotPoseGroup.position.set(0, 0.18 * sSpec.scaleY, -0.35 * sSpec.scaleY);
-  } else {
-    robotPoseGroup.rotation.x = 0;
-    robotPoseGroup.position.set(0, 0, 0);
-  }
+  currentPoseWaterBlend = isSwimOrCrawl ? 1 : 0;
+  applyRobotPoseGroupBlend(currentPoseWaterBlend, sSpec);
 }
 
 function syncRobot3DPosition(instant = false) {
@@ -849,7 +1183,6 @@ function syncRobot3DPosition(instant = false) {
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
   const target = getTargetCharacterWorldPos(true);
 
-  // 手動で表現モーダルから別モーションへ切り替えた場合は旧復帰タイマーを解除
   if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) {
     clearEmotionRevertTimer();
   }
@@ -871,11 +1204,267 @@ function syncRobot3DPosition(instant = false) {
 
   robotPoseGroup.scale.set(bSpec.scaleX, sSpec.scaleY, bSpec.scaleZ);
 
-  const activePosture = isWalkingSteps ? currentWalkPosture : ROBOT.posture;
-  const activeInWater = isWalkingSteps ? currentWalkInWater : target.inWater;
-  applyRobotPoseGroupTransform(activePosture, activeInWater, sSpec);
+  if (!isWalkingSteps) {
+    applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
+  }
 
   applyRobotBulbColor();
+}
+
+// --- 移動ステップ中の専用モーション（平地歩行・階段・よじ登り・段差降り・入水・上陸・泳ぎ・ほふく） ---
+function applyActiveStepRigPose(t, st, traj) {
+  const phaseTag = traj.phaseTag;
+  const lu = traj.localU;
+  const isStick = (ROBOT.rigType === 'stick');
+  const hFactor = Math.max(0.75, 1.35 - (st.hRank || 1) * 0.12); // 小柄ほど動きを大きく
+
+  boxTool.visible = false;
+  stickTool.visible = false;
+
+  // 1. 泳ぎ／水際アプローチ／着水直後
+  if (phaseTag === 'swim' || phaseTag === 'land_approach' || phaseTag === 'water_settle') {
+    const sw = Math.sin(t * 7.8);
+    if (!isStick) {
+      boxRigGroup.position.set(0, Math.sin(t * 3.5) * 0.025, 0);
+      boxRigGroup.rotation.set(0, sw * 0.15, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 2.6, 0, 0);
+      boxArmLPivot.rotation.set(-2.3 + sw * 0.65, 0, 0.35);
+      boxArmRPivot.rotation.set(-2.3 - sw * 0.65, 0, -0.35);
+      boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(-sw * 0.55, 0, 0);
+      boxLegRPivot.rotation.set(sw * 0.55, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 + Math.sin(t * 3.5) * 0.025, 0);
+    SB.pelvis.rotation.set(0, sw * 0.12, 0);
+    SB.chest.rotation.set(0, sw * 0.18, 0);
+    SB.neck.rotation.set(0, 0, 0);
+    SB.head.rotation.set(-Math.PI / 2.5, 0, 0);
+    SB.shoulderL.rotation.set(-2.45 + sw * 0.72, 0, 0.35); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.45 - sw * 0.72, 0, -0.35); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.2 - sw * 0.55, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.4, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.2 + sw * 0.55, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.4, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    return;
+  }
+
+  // 2. 海への飛び込み（入水ジャンプ）
+  if (phaseTag === 'water_dive_out' || phaseTag === 'water_splash') {
+    const reach = phaseTag === 'water_dive_out' ? smooth01(lu) : 1.0;
+    if (!isStick) {
+      boxRigGroup.position.set(0, 0, 0);
+      boxRigGroup.rotation.set(0.18 * reach, 0, 0);
+      boxHeadPivot.rotation.set(-0.45 * reach, 0, 0);
+      boxArmLPivot.rotation.set(-2.6 * reach, 0, 0.22);
+      boxArmRPivot.rotation.set(-2.6 * reach, 0, -0.22);
+      boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(0.35 * reach, 0, 0);
+      boxLegRPivot.rotation.set(0.25 * reach, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38, 0);
+    SB.pelvis.rotation.set(0.15 * reach, 0, 0);
+    SB.chest.rotation.set(0.18 * reach, 0, 0);
+    SB.neck.rotation.set(-0.25 * reach, 0, 0);
+    SB.head.rotation.set(-0.35 * reach, 0, 0);
+    SB.shoulderL.rotation.set(-2.7 * reach, 0, 0.20); SB.elbowL.rotation.set(-0.15, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.7 * reach, 0, -0.20); SB.elbowR.rotation.set(-0.15, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(0.25 * reach, 0, 0); SB.kneeL.rotation.set(0.20 * reach, 0, 0); SB.ankleL.rotation.set(0.20 * reach, 0, 0);
+    SB.hipR.rotation.set(0.18 * reach, 0, 0); SB.kneeR.rotation.set(0.25 * reach, 0, 0); SB.ankleR.rotation.set(0.20 * reach, 0, 0);
+    return;
+  }
+
+  // 3. よじ登り（壁登り・上陸の引き上げ＆乗り込み）
+  if (phaseTag === 'climb_approach' || phaseTag === 'climb_pull' || phaseTag === 'climb_mantle') {
+    const cyc = Math.sin(t * (9.5 + hFactor * 2.5));
+    const isPull = (phaseTag === 'climb_pull');
+    const isMantle = (phaseTag === 'climb_mantle');
+    const mantleEase = isMantle ? (1 - lu) : 1;
+
+    if (!isStick) {
+      boxRigGroup.position.set(0, isPull ? Math.abs(cyc) * 0.025 : 0, 0);
+      boxRigGroup.rotation.set(isPull ? 0.22 : (0.28 * mantleEase), 0, isPull ? cyc * 0.08 : 0);
+      boxHeadPivot.rotation.set(isPull ? -0.35 : -0.15 * mantleEase, 0, 0);
+      boxArmLPivot.rotation.set(isPull ? (-1.95 + cyc * 0.55) : (-1.1 * mantleEase), 0, 0.14);
+      boxArmRPivot.rotation.set(isPull ? (-1.95 - cyc * 0.55) : (-1.1 * mantleEase), 0, -0.14);
+      boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(isPull ? (-0.65 - cyc * 0.40) : (-0.35 * mantleEase), 0, 0);
+      boxLegRPivot.rotation.set(isPull ? (-0.65 + cyc * 0.40) : (-0.35 * mantleEase), 0, 0);
+      return;
+    }
+
+    SB.pelvis.position.set(0, 0.38 - (isMantle ? 0.04 * mantleEase : 0.02), 0);
+    SB.pelvis.rotation.set(0.12 * mantleEase, isPull ? cyc * 0.08 : 0, isPull ? cyc * 0.05 : 0);
+    SB.chest.rotation.set(isPull ? 0.24 : (0.30 * mantleEase), isPull ? -cyc * 0.10 : 0, 0);
+    SB.neck.rotation.set(isPull ? -0.18 : 0, 0, 0);
+    SB.head.rotation.set(isPull ? -0.28 : (-0.12 * mantleEase), 0, 0);
+
+    const armL = isPull ? (-1.85 + cyc * 0.58) : (-1.15 * mantleEase);
+    const armR = isPull ? (-1.85 - cyc * 0.58) : (-1.15 * mantleEase);
+    const elbL = isPull ? (-0.55 - Math.max(0, cyc) * 0.45) : (-0.45 * mantleEase);
+    const elbR = isPull ? (-0.55 - Math.max(0, -cyc) * 0.45) : (-0.45 * mantleEase);
+    SB.shoulderL.rotation.set(armL, 0, 0.14); SB.elbowL.rotation.set(elbL, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(armR, 0, -0.14); SB.elbowR.rotation.set(elbR, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+
+    const legUpL = isPull ? (0.55 + Math.max(0, -cyc) * 0.55 * hFactor) : (0.45 * mantleEase);
+    const legUpR = isPull ? (0.55 + Math.max(0, cyc) * 0.55 * hFactor) : (0.45 * mantleEase);
+    SB.hipL.rotation.set(-legUpL, 0, 0); SB.kneeL.rotation.set(legUpL * 1.15, 0, 0); SB.ankleL.rotation.set(-0.25, 0, 0);
+    SB.hipR.rotation.set(-legUpR, 0, 0); SB.kneeR.rotation.set(legUpR * 1.15, 0, 0); SB.ankleR.rotation.set(-0.25, 0, 0);
+    return;
+  }
+
+  // 4. 階段・小段差登り（片足をしっかり上げて踏み込む）
+  if (phaseTag === 'stairs_lift' || phaseTag === 'stairs_step') {
+    const liftAmt = (phaseTag === 'stairs_lift' ? Math.sin(lu * Math.PI * 0.5) : (1 - lu)) * Math.min(1.0, 0.65 * hFactor);
+    if (!isStick) {
+      boxRigGroup.position.set(0, liftAmt * 0.03, 0);
+      boxRigGroup.rotation.set(0.12, 0, liftAmt * 0.04);
+      boxHeadPivot.rotation.set(-0.08, 0, 0);
+      boxArmLPivot.rotation.set(-0.30 * liftAmt, 0, 0.08);
+      boxArmRPivot.rotation.set(0.28 * liftAmt, 0, -0.08);
+      boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(-0.78 * liftAmt, 0, 0);
+      boxLegRPivot.rotation.set(0.24 * liftAmt, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 - 0.02 * (1 - liftAmt), 0);
+    SB.pelvis.rotation.set(0.06, 0.05 * liftAmt, 0.03 * liftAmt);
+    SB.chest.rotation.set(0.14, -0.05 * liftAmt, 0);
+    SB.neck.rotation.set(-0.06, 0, 0);
+    SB.head.rotation.set(-0.06, 0, 0);
+    SB.shoulderL.rotation.set(-0.28 * liftAmt, 0, 0.08); SB.elbowL.rotation.set(-0.32, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(0.32 * liftAmt, 0, -0.08); SB.elbowR.rotation.set(-0.38, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.92 * liftAmt, 0, 0); SB.kneeL.rotation.set(1.05 * liftAmt, 0, 0); SB.ankleL.rotation.set(-0.18 * liftAmt, 0, 0);
+    SB.hipR.rotation.set(0.22 * liftAmt, 0, 0); SB.kneeR.rotation.set(0.25, 0, 0); SB.ankleR.rotation.set(-0.10, 0, 0);
+    return;
+  }
+
+  // 5. 段差を下りる／ジャンプ空中／着地衝撃吸収
+  if (phaseTag === 'drop_stepout' || phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'drop_land' || phaseTag === 'drop_land_high' || phaseTag === 'jump_air') {
+    const isAir = (phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'jump_air');
+    const isHigh = (phaseTag === 'drop_fall_high' || phaseTag === 'drop_land_high');
+    const isLand = (phaseTag === 'drop_land' || phaseTag === 'drop_land_high');
+
+    if (isLand) {
+      // 着地クッション：最初に沈み込み、後半でスッと立ち直る
+      const squatCurve = Math.sin(lu * Math.PI);
+      const squat = squatCurve * (isHigh ? 1.0 : 0.55);
+      if (!isStick) {
+        boxRigGroup.position.set(0, -0.09 * squat, 0);
+        boxRigGroup.rotation.set(0.26 * squat, 0, isHigh ? Math.sin(lu * Math.PI * 2) * 0.08 : 0);
+        boxHeadPivot.rotation.set(-0.12 * squat, 0, 0);
+        boxArmLPivot.rotation.set(-0.45 * squat, 0, 0.35 * squat);
+        boxArmRPivot.rotation.set(-0.45 * squat, 0, -0.35 * squat);
+        boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+        boxLegLPivot.rotation.set(-0.55 * squat, 0, 0);
+        boxLegRPivot.rotation.set(-0.55 * squat, 0, 0);
+        return;
+      }
+      SB.pelvis.position.set(0, 0.38 - 0.11 * squat, 0);
+      SB.pelvis.rotation.set(0.12 * squat, 0, isHigh ? Math.sin(lu * Math.PI * 2) * 0.06 : 0);
+      SB.chest.rotation.set(0.28 * squat, 0, 0);
+      SB.neck.rotation.set(-0.12 * squat, 0, 0);
+      SB.head.rotation.set(-0.14 * squat, 0, 0);
+      SB.shoulderL.rotation.set(-0.40 * squat, 0, 0.25 + 0.35 * squat); SB.elbowL.rotation.set(-0.55 * squat, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+      SB.shoulderR.rotation.set(-0.40 * squat, 0, -0.25 - 0.35 * squat); SB.elbowR.rotation.set(-0.55 * squat, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+      SB.hipL.rotation.set(-0.85 * squat, 0, 0); SB.kneeL.rotation.set(1.45 * squat, 0, 0); SB.ankleL.rotation.set(-0.55 * squat, 0, 0);
+      SB.hipR.rotation.set(-0.85 * squat, 0, 0); SB.kneeR.rotation.set(1.45 * squat, 0, 0); SB.ankleR.rotation.set(-0.55 * squat, 0, 0);
+      return;
+    }
+
+    // 踏み出し・空中バランスポーズ
+    const spread = isAir ? (isHigh ? 1.05 : 0.72) : (0.35 * lu);
+    const flail = (isHigh && isAir) ? Math.sin(t * 18) * 0.28 : 0;
+    if (!isStick) {
+      boxRigGroup.position.set(0, 0, 0);
+      boxRigGroup.rotation.set(isAir ? -0.06 : 0.10, 0, flail * 0.25);
+      boxHeadPivot.rotation.set(isAir ? 0.14 : 0.06, 0, 0);
+      boxArmLPivot.rotation.set(-0.45 * spread + flail, 0, 0.75 * spread);
+      boxArmRPivot.rotation.set(-0.45 * spread - flail, 0, -0.75 * spread);
+      boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(-0.32 * spread + flail * 0.5, 0, 0);
+      boxLegRPivot.rotation.set(0.24 * spread - flail * 0.5, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38, 0);
+    SB.pelvis.rotation.set(isAir ? -0.05 : 0.08, 0, flail * 0.2);
+    SB.chest.rotation.set(isAir ? 0.06 : 0.14, 0, 0);
+    SB.neck.rotation.set(0.08, 0, 0);
+    SB.head.rotation.set(0.14, 0, 0);
+    SB.shoulderL.rotation.set(-0.45 * spread + flail, 0, 0.85 * spread); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-0.45 * spread - flail, 0, -0.85 * spread); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.45 * spread + flail * 0.4, 0, 0); SB.kneeL.rotation.set(0.55 * spread, 0, 0); SB.ankleL.rotation.set(0.15, 0, 0);
+    SB.hipR.rotation.set(0.18 * spread - flail * 0.4, 0, 0); SB.kneeR.rotation.set(0.35 * spread, 0, 0); SB.ankleR.rotation.set(0.15, 0, 0);
+    return;
+  }
+
+  // 6. ほふく前進
+  if (st.posture === 'crawl') {
+    const cw = Math.sin(t * 5.8);
+    if (!isStick) {
+      boxRigGroup.position.set(0, cw * 0.015, 0);
+      boxRigGroup.rotation.set(0, cw * 0.08, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 3, 0, 0);
+      boxArmLPivot.rotation.set(-2.1 + cw * 0.35, 0, 0.15);
+      boxArmRPivot.rotation.set(-2.1 - cw * 0.35, 0, -0.15);
+      boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+      boxLegLPivot.rotation.set(-cw * 0.35, 0, 0);
+      boxLegRPivot.rotation.set(cw * 0.35, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 + cw * 0.015, 0);
+    SB.pelvis.rotation.set(0, 0, 0);
+    SB.chest.rotation.set(0, cw * 0.10, 0);
+    SB.neck.rotation.set(0, 0, 0);
+    SB.head.rotation.set(-Math.PI / 2.8, 0, 0);
+    SB.shoulderL.rotation.set(-2.1 + cw * 0.36, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.1 - cw * 0.36, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.4 - cw * 0.32, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.4 + cw * 0.32, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    return;
+  }
+
+  // 7. 平地歩行（1分割ずつじりじり歩く・腕振り控えめ）
+  const walkPhase = t * 6.4;
+  const wSin = Math.sin(walkPhase);
+  const wBounce = Math.abs(wSin) * 0.018;
+  const armSwing = wSin * 0.24;
+  const legSwing = wSin * 0.36;
+
+  if (!isStick) {
+    boxRigGroup.position.set(0, wBounce, 0);
+    boxRigGroup.rotation.set(0.05, 0, wSin * 0.03);
+    boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
+    boxArmLPivot.rotation.set(-armSwing, 0, 0.05);
+    boxArmRPivot.rotation.set(armSwing, 0, -0.05);
+    boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+    boxLegLPivot.rotation.set(legSwing, 0, 0);
+    boxLegRPivot.rotation.set(-legSwing, 0, 0);
+    return;
+  }
+
+  SB.pelvis.position.set(0, 0.38 + wBounce, 0);
+  SB.pelvis.rotation.set(0, wSin * 0.04, wSin * 0.03);
+  SB.chest.rotation.set(0.06, -wSin * 0.05, -wSin * 0.02);
+  SB.neck.rotation.set(-0.02, 0, 0);
+  SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
+
+  SB.shoulderL.rotation.set(-armSwing, 0, 0.06);
+  SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0);
+  SB.wristL.rotation.set(0, 0, 0);
+
+  SB.shoulderR.rotation.set(armSwing, 0, -0.06);
+  SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0);
+  SB.wristR.rotation.set(0, 0, 0);
+
+  const kL = 0.10 + Math.max(0, -wSin) * 0.34;
+  const kR = 0.10 + Math.max(0, wSin) * 0.34;
+  SB.hipL.rotation.set(legSwing - 0.06, 0, 0);
+  SB.kneeL.rotation.set(kL, 0, 0);
+  SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
+
+  SB.hipR.rotation.set(-legSwing - 0.06, 0, 0);
+  SB.kneeR.rotation.set(kR, 0, 0);
+  SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
 }
 
 function updateRobotUnifiedAnimation(t) {
@@ -892,118 +1481,60 @@ function updateRobotUnifiedAnimation(t) {
     visualPosInitialized = true;
   }
 
-  // --- 1分割ずつの定速じりじり移動処理 ---
-  if (isWalkingSteps && walkQueue.length > 0) {
-    const wp = walkQueue[0];
-    currentWalkPosture = wp.posture;
-    currentWalkInWater = wp.inWater;
-    currentWalkRotY = wp.rotY;
+  // --- 1分割ずつの自然軌道ステップ再生 ---
+  if (isWalkingSteps) {
+    if (!activeStep) startNextQueuedStep();
+    if (activeStep) {
+      activeStep.elapsed += dt;
+      const u = Math.min(1, activeStep.elapsed / Math.max(0.05, activeStep.duration));
+      const traj = evaluateActiveStepTrajectory(activeStep, u, sSpec.scaleY);
 
-    const dx = wp.x - currentVisualPos.x;
-    const dyW = wp.y - currentVisualPos.y;
-    const dz = wp.z - currentVisualPos.z;
-    const dist = Math.hypot(dx, dyW, dz);
-    const maxStepDist = WALK_SPEED_WORLD * dt;
+      currentVisualPos.set(traj.x, traj.y, traj.z);
+      robotGroup.position.copy(currentVisualPos);
+      currentPoseWaterBlend = traj.waterBlend;
+      applyRobotPoseGroupBlend(currentPoseWaterBlend, sSpec);
 
-    if (dist <= maxStepDist || dist < 0.002) {
-      currentVisualPos.set(wp.x, wp.y, wp.z);
-      walkQueue.shift();
-      if (walkQueue.length === 0) {
-        isWalkingSteps = false;
-        const arrival = pendingArrivalMotion;
-        pendingArrivalMotion = null;
-        if (arrival) {
-          ROBOT.emotion = arrival.finalEmotion;
-          ROBOT.bulbEmotion = null;
-          if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
-          if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-          scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
-        }
+      let diffRot = activeStep.rotY - robotGroup.rotation.y;
+      while (diffRot > Math.PI) diffRot -= Math.PI * 2;
+      while (diffRot < -Math.PI) diffRot += Math.PI * 2;
+      robotGroup.rotation.y += diffRot * 0.25;
+
+      currentFootLiftL *= 0.78;
+      currentFootLiftR *= 0.78;
+      cameraDirty = true;
+
+      applyActiveStepRigPose(t, activeStep, traj);
+
+      if (u >= 1) {
+        currentVisualPos.set(activeStep.ex, activeStep.ey, activeStep.ez);
+        activeStep = null;
+        startNextQueuedStep();
       }
-    } else {
-      const ratio = maxStepDist / dist;
-      currentVisualPos.x += dx * ratio;
-      currentVisualPos.y += dyW * ratio;
-      currentVisualPos.z += dz * ratio;
+      return;
     }
-
-    currentFootLiftL *= 0.80;
-    currentFootLiftR *= 0.80;
-    cameraDirty = true;
-  } else {
-    const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
-    currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
-    currentVisualPos.y += (target.y - currentVisualPos.y) * 0.16;
-    currentVisualPos.z += (target.z - currentVisualPos.z) * 0.16;
-    currentFootLiftL += ((target.footLiftL || 0) - currentFootLiftL) * 0.22;
-    currentFootLiftR += ((target.footLiftR || 0) - currentFootLiftR) * 0.22;
-    if (dist > 0.002) cameraDirty = true;
   }
 
+  // --- 静止・感情・待機モーション ---
+  const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
+  currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
+  currentVisualPos.y += (target.y - currentVisualPos.y) * 0.16;
+  currentVisualPos.z += (target.z - currentVisualPos.z) * 0.16;
+  currentFootLiftL += ((target.footLiftL || 0) - currentFootLiftL) * 0.22;
+  currentFootLiftR += ((target.footLiftR || 0) - currentFootLiftR) * 0.22;
+  if (dist > 0.002) cameraDirty = true;
+
   robotGroup.position.copy(currentVisualPos);
+  applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
 
-  const activePosture = isWalkingSteps ? currentWalkPosture : ROBOT.posture;
-  const activeInWater = isWalkingSteps ? currentWalkInWater : target.inWater;
-  applyRobotPoseGroupTransform(activePosture, activeInWater, sSpec);
-
-  const desiredRotY = isWalkingSteps ? currentWalkRotY : (ROBOT.rotY || 0);
+  const desiredRotY = ROBOT.rotY || 0;
   let diffRot = desiredRotY - robotGroup.rotation.y;
   while (diffRot > Math.PI) diffRot -= Math.PI * 2;
   while (diffRot < -Math.PI) diffRot += Math.PI * 2;
   robotGroup.rotation.y += diffRot * 0.22;
 
-  const isSwim = (activePosture === 'swim' || activePosture === 'dive' || activeInWater);
-  const isCrawl = (activePosture === 'crawl');
-  const isSitPosture = (!isSwim && !isCrawl && activePosture === 'sit');
-
-  // --- 歩行中（1分割ずつじりじり歩く・腕振り控えめ）専用モーション ---
-  if (isWalkingSteps && !isSwim && !isCrawl) {
-    const walkPhase = t * 6.4;
-    const wSin = Math.sin(walkPhase);
-    const wBounce = Math.abs(wSin) * 0.018;
-    const armSwing = wSin * 0.24; // 腕の振りを弱めた穏やかな歩き
-    const legSwing = wSin * 0.36;
-
-    if (ROBOT.rigType !== 'stick') {
-      boxTool.visible = false;
-      boxRigGroup.position.set(0, wBounce, 0);
-      boxRigGroup.rotation.set(0.05, 0, wSin * 0.03);
-      boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
-      boxArmLPivot.rotation.set(-armSwing, 0, 0.05);
-      boxArmRPivot.rotation.set(armSwing, 0, -0.05);
-      boxLegLPivot.position.y = 0.15;
-      boxLegRPivot.position.y = 0.15;
-      boxLegLPivot.rotation.set(legSwing, 0, 0);
-      boxLegRPivot.rotation.set(-legSwing, 0, 0);
-      return;
-    }
-
-    stickTool.visible = false;
-    SB.pelvis.position.set(0, 0.38 + wBounce, 0);
-    SB.pelvis.rotation.set(0, wSin * 0.04, wSin * 0.03);
-    SB.chest.rotation.set(0.06, -wSin * 0.05, -wSin * 0.02);
-    SB.neck.rotation.set(-0.02, 0, 0);
-    SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
-
-    SB.shoulderL.rotation.set(-armSwing, 0, 0.06);
-    SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0);
-    SB.wristL.rotation.set(0, 0, 0);
-
-    SB.shoulderR.rotation.set(armSwing, 0, -0.06);
-    SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0);
-    SB.wristR.rotation.set(0, 0, 0);
-
-    const kL = 0.10 + Math.max(0, -wSin) * 0.34;
-    const kR = 0.10 + Math.max(0, wSin) * 0.34;
-    SB.hipL.rotation.set(legSwing - 0.06, 0, 0);
-    SB.kneeL.rotation.set(kL, 0, 0);
-    SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
-
-    SB.hipR.rotation.set(-legSwing - 0.06, 0, 0);
-    SB.kneeR.rotation.set(kR, 0, 0);
-    SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
-    return;
-  }
+  const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
+  const isCrawl = (ROBOT.posture === 'crawl');
+  const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
 
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
@@ -1077,7 +1608,6 @@ function updateRobotUnifiedAnimation(t) {
     armLDX = wave * 0.45 * powFactor; armRDX = -wave * 0.45 * powFactor;
     legLDX = wave * 0.35; legRDX = -wave * 0.35;
   } else if (p.mode === 'run') {
-    // 感情としてrunを選んだ場合も極端にならないよう穏やかに調整
     const softRun = Math.sin(t * 9.0);
     dy = Math.abs(softRun) * 0.03;
     armLDX = softRun * 0.45; armRDX = -softRun * 0.45;
@@ -1098,33 +1628,32 @@ function updateRobotUnifiedAnimation(t) {
   if (ROBOT.rigType !== 'stick') {
     boxTool.visible = Boolean(eSpec.tool);
     if (isSwim) {
-      const sw = Math.sin(t * 7.5);
-      boxRigGroup.position.set(0, Math.sin(t * 3.2) * 0.03, 0);
-      boxRigGroup.rotation.set(0, sw * 0.15, 0);
+      const sw = Math.sin(t * 4.5);
+      boxRigGroup.position.set(0, Math.sin(t * 2.6) * 0.03, 0);
+      boxRigGroup.rotation.set(0, sw * 0.10, 0);
       boxHeadPivot.rotation.set(-Math.PI / 2.6, 0, 0);
-      boxArmLPivot.rotation.set(-2.3 + sw * 0.65, 0, 0.35);
-      boxArmRPivot.rotation.set(-2.3 - sw * 0.65, 0, -0.35);
+      boxArmLPivot.rotation.set(-2.2 + sw * 0.35, 0, 0.35);
+      boxArmRPivot.rotation.set(-2.2 - sw * 0.35, 0, -0.35);
       boxLegLPivot.position.y = 0.15;
       boxLegRPivot.position.y = 0.15;
-      boxLegLPivot.rotation.set(-sw * 0.55, 0, 0);
-      boxLegRPivot.rotation.set(sw * 0.55, 0, 0);
+      boxLegLPivot.rotation.set(-sw * 0.35, 0, 0);
+      boxLegRPivot.rotation.set(sw * 0.35, 0, 0);
       return;
     }
     if (isCrawl) {
-      const cw = isWalkingSteps ? Math.sin(t * 5.8) : Math.sin(t * 1.6) * 0.18;
+      const cw = Math.sin(t * 1.6) * 0.16;
       boxRigGroup.position.set(0, cw * 0.015, 0);
-      boxRigGroup.rotation.set(0, cw * 0.08, 0);
+      boxRigGroup.rotation.set(0, cw * 0.06, 0);
       boxHeadPivot.rotation.set(-Math.PI / 3, Math.sin(t * 0.9) * 0.08, 0);
-      boxArmLPivot.rotation.set(-2.1 + cw * 0.35, 0, 0.15);
-      boxArmRPivot.rotation.set(-2.1 - cw * 0.35, 0, -0.15);
+      boxArmLPivot.rotation.set(-2.1 + cw * 0.25, 0, 0.15);
+      boxArmRPivot.rotation.set(-2.1 - cw * 0.25, 0, -0.15);
       boxLegLPivot.position.y = 0.15;
       boxLegRPivot.position.y = 0.15;
-      boxLegLPivot.rotation.set(-cw * 0.35, 0, 0);
-      boxLegRPivot.rotation.set(cw * 0.35, 0, 0);
+      boxLegLPivot.rotation.set(-cw * 0.25, 0, 0);
+      boxLegRPivot.rotation.set(cw * 0.25, 0, 0);
       return;
     }
     if (isSitPosture) {
-      // 座り姿勢を保持（自然体に戻っても座ったまま少しゆらゆら待機）
       boxRigGroup.position.set(0, -0.11 + Math.max(0, dy * 0.35), 0);
       boxRigGroup.rotation.set(Math.max(0.08, bodyRotX * 0.4), bodyRotY, bodyRotZ);
       boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
@@ -1153,35 +1682,34 @@ function updateRobotUnifiedAnimation(t) {
 
   stickTool.visible = Boolean(eSpec.tool);
   if (isSwim) {
-    const sw = Math.sin(t * 7.5);
-    SB.pelvis.position.set(0, 0.38 + Math.sin(t * 3.2) * 0.03, 0);
-    SB.pelvis.rotation.set(0, sw * 0.12, 0);
-    SB.chest.rotation.set(0, sw * 0.18, 0);
+    const sw = Math.sin(t * 4.5);
+    SB.pelvis.position.set(0, 0.38 + Math.sin(t * 2.6) * 0.03, 0);
+    SB.pelvis.rotation.set(0, sw * 0.08, 0);
+    SB.chest.rotation.set(0, sw * 0.12, 0);
+    SB.neck.rotation.set(0, 0, 0);
     SB.head.rotation.set(-Math.PI / 2.5, 0, 0);
-    SB.shoulderL.rotation.set(-2.45 + sw * 0.75, 0, 0.35); SB.elbowL.rotation.set(-0.35, 0, 0);
-    SB.shoulderR.rotation.set(-2.45 - sw * 0.75, 0, -0.35); SB.elbowR.rotation.set(-0.35, 0, 0);
-    SB.hipL.rotation.set(-0.2 - sw * 0.55, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.4, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
-    SB.hipR.rotation.set(-0.2 + sw * 0.55, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.4, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    SB.shoulderL.rotation.set(-2.35 + sw * 0.42, 0, 0.35); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.35 - sw * 0.42, 0, -0.35); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.2 - sw * 0.35, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.25, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.2 + sw * 0.35, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.25, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
     return;
   }
 
   if (isCrawl) {
-    // しゃがみ／ほふく維持：移動中は這い進み、静止中はゆっくり呼吸ゆらゆら待機
-    const cw = isWalkingSteps ? Math.sin(t * 5.8) : Math.sin(t * 1.6) * 0.16;
+    const cw = Math.sin(t * 1.6) * 0.16;
     SB.pelvis.position.set(0, 0.38 + cw * 0.015, 0);
     SB.pelvis.rotation.set(0, 0, 0);
-    SB.chest.rotation.set(0, cw * 0.10, 0);
+    SB.chest.rotation.set(0, cw * 0.08, 0);
     SB.neck.rotation.set(0, 0, 0);
-    SB.head.rotation.set(-Math.PI / 2.8, isWalkingSteps ? 0 : Math.sin(t * 0.8) * 0.10, 0);
-    SB.shoulderL.rotation.set(-2.1 + cw * 0.36, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0); SB.wristL.rotation.set(0, 0, 0);
-    SB.shoulderR.rotation.set(-2.1 - cw * 0.36, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0); SB.wristR.rotation.set(0, 0, 0);
-    SB.hipL.rotation.set(-0.4 - cw * 0.32, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
-    SB.hipR.rotation.set(-0.4 + cw * 0.32, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    SB.head.rotation.set(-Math.PI / 2.8, Math.sin(t * 0.8) * 0.10, 0);
+    SB.shoulderL.rotation.set(-2.1 + cw * 0.24, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.1 - cw * 0.24, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.4 - cw * 0.22, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.4 + cw * 0.22, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
     return;
   }
 
   if (isSitPosture) {
-    // 座り姿勢を保持（自然体に戻っても座ったまま少しゆらゆら待機）
     SB.pelvis.position.set(0, 0.27 + Math.max(0, dy * 0.4), 0);
     SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
     SB.chest.rotation.set(Math.max(0.08, bodyRotX), bodyRotY * 0.6, bodyRotZ * 0.5);
@@ -1527,8 +2055,16 @@ function updateEnvironmentAndUI() {
   document.getElementById('ui-time').innerText = `${tp.label} ${TIME_STEP + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 25}`;
 
   let postureOrEmoIcon;
-  if (isWalkingSteps && !currentWalkInWater && currentWalkPosture !== 'crawl') {
-    postureOrEmoIcon = '🚶歩き';
+  if (isWalkingSteps) {
+    if (currentWalkStepKind === 'scramble_climb') postureOrEmoIcon = '🧗よじ登り';
+    else if (currentWalkStepKind === 'stairs_up') postureOrEmoIcon = '🪜段差登り';
+    else if (currentWalkStepKind === 'safe_drop' || currentWalkStepKind === 'high_drop') postureOrEmoIcon = '⬇️段差降り';
+    else if (currentWalkStepKind === 'enter_water') postureOrEmoIcon = '🌊入水';
+    else if (currentWalkStepKind === 'land_from_water') postureOrEmoIcon = '🏖️上陸';
+    else if (currentWalkStepKind === 'jump_step') postureOrEmoIcon = '🦘ジャンプ';
+    else if (currentWalkInWater || currentWalkStepKind === 'swim') postureOrEmoIcon = '🏊泳ぎ';
+    else if (currentWalkPosture === 'crawl') postureOrEmoIcon = '🐛ほふく';
+    else postureOrEmoIcon = '🚶歩き';
   } else if (ROBOT.posture === 'crawl') {
     postureOrEmoIcon = '🐛ほふく';
   } else if (ROBOT.posture === 'swim' || ROBOT.posture === 'dive') {
