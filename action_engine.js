@@ -4,7 +4,7 @@
 // ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
 // ・移動時に1歩ごとの通過ルート配列（stepPath）を返し、3D側で1分割ずつ定速歩行連動
 // ・斜め移動時の角すべり（縦横スライド回り込み）対応
-// ・平地でも dig で目の前の地面（1〜2段下）を掘削可能（施設・住人占有マスは理由付き保護）
+// ・平地でも dig で正面1マスの地面（1〜2段下）を掘削可能（失敗時は純粋な物理事実のみ返却）
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
 // ・oil / grass を含む全アイテムの性質タグ駆動・統合セーブ（exportState / importState）対応
 // ============================================================================
@@ -1038,7 +1038,7 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した` };
     }
 
-    // 4. dig（共通窓口で施設・住人占有マスを保護し、正確な理由を返す）
+    // 4. dig（失敗時はミスリード誘導をやめ、純粋な物理事実のみを返す）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const { minOff, maxOff } = getFootprintBounds(stats.wRank);
@@ -1097,11 +1097,11 @@
       if (!targets.length) {
         let reason;
         if (hitObstacleLabel) {
-          reason = `${dName}には${hitObstacleLabel}があり下は掘れない（別の方角へ向き直して掘る必要あり）`;
+          reason = `${dName}は${hitObstacleLabel}があり掘れない`;
         } else if (hitProtected) {
-          reason = '水面下の保護壁で掘れず（島の内側方向を掘る必要あり）';
+          reason = `${dName}は水面下の保護壁で掘れない`;
         } else {
-          reason = `${dName}の正面・地面に掘れる土なし（別の方角へ向き直す必要あり）`;
+          reason = `${dName}の正面(上〜2段下)に手が届く土がない（すでに掘られているか空洞）`;
         }
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}は掘れなかった`, physicalResult: reason };
       }
