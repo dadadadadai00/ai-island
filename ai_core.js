@@ -3,8 +3,9 @@
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
 // ・住人非表示（デフォルト）時は1号機単独データ＆単独JSON枠へ最適化
 // ・共通窓口（ENTITY_HOOKS）経由で周囲地形・障害物・最寄り岸の物理事実を正確に提示
-// ・通信エラー停止時にキャラのモーションを通常へ戻し、もがき残りを防止
-// ・一時記憶で同一失敗が連続した場合は1行へ圧縮集約（×N回連続失敗）
+// ・1分割ずつの定速じりじり歩行 → 到着後5秒で自然体（ゆらゆら待機）へ自動復帰を連携
+// ・座る(sit)／しゃがむ(crawl)／寝る(rest)／水中は姿勢を維持し立ち上げない
+// ・通信エラー停止時に歩行・タイマー・モーションを安全リセット
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -21,6 +22,10 @@
 
   function resetRobotMotionOnStop() {
     if (typeof ROBOT === 'undefined' || !ROBOT) return;
+    if (typeof window.playRobotTurnMotion === 'function') {
+      window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'normal', holdMs: 5000, keepEmotion: true });
+      return;
+    }
     ROBOT.emotion = 'normal';
     ROBOT.bulbEmotion = null;
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
@@ -335,11 +340,17 @@ ${jsonSchemaLine}`;
         }
       }
 
+      // 到着後・行動後の感情モーション決定（移動完了後のその場走り防止＆睡眠維持）
       const reqEmo = typeof dec.emotion === 'string' ? dec.emotion.trim() : '';
       let finalEmo = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[reqEmo]) ? reqEmo : 'normal';
-      if (actionId === 'rest' && finalEmo === 'normal') finalEmo = 'sleep';
-      ROBOT.emotion = finalEmo;
-      ROBOT.bulbEmotion = null;
+      const isSleepingNow = Boolean(actionRes.isSleepingTurn || actionId === 'rest');
+      if (isSleepingNow) {
+        finalEmo = 'sleep';
+      } else if (actionId === 'move' && finalEmo === 'run') {
+        finalEmo = 'normal';
+      }
+      const keepEmotion = isSleepingNow || finalEmo === 'sleep' || Boolean(actionRes.gameOver);
+      const stepPath = Array.isArray(actionRes.stepPath) ? actionRes.stepPath : [];
 
       let thoughtText = (typeof dec.thought === 'string' && dec.thought.trim())
         ? dec.thought.trim()
@@ -395,6 +406,17 @@ ${jsonSchemaLine}`;
       }
 
       if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
+      if (typeof window.playRobotTurnMotion === 'function') {
+        window.playRobotTurnMotion({
+          stepPath,
+          finalEmotion: finalEmo,
+          holdMs: 5000,
+          keepEmotion
+        });
+      } else {
+        ROBOT.emotion = finalEmo;
+        ROBOT.bulbEmotion = null;
+      }
       if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
       if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
@@ -417,7 +439,7 @@ ${jsonSchemaLine}`;
         subVal: '-', targetVal: targetStr || '-', shapeVal: '-', faceVal: '-',
         itemName: '-', countVal: stepsNum > 0 ? String(stepsNum) : '-',
         goalText: ROBOT.longTermMemory?.goal || `一時記憶 ${ROBOT.diaryPages.length}/5P`,
-        emotionId: ROBOT.emotion, motionLabel: getMotionDisplayName(ROBOT.emotion),
+        emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
         thoughtText, actionLabel: actionRes.actionLabel, physicalResult: actionRes.physicalResult, error: ''
       };
 
@@ -425,14 +447,18 @@ ${jsonSchemaLine}`;
         const reasonLabel = actionRes.gameOverReason === 'waterfall_adventure_200'
           ? '🌊 冒険MAX（合計200）で外洋の大滝から落下しゲームオーバーになりました！'
           : '💀 体力が0になりゲームオーバーになりました！';
-        ROBOT.emotion = 'sad';
+        if (typeof window.playRobotTurnMotion === 'function') {
+          window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'sad', holdMs: 5000, keepEmotion: true });
+        } else {
+          ROBOT.emotion = 'sad';
+        }
         if (msgEl) msgEl.innerText = `${reasonLabel}（当日経験と裏ゲージが0にリセットされ、マイホームへ戻ります）`;
         DIARY_LOGS.push(`💀 ${GAME_DAY}日目：${reasonLabel}`);
         if (typeof showToast === 'function') showToast(reasonLabel);
 
         setTimeout(() => {
           if (AE && typeof AE.handleGameOverReset === 'function') AE.handleGameOverReset(ROBOT, life);
-          ROBOT.emotion = 'normal';
+          resetRobotMotionOnStop();
           if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
           if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
           if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
@@ -456,7 +482,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '7.0-clean-base',
+    version: '7.1-walk-idle-5s',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
