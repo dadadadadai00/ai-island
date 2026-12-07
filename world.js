@@ -1,8 +1,8 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
-// ・1分割ずつの定速歩行＋段差貫通を防ぐL字よじ登り／逆L字落下／階段／入水・上陸モーション
-// ・体格（身長・太さ）に応じた動作スピード・足の上げ幅・着地衝撃吸収の自動連動
+// ・1分割ずつの定速歩行＋段差貫通を防ぐL字よじ登り／逆L字落下／階段／入水・上陸・浅瀬モーション
+// ・海・湧き水の高所飛び込み時のみ体格差×落下高さ連動の軽量水しぶきを発動（平ら入水はなし）
 // ・到着後に感情モーションを5秒見せて自然体（ゆらゆら待機）へ自動復帰
 // ・座る(sit)／しゃがむ(crawl)／寝る(sleep)／水中は姿勢を維持し立ち上げない
 // ============================================================================
@@ -28,10 +28,11 @@ let healthFlashTimer = null;
 // --- 1分割ステップ軌道・体型連動モーション＆5秒自然体復帰コントローラ ---
 const WALK_SPEED_WORLD = 0.46; // 平地1分割(0.20)あたり約0.43秒の穏やかな定速歩行
 let walkQueue = [];
-let activeStep = null;         // 現在再生中の1分割ステップ（始点・終点・歩種・進行度）
+let activeStep = null;         // 現在再生中の1分割ステップ
 let isWalkingSteps = false;
 let currentWalkPosture = 'stand';
 let currentWalkInWater = false;
+let currentWalkInSpring = false;
 let currentWalkRotY = Math.PI;
 let currentWalkStepKind = 'flat';
 let currentPoseWaterBlend = 0; // 0:直立 〜 1:水平（泳ぎ／ほふく）
@@ -43,6 +44,12 @@ let lastAnimElapsedTime = null;
 function smooth01(x) {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
+}
+
+// 湧き水（浅瀬）内での自然な浸かり底面オフセット（極小が顔まで埋もれないよう微補正）
+function getSpringBottomOffset(scaleY) {
+  const sy = Number.isFinite(scaleY) ? scaleY : 0.20;
+  return Math.max(0, 0.055 - sy * 0.10);
 }
 
 function clearEmotionRevertTimer() {
@@ -58,6 +65,7 @@ function clearWalkAnimationState() {
   activeStep = null;
   isWalkingSteps = false;
   currentWalkStepKind = 'flat';
+  currentWalkInSpring = false;
   pendingArrivalMotion = null;
 }
 
@@ -101,7 +109,17 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank) {
     return Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
   }
   if (stepKind === 'enter_water') {
-    return Math.max(0.52, 0.50 * heavyMul);
+    return (diffSub < 0)
+      ? Math.max(0.54, (0.46 + Math.sqrt(Math.max(1, absDiff)) * 0.10) * heavyMul)
+      : Math.max(0.44, 0.44 * heavyMul);
+  }
+  if (stepKind === 'enter_spring') {
+    return (diffSub < 0)
+      ? Math.max(0.52, (0.42 + Math.sqrt(Math.max(1, absDiff)) * 0.12) * heavyMul)
+      : Math.max(0.42, 0.42 * heavyMul);
+  }
+  if (stepKind === 'spring_walk') {
+    return Math.max(0.40, (Math.max(0.16, horizDist) / 0.38) * heavyMul);
   }
   if (stepKind === 'stairs_up') {
     return Math.max(0.38, (0.34 + absDiff * 0.09) * heavyMul);
@@ -124,11 +142,168 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank) {
   return Math.max(0.34, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
 }
 
+// ============================================================================
+// 【軽量水しぶきプール（スマホ負荷対策：起動時1セット生成・使い回し方式）】
+// ============================================================================
+const SPLASH_POOL_MAX = 20;
+const splashGroup = new THREE.Group();
+splashGroup.visible = false;
+scene.add(splashGroup);
+
+const splashDropGeo = new THREE.BoxGeometry(0.055, 0.055, 0.055);
+const splashDrops = [];
+for (let i = 0; i < SPLASH_POOL_MAX; i++) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: (i % 3 === 0) ? 0xffffff : 0xbae6fd,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(splashDropGeo, mat);
+  mesh.visible = false;
+  splashGroup.add(mesh);
+  splashDrops.push({ mesh, mat, vx: 0, vy: 0, vz: 0, baseScale: 1, active: false });
+}
+
+const splashRingGeo = new THREE.RingGeometry(0.06, 0.11, 24);
+splashRingGeo.rotateX(-Math.PI / 2);
+const splashRings = [];
+for (let i = 0; i < 2; i++) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: (i === 0) ? 0xffffff : 0x7dd3fc,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(splashRingGeo, mat);
+  mesh.visible = false;
+  splashGroup.add(mesh);
+  splashRings.push({ mesh, mat, delay: i * 0.12, maxScale: 3.0, active: false });
+}
+
+const splashAnim = {
+  active: false,
+  elapsed: 0,
+  duration: 0.72,
+  originY: 0
+};
+
+function triggerWaterSplash(wx, wy, wz, hRank = 1, wRank = 1, dropSubY = 1, isSpring = false) {
+  const h = Math.max(1, Math.min(5, Math.round(hRank || 1)));
+  const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
+  const drop = Math.max(1, Math.min(8, Math.round(dropSubY || 1)));
+  const sizeScore = (h + w) * 0.5; // 1.0(極小やせっちょ) 〜 5.0(巨大でぶっちょ)
+  const impact = Math.min(1.65, 0.72 + (sizeScore - 1) * 0.16 + Math.min(4, drop - 1) * 0.12);
+  const count = Math.max(5, Math.min(SPLASH_POOL_MAX, Math.round(3 + sizeScore * 2.8 + Math.min(3, drop) * 1.0)));
+
+  splashAnim.active = true;
+  splashAnim.elapsed = 0;
+  splashAnim.duration = 0.58 + sizeScore * 0.045;
+  splashAnim.originY = wy;
+  splashGroup.visible = true;
+
+  for (let i = 0; i < SPLASH_POOL_MAX; i++) {
+    const d = splashDrops[i];
+    if (i < count) {
+      const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spreadSpd = (0.32 + Math.random() * 0.42) * impact * (isSpring ? 0.85 : 1.05);
+      const upSpd = (1.15 + Math.random() * 0.75) * impact * (isSpring ? 0.90 : 1.05);
+      d.active = true;
+      d.mesh.visible = true;
+      d.mesh.position.set(wx + Math.cos(ang) * 0.05, wy + 0.02, wz + Math.sin(ang) * 0.05);
+      d.vx = Math.cos(ang) * spreadSpd;
+      d.vy = upSpd;
+      d.vz = Math.sin(ang) * spreadSpd;
+      d.baseScale = (0.52 + sizeScore * 0.16) * (0.80 + Math.random() * 0.40);
+      d.mesh.scale.setScalar(d.baseScale);
+      d.mat.opacity = 0.95;
+    } else {
+      d.active = false;
+      d.mesh.visible = false;
+    }
+  }
+
+  const ringBaseMax = (1.6 + sizeScore * 0.65 + Math.min(3, drop) * 0.25) * (isSpring ? 0.78 : 1.15);
+  splashRings.forEach((rg, idx) => {
+    const enableSecond = (idx === 0) || (sizeScore >= 2.5 || drop >= 2);
+    rg.active = enableSecond;
+    rg.delay = idx * 0.10;
+    rg.maxScale = ringBaseMax * (idx === 0 ? 1.0 : 1.32);
+    rg.mesh.position.set(wx, wy + 0.015 + idx * 0.004, wz);
+    rg.mesh.scale.setScalar(0.5);
+    rg.mesh.visible = false;
+    rg.mat.opacity = 0.88;
+  });
+}
+
+function updateWaterSplash(dt) {
+  if (!splashAnim.active) return;
+  splashAnim.elapsed += dt;
+  const u = splashAnim.elapsed / splashAnim.duration;
+  if (u >= 1) {
+    splashAnim.active = false;
+    splashGroup.visible = false;
+    splashDrops.forEach(d => { d.active = false; d.mesh.visible = false; });
+    splashRings.forEach(r => { r.active = false; r.mesh.visible = false; });
+    return;
+  }
+
+  const gravity = 4.6;
+  for (let i = 0; i < splashDrops.length; i++) {
+    const d = splashDrops[i];
+    if (!d.active) continue;
+    d.vy -= gravity * dt;
+    d.mesh.position.x += d.vx * dt;
+    d.mesh.position.y += d.vy * dt;
+    d.mesh.position.z += d.vz * dt;
+    d.mesh.rotation.x += 5.5 * dt;
+    d.mesh.rotation.z += 4.2 * dt;
+
+    if (d.mesh.position.y < splashAnim.originY - 0.05 && d.vy < 0) {
+      d.active = false;
+      d.mesh.visible = false;
+      continue;
+    }
+    const fade = Math.max(0, 1 - u * 1.15);
+    d.mat.opacity = fade * 0.92;
+    d.mesh.scale.setScalar(Math.max(0.15, d.baseScale * (1 - u * 0.55)));
+  }
+
+  for (let i = 0; i < splashRings.length; i++) {
+    const rg = splashRings[i];
+    if (!rg.active) continue;
+    const localT = splashAnim.elapsed - rg.delay;
+    if (localT < 0) {
+      rg.mesh.visible = false;
+      continue;
+    }
+    const ru = Math.min(1, localT / Math.max(0.25, splashAnim.duration - rg.delay));
+    rg.mesh.visible = ru < 1;
+    const sc = 0.5 + (rg.maxScale - 0.5) * (1 - Math.pow(1 - ru, 2));
+    rg.mesh.scale.setScalar(sc);
+    rg.mat.opacity = Math.max(0, (1 - ru) * 0.85);
+  }
+}
+
+function fireStepSplashIfNeeded(st) {
+  if (!st || !st.splash || st.splashFired) return;
+  st.splashFired = true;
+  const dropSubY = Math.max(1, Math.abs(st.diffSub || 1));
+  const isSpring = Boolean(st.inSpring || st.stepKind === 'enter_spring');
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const surfaceY = isSpring
+    ? (st.ey - getSpringBottomOffset(sSpec.scaleY) + 0.15)
+    : (WATER_SURFACE_Y + 0.02);
+  triggerWaterSplash(st.ex, surfaceY, st.ez, st.hRank, st.wRank, dropSubY, isSpring);
+}
+
 function startNextQueuedStep() {
   if (!walkQueue.length) {
     activeStep = null;
     isWalkingSteps = false;
     currentWalkStepKind = 'flat';
+    currentWalkInSpring = false;
     const arrival = pendingArrivalMotion;
     pendingArrivalMotion = null;
     if (arrival) {
@@ -161,8 +336,11 @@ function startNextQueuedStep() {
     rotY: next.rotY,
     posture: next.posture,
     inWater: next.inWater,
+    inSpring: Boolean(next.inSpring),
     stepKind: kind,
     diffSub,
+    splash: Boolean(next.splash),
+    splashFired: false,
     hRank: stats.hRank,
     wRank: stats.wRank,
     elapsed: 0,
@@ -172,6 +350,7 @@ function startNextQueuedStep() {
 
   currentWalkPosture = next.posture;
   currentWalkInWater = next.inWater;
+  currentWalkInSpring = Boolean(next.inSpring);
   currentWalkRotY = next.rotY;
   currentWalkStepKind = kind;
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
@@ -182,16 +361,20 @@ window.playRobotTurnMotion = function(opts = {}) {
   clearEmotionRevertTimer();
   const AE = window.ActionEngine;
   const stats = AE ? AE.getBodyStats() : { wRank: 1 };
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const rawPath = Array.isArray(opts.stepPath) ? opts.stepPath : [];
   const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
   const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
   const keepEmotion = Boolean(opts.keepEmotion);
-  const ghostLinear = Boolean(opts.ghostLinear); // 将来のお化けキャラ等では直線すり抜けを再利用可能
+  const ghostLinear = Boolean(opts.ghostLinear);
 
   if (rawPath.length > 0 && AE && typeof AE.getFootprintRect === 'function') {
     walkQueue = rawPath.map(st => {
       const rect = AE.getFootprintRect(st.absX, st.absZ, stats.wRank);
-      const wy = st.inWater ? (st.subY * 0.20 - 0.10) : (st.subY * 0.20);
+      const inSpring = Boolean(st.inSpring);
+      const wy = st.inWater
+        ? (st.subY * 0.20 - 0.10)
+        : (inSpring ? (st.subY * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (st.subY * 0.20));
       return {
         x: rect.centerWX,
         y: wy,
@@ -199,8 +382,10 @@ window.playRobotTurnMotion = function(opts = {}) {
         rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
         posture: st.posture || 'stand',
         inWater: Boolean(st.inWater),
+        inSpring,
         stepKind: st.stepKind || 'flat',
         diffSub: Number.isFinite(st.diffSub) ? st.diffSub : null,
+        splash: Boolean(st.splash),
         ghostLinear
       };
     });
@@ -222,16 +407,36 @@ window.playRobotTurnMotion = function(opts = {}) {
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
 };
 
-// 歩種ごとの自然な3D軌道座標（ブロック貫通を防止するL字・逆L字・放物線軌道）
+// 歩種ごとの自然な3D軌道座標（ブロック貫通防止・海＆湧き水飛び込み／平ら入水の分岐）
 function evaluateActiveStepTrajectory(st, u, scaleY) {
   const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, ghostLinear } = st;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
 
-  if (ghostLinear || stepKind === 'flat' || stepKind === 'swim') {
-    const hT = u;
-    const yT = u;
+  if (ghostLinear || stepKind === 'flat' || stepKind === 'swim' || stepKind === 'spring_walk') {
     const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
-    return { x: sx + dx * hT, y: sy + dy * yT, z: sz + dz * hT, waterBlend, phaseTag: stepKind, localU: u };
+    return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend, phaseTag: stepKind, localU: u };
+  }
+
+  // 湧き水（浅瀬）へ入る：高所からは飛び込み＋着水時水しぶき／平らからは静かに跨ぎ入り
+  if (stepKind === 'enter_spring') {
+    if (diffSub < 0) {
+      if (u < 0.34) {
+        const p = smooth01(u / 0.34);
+        const hop = Math.sin(p * Math.PI) * Math.min(0.06, 0.03 + scaleY * 0.03);
+        return { x: sx + dx * (0.68 * p), y: sy + hop, z: sz + dz * (0.68 * p), waterBlend: 0, phaseTag: 'drop_stepout', localU: p };
+      }
+      if (u < 0.72) {
+        const p = (u - 0.34) / 0.38;
+        const grav = p * p;
+        return { x: sx + dx * (0.68 + 0.32 * p), y: sy + dy * grav, z: sz + dz * (0.68 + 0.32 * p), waterBlend: 0, phaseTag: 'drop_fall', localU: p };
+      }
+      fireStepSplashIfNeeded(st);
+      const p = (u - 0.72) / 0.28;
+      return { x: ex, y: ey, z: ez, waterBlend: 0, phaseTag: 'drop_land', localU: p };
+    }
+    // 平地から浅瀬へ静かに入る（フチを跨ぐ小ステップ・水しぶきなし）
+    const stepArc = Math.sin(u * Math.PI) * Math.min(0.05, 0.03 + scaleY * 0.02);
+    return { x: sx + dx * smooth01(u), y: sy + dy * smooth01(u) + stepArc, z: sz + dz * smooth01(u), waterBlend: 0, phaseTag: 'spring_walk', localU: u };
   }
 
   // 階段・小段差登り：先に足を上げて高さを確保してから前へ踏み込む
@@ -349,7 +554,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     }
     if (u < fallEnd) {
       const p = (u - stepOutEnd) / (fallEnd - stepOutEnd);
-      const grav = p * p; // 重力加速落下
+      const grav = p * p;
       return {
         x: sx + dx * (0.74 + 0.26 * p),
         y: sy + dy * grav,
@@ -370,40 +575,53 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // 陸から海へ入る（岸から軽く飛び込み → 着水沈み込み＆浮上して泳ぎ姿勢へ）
+  // 陸から海へ入る：高所からは飛び込み＋着水時水しぶき／平らな岸からは静かに滑り込み
   if (stepKind === 'enter_water') {
-    if (u < 0.36) {
-      const p = smooth01(u / 0.36);
-      const arc = Math.sin(p * Math.PI) * Math.min(0.08, 0.04 + scaleY * 0.04);
+    if (diffSub < 0) {
+      if (u < 0.34) {
+        const p = smooth01(u / 0.34);
+        const arc = Math.sin(p * Math.PI) * Math.min(0.08, 0.04 + scaleY * 0.04);
+        return {
+          x: sx + dx * (0.62 * p),
+          y: sy + arc,
+          z: sz + dz * (0.62 * p),
+          waterBlend: p * 0.55,
+          phaseTag: 'water_dive_out',
+          localU: p
+        };
+      }
+      if (u < 0.74) {
+        const p = (u - 0.34) / 0.40;
+        const grav = p * p;
+        return {
+          x: sx + dx * (0.62 + 0.38 * p),
+          y: sy + dy * grav,
+          z: sz + dz * (0.62 + 0.38 * p),
+          waterBlend: 0.55 + 0.45 * p,
+          phaseTag: 'water_splash',
+          localU: p
+        };
+      }
+      fireStepSplashIfNeeded(st);
+      const p = (u - 0.74) / 0.26;
+      const dip = -Math.sin(p * Math.PI) * 0.06;
       return {
-        x: sx + dx * (0.62 * p),
-        y: sy + arc,
-        z: sz + dz * (0.62 * p),
-        waterBlend: p * 0.55,
-        phaseTag: 'water_dive_out',
+        x: ex,
+        y: ey + dip,
+        z: ez,
+        waterBlend: 1,
+        phaseTag: 'water_settle',
         localU: p
       };
     }
-    if (u < 0.78) {
-      const p = (u - 0.36) / 0.42;
-      const grav = p * p;
-      return {
-        x: sx + dx * (0.62 + 0.38 * p),
-        y: sy + dy * grav,
-        z: sz + dz * (0.62 + 0.38 * p),
-        waterBlend: 0.55 + 0.45 * p,
-        phaseTag: 'water_splash',
-        localU: p
-      };
-    }
-    const p = (u - 0.78) / 0.22;
-    const dip = -Math.sin(p * Math.PI) * 0.06;
+    // 土を掘って水面と平らな岸から入水（静かに泳ぎへ移行・水しぶきなし）
+    const p = smooth01(u);
     return {
-      x: ex,
-      y: ey + dip,
-      z: ez,
-      waterBlend: 1,
-      phaseTag: 'water_settle',
+      x: sx + dx * p,
+      y: sy + dy * p,
+      z: sz + dz * p,
+      waterBlend: p,
+      phaseTag: p < 0.45 ? 'flat' : 'water_settle',
       localU: p
     };
   }
@@ -527,7 +745,7 @@ const macroOutlineMat = new THREE.LineBasicMaterial({ color: 0x1e293b, transpare
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
-// 💧 湧き水スポット
+// 💧 湧き水スポット（浅瀬・水たまり）
 const springWaterGroup = new THREE.Group();
 scene.add(springWaterGroup);
 let springRippleMesh = null;
@@ -547,7 +765,13 @@ function buildSpringWaterSpot() {
   const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 0.14, 16), rimMat);
   rim.position.set(rect.centerWX, baseY + 0.07, rect.centerWZ);
 
-  const waterMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.25 });
+  const waterMat = new THREE.MeshLambertMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.22,
+    transparent: true,
+    opacity: 0.84
+  });
   const pool = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.15, 16), waterMat);
   pool.position.set(rect.centerWX, baseY + 0.075, rect.centerWZ);
 
@@ -1122,11 +1346,14 @@ function getTargetCharacterWorldPos(useInstantRot = false) {
     const { absX, absZ } = AE.getRobotAbsPos();
     const rect = AE.getFootprintRect(absX, absZ, stats.wRank);
     const inWater = Boolean(AE.state && AE.state.inWater);
+    const inSpring = !inWater && Boolean(AE.state && AE.state.inSpring);
     const baseSubY = AE.getRobotBaseSubY();
-    let groundY = inWater ? (baseSubY * 0.20 - 0.10) : (baseSubY * 0.20);
+    let groundY = inWater
+      ? (baseSubY * 0.20 - 0.10)
+      : (inSpring ? (baseSubY * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (baseSubY * 0.20));
     let footLiftL = 0, footLiftR = 0;
 
-    if (!inWater && ROBOT.posture !== 'crawl' && typeof AE.getGroundYAtWorldXZ === 'function') {
+    if (!inWater && !inSpring && ROBOT.posture !== 'crawl' && typeof AE.getGroundYAtWorldXZ === 'function') {
       const rot = useInstantRot ? (ROBOT.rotY || 0) : (robotGroup.rotation.y || 0);
       const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const footOff = 0.11 * bSpec.scaleX;
@@ -1158,12 +1385,12 @@ function getTargetCharacterWorldPos(useInstantRot = false) {
       }
     }
 
-    return { x: rect.centerWX, y: groundY, z: rect.centerWZ, inWater, footLiftL, footLiftR };
+    return { x: rect.centerWX, y: groundY, z: rect.centerWZ, inWater, inSpring, footLiftL, footLiftR };
   }
 
   const gx = ROBOT.pos.x, gz = ROBOT.pos.z;
   const subX = ((ROBOT.pos.sx ?? 2) - 2) * 0.20, subZ = ((ROBOT.pos.sz ?? 2) - 2) * 0.20;
-  return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false, footLiftL: 0, footLiftR: 0 };
+  return { x: gx + subX, y: getSurfaceYAt(gx, gz, ROBOT.pos.lv, bSpec.reqWidth), z: gz + subZ, inWater: false, inSpring: false, footLiftL: 0, footLiftR: 0 };
 }
 
 function applyRobotPoseGroupBlend(waterBlend, sSpec) {
@@ -1211,12 +1438,12 @@ function syncRobot3DPosition(instant = false) {
   applyRobotBulbColor();
 }
 
-// --- 移動ステップ中の専用モーション（平地歩行・階段・よじ登り・段差降り・入水・上陸・泳ぎ・ほふく） ---
+// --- 移動ステップ中の専用モーション（平地歩行・浅瀬歩行・階段・よじ登り・段差降り・入水・上陸・泳ぎ・ほふく） ---
 function applyActiveStepRigPose(t, st, traj) {
   const phaseTag = traj.phaseTag;
   const lu = traj.localU;
   const isStick = (ROBOT.rigType === 'stick');
-  const hFactor = Math.max(0.75, 1.35 - (st.hRank || 1) * 0.12); // 小柄ほど動きを大きく
+  const hFactor = Math.max(0.75, 1.35 - (st.hRank || 1) * 0.12);
 
   boxTool.visible = false;
   stickTool.visible = false;
@@ -1338,14 +1565,13 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 5. 段差を下りる／ジャンプ空中／着地衝撃吸収
+  // 5. 段差を下りる／湧き水飛び込み／ジャンプ空中／着地衝撃吸収
   if (phaseTag === 'drop_stepout' || phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'drop_land' || phaseTag === 'drop_land_high' || phaseTag === 'jump_air') {
     const isAir = (phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'jump_air');
     const isHigh = (phaseTag === 'drop_fall_high' || phaseTag === 'drop_land_high');
     const isLand = (phaseTag === 'drop_land' || phaseTag === 'drop_land_high');
 
     if (isLand) {
-      // 着地クッション：最初に沈み込み、後半でスッと立ち直る
       const squatCurve = Math.sin(lu * Math.PI);
       const squat = squatCurve * (isHigh ? 1.0 : 0.55);
       if (!isStick) {
@@ -1371,7 +1597,6 @@ function applyActiveStepRigPose(t, st, traj) {
       return;
     }
 
-    // 踏み出し・空中バランスポーズ
     const spread = isAir ? (isHigh ? 1.05 : 0.72) : (0.35 * lu);
     const flail = (isHigh && isAir) ? Math.sin(t * 18) * 0.28 : 0;
     if (!isStick) {
@@ -1423,19 +1648,20 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 7. 平地歩行（1分割ずつじりじり歩く・腕振り控えめ）
-  const walkPhase = t * 6.4;
+  // 7. 平地歩行／浅瀬歩行（腕振り控えめ・浅瀬では少し足を上げて歩く）
+  const isWading = (phaseTag === 'spring_walk');
+  const walkPhase = t * (isWading ? 5.2 : 6.4);
   const wSin = Math.sin(walkPhase);
-  const wBounce = Math.abs(wSin) * 0.018;
-  const armSwing = wSin * 0.24;
-  const legSwing = wSin * 0.36;
+  const wBounce = Math.abs(wSin) * (isWading ? 0.024 : 0.018);
+  const armSwing = wSin * (isWading ? 0.20 : 0.24);
+  const legSwing = wSin * (isWading ? 0.44 : 0.36);
 
   if (!isStick) {
     boxRigGroup.position.set(0, wBounce, 0);
-    boxRigGroup.rotation.set(0.05, 0, wSin * 0.03);
+    boxRigGroup.rotation.set(0.05, 0, wSin * 0.035);
     boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
-    boxArmLPivot.rotation.set(-armSwing, 0, 0.05);
-    boxArmRPivot.rotation.set(armSwing, 0, -0.05);
+    boxArmLPivot.rotation.set(-armSwing, 0, isWading ? 0.16 : 0.05);
+    boxArmRPivot.rotation.set(armSwing, 0, isWading ? -0.16 : -0.05);
     boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
     boxLegLPivot.rotation.set(legSwing, 0, 0);
     boxLegRPivot.rotation.set(-legSwing, 0, 0);
@@ -1448,16 +1674,16 @@ function applyActiveStepRigPose(t, st, traj) {
   SB.neck.rotation.set(-0.02, 0, 0);
   SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
 
-  SB.shoulderL.rotation.set(-armSwing, 0, 0.06);
+  SB.shoulderL.rotation.set(-armSwing, 0, isWading ? 0.18 : 0.06);
   SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0);
   SB.wristL.rotation.set(0, 0, 0);
 
-  SB.shoulderR.rotation.set(armSwing, 0, -0.06);
+  SB.shoulderR.rotation.set(armSwing, 0, isWading ? -0.18 : -0.06);
   SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0);
   SB.wristR.rotation.set(0, 0, 0);
 
-  const kL = 0.10 + Math.max(0, -wSin) * 0.34;
-  const kR = 0.10 + Math.max(0, wSin) * 0.34;
+  const kL = (isWading ? 0.18 : 0.10) + Math.max(0, -wSin) * (isWading ? 0.48 : 0.34);
+  const kR = (isWading ? 0.18 : 0.10) + Math.max(0, wSin) * (isWading ? 0.48 : 0.34);
   SB.hipL.rotation.set(legSwing - 0.06, 0, 0);
   SB.kneeL.rotation.set(kL, 0, 0);
   SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
@@ -1470,6 +1696,8 @@ function applyActiveStepRigPose(t, st, traj) {
 function updateRobotUnifiedAnimation(t) {
   const dt = (lastAnimElapsedTime === null) ? 0.016 : Math.min(0.05, Math.max(0.001, t - lastAnimElapsedTime));
   lastAnimElapsedTime = t;
+
+  updateWaterSplash(dt);
 
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const target = getTargetCharacterWorldPos(false);
@@ -1506,6 +1734,7 @@ function updateRobotUnifiedAnimation(t) {
       applyActiveStepRigPose(t, activeStep, traj);
 
       if (u >= 1) {
+        fireStepSplashIfNeeded(activeStep);
         currentVisualPos.set(activeStep.ex, activeStep.ey, activeStep.ez);
         activeStep = null;
         startNextQueuedStep();
@@ -1535,6 +1764,7 @@ function updateRobotUnifiedAnimation(t) {
   const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
   const isCrawl = (ROBOT.posture === 'crawl');
   const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
+  const inSpringNow = Boolean(target.inSpring);
 
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
@@ -1550,14 +1780,14 @@ function updateRobotUnifiedAnimation(t) {
   let armLDX = 0, armRDX = 0, armRDZ = 0, elRDX = 0, legLDX = 0, legRDX = 0;
 
   if (p.mode === 'breath') {
-    // 自然体（normal）：少しゆらゆら揺れながら待機しているイメージ
+    // 自然体（normal）：少しゆらゆら揺れながら待機（浅瀬では水面の揺らぎをほんのり追加）
     const sway1 = Math.sin(t * 1.45);
     const sway2 = Math.sin(t * 0.85);
     const breath = (Math.sin(t * 2.1) + 1) * 0.5;
-    dy = breath * 0.012;
+    dy = breath * 0.012 + (inSpringNow ? Math.sin(t * 2.4) * 0.008 : 0);
     bodyRotX = Math.sin(t * 1.1) * 0.025;
     bodyRotY = sway2 * 0.055;
-    bodyRotZ = sway1 * 0.048;
+    bodyRotZ = sway1 * (inSpringNow ? 0.06 : 0.048);
     headRotX = Math.sin(t * 1.05 + 0.5) * 0.03;
     headRotY = Math.sin(t * 0.72) * 0.095;
     headRotZ = -sway1 * 0.042;
@@ -1623,7 +1853,7 @@ function updateRobotUnifiedAnimation(t) {
     legLDX = cosW * 0.85; legRDX = -wave * 0.85;
   }
 
-  const allowFootIK = !isSwim && !isCrawl && !isSitPosture && p.mode !== 'sit' && p.mode !== 'sleep' && p.mode !== 'jump';
+  const allowFootIK = !isSwim && !isCrawl && !inSpringNow && !isSitPosture && p.mode !== 'sit' && p.mode !== 'sleep' && p.mode !== 'jump';
 
   if (ROBOT.rigType !== 'stick') {
     boxTool.visible = Boolean(eSpec.tool);
@@ -1997,6 +2227,7 @@ function updateEnvironmentAndUI() {
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
   const eSpec = getExpressionSpec(ROBOT.emotion);
   const rigBadge = ROBOT.rigType === 'stick' ? '🦴3D骨組み' : '🎲箱型';
+  const inSpringState = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inSpring && !window.ActionEngine.state.inWater);
 
   function setSixGauge(key, val) {
     const vEl = document.getElementById(`val-${key}`);
@@ -2059,7 +2290,9 @@ function updateEnvironmentAndUI() {
     if (currentWalkStepKind === 'scramble_climb') postureOrEmoIcon = '🧗よじ登り';
     else if (currentWalkStepKind === 'stairs_up') postureOrEmoIcon = '🪜段差登り';
     else if (currentWalkStepKind === 'safe_drop' || currentWalkStepKind === 'high_drop') postureOrEmoIcon = '⬇️段差降り';
-    else if (currentWalkStepKind === 'enter_water') postureOrEmoIcon = '🌊入水';
+    else if (currentWalkStepKind === 'enter_spring') postureOrEmoIcon = (activeStep && activeStep.splash) ? '💦飛び込み' : '💧浅瀬入り';
+    else if (currentWalkStepKind === 'spring_walk' || currentWalkInSpring) postureOrEmoIcon = '💧浅瀬';
+    else if (currentWalkStepKind === 'enter_water') postureOrEmoIcon = (activeStep && activeStep.splash) ? '💦海へ飛び込み' : '🌊入水';
     else if (currentWalkStepKind === 'land_from_water') postureOrEmoIcon = '🏖️上陸';
     else if (currentWalkStepKind === 'jump_step') postureOrEmoIcon = '🦘ジャンプ';
     else if (currentWalkInWater || currentWalkStepKind === 'swim') postureOrEmoIcon = '🏊泳ぎ';
@@ -2069,6 +2302,8 @@ function updateEnvironmentAndUI() {
     postureOrEmoIcon = '🐛ほふく';
   } else if (ROBOT.posture === 'swim' || ROBOT.posture === 'dive') {
     postureOrEmoIcon = '🏊泳ぎ';
+  } else if (inSpringState) {
+    postureOrEmoIcon = ROBOT.emotion === 'normal' ? '💧浅瀬' : `💧${eSpec.icon}${eSpec.label}`;
   } else if (ROBOT.posture === 'sit') {
     postureOrEmoIcon = ROBOT.emotion === 'normal' ? '🪑座り' : `🪑${eSpec.icon}${eSpec.label}`;
   } else {
