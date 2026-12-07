@@ -2,9 +2,9 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
-// ・移動時に1歩ごとの通過ルート配列（stepPath: stepKind / diffSub 含む）を返し、3D側の自然軌道＆モーションと連動
-// ・斜め移動時の角すべり（縦横スライド回り込み）対応
-// ・平地でも dig で正面1マスの地面（1〜2段下）を掘削可能（失敗時は純粋な物理事実のみ返却）
+// ・湧き水（浅瀬）は平地歩行ではフチ停止（drink可）、高所からは飛び込んで浸かれる共通ルール
+// ・海・湧き水とも高さ差あり飛び込みのみ水しぶき＋軽減落下ダメージ＋充実+1（平ら入水は水しぶきなし）
+// ・移動時に1歩ごとの通過ルート配列（stepPath: stepKind / diffSub / splash / inSpring）を返却
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
 // ・oil / grass を含む全アイテムの性質タグ駆動・統合セーブ（exportState / importState）対応
 // ============================================================================
@@ -49,6 +49,7 @@
       worldSubSoils: {},
       droppedItems: [],
       inWater: false,
+      inSpring: false,
       diveDepth: 0,
       diveTurns: 0,
       sleepTurnsLeft: 0,
@@ -71,6 +72,7 @@
       if (!AE.state.dugCells || typeof AE.state.dugCells !== 'object') AE.state.dugCells = {};
       if (!AE.state.worldSubSoils || typeof AE.state.worldSubSoils !== 'object') AE.state.worldSubSoils = {};
       if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
+      AE.state.inSpring = Boolean(AE.state.inSpring);
     } else {
       AE.state = base;
     }
@@ -210,6 +212,40 @@
     };
   }
 
+  // --- 湧き水（浅瀬）単一情報源ヘルパー ---
+  function getSpringSpotInfo() {
+    if (getCurAreaId() !== 'home') return null;
+    const sp = (typeof window !== 'undefined' && window.SPRING_SPOT)
+      ? window.SPRING_SPOT
+      : { absX: 7, absZ: -3, wRank: 3 };
+    const floorSubY = computeSupportFloorSubY(sp.absX, sp.absZ, sp.wRank, 20);
+    return { absX: sp.absX, absZ: sp.absZ, wRank: sp.wRank, floorSubY };
+  }
+
+  function isOverlappingSpring(absX, absZ, wRank = 1) {
+    const sp = getSpringSpotInfo();
+    if (!sp) return false;
+    return getFootprintEdgeDist(absX, absZ, wRank, sp.absX, sp.absZ, sp.wRank) === 0;
+  }
+
+  function checkObstacleWithSpringRule(nextAbsX, nextAbsZ, wRank, opts, effHooks) {
+    if (typeof effHooks.checkOverlapObstacle !== 'function') return { blocked: false };
+    const obs = effHooks.checkOverlapObstacle(nextAbsX, nextAbsZ, wRank);
+    if (!obs || !obs.blocked) return { blocked: false };
+
+    const label = extractObstacleShortLabel(obs);
+    if (label === '湧き水' && opts && opts.allowSpring) {
+      const sp = getSpringSpotInfo();
+      if (sp) {
+        const isHigher = Number.isFinite(opts.curBaseSubY) && (opts.curBaseSubY > sp.floorSubY);
+        if (isHigher || opts.fromInSpring || opts.forceSpringEnter) {
+          return { blocked: false, springAllowed: true, springFloorSubY: sp.floorSubY };
+        }
+      }
+    }
+    return obs;
+  }
+
   function getNearestLandShoreInfo(absX, absZ, wRank = 1) {
     if (isInsideLandAbs(absX, absZ)) return null;
     const cx = Math.max(-10, Math.min(14, Math.round(absX)));
@@ -269,6 +305,16 @@
     const excess = Math.max(0, Math.round(dropSubY) - stats.safeDropH);
     if (excess <= 0) return 0;
     return excess * (10 + stats.wRank * 2);
+  }
+
+  // 水面・湧き水への高所飛び込みダメージ（陸より軽減しつつ、無限ループ防止のため残す）
+  function computeWaterFallDamage(dropSubY, stats) {
+    const drop = Math.max(0, Math.round(dropSubY));
+    if (drop <= 0) return 0;
+    const landDmg = computeFallDamage(drop, stats);
+    if (landDmg > 0) return Math.max(3, Math.round(landDmg * 0.5));
+    if (drop >= 2) return Math.max(1, Math.floor(stats.wRank * 0.5) + 1);
+    return 0;
   }
 
   function isAdventureMax200() {
@@ -506,27 +552,40 @@
     return minClear;
   }
 
-  function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}) {
+  function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}, moveOpts = {}) {
     const effHooks = resolveHooks(hooks);
+    const fromInSpring = Boolean(moveOpts.fromInSpring);
+    const forceSpringEnter = Boolean(moveOpts.forceSpringEnter || extraClimb > 0);
+
     if (isBeyondWaterfallEdgeAbs(nextAbsX, nextAbsZ)) {
       if (isAdventureMax200()) {
-        return { ok: true, waterfallGameOver: true, destSubY: -25, nextPosture: 'stand', diffSub: -20, stepKind: 'waterfall_fall' };
+        return { ok: true, waterfallGameOver: true, destSubY: -25, nextPosture: 'stand', diffSub: -20, stepKind: 'waterfall_fall', splash: false };
       }
       return { ok: false, reason: '外洋の滝の強い水流に押し戻された' };
     }
 
-    if (typeof effHooks.checkOverlapObstacle === 'function') {
-      const obs = effHooks.checkOverlapObstacle(nextAbsX, nextAbsZ, stats.wRank);
-      if (obs && obs.blocked) {
-        return { ok: false, reason: obs.reason || '目の前の物体・住人にぶつかった' };
-      }
+    const obs = checkObstacleWithSpringRule(
+      nextAbsX, nextAbsZ, stats.wRank,
+      { allowSpring: true, curBaseSubY, fromInSpring, forceSpringEnter },
+      effHooks
+    );
+    if (obs && obs.blocked) {
+      return { ok: false, reason: obs.reason || '目の前の物体・住人にぶつかった' };
     }
 
     if (isInsideSwimmableSeaAbs(nextAbsX, nextAbsZ)) {
       const seaSubY = CONST.WATER_SURFACE_SUB_Y - (AE.state.diveDepth || 0);
+      const diffSub = seaSubY - curBaseSubY;
+      const enteringSea = !AE.state.inWater;
       return {
-        ok: true, enterWater: true, destSubY: seaSubY, nextPosture: 'swim',
-        diffSub: seaSubY - curBaseSubY, stepKind: AE.state.inWater ? 'swim' : 'enter_water'
+        ok: true,
+        enterWater: true,
+        enterSpring: false,
+        destSubY: seaSubY,
+        nextPosture: 'swim',
+        diffSub,
+        stepKind: enteringSea ? 'enter_water' : 'swim',
+        splash: enteringSea && (diffSub < 0)
       };
     }
 
@@ -591,15 +650,36 @@
       return { ok: false, reason: `天井が低すぎて入れない（空き${clearance}段）` };
     }
 
+    const destInSpring = isOverlappingSpring(nextAbsX, nextAbsZ, stats.wRank);
     let stepKind = 'flat';
-    if (AE.state.inWater) stepKind = 'land_from_water';
-    else if (diffSub > 0) stepKind = (diffSub <= stats.stairMax) ? 'stairs_up' : 'scramble_climb';
-    else if (diffSub < 0) {
+    let splash = false;
+
+    if (destInSpring) {
+      if (!fromInSpring) {
+        stepKind = 'enter_spring';
+        splash = (diffSub < 0); // 高さ差がある飛び込みのみ水しぶき
+      } else {
+        stepKind = 'spring_walk';
+      }
+    } else if (AE.state.inWater) {
+      stepKind = 'land_from_water';
+    } else if (diffSub > 0) {
+      stepKind = (diffSub <= stats.stairMax) ? 'stairs_up' : 'scramble_climb';
+    } else if (diffSub < 0) {
       const drop = -diffSub;
       stepKind = (drop <= stats.safeDropH) ? 'safe_drop' : 'high_drop';
     }
 
-    return { ok: true, enterWater: false, destSubY: destFloorY, nextPosture, diffSub, stepKind };
+    return {
+      ok: true,
+      enterWater: false,
+      enterSpring: destInSpring,
+      destSubY: destFloorY,
+      nextPosture,
+      diffSub,
+      stepKind,
+      splash
+    };
   }
 
   function applyAbsPositionToRobot(absX, absZ, subY, posture) {
@@ -622,6 +702,10 @@
     const stats = getBodyStats();
     const { absX, absZ } = getRobotAbsPos();
     const baseSubY = getRobotBaseSubY();
+    const spInfo = getSpringSpotInfo();
+    const curInSpring = !AE.state.inWater && isOverlappingSpring(absX, absZ, stats.wRank);
+    AE.state.inSpring = curInSpring;
+
     const dirs = [
       { name: '北', dx: 0, dz: -1 },
       { name: '東', dx: 1, dz: 0 },
@@ -645,7 +729,14 @@
       if (typeof effHooks.checkOverlapObstacle === 'function') {
         const obs = effHooks.checkOverlapObstacle(stepX, stepZ, stats.wRank);
         if (obs && obs.blocked) {
-          notes.push(`${d.name}:${extractObstacleShortLabel(obs)}(進入不可)`);
+          const lbl = extractObstacleShortLabel(obs);
+          if (lbl === '湧き水' && spInfo) {
+            if (curInSpring) notes.push(`${d.name}:湧き水(浅瀬)`);
+            else if (baseSubY > spInfo.floorSubY) notes.push(`${d.name}:湧き水(飛び込み可)`);
+            else notes.push(`${d.name}:湧き水(フチ・drink可)`);
+          } else {
+            notes.push(`${d.name}:${lbl}(進入不可)`);
+          }
           return;
         }
       }
@@ -696,6 +787,7 @@
 
     return {
       inWater: AE.state.inWater,
+      inSpring: curInSpring,
       diveDepth: AE.state.diveDepth,
       sleepTurnsLeft: AE.state.sleepTurnsLeft || 0,
       exchangeSoilDeposited: AE.state.exchangeSoilDeposited || 0,
@@ -789,6 +881,7 @@
     const baseSubY = getRobotBaseSubY();
     const dName = (dir && dir.name) ? dir.name.replace('(斜め)', '') : '正面';
 
+    AE.state.inSpring = !AE.state.inWater && isOverlappingSpring(absX, absZ, stats.wRank);
     if (action !== 'rest') AE.state.sleepTurnsLeft = 0;
 
     const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture'];
@@ -810,7 +903,7 @@
       return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
     }
 
-    // 1. move（1歩ごとの通過マス・歩種・段差量を stepPath に記録して自然軌道へ連動）
+    // 1. move（1歩ごとの通過マス・歩種・段差量・水しぶき有無を stepPath に記録）
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -821,18 +914,21 @@
         : Math.min(2, stats.moveStep);
 
       let curX = absX, curZ = absZ, curY = baseSubY;
+      let curInSpring = Boolean(AE.state.inSpring);
       let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
-      let moved = 0, fallDamageTotal = 0, stopReason = '', lastKind = 'walk';
+      let moved = 0, fallDamageTotal = 0, diveFulfillGain = 0, stopReason = '', lastKind = 'walk';
+      let didSplashDive = false, didEnterSpring = false, didEnterSea = false;
       let slidCorner = false;
       const stepPath = [];
 
       for (let s = 0; s < reqSteps; s++) {
+        const mOpts = { fromInSpring: curInSpring };
         let nx = curX + dx, nz = curZ + dz;
-        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, effHooks);
+        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, effHooks, mOpts);
 
         if (!ev.ok && dx !== 0 && dz !== 0) {
-          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, effHooks);
-          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, effHooks);
+          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, effHooks, mOpts);
+          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, effHooks, mOpts);
           if (evX.ok && evZ.ok) {
             if (Math.abs(evX.diffSub || 0) <= Math.abs(evZ.diffSub || 0)) {
               nx = curX + dx; nz = curZ; ev = evX;
@@ -854,8 +950,9 @@
         if (ev.waterfallGameOver) {
           stepPath.push({
             absX: nx, absZ: nz, subY: ev.destSubY, posture: 'fall',
-            inWater: true, rotY: stepRotY, stepKind: 'waterfall_fall', diffSub: ev.diffSub
+            inWater: true, inSpring: false, rotY: stepRotY, stepKind: 'waterfall_fall', diffSub: ev.diffSub, splash: false
           });
+          AE.state.inSpring = false;
           applyAbsPositionToRobot(nx, nz, ev.destSubY, 'fall');
           saveState();
           return {
@@ -865,10 +962,25 @@
           };
         }
 
-        if (ev.enterWater) { AE.state.inWater = true; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
-        else if (AE.state.inWater) { AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
+        if (ev.enterWater) {
+          AE.state.inWater = true; AE.state.inSpring = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
+          curInSpring = false;
+          if (ev.stepKind === 'enter_water') didEnterSea = true;
+        } else {
+          if (AE.state.inWater) { AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
+          curInSpring = Boolean(ev.enterSpring);
+          AE.state.inSpring = curInSpring;
+          if (ev.stepKind === 'enter_spring') didEnterSpring = true;
+        }
 
-        if (ev.stepKind === 'high_drop') fallDamageTotal += computeFallDamage(-ev.diffSub, stats);
+        const isSplashHere = Boolean(ev.splash);
+        if (isSplashHere) {
+          didSplashDive = true;
+          fallDamageTotal += computeWaterFallDamage(-(ev.diffSub || 0), stats);
+          diveFulfillGain += 1;
+        } else if (ev.stepKind === 'high_drop') {
+          fallDamageTotal += computeFallDamage(-ev.diffSub, stats);
+        }
 
         curX = nx; curZ = nz; curY = ev.destSubY; curPosture = ev.nextPosture;
         lastKind = ev.stepKind;
@@ -880,12 +992,14 @@
           subY: curY,
           posture: curPosture,
           inWater: Boolean(AE.state.inWater),
+          inSpring: curInSpring,
           rotY: stepRotY,
           stepKind: ev.stepKind,
-          diffSub: ev.diffSub
+          diffSub: ev.diffSub,
+          splash: isSplashHere
         });
 
-        if (ev.stepKind === 'scramble_climb' || ev.stepKind === 'high_drop' || ev.stepKind === 'land_from_water') break;
+        if (ev.stepKind === 'enter_spring' || ev.stepKind === 'enter_water' || ev.stepKind === 'scramble_climb' || ev.stepKind === 'high_drop' || ev.stepKind === 'land_from_water') break;
       }
 
       if (moved > 0) {
@@ -894,17 +1008,33 @@
         }
         applyAbsPositionToRobot(curX, curZ, curY, curPosture);
         saveState();
-        const dmgText = fallDamageTotal > 0 ? `（落下ダメージ-${fallDamageTotal}）` : '';
+        const dmgText = fallDamageTotal > 0 ? `（水軽減落下ダメージ-${fallDamageTotal}）` : '';
+        const landDmgText = fallDamageTotal > 0 ? `（落下ダメージ-${fallDamageTotal}）` : '';
         const slideNote = slidCorner ? '（角を避けて回り込み）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
+
+        let labelText = `👣 ${dName}へ${moved}分割移動${slideNote}${landDmgText}`;
+        let resultText = `${dName}へ${moved}分割移動した${slideNote}${landDmgText}${stopText}`;
+        if (didEnterSpring && didSplashDive) {
+          labelText = `💦 高い場所から湧き水へ飛び込んだ（水しぶき・充実+1）${dmgText}`;
+          resultText = `高い場所から湧き水へ飛び込んで水しぶきが上がった（浅瀬に浸かり充実+1）${dmgText}`;
+        } else if (didEnterSea && didSplashDive) {
+          labelText = `💦 ${dName}の海へ飛び込んだ（水しぶき・充実+1）${dmgText}`;
+          resultText = `${dName}の海へ高い岸から飛び込み水しぶきが上がった（充実+1）${dmgText}`;
+        } else if (didEnterSea) {
+          labelText = `🌊 ${dName}の海へ静かに入った`;
+          resultText = `${dName}の海へ平らな岸から静かに入った（水しぶきなし）`;
+        }
+
         return {
           ok: true, moved: true, stepPath, fallDamage: fallDamageTotal,
+          fulfillmentGain: diveFulfillGain,
           energyCost: AE.state.inWater ? 5 : Math.max(1, Math.ceil(moved * 0.7)),
           thirstCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
           hungerCost: AE.state.inWater ? 2 : (moved >= 4 ? 1 : 0),
           motionHint: AE.state.inWater ? 'swim' : lastKind,
-          actionLabel: `👣 ${dName}へ${moved}分割移動${slideNote}${dmgText}`,
-          physicalResult: `${dName}へ${moved}分割移動した${slideNote}${dmgText}${stopText}`
+          actionLabel: labelText,
+          physicalResult: resultText
         };
       }
       return {
@@ -914,27 +1044,58 @@
       };
     }
 
-    // 2. swim / dive
+    // 2. swim / dive（海への出入り＋平地から湧き水浅瀬へ入る操作にも対応）
     if (action === 'swim' || action === 'dive') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (!AE.state.inWater) {
         const nx = absX + (dx || 0), nz = absZ + (dz || 1);
         if (isInsideSwimmableSeaAbs(nx, nz)) {
           AE.state.inWater = true;
+          AE.state.inSpring = false;
           AE.state.diveDepth = (action === 'dive') ? 1 : 0;
           AE.state.diveTurns = (action === 'dive') ? 1 : 0;
           const subY = CONST.WATER_SURFACE_SUB_Y - AE.state.diveDepth;
+          const diffSub = subY - baseSubY;
+          const isSplash = (diffSub < 0);
+          const waterDmg = isSplash ? computeWaterFallDamage(-diffSub, stats) : 0;
+          const fulfillUp = isSplash ? 1 : 0;
           const rotY = Math.atan2(nx - absX, nz - absZ);
           applyAbsPositionToRobot(nx, nz, subY, 'swim');
           saveState();
+          const dmgText = waterDmg > 0 ? `（水軽減落下ダメージ-${waterDmg}）` : '';
           return {
-            ok: true, moved: true,
-            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, rotY, stepKind: 'enter_water', diffSub: subY - baseSubY }],
+            ok: true, moved: true, fallDamage: waterDmg, fulfillmentGain: fulfillUp,
+            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, inSpring: false, rotY, stepKind: 'enter_water', diffSub, splash: isSplash }],
             energyCost: 5, thirstCost: 1, hungerCost: 2,
             motionHint: action === 'dive' ? 'dive' : 'swim',
-            actionLabel: action === 'dive' ? '🤿 海へ潜った' : '🏊 海を泳ぎ始めた',
-            physicalResult: action === 'dive' ? '海へ入って水中へ潜った' : '海へ入って泳ぎ始めた'
+            actionLabel: isSplash
+              ? (action === 'dive' ? `💦 海へ飛び込み潜った（充実+1）${dmgText}` : `💦 海へ飛び込んだ（水しぶき・充実+1）${dmgText}`)
+              : (action === 'dive' ? '🤿 海へ静かに潜った' : '🏊 海へ静かに入って泳ぎ始めた'),
+            physicalResult: isSplash
+              ? `岸から海へ飛び込み水しぶきが上がった（充実+1）${dmgText}`
+              : (action === 'dive' ? '平らな岸から海へ静かに潜った' : '平らな岸から海へ静かに入って泳ぎ始めた')
           };
+        }
+        // 平地から湧き水（浅瀬）へあえて入りたい場合
+        if (action === 'swim' && isOverlappingSpring(nx, nz, stats.wRank)) {
+          const ev = evaluateStepTarget(nx, nz, baseSubY, 'stand', stats, 0, effHooks, { fromInSpring: AE.state.inSpring, forceSpringEnter: true });
+          if (ev.ok && ev.enterSpring) {
+            const isSplash = Boolean(ev.splash);
+            const waterDmg = isSplash ? computeWaterFallDamage(-(ev.diffSub || 0), stats) : 0;
+            const fulfillUp = isSplash ? 1 : 0;
+            const rotY = Math.atan2(nx - absX, nz - absZ);
+            AE.state.inSpring = true;
+            applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
+            saveState();
+            const dmgText = waterDmg > 0 ? `（水軽減落下ダメージ-${waterDmg}）` : '';
+            return {
+              ok: true, moved: true, fallDamage: waterDmg, fulfillmentGain: fulfillUp,
+              stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, inSpring: true, rotY, stepKind: 'enter_spring', diffSub: ev.diffSub, splash: isSplash }],
+              energyCost: 2, motionHint: 'enter_spring',
+              actionLabel: isSplash ? `💦 湧き水へ飛び込んだ（水しぶき・充実+1）${dmgText}` : '💧 湧き水（浅瀬）の中へ静かに入った',
+              physicalResult: isSplash ? `湧き水へ飛び込んで水しぶきが上がった（充実+1）${dmgText}` : '湧き水（浅瀬）の中へ静かに入って浸かった'
+            };
+          }
         }
         return { ok: false, motionHint: 'idle', actionLabel: '🏊 ここは陸地のため泳げなかった', physicalResult: '陸地のため泳げなかった' };
       }
@@ -967,7 +1128,7 @@
           saveState();
           return {
             ok: true, moved: true,
-            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, rotY: swimRotY, stepKind: 'waterfall_fall', diffSub: -20 }],
+            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, inSpring: false, rotY: swimRotY, stepKind: 'waterfall_fall', diffSub: -20, splash: false }],
             gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
             actionLabel: '🌊 冒険心MAXで大滝から落下した！',
             physicalResult: 'ぼうけん合計200（MAX）で大滝から落下した（ゲームオーバー）'
@@ -977,16 +1138,16 @@
       }
       if (isInsideLandAbs(nx, nz)) {
         const curSeaY = getRobotBaseSubY();
-        const ev = evaluateStepTarget(nx, nz, curSeaY, 'swim', stats, 0, effHooks);
+        const ev = evaluateStepTarget(nx, nz, curSeaY, 'swim', stats, 0, effHooks, { fromInSpring: false });
         if (!ev.ok) {
           return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `岸が高く上がれず（${ev.reason}・岸の上2段を素手で削ると登れる）` };
         }
-        AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
+        AE.state.inWater = false; AE.state.inSpring = Boolean(ev.enterSpring); AE.state.diveDepth = 0; AE.state.diveTurns = 0;
         applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
         saveState();
         return {
           ok: true, moved: true,
-          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destSubY - curSeaY }],
+          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, inSpring: Boolean(ev.enterSpring), rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destSubY - curSeaY, splash: false }],
           energyCost: 4, motionHint: 'scramble_climb',
           actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ上陸した`
         };
@@ -997,7 +1158,7 @@
       saveState();
       return {
         ok: true, moved: true,
-        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, rotY: swimRotY, stepKind: 'swim', diffSub: 0 }],
+        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, inSpring: false, rotY: swimRotY, stepKind: 'swim', diffSub: 0, splash: false }],
         energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: nextSeaPosture,
         actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `${dName}へ1分割泳いだ`
       };
@@ -1025,18 +1186,25 @@
         const clear = getCeilingClearanceSubAt(absX, absZ, baseSubY, stats.wRank, stats.climbMax);
         if (clear <= stats.bodyHeight) return { ok: false, motionHint: 'idle', actionLabel: '🚫 天井がつかえジャンプ不可', physicalResult: '頭上余裕なしでジャンプ不可' };
         if (dx !== 0 || dz !== 0) {
-          const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, effHooks);
+          const ev = evaluateStepTarget(absX + dx, absZ + dz, baseSubY, 'stand', stats, 1, effHooks, { fromInSpring: AE.state.inSpring, forceSpringEnter: true });
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
+            AE.state.inSpring = Boolean(ev.enterSpring);
             const jRot = Math.atan2(dx, dz);
-            const jKind = ev.enterWater ? 'enter_water' : 'jump_step';
+            const jDiff = ev.destSubY - baseSubY;
+            const jKind = ev.enterWater ? 'enter_water' : (ev.enterSpring ? 'enter_spring' : 'jump_step');
+            const jSplash = (ev.enterWater || ev.enterSpring) && (jDiff < 0);
+            const jDmg = jSplash ? computeWaterFallDamage(-jDiff, stats) : 0;
+            const jFul = jSplash ? 1 : 0;
             applyAbsPositionToRobot(absX + dx, absZ + dz, ev.destSubY, ev.nextPosture);
             saveState();
+            const dmgText = jDmg > 0 ? `（水軽減落下ダメージ-${jDmg}）` : '';
             return {
-              ok: true, moved: true,
-              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), rotY: jRot, stepKind: jKind, diffSub: ev.destSubY - baseSubY }],
+              ok: true, moved: true, fallDamage: jDmg, fulfillmentGain: jFul,
+              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: Boolean(ev.enterSpring), rotY: jRot, stepKind: jKind, diffSub: jDiff, splash: jSplash }],
               energyCost: 5, thirstCost: 1, motionHint: 'jump',
-              actionLabel: `🦘 ${dName}へジャンプした`, physicalResult: `${dName}へ1分割ジャンプした`
+              actionLabel: jSplash ? `💦 ${dName}へジャンプ飛び込み（水しぶき・充実+1）${dmgText}` : `🦘 ${dName}へジャンプした`,
+              physicalResult: jSplash ? `${dName}の水場へ飛び込み水しぶきが上がった（充実+1）${dmgText}` : `${dName}へ1分割ジャンプした`
             };
           }
         }
@@ -1338,7 +1506,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし（digで土を掘りpickupで拾い、西端の交換所で土5個→リンゴ1個に交換できる）' };
     }
 
-    // 10. drink
+    // 10. drink（湧き水のフチでも浅瀬の中でも飲める）
     if (action === 'drink') {
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（陸の湧き水スポットへ移動する必要あり）' };
@@ -1346,7 +1514,7 @@
       if (typeof effHooks.onDrinkFreshWater === 'function') {
         const res = effHooks.onDrinkFreshWater(absX, absZ, stats.wRank);
         if (res && res.drank) {
-          if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle)) ROBOT.rotY = res.faceAngle;
+          if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(res.faceAngle) && !AE.state.inSpring) ROBOT.rotY = res.faceAngle;
           return {
             ok: true, energyCost: 0, thirstGain: stats.drinkThirstGain, healthGain: stats.drinkHealthGain, fulfillmentGain: 5, motionHint: 'drink',
             actionLabel: `💧 湧き水を飲んだ(水分+${stats.drinkThirstGain})`,
@@ -1392,7 +1560,14 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💬 距離2分割に話せる相手なし', physicalResult: '距離2分割以内に住人なし' };
     }
 
-    // play
+    // play（湧き水の中なら水遊び）
+    if (AE.state.inSpring) {
+      return {
+        ok: true, energyCost: 3, thirstCost: 0, hungerCost: 1, fulfillmentGain: 10, motionHint: 'play',
+        actionLabel: '💦 湧き水の浅瀬で水遊びした',
+        physicalResult: '湧き水の浅瀬でぱちゃぱちゃ水遊びした(充実+10)'
+      };
+    }
     return {
       ok: true, energyCost: 4, thirstCost: 1, hungerCost: 1, fulfillmentGain: 10, motionHint: 'play',
       actionLabel: '🎵 気ままに遊んだ',
@@ -1488,7 +1663,7 @@
       robotObj.posture = 'stand';
       robotObj.pos = { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 };
     }
-    AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
+    AE.state.inWater = false; AE.state.inSpring = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
     AE.state.sleepTurnsLeft = 0;
     saveState();
   }
@@ -1504,10 +1679,13 @@
   AE.getFootprintEdgeDist = getFootprintEdgeDist;
   AE.getAngleBetweenFootprints = getAngleBetweenFootprints;
   AE.getRelativeDirName = getRelativeDirName;
+  AE.getSpringSpotInfo = getSpringSpotInfo;
+  AE.isOverlappingSpring = isOverlappingSpring;
   AE.getNearestLandShoreInfo = getNearestLandShoreInfo;
   AE.computeMetabolismBySizeAvg = computeMetabolismBySizeAvg;
   AE.getBodyStats = getBodyStats;
   AE.computeFallDamage = computeFallDamage;
+  AE.computeWaterFallDamage = computeWaterFallDamage;
   AE.isAdventureMax200 = isAdventureMax200;
   AE.getRobotAbsPos = getRobotAbsPos;
   AE.getRobotBaseSubY = getRobotBaseSubY;
