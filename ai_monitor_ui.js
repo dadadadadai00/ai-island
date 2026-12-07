@@ -1,7 +1,8 @@
 // ============================================================================
 // 【分割AI通信モジュール 4/4：ai_monitor_ui.js】
 // ・1ターン答え合わせ2タブモーダル（送信データ・AI要約・実行結果のコピペ確認）
-// ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・競合していた旧モデル手入力欄を廃止）
+// ・①自動タイムマシン（直前5ターン巻き戻し）＆②直前の実AI判断再テスト（API消費ゼロ）UI
+// ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・巻き戻し操作）
 // ・「本当の輪っか」可視化インジケーター（ゾーン🔥バッジ連動）
 // ============================================================================
 (function initAiMonitorUiModule() {
@@ -43,6 +44,78 @@
     return Array.from(document.querySelectorAll('.modal-overlay')).some(
       el => el.classList.contains('active') || (el.style.display && el.style.display !== 'none')
     );
+  }
+
+  // --- ①自動タイムマシン＆②再テストボタンの表示同期 ---
+  function syncTimeMachineButtonsUI() {
+    const st = (typeof CORE.getTimeMachineStatus === 'function')
+      ? CORE.getTimeMachineStatus()
+      : { historyCount: 0, maxHistory: 5, hasReplay: false, latestLabel: '', replayLabel: '' };
+
+    const canRewind = st.historyCount > 0;
+    const canReplay = Boolean(st.hasReplay);
+
+    const monRewindBtn = document.getElementById('btn-mon-rewind-turn');
+    if (monRewindBtn) {
+      monRewindBtn.disabled = !canRewind;
+      monRewindBtn.style.opacity = canRewind ? '1' : '0.45';
+      monRewindBtn.style.cursor = canRewind ? 'pointer' : 'not-allowed';
+      monRewindBtn.innerText = canRewind
+        ? `⏪ 1ターン戻す (${st.historyCount}/${st.maxHistory})`
+        : `⏪ 戻せる控えなし (0/${st.maxHistory})`;
+    }
+
+    const monReplayBtn = document.getElementById('btn-mon-replay-turn');
+    if (monReplayBtn) {
+      monReplayBtn.disabled = !canReplay;
+      monReplayBtn.style.opacity = canReplay ? '1' : '0.45';
+      monReplayBtn.style.cursor = canReplay ? 'pointer' : 'not-allowed';
+      monReplayBtn.innerText = canReplay
+        ? `🔁 再テスト: ${st.replayLabel || '直前ターン'}`
+        : '🔁 再テスト対象なし';
+    }
+
+    const monHint = document.getElementById('mon-tm-hint');
+    if (monHint) {
+      if (canReplay) {
+        monHint.innerText = `タイムマシン控え ${st.historyCount}/${st.maxHistory}件 ／ 🔁押下で画面を閉じて「${st.replayLabel}」をAPI消費なしで物理再実行`;
+      } else {
+        monHint.innerText = `タイムマシン控え 0/${st.maxHistory}件（1ターン実行するごとに直前状態を自動保存します）`;
+      }
+    }
+
+    const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
+    if (setRewindBtn) {
+      setRewindBtn.disabled = !canRewind;
+      setRewindBtn.style.opacity = canRewind ? '1' : '0.45';
+      setRewindBtn.style.cursor = canRewind ? 'pointer' : 'not-allowed';
+      setRewindBtn.innerText = canRewind
+        ? `⏪ 1ターン前へ戻す（控え ${st.historyCount}/${st.maxHistory}件・${st.latestLabel}）`
+        : `⏪ 1ターン前へ戻す（控え 0/${st.maxHistory}件）`;
+    }
+  }
+
+  function handleRewindClick(fromSettings = false) {
+    if (autoPlayEnabled) stopAutoPlay('⏪ 巻き戻しのため自動思考を停止しました');
+    if (typeof CORE.rewindOneTurn !== 'function') return;
+    const res = CORE.rewindOneTurn();
+    if (typeof showToast === 'function' && res && res.message) showToast(res.message);
+    syncTimeMachineButtonsUI();
+    if (fromSettings) {
+      if (res && res.ok && typeof closeModal === 'function') closeModal('modal-settings');
+    } else {
+      renderUnifiedMonitor('after');
+    }
+  }
+
+  function handleReplayClick() {
+    if (autoPlayEnabled) stopAutoPlay('🔁 再テストのため自動思考を停止しました');
+    if (typeof CORE.replayLastDecision !== 'function') return;
+    // 3D画面上でキャラの動きを目視確認できるよう先にモニターを閉じる
+    closeVisionMonitor();
+    const res = CORE.replayLastDecision();
+    syncTimeMachineButtonsUI();
+    if (typeof showToast === 'function' && res && res.message) showToast(res.message);
   }
 
   function injectTrueLoopVisualizer() {
@@ -111,6 +184,7 @@
       pill.innerText = `${zoneIcon}📖 ${cnt}/5P`;
     }
     if (line && detailText) line.innerText = detailText;
+    syncTimeMachineButtonsUI();
   }
 
   function updateAutoPlayButtonUI() {
@@ -326,7 +400,10 @@
       if (nowVis !== prevVis) {
         prevVis = nowVis;
         resetZoom();
-        if (nowVis && autoPlayEnabled) stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました');
+        if (nowVis) {
+          syncTimeMachineButtonsUI();
+          if (autoPlayEnabled) stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました');
+        }
       }
     }).observe(overlay, { attributes: true, attributeFilter: ['style', 'class'] });
 
@@ -420,6 +497,8 @@
       aBtn.style.background = !isBefore ? '#0284c7' : '#e2e8f0'; aBtn.style.color = !isBefore ? '#ffffff' : '#334155';
     }
 
+    syncTimeMachineButtonsUI();
+
     const metaEl = document.getElementById('mon-meta'), imgEl = document.getElementById('mon-img');
     const pLblEl = document.getElementById('mon-prompt-label'), pEl = document.getElementById('mon-prompt');
     const rLblEl = document.getElementById('mon-reply-label'), rSumEl = document.getElementById('mon-reply-summary');
@@ -462,7 +541,14 @@
         return;
       }
       if (metaEl) metaEl.innerText = `第${a.turnNo}ターン(${a.day}日目 ${a.time}) ／ 行動前 ／ 向き:${a.facingBefore}`;
-      if (imgEl && a.beforeImageUrl) imgEl.src = a.beforeImageUrl;
+      if (imgEl) {
+        if (a.beforeImageUrl) {
+          imgEl.src = a.beforeImageUrl;
+        } else {
+          const fallbackLive = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
+          if (fallbackLive.fpvImageUrl) imgEl.src = fallbackLive.fpvImageUrl;
+        }
+      }
       applyDimOverlayState(a.isMovingBefore);
       if (pLblEl) pLblEl.innerText = '📤 AIへ送信した事実データ・3層記憶';
       if (pEl) { pEl.textContent = a.promptText || ''; pEl.scrollTop = 0; }
@@ -534,7 +620,8 @@
       group.innerHTML = `
         <label class="setting-label" style="color:#0369a1;">▶ 自動思考の実行間隔（6段階）</label>
         <select id="setting-auto-interval" class="setting-input">${intervalOptsHtml}</select>
-        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">👁️ 1ターン答え合わせ・送信データを確認する</button>
+        <button type="button" id="btn-settings-rewind-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">⏪ 1ターン前へ戻す</button>
+        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">👁️ 1ターン答え合わせ・再テストを開く</button>
       `;
       if (commCard && commCard.parentNode) commCard.parentNode.insertBefore(group, commCard.nextSibling);
       else commPanel.appendChild(group);
@@ -546,6 +633,9 @@
           if (typeof safeStorage !== 'undefined') safeStorage.setItem(AUTO_INTERVAL_KEY, intSel.value);
         });
       }
+      const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
+      if (setRewindBtn) setRewindBtn.addEventListener('click', () => handleRewindClick(true));
+
       const openBtn = document.getElementById('btn-open-vision-mon-from-settings');
       if (openBtn) openBtn.addEventListener('click', () => { if (typeof closeModal === 'function') closeModal('modal-settings'); openVisionMonitor(); });
     }
@@ -570,6 +660,13 @@
             <button type="button" id="btn-tab-before" style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏪ 今すぐ考える前</button>
             <button type="button" id="btn-tab-after"  style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏩ 考えた結果</button>
           </div>
+          <div id="mon-tm-box" style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:9px;padding:6px 7px;display:flex;flex-direction:column;gap:5px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <button type="button" id="btn-mon-rewind-turn" style="padding:7px 5px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:900;cursor:pointer;">⏪ 1ターン戻す</button>
+              <button type="button" id="btn-mon-replay-turn" style="padding:7px 5px;border:1.5px solid #0284c7;border-radius:8px;background:#e0f2fe;color:#075985;font-size:10.5px;font-weight:900;cursor:pointer;">🔁 再テスト</button>
+            </div>
+            <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.3;"></div>
+          </div>
           <div id="mon-meta" style="font-size:10px;font-weight:800;color:#0369a1;background:#f0f9ff;padding:5px 8px;border-radius:8px;border:1px solid #bae6fd;"></div>
           <div id="mon-img-wrap" style="background:#0f172a;padding:6px;border-radius:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
@@ -586,7 +683,7 @@
             </div>
           </div>
           <div id="mon-prompt-label" style="font-size:11px;font-weight:900;color:#334155;"></div>
-          <pre id="mon-prompt" data-allow-inner-scroll="1" style="background:#0f172a;color:#e2e8f0;padding:8px;border-radius:10px;font-size:10px;line-height:1.35;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:145px;white-space:pre-wrap;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
+          <pre id="mon-prompt" data-allow-inner-scroll="1" style="background:#0f172a;color:#e2e8f0;padding:8px;border-radius:10px;font-size:10px;line-height:1.35;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:135px;white-space:pre-wrap;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
           <div id="mon-reply-label" style="font-size:11px;font-weight:900;color:#334155;"></div>
           <div id="mon-reply-summary" style="background:#f0fdf4;border:1.5px solid #86efac;color:#14532d;padding:6px 8px;border-radius:9px;font-size:10.5px;line-height:1.45;min-height:54px;"></div>
           <pre id="mon-raw-json" data-allow-inner-scroll="1" style="background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;padding:6px 7px;border-radius:8px;font-size:9.5px;line-height:1.3;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:56px;white-space:pre-wrap;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
@@ -603,6 +700,8 @@
       document.getElementById('btn-tab-after').onclick = () => renderUnifiedMonitor('after');
       document.getElementById('btn-dim-clear').onclick = () => applyDimOverlayState(false);
       document.getElementById('btn-dim-move').onclick = () => applyDimOverlayState(true);
+      document.getElementById('btn-mon-rewind-turn').onclick = () => handleRewindClick(false);
+      document.getElementById('btn-mon-replay-turn').onclick = () => handleReplayClick();
 
       const copyBtn = document.getElementById('btn-copy-turn-report');
       if (copyBtn) {
@@ -619,17 +718,21 @@
       }
     }
     enablePinchZoomOnAllModals();
+    syncTimeMachineButtonsUI();
   }
 
   SYS.ui = {
     openVisionMonitor, closeVisionMonitor,
     enablePinchZoomOnAllModals, resetAllModalZooms,
     buildTurnCopyText, setAutoPlay, stopAutoPlay, isAutoPlay: () => autoPlayEnabled,
-    setTrueLoopState
+    setTrueLoopState, syncTimeMachineButtonsUI
   };
 
   injectVisionControlsUI();
-  setTimeout(enablePinchZoomOnAllModals, 500);
+  setTimeout(() => {
+    enablePinchZoomOnAllModals();
+    syncTimeMachineButtonsUI();
+  }, 500);
   CORE.setEnabled(ST.commEnabled);
   CORE.setVisionMode(ST.visionMode);
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
