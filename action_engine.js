@@ -2,7 +2,7 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
-// ・移動時に1歩ごとの通過ルート配列（stepPath）を返し、3D側で1分割ずつ定速歩行連動
+// ・移動時に1歩ごとの通過ルート配列（stepPath: stepKind / diffSub 含む）を返し、3D側の自然軌道＆モーションと連動
 // ・斜め移動時の角すべり（縦横スライド回り込み）対応
 // ・平地でも dig で正面1マスの地面（1〜2段下）を掘削可能（失敗時は純粋な物理事実のみ返却）
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
@@ -810,7 +810,7 @@
       return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
     }
 
-    // 1. move（1歩ごとの通過マスを stepPath に記録して定速歩行へ連動）
+    // 1. move（1歩ごとの通過マス・歩種・段差量を stepPath に記録して自然軌道へ連動）
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -852,7 +852,10 @@
         const stepRotY = Math.atan2(nx - curX, nz - curZ);
 
         if (ev.waterfallGameOver) {
-          stepPath.push({ absX: nx, absZ: nz, subY: ev.destSubY, posture: 'fall', inWater: true, rotY: stepRotY });
+          stepPath.push({
+            absX: nx, absZ: nz, subY: ev.destSubY, posture: 'fall',
+            inWater: true, rotY: stepRotY, stepKind: 'waterfall_fall', diffSub: ev.diffSub
+          });
           applyAbsPositionToRobot(nx, nz, ev.destSubY, 'fall');
           saveState();
           return {
@@ -877,7 +880,9 @@
           subY: curY,
           posture: curPosture,
           inWater: Boolean(AE.state.inWater),
-          rotY: stepRotY
+          rotY: stepRotY,
+          stepKind: ev.stepKind,
+          diffSub: ev.diffSub
         });
 
         if (ev.stepKind === 'scramble_climb' || ev.stepKind === 'high_drop' || ev.stepKind === 'land_from_water') break;
@@ -924,7 +929,7 @@
           saveState();
           return {
             ok: true, moved: true,
-            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, rotY }],
+            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, rotY, stepKind: 'enter_water', diffSub: subY - baseSubY }],
             energyCost: 5, thirstCost: 1, hungerCost: 2,
             motionHint: action === 'dive' ? 'dive' : 'swim',
             actionLabel: action === 'dive' ? '🤿 海へ潜った' : '🏊 海を泳ぎ始めた',
@@ -962,7 +967,7 @@
           saveState();
           return {
             ok: true, moved: true,
-            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, rotY: swimRotY }],
+            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, rotY: swimRotY, stepKind: 'waterfall_fall', diffSub: -20 }],
             gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
             actionLabel: '🌊 冒険心MAXで大滝から落下した！',
             physicalResult: 'ぼうけん合計200（MAX）で大滝から落下した（ゲームオーバー）'
@@ -971,7 +976,8 @@
         return { ok: false, motionHint: 'swim', actionLabel: '🌊 滝の強い流れに押し戻された', physicalResult: '外洋の滝の強い流れに押し戻された' };
       }
       if (isInsideLandAbs(nx, nz)) {
-        const ev = evaluateStepTarget(nx, nz, getRobotBaseSubY(), 'swim', stats, 0, effHooks);
+        const curSeaY = getRobotBaseSubY();
+        const ev = evaluateStepTarget(nx, nz, curSeaY, 'swim', stats, 0, effHooks);
         if (!ev.ok) {
           return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `岸が高く上がれず（${ev.reason}・岸の上2段を素手で削ると登れる）` };
         }
@@ -980,7 +986,7 @@
         saveState();
         return {
           ok: true, moved: true,
-          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, rotY: swimRotY }],
+          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destSubY - curSeaY }],
           energyCost: 4, motionHint: 'scramble_climb',
           actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ上陸した`
         };
@@ -991,7 +997,7 @@
       saveState();
       return {
         ok: true, moved: true,
-        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, rotY: swimRotY }],
+        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, rotY: swimRotY, stepKind: 'swim', diffSub: 0 }],
         energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: nextSeaPosture,
         actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `${dName}へ1分割泳いだ`
       };
@@ -1023,11 +1029,12 @@
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
             const jRot = Math.atan2(dx, dz);
+            const jKind = ev.enterWater ? 'enter_water' : 'jump_step';
             applyAbsPositionToRobot(absX + dx, absZ + dz, ev.destSubY, ev.nextPosture);
             saveState();
             return {
               ok: true, moved: true,
-              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), rotY: jRot }],
+              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), rotY: jRot, stepKind: jKind, diffSub: ev.destSubY - baseSubY }],
               energyCost: 5, thirstCost: 1, motionHint: 'jump',
               actionLabel: `🦘 ${dName}へジャンプした`, physicalResult: `${dName}へ1分割ジャンプした`
             };
