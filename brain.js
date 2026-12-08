@@ -1,8 +1,8 @@
 // ============================================================================
-// 【コア①：20種モーション・5×5体格定義・新6ゲージ5段階管理・統合セーブ基盤】
-// ・本番3D骨組みリグ（stickRigGroup）＆20種モーション定義を完全保持
-// ・旧BAG / 未使用残骸 / 重複地面高さ計算を排除し、ActionEngineを単一情報源化
-// ・ローカル＆Firestore統合セーブ／ロード／初期化（sky_time含む）
+// 【新土台 3/8：brain.js】
+// ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
+// ・座標は VoxelWorld と完全共通の分割整数 { x, y, z } 一本のみ（二重座標・天井ワープ根絶）
+// ・外部通信はGroq APIのみ（Firebase・住人・ガチャ・エリア切替の干渉コードを完全撤去）
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -36,11 +36,11 @@ const SIZE_SPECS = {
 };
 
 const BODY_SPECS = {
-  fat5:    { label: 'でぶっちょ', reqWidth: 5, scaleX: 1.82, scaleZ: 1.75, wallOffsetSub: 0.00 },
-  fat4:    { label: 'ちょいでぶ', reqWidth: 4, scaleX: 1.45, scaleZ: 1.40, wallOffsetSub: 0.22 },
-  normal3: { label: '標準',       reqWidth: 3, scaleX: 1.08, scaleZ: 1.05, wallOffsetSub: 0.65 },
-  slim2:   { label: 'ちょいやせ', reqWidth: 2, scaleX: 0.72, scaleZ: 0.72, wallOffsetSub: 1.15 },
-  slim1:   { label: 'やせっちょ', reqWidth: 1, scaleX: 0.38, scaleZ: 0.38, wallOffsetSub: 1.68 }
+  fat5:    { label: 'でぶっちょ', reqWidth: 5, scaleX: 1.82, scaleZ: 1.75 },
+  fat4:    { label: 'ちょいでぶ', reqWidth: 4, scaleX: 1.45, scaleZ: 1.40 },
+  normal3: { label: '標準',       reqWidth: 3, scaleX: 1.08, scaleZ: 1.05 },
+  slim2:   { label: 'ちょいやせ', reqWidth: 2, scaleX: 0.72, scaleZ: 0.72 },
+  slim1:   { label: 'やせっちょ', reqWidth: 1, scaleX: 0.38, scaleZ: 0.38 }
 };
 
 const POSE_TABLE = {
@@ -71,6 +71,7 @@ DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; }
 
 let currentDiaryTab = 'base';
 const TURNS_PER_DAY = 25;
+const WORLD_SAVE_KEY = 'ais_island_voxel_save_v1';
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
@@ -94,32 +95,13 @@ function normalizeBodyKey(k) {
   return 'slim1';
 }
 
-// ============================================================================
-// 【保存基盤（Firebase Firestore ＆ localStorage）】
-// ============================================================================
-const firebaseConfig = {
-  apiKey: "AIzaSyAE7E42I361W4i" + "-I6CD4NEgydMSbAiDDOE",
-  authDomain: "lifecore-5c9bf.firebaseapp.com",
-  projectId: "lifecore-5c9bf",
-  storageBucket: "lifecore-5c9bf.firebasestorage.app",
-  messagingSenderId: "527921811555",
-  appId: "1:527921811555:web:8c31f3a7ede3f700e42856"
-};
-
-let firestoreDocRef = null;
-try {
-  if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
-  const db = firebase.firestore();
-  firestoreDocRef = db.collection('lifecore_saves').doc('ais_island_v30_core');
-} catch (e) {}
-
 const safeStorage = {
   getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   removeItem(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
 
-// 🧠 Groq使用モデルの手動固定管理（ai_api.jsの MODEL_CONFIGS と一元連動）
+// Groq使用モデルの手動固定管理
 const GROQ_MANUAL_MODEL_STORAGE_KEY = 'groq_manual_model_v1';
 const FALLBACK_GROQ_MODEL_LABELS = {
   'openai/gpt-oss-120b': 'openai/gpt-oss-120b（主人公向き）',
@@ -161,43 +143,13 @@ window.onGroqModelChange = function(modelId) {
   const chosen = map[modelId] ? modelId : 'openai/gpt-oss-120b';
   safeStorage.setItem(GROQ_MANUAL_MODEL_STORAGE_KEY, chosen);
   syncGroqModelSelectUI();
-  if (typeof showToast === 'function') {
-    showToast(`🧠 モデル固定：${map[chosen]}`);
-  }
+  if (typeof showToast === 'function') showToast(`🧠 モデル固定：${map[chosen]}`);
 };
 
-// 🏝️ 他の住人（ミント・ルカ）の表示フラグ（デフォルト非表示：false）
-window.SHOW_RESIDENTS = (safeStorage.getItem('show_residents_v1') === '1');
-window.isResidentsVisible = function() {
-  return Boolean(window.SHOW_RESIDENTS);
-};
-
-function syncResidentsToggleUI() {
-  const isOn = Boolean(window.SHOW_RESIDENTS);
-  const chk = document.getElementById('setting-show-residents');
-  if (chk) chk.checked = isOn;
-  const lbl = document.getElementById('residents-toggle-label');
-  if (lbl) {
-    lbl.innerText = isOn
-      ? '🏝️ 他の住人（ミント・ルカ）：表示 ON'
-      : '🏝️ 他の住人（ミント・ルカ）：非表示（デフォルト）';
-  }
-}
-
-window.toggleShowResidents = function(isOn) {
-  window.SHOW_RESIDENTS = Boolean(isOn);
-  safeStorage.setItem('show_residents_v1', window.SHOW_RESIDENTS ? '1' : '0');
-  syncResidentsToggleUI();
-  if (typeof renderResidents3D === 'function') renderResidents3D();
-  if (typeof updateAreaAndPetBadgeUI === 'function') updateAreaAndPetBadgeUI();
-  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  if (typeof showToast === 'function') {
-    showToast(window.SHOW_RESIDENTS ? '🏝️ 他の住人を表示しました' : '🏝️ 他の住人を非表示にしました（1体検証）');
-  }
-};
+window.isResidentsVisible = function() { return false; };
 
 // ============================================================================
-// 【新・基本6ゲージ5段階状態判定（70〜100良好 / 40〜69普通 / 20〜39注意 / 1〜19危険 / 0限界）】
+// 【基本6ゲージ5段階状態判定（70〜100良好 / 40〜69普通 / 20〜39注意 / 1〜19危険 / 0限界）】
 // ============================================================================
 function getGaugeStatusInfo(val) {
   const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
@@ -267,74 +219,6 @@ class LifeCore {
   }
 }
 
-// ============================================================================
-// 【5×5×5空間データ・水際保護壁・キャラ0スタート状態】
-// ============================================================================
-const AREA1_MAX_GROUND_LV = 5;
-const AREA1_MIN_UNDER_LV  = -4;
-const WATER_SURFACE_Y     = -0.40;
-
-const SPACE_COLORS = {
-  pastelGreenTop: 0xa7f3d0,
-  pastelGreenMid: 0x86efac,
-  dryPastelSoil:  0xd4a373,
-  wetSoilLv2:     0xb07d56,
-  wetSoilLv3:     0x9c6644,
-  wetSoilLv4:     0x7f5539,
-  wetSoilLv5:     0x603813
-};
-
-function getSubVoxelColorHex(lv, sy) {
-  if (lv >= 0) {
-    if (sy === 4) return SPACE_COLORS.pastelGreenTop;
-    if (sy === 3) return SPACE_COLORS.pastelGreenMid;
-    return SPACE_COLORS.dryPastelSoil;
-  }
-  if (lv === -1) return SPACE_COLORS.wetSoilLv2;
-  if (lv === -2) return SPACE_COLORS.wetSoilLv3;
-  if (lv === -3) return SPACE_COLORS.wetSoilLv4;
-  return SPACE_COLORS.wetSoilLv5;
-}
-
-function isWaterFacingOuterSubVoxel(gx, gz, lv, sx, sy, sz) {
-  if (lv > 0) return false;
-  if (lv === 0 && sy >= 3) return false;
-  if (gx === -2 && sx === 0) return true;
-  if (gx === 2  && sx === 4) return true;
-  if (gz === -2 && sz === 0) return true;
-  if (gz === 2  && sz === 4) return true;
-  return false;
-}
-
-function enforceOuterWaterWallIntegrity() {
-  for (let x = -2; x <= 2; x++) {
-    for (let z = -2; z <= 2; z++) {
-      const isEdgeCell = (x === -2 || x === 2 || z === -2 || z === 2);
-      if (!isEdgeCell) continue;
-      const k = `${x},${z}`;
-      const curTop = HEIGHT_MAP[k] ?? 0;
-      if (curTop < 0) {
-        for (let lv = curTop + 1; lv <= 0; lv++) {
-          const ck = `${x},${z},${lv}`;
-          if (!CHIP_MAP[ck]) CHIP_MAP[ck] = {};
-          for (let sy = 0; sy < 5; sy++) for (let sx = 0; sx < 5; sx++) for (let sz = 0; sz < 5; sz++) {
-            if (!isWaterFacingOuterSubVoxel(x, z, lv, sx, sy, sz)) CHIP_MAP[ck][`${sx},${sy},${sz}`] = 1;
-            else delete CHIP_MAP[ck][`${sx},${sy},${sz}`];
-          }
-        }
-        HEIGHT_MAP[k] = 0;
-      }
-      for (let lv = AREA1_MIN_UNDER_LV; lv <= 0; lv++) {
-        const ck = `${x},${z},${lv}`;
-        if (!CHIP_MAP[ck]) continue;
-        for (let sy = 0; sy < 5; sy++) for (let sx = 0; sx < 5; sx++) for (let sz = 0; sz < 5; sz++) {
-          if (isWaterFacingOuterSubVoxel(x, z, lv, sx, sy, sz)) delete CHIP_MAP[ck][`${sx},${sy},${sz}`];
-        }
-      }
-    }
-  }
-}
-
 const ALL_DIRS = [
   { name: '北',         dx: 0,  dz: -1, rot: Math.PI,          isDiag: false },
   { name: '南',         dx: 0,  dz: 1,  rot: 0,                isDiag: false },
@@ -356,18 +240,15 @@ function getDirNameFromRot(rotY) {
 }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
-let DIARY_LOGS = ['🌱 1日目：特徴0・裏ゲージ0・長期記憶白紙からスタート！'];
-let CAM_VISUAL_STYLE = safeStorage.getItem('cam_visual_style_v15') || 'hide';
-let HEIGHT_MAP = {}, CHIP_MAP = {};
+let DIARY_LOGS = ['🌱 1日目：3Dボクセル土台・特徴0・裏ゲージ0からスタート！'];
 
 function createZeroRobotState() {
   return {
     unitModel: 1,
     gen: 1,
     rigType: 'box',
-    pos: { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 },
+    pos: { x: 2, y: 0, z: 2 }, // 分割ボクセル座標（島中央 = x:2, y:0, z:2）
     rotY: Math.PI,
-    speed: 3,
     sizeLevel: 'tiny',
     bodyType: 'slim1',
     posture: 'stand',
@@ -377,23 +258,23 @@ function createZeroRobotState() {
     hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    longTermMemory: { goal: '', personality: '', learnings: '', residents: {} },
+    longTermMemory: { goal: '', personality: '', learnings: '' },
     diaryPages: []
   };
 }
 
 let ROBOT = createZeroRobotState();
-let WORLD_ITEMS = [{ type: 'apple', x: -1, z: -1 }];
 
 function getEffectiveParams() {
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
   const h = ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  const adv = Math.max(0, Math.min(200, (t.adventure || 0) + (h.adventure || 0)));
-  const art = Math.max(0, Math.min(200, (t.art || 0) + (h.art || 0)));
-  const pow = Math.max(0, Math.min(200, (t.power || 0) + (h.power || 0)));
-  const knd = Math.max(0, Math.min(200, (t.kindness || 0) + (h.kindness || 0)));
-  const wis = Math.max(0, Math.min(200, (t.wisdom || 0) + (h.wisdom || 0)));
-  return { adventure: adv, art, power: pow, kindness: knd, wisdom: wis };
+  return {
+    adventure: Math.max(0, Math.min(200, (t.adventure || 0) + (h.adventure || 0))),
+    art:       Math.max(0, Math.min(200, (t.art || 0) + (h.art || 0))),
+    power:     Math.max(0, Math.min(200, (t.power || 0) + (h.power || 0))),
+    kindness:  Math.max(0, Math.min(200, (t.kindness || 0) + (h.kindness || 0))),
+    wisdom:    Math.max(0, Math.min(200, (t.wisdom || 0) + (h.wisdom || 0)))
+  };
 }
 
 function applyRobotBulbColor() {
@@ -403,58 +284,26 @@ function applyRobotBulbColor() {
   }
 }
 
-function clampCharSubPosForBodySize() {
+// 体格変更時：現在位置 y を変えず（天井ワープ禁止）、天井クリアランスだけで立ち/しゃがみを判定
+function syncPostureForCurrentCell() {
   if (!ROBOT || !ROBOT.pos) return;
-  ROBOT.pos.sx = Math.max(0, Math.min(4, Math.round(Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2)));
-  ROBOT.pos.sz = Math.max(0, Math.min(4, Math.round(Number.isFinite(ROBOT.pos.sz) ? ROBOT.pos.sz : 2)));
-  if (window.ActionEngine && typeof window.ActionEngine.computeFootprintFloorSubY === 'function') {
-    const AE = window.ActionEngine;
-    if (!AE.state || !AE.state.inWater) {
-      const stats = AE.getBodyStats();
-      const { absX, absZ } = AE.getRobotAbsPos();
-      if (AE.isInsideLandAbs(absX, absZ)) {
-        ROBOT.pos.subY = AE.computeFootprintFloorSubY(absX, absZ, stats.wRank, 20);
-      }
+  if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater) {
+    ROBOT.posture = (window.ActionEngine.state.diveDepth || 0) > 0 ? 'dive' : 'swim';
+    return;
+  }
+  const VW = window.VoxelWorld;
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
+  if (VW && typeof VW.getCeilingClearance === 'function') {
+    const clear = VW.getCeilingClearance(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, bSpec.reqWidth);
+    if (ROBOT.posture === 'stand' && clear < sSpec.standH && clear >= sSpec.crawlH) {
+      ROBOT.posture = 'crawl';
     }
   }
 }
-
-function carveCrawlTunnelBlock(gx, gz, lv, tunnelWidth = 3, tunnelHeight = 2) {
-  const key = `${gx},${gz},${lv}`;
-  if (!CHIP_MAP[key]) CHIP_MAP[key] = {};
-  const startS = Math.floor((5 - tunnelWidth) / 2);
-  const endS = startS + tunnelWidth - 1;
-  for (let sy = 0; sy < tunnelHeight; sy++) for (let sx = 0; sx < 5; sx++) for (let sz = 0; sz < 5; sz++) {
-    if (isWaterFacingOuterSubVoxel(gx, gz, lv, sx, sy, sz)) continue;
-    if ((sx >= startS && sx <= endS) || (sz >= startS && sz <= endS)) CHIP_MAP[key][`${sx},${sy},${sz}`] = 1;
-  }
-}
-
-function carveTopSubLayers(gx, gz, lv, remainingSubHeight) {
-  const ck = `${gx},${gz},${lv}`;
-  if (!CHIP_MAP[ck]) CHIP_MAP[ck] = {};
-  for (let sy = remainingSubHeight; sy < 5; sy++) for (let sx = 0; sx < 5; sx++) for (let sz = 0; sz < 5; sz++) {
-    if (!isWaterFacingOuterSubVoxel(gx, gz, lv, sx, sy, sz)) CHIP_MAP[ck][`${sx},${sy},${sz}`] = 1;
-  }
-}
-
-function initDefaultSpaceCore() {
-  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) HEIGHT_MAP[`${x},${z}`] = 0;
-  HEIGHT_MAP['0,-1'] = 1;
-  HEIGHT_MAP['0,-2'] = 1;
-  CHIP_MAP = {};
-  CHIP_MAP['0,-1,1'] = {};
-  for (let sz = 4; sz >= 1; sz--) {
-    for (let sy = 5 - sz; sy < 5; sy++) {
-      for (let sx = 0; sx < 5; sx++) CHIP_MAP['0,-1,1'][`${sx},${sy},${sz}`] = 1;
-    }
-  }
-  enforceOuterWaterWallIntegrity();
-}
-initDefaultSpaceCore();
 
 // ============================================================================
-// 【統合セーブ／ロード／初期化（ActionEngine・Entities・Firestoreを一括管理）】
+// 【統合ローカルセーブ／ロード／初期化】
 // ============================================================================
 window._PENDING_LOADED_WORLD_DATA = null;
 
@@ -468,31 +317,15 @@ function applyLoadedWorldData(d) {
       if (typeof d.customWords[item.key] === 'string') CUSTOM_WORDS_MAP[item.key] = d.customWords[item.key];
     });
   }
-  if (d.heightMap) {
-    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) {
-      const k = `${x},${z}`;
-      if (d.heightMap[k] !== undefined) {
-        HEIGHT_MAP[k] = Math.max(AREA1_MIN_UNDER_LV, Math.min(AREA1_MAX_GROUND_LV, Number(d.heightMap[k]) || 0));
-      }
-    }
+  if (d.voxelWorld && window.VoxelWorld && typeof window.VoxelWorld.importState === 'function') {
+    window.VoxelWorld.importState(d.voxelWorld);
   }
-  if (d.chipMap && typeof d.chipMap === 'object') CHIP_MAP = d.chipMap;
-  enforceOuterWaterWallIntegrity();
-
-  if (Array.isArray(d.items)) WORLD_ITEMS = d.items;
   if (Array.isArray(d.logs) && d.logs.length) DIARY_LOGS = d.logs;
   GAME_DAY = Math.max(1, Number(d.day) || 1);
   TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(d.time) || 0));
 
   if (d.actionState && window.ActionEngine && typeof window.ActionEngine.importState === 'function') {
     window.ActionEngine.importState(d.actionState);
-  }
-  if (window.EntitiesModule && typeof window.EntitiesModule.importState === 'function') {
-    window.EntitiesModule.importState(d.entitiesState || {
-      areaId: d.areaId,
-      homeSave: d.homeSave,
-      residents: d.residents
-    });
   }
 
   if (d.robot && d.robot.pos) {
@@ -502,13 +335,18 @@ function applyLoadedWorldData(d) {
     ROBOT.bodyType = normalizeBodyKey(d.robot.bodyType);
     ROBOT.emotion = POSE_TABLE[d.robot.emotion] ? d.robot.emotion : 'normal';
     ROBOT.bulbEmotion = null;
+    ROBOT.pos = {
+      x: Math.round(Number(d.robot.pos.x) || 2),
+      y: Math.round(Number(d.robot.pos.y) || 0),
+      z: Math.round(Number(d.robot.pos.z) || 2)
+    };
     ROBOT.traits = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.traits || {});
     ROBOT.hiddenParams = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.hiddenParams || {});
     ROBOT.failStreaks = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failStreaks || {});
     ROBOT.failDebt = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failDebt || {});
-    ROBOT.longTermMemory = Object.assign({ goal: '', personality: '', learnings: '', residents: {} }, d.robot.longTermMemory || {});
+    ROBOT.longTermMemory = Object.assign({ goal: '', personality: '', learnings: '' }, d.robot.longTermMemory || {});
     ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-5) : [];
-    clampCharSubPosForBodySize();
+    syncPostureForCurrentCell();
   }
 
   if (d.lastMessage && typeof d.lastMessage === 'string') {
@@ -523,197 +361,73 @@ function applyLoadedWorldData(d) {
 
 (function loadLocalWorldState() {
   try {
-    const raw = safeStorage.getItem('ais_island_v30_core');
+    const raw = safeStorage.getItem(WORLD_SAVE_KEY);
     if (!raw) return;
     applyLoadedWorldData(JSON.parse(raw));
   } catch (e) {}
 })();
 
-async function loadCloudWorldState() {
-  if (!firestoreDocRef) return;
-  try {
-    const snap = await firestoreDocRef.get();
-    if (!snap.exists) return;
-    const docData = snap.data();
-    const parsed = docData && docData.stateJson ? JSON.parse(docData.stateJson) : docData;
-    if (parsed) {
-      applyLoadedWorldData(parsed);
-      safeStorage.setItem('ais_island_v30_core', JSON.stringify(parsed));
-      if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-      if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
-      applyRobotBulbColor();
-      if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-      if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
-      if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-    }
-  } catch (e) {}
-}
-
 function saveWorldState() {
-  enforceOuterWaterWallIntegrity();
-  if (window.EntitiesModule && typeof window.EntitiesModule.syncHomeSnapshot === 'function') {
-    window.EntitiesModule.syncHomeSnapshot();
-  }
   const msgEl = document.getElementById('message-box');
   const actEl = document.getElementById('history-action');
   const actionState = (window.ActionEngine && typeof window.ActionEngine.exportState === 'function')
     ? window.ActionEngine.exportState()
     : (window.ActionEngine && window.ActionEngine.state ? window.ActionEngine.state : null);
-  const entitiesState = (window.EntitiesModule && typeof window.EntitiesModule.exportState === 'function')
-    ? window.EntitiesModule.exportState()
-    : null;
+  const voxelWorld = (window.VoxelWorld && typeof window.VoxelWorld.exportState === 'function')
+    ? window.VoxelWorld.exportState() : null;
 
   const payload = {
     life: life.exportSave(),
     robot: ROBOT,
     customWords: CUSTOM_WORDS_MAP,
-    heightMap: HEIGHT_MAP,
-    chipMap: CHIP_MAP,
-    items: WORLD_ITEMS,
+    voxelWorld,
     logs: DIARY_LOGS.slice(-50),
     day: GAME_DAY,
     time: TIME_STEP,
     lastMessage: msgEl ? msgEl.innerText : '',
     lastAction: actEl ? actEl.innerText : '',
-    actionState,
-    entitiesState
+    actionState
   };
-  const jsonStr = JSON.stringify(payload);
-  safeStorage.setItem('ais_island_v30_core', jsonStr);
+  safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(payload));
   if (window.ActionEngine && typeof window.ActionEngine.saveState === 'function') {
     window.ActionEngine.saveState();
   }
-  if (firestoreDocRef) {
-    firestoreDocRef.set({ stateJson: jsonStr, day: GAME_DAY, time: TIME_STEP, updatedAt: Date.now() }).catch(() => {});
-  }
 }
 
-async function resetGameDirectly() {
-  safeStorage.removeItem('ais_island_v30_core');
-  safeStorage.removeItem('ais_island_action_state_v1');
-  safeStorage.removeItem('ais_island_action_state_v2');
-  safeStorage.removeItem('island_spacecore_v15');
-  safeStorage.removeItem('rules_dig_state_v7_0_clean');
-  safeStorage.removeItem('island_sky_time_v19');
-  if (window.SkyTimeModule && typeof window.SkyTimeModule.resetTurns === 'function') {
-    window.SkyTimeModule.resetTurns();
-  }
-  if (firestoreDocRef) {
-    try { await firestoreDocRef.delete(); } catch (e) {}
-  }
+function resetGameDirectly() {
+  [
+    WORLD_SAVE_KEY,
+    'ais_island_v30_core',
+    'ais_island_action_state_v1',
+    'ais_island_action_state_v2',
+    'ais_island_action_state_v3',
+    'ais_island_timemachine_v1',
+    'ais_island_timemachine_v2',
+    'island_spacecore_v15',
+    'rules_dig_state_v7_0_clean',
+    'island_sky_time_v19'
+  ].forEach(k => safeStorage.removeItem(k));
   location.reload();
 }
 
 // ============================================================================
-// 【空間・座標・体格ヘルパー（高さ判定はActionEngineへ委譲して一本化）】
+// 【位置ラベル・UI表示ヘルパー】
 // ============================================================================
-function getEffectiveClearanceSpecs() {
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  return { reqWidth: bSpec.reqWidth, subH: sSpec.subH, stairMax: sSpec.stairMax, standH: sSpec.standH, crawlH: sSpec.crawlH };
-}
-
-function getSurfaceYAt(gx, gz, lvOverride = null, reqWidth = 1) {
-  if (gx < -2 || gx > 2 || gz < -2 || gz > 2) {
-    const dive = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.diveDepth || 0) : 0;
-    return WATER_SURFACE_Y - dive * 0.25;
-  }
-  if (window.ActionEngine && typeof window.ActionEngine.computeFootprintFloorSubY === 'function') {
-    const hintSubY = (lvOverride !== null && Number.isFinite(lvOverride)) ? (lvOverride * 5) : 30;
-    const subY = window.ActionEngine.computeFootprintFloorSubY(gx * 5 + 2, gz * 5 + 2, reqWidth, hintSubY);
-    return subY * 0.20;
-  }
-  return (HEIGHT_MAP[`${gx},${gz}`] ?? 0) * 1.0;
-}
-
-function getSafePostureAt(gx, gz, lv) {
-  if (gx < -2 || gx > 2 || gz < -2 || gz > 2) return 'swim';
-  const topLv = HEIGHT_MAP[`${gx},${gz}`] ?? 0;
-  if (lv >= topLv) return 'stand';
-  const eff = getEffectiveClearanceSpecs();
-  const chip = CHIP_MAP[`${gx},${gz},${lv + 1}`];
-  if (!chip) return 'stand';
-  let openHeight = 0;
-  for (let sy = 0; sy < 5; sy++) {
-    let carved = 0;
-    for (let sx = 0; sx < 5; sx++) for (let sz = 0; sz < 5; sz++) if (chip[`${sx},${sy},${sz}`]) carved++;
-    if (carved > 0) openHeight = sy + 1;
-    else break;
-  }
-  return (openHeight > 0 && openHeight < eff.standH) ? 'crawl' : 'stand';
-}
-
-function addSubStepFootholdAt(gx, gz, addSubCount = 1) {
-  if (gx < -2 || gx > 2 || gz < -2 || gz > 2) return false;
-  const topLv = HEIGHT_MAP[`${gx},${gz}`] ?? 0;
-  const ck = `${gx},${gz},${topLv}`;
-  const chip = CHIP_MAP[ck];
-  if (chip && Object.keys(chip).length > 0) {
-    let curSyTop = -1;
-    for (let sy = 4; sy >= 0; sy--) if (!chip[`2,${sy},2`]) { curSyTop = sy; break; }
-    const nextSyTop = Math.min(4, curSyTop + addSubCount);
-    for (let sy = 0; sy <= nextSyTop; sy++) for (let sx = 0; sx < 5; sx++) for (let sz = 0; sz < 5; sz++) delete chip[`${sx},${sy},${sz}`];
-    if (nextSyTop === 4) delete CHIP_MAP[ck];
-    return true;
-  }
-  if (topLv >= AREA1_MAX_GROUND_LV) return false;
-  const newLv = topLv + 1;
-  HEIGHT_MAP[`${gx},${gz}`] = newLv;
-  carveTopSubLayers(gx, gz, newLv, Math.min(5, addSubCount));
-  ROBOT.pos.lv = newLv;
-  return true;
-}
-
-function hasSubVoxel(gx, gz, lv, sx, sy, sz) {
-  if (gx < -2 || gx > 2 || gz < -2 || gz > 2) return false;
-  const topLv = HEIGHT_MAP[`${gx},${gz}`] ?? 0;
-  if (lv < AREA1_MIN_UNDER_LV || lv > topLv) return false;
-  const chip = CHIP_MAP[`${gx},${gz},${lv}`];
-  if (chip && chip[`${sx},${sy},${sz}`]) return false;
-  return true;
-}
-
-function isExposedSubVoxel(gx, gz, lv, sx, sy, sz) {
-  const dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-  for (let i = 0; i < 6; i++) {
-    let nsx = sx + dirs[i][0], nsy = sy + dirs[i][1], nsz = sz + dirs[i][2];
-    let ngx = gx, ngz = gz, nlv = lv;
-    if (nsx < 0) { ngx--; nsx = 4; } else if (nsx > 4) { ngx++; nsx = 0; }
-    if (nsz < 0) { ngz--; nsz = 4; } else if (nsz > 4) { ngz++; nsz = 0; }
-    if (nsy < 0) { nlv--; nsy = 4; } else if (nsy > 4) { nlv++; nsy = 0; }
-    if (ngx !== gx || ngz !== gz || nlv !== lv) return true;
-    if (!hasSubVoxel(ngx, ngz, nlv, nsx, nsy, nsz)) return true;
-  }
-  return false;
-}
-
-function isAdjacentToCarvedCavity(chippedSet, sx, sy, sz) {
-  if (!chippedSet) return false;
-  const dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-  for (let i = 0; i < 6; i++) {
-    const nsx = sx + dirs[i][0], nsy = sy + dirs[i][1], nsz = sz + dirs[i][2];
-    if (nsx >= 0 && nsx <= 4 && nsy >= 0 && nsy <= 4 && nsz >= 0 && nsz <= 4) {
-      if (chippedSet[`${nsx},${nsy},${nsz}`]) return true;
-    }
-  }
-  return false;
-}
-
 function getRobotHeightLevel() {
   if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater) return -99;
-  const { x, z } = ROBOT.pos;
-  if (x < -2 || x > 2 || z < -2 || z > 2) return -99;
-  return Number.isFinite(ROBOT.pos.lv) ? ROBOT.pos.lv : (HEIGHT_MAP[`${x},${z}`] ?? 0);
+  const VW = window.VoxelWorld;
+  if (VW && !VW.isLandXZ(ROBOT.pos.x, ROBOT.pos.z)) return -99;
+  return Number.isFinite(ROBOT.pos.y) ? ROBOT.pos.y : 0;
 }
 
-function formatHeightText(lv) {
-  if (lv === -99) {
+function formatHeightText(yVal) {
+  if (yVal === -99) {
     const d = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.diveDepth || 0) : 0;
     return d > 0 ? `海中(深さ${d})` : '海面(泳ぎ)';
   }
-  if (lv >= 1) return `地上${lv}段目`;
-  if (lv === 0) return '地下1層目(地表)';
-  return `地下${Math.abs(lv) + 1}層目`;
+  if (yVal > 0) return `地上+${yVal}段`;
+  if (yVal === 0) return '地表(高さ0)';
+  return `地下${yVal}段`;
 }
 
 function getActiveBrainBadgeText() {
@@ -723,25 +437,18 @@ function getActiveBrainBadgeText() {
   return '⏸️ 通信OFF(輪っか停止)';
 }
 
-function getStyleShortName() {
-  if (CAM_VISUAL_STYLE === 'hide') return '観察窓くっきり';
-  if (CAM_VISUAL_STYLE === 'glass_line') return '観察窓＋5×5線';
-  return '観察窓ガラス';
-}
-
 async function executeTurn() {
   showToast('⏸️ 通信コア読込待機中または通信OFFです');
 }
 
 // ============================================================================
-// 📖 日記帳・キャラの特徴（0スタート）・基本表現モーダル・補助ボタン
+// 📖 日記帳・キャラの特徴・基本表現モーダル・補助ボタン
 // ============================================================================
 function setTinySlimPreset() {
   ROBOT.sizeLevel = 'tiny';
   ROBOT.bodyType = 'slim1';
-  ROBOT.posture = getSafePostureAt(ROBOT.pos.x, ROBOT.pos.z, getRobotHeightLevel());
+  syncPostureForCurrentCell();
   ROBOT.emotion = 'joy';
-  clampCharSubPosForBodySize();
   const sSel = document.getElementById('setting-size-level');
   const bSel = document.getElementById('setting-body-type');
   if (sSel) sSel.value = 'tiny';
@@ -758,8 +465,7 @@ function setTinySlimPreset() {
 function changeRobotSizeFromDiary(sizeKey) {
   if (!SIZE_SPECS[sizeKey]) return;
   ROBOT.sizeLevel = sizeKey;
-  ROBOT.posture = getSafePostureAt(ROBOT.pos.x, ROBOT.pos.z, getRobotHeightLevel());
-  clampCharSubPosForBodySize();
+  syncPostureForCurrentCell();
   const sSel = document.getElementById('setting-size-level');
   if (sSel) sSel.value = sizeKey;
   if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
@@ -773,7 +479,7 @@ function changeRobotSizeFromDiary(sizeKey) {
 function changeRobotBodyFromDiary(bodyKey) {
   if (!BODY_SPECS[bodyKey]) return;
   ROBOT.bodyType = bodyKey;
-  clampCharSubPosForBodySize();
+  syncPostureForCurrentCell();
   const bSel = document.getElementById('setting-body-type');
   if (bSel) bSel.value = bodyKey;
   if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
@@ -902,9 +608,7 @@ function confirmExpressionModal() {
   showToast(ROBOT.rigType === 'stick' ? '🦴 3D骨組みリグへ切り替えました' : '🎲 サイコロ箱型へ切り替えました');
 }
 
-function cancelExpressionModal() {
-  closeModal('modal-expressions');
-}
+function cancelExpressionModal() { closeModal('modal-expressions'); }
 
 function cycleBodyAndCrawlTest() {
   const sizeOrder = ['tiny', 'small', 'medium', 'large', 'giant'];
@@ -912,8 +616,7 @@ function cycleBodyAndCrawlTest() {
   const nextIdx = (sizeOrder.indexOf(ROBOT.sizeLevel) + 1) % sizeOrder.length;
   ROBOT.sizeLevel = sizeOrder[nextIdx];
   ROBOT.bodyType = bodyOrder[nextIdx];
-  ROBOT.posture = getSafePostureAt(ROBOT.pos.x, ROBOT.pos.z, getRobotHeightLevel());
-  clampCharSubPosForBodySize();
+  syncPostureForCurrentCell();
   if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   saveWorldState();
@@ -927,18 +630,14 @@ function closeFanMenu() {
   if (fanWrapper) fanWrapper.classList.remove('open');
 }
 
-// 1個だけ足元に置く（旧二重追加バグを解消）
 function quickDropApple() {
-  const AE = window.ActionEngine;
-  if (AE && AE.state && typeof AE.getRobotAbsPos === 'function') {
-    const { absX, absZ } = AE.getRobotAbsPos();
-    const areaId = (typeof getCurrentAreaDef === 'function' && getCurrentAreaDef()) ? getCurrentAreaDef().id : 'home';
-    const floorSubY = AE.getRobotBaseSubY();
-    AE.state.droppedItems.push({ id: 'apple', areaId, absX, absZ, floorSubY, count: 1 });
-    AE.saveState();
-  } else {
-    WORLD_ITEMS.push({ type: 'apple', x: ROBOT.pos.x, z: ROBOT.pos.z });
+  const VW = window.VoxelWorld;
+  if (!VW || !VW.isLandXZ(ROBOT.pos.x, ROBOT.pos.z)) {
+    showToast('海上にはリンゴを置けません');
+    closeFanMenu();
+    return;
   }
+  VW.addItem('apple', ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, 1);
   if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   saveWorldState();
@@ -947,17 +646,43 @@ function quickDropApple() {
 }
 
 function quickStackSubStep() {
-  const { x, z } = ROBOT.pos;
-  if (x < -2 || x > 2 || z < -2 || z > 2) return;
-  if (!addSubStepFootholdAt(x, z, 1)) { showToast('ここは地上上限（5段目）です'); closeFanMenu(); return; }
-  clampCharSubPosForBodySize();
-  ROBOT.posture = getSafePostureAt(x, z, ROBOT.pos.lv);
+  const VW = window.VoxelWorld;
+  if (!VW || !VW.isLandXZ(ROBOT.pos.x, ROBOT.pos.z)) {
+    showToast('海上には積めません');
+    closeFanMenu();
+    return;
+  }
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
+  if (VW.isSpringOverlap(ROBOT.pos.x, ROBOT.pos.z, bSpec.reqWidth)) {
+    showToast('湧き水の上には積めません');
+    closeFanMenu();
+    return;
+  }
+  const clear = VW.getCeilingClearance(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, bSpec.reqWidth);
+  if (clear <= sSpec.standH || ROBOT.pos.y >= VW.CONST.MAX_Y - 1) {
+    showToast('頭上に余裕がないため積めません');
+    closeFanMenu();
+    return;
+  }
+  const { minOff, maxOff } = VW.getFootprintBounds(bSpec.reqWidth);
+  for (let ox = minOff; ox <= maxOff; ox++) {
+    for (let oz = minOff; oz <= maxOff; oz++) {
+      const tx = ROBOT.pos.x + ox, tz = ROBOT.pos.z + oz;
+      if (VW.isLandXZ(tx, tz) && !VW.isSolid(tx, ROBOT.pos.y, tz)) {
+        VW.set(tx, ROBOT.pos.y, tz, VW.CONST.BLOCK.LOOSE_SOIL);
+      }
+    }
+  }
+  ROBOT.pos.y += 1;
+  syncPostureForCurrentCell();
   if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
   if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   saveWorldState();
   closeFanMenu();
-  showToast('🪜 足元に分割1ブロックの段差を積みました');
+  showToast('🪜 足元に分割1ブロックを積みました');
 }
 
 function openModal(id) {
@@ -966,10 +691,7 @@ function openModal(id) {
   if (id === 'modal-diary') renderDiaryModal();
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
-    syncResidentsToggleUI();
     syncGroqModelSelectUI();
-    const camSel = document.getElementById('setting-cam-style');
-    if (camSel) camSel.value = CAM_VISUAL_STYLE;
     const sizeSel = document.getElementById('setting-size-level');
     if (sizeSel) sizeSel.value = ROBOT.sizeLevel;
     const bodySel = document.getElementById('setting-body-type');
@@ -1008,8 +730,8 @@ function renderDiaryModal() {
 
   document.getElementById('diary-emo-icon').innerText = eSpec.icon;
   document.getElementById('diary-robo-name').innerText = `${ROBOT.unitModel}号機（${rigName}・生存 ${GAME_DAY}日目 ${TIME_STEP + 1}/${TURNS_PER_DAY}T）`;
-  document.getElementById('diary-robo-height').innerText = `現在：${formatHeightText(getRobotHeightLevel())} / 高さ：${sSpec.label}(${sSpec.subH}) / 太さ：${bSpec.label}(${bSpec.reqWidth})`;
-  document.getElementById('diary-step-rule').innerText = `👣 1T歩数:${stepMax}分割 / 🪜 階段:${sSpec.stairMax} / ✋ 素手掘り:${digQuota}個(到達${sSpec.subH + 1}段)${metaNote}`;
+  document.getElementById('diary-robo-height').innerText = `現在：${formatHeightText(getRobotHeightLevel())} (${ROBOT.pos.x},${ROBOT.pos.y},${ROBOT.pos.z}) / 高さ：${sSpec.label}(${sSpec.subH}) / 太さ：${bSpec.label}(${bSpec.reqWidth})`;
+  document.getElementById('diary-step-rule').innerText = `👣 1T歩数:${stepMax}分割 / 🪜 階段:${sSpec.stairMax} / ✋ 素手掘り:${digQuota}個(リーチ${sSpec.subH}段)${metaNote}`;
 
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
@@ -1031,16 +753,7 @@ function renderDiaryModal() {
   const dpEl = document.getElementById('diary-pet-label');
   if (dpEl) {
     const exDep = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.exchangeSoilDeposited || 0) : 0;
-    const exText = `🍎 西端交換所：土 ${exDep}/5個`;
-    if (window.isResidentsVisible() && window.ACTIVE_ENTITIES && Array.isArray(window.ACTIVE_ENTITIES.residents) && window.ACTIVE_ENTITIES.residents.length) {
-      const resStr = window.ACTIVE_ENTITIES.residents.map(r => {
-        const g = r.gauges || { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60 };
-        return `${r.icon}${r.name}(体${g.health}/水${g.thirst}/食${g.hunger}/元${g.energy})`;
-      }).join(' ／ ');
-      dpEl.innerText = `${resStr} ｜ ${exText}`;
-    } else {
-      dpEl.innerText = `🏝️ 単独観察中（住人非表示） ｜ ${exText}`;
-    }
+    dpEl.innerText = `🍎 西端交換所：土 ${exDep}/5個`;
   }
 
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -1055,16 +768,13 @@ function renderDiaryModal() {
   const ltm = ROBOT.longTermMemory || {};
   const ltmEl = document.getElementById('diary-long-memory');
   if (ltmEl) {
-    const resKeys = Object.keys(ltm.residents || {});
-    const resLines = resKeys.length ? resKeys.map(rk => `・${rk}：${ltm.residents[rk]}`).join('<br>') : 'なし';
-    if (!ltm.goal && !ltm.personality && !ltm.learnings && !resKeys.length) {
+    if (!ltm.goal && !ltm.personality && !ltm.learnings) {
       ltmEl.innerHTML = '（まだ白紙です。眠る・休むを選ぶと今日の体験からAI自身が要約して記憶を育てます）';
     } else {
       ltmEl.innerHTML = [
         `<b>🎯 今の目標：</b>${ltm.goal || 'なし'}`,
         `<b>🌱 育った個性：</b>${ltm.personality || 'なし'}`,
-        `<b>📚 体験と学び：</b>${ltm.learnings || 'なし'}`,
-        `<b>🤝 住人の印象：</b>${resLines}`
+        `<b>📚 体験と学び：</b>${ltm.learnings || 'なし'}`
       ].join('<br>');
     }
   }
@@ -1104,45 +814,25 @@ function renderDiaryModal() {
 }
 
 function saveSettings() {
-  const jumpEl = document.getElementById('setting-jump-area');
-  const jumpId = jumpEl ? jumpEl.value : '';
-  if (jumpEl) jumpEl.value = '';
-
-  const resChk = document.getElementById('setting-show-residents');
-  if (resChk) {
-    window.SHOW_RESIDENTS = Boolean(resChk.checked);
-    safeStorage.setItem('show_residents_v1', window.SHOW_RESIDENTS ? '1' : '0');
-    syncResidentsToggleUI();
-  }
   const modelSel = document.getElementById('setting-groq-model');
   const modelMap = getGroqModelLabelMap();
   if (modelSel && modelMap[modelSel.value]) {
     safeStorage.setItem(GROQ_MANUAL_MODEL_STORAGE_KEY, modelSel.value);
     syncGroqModelSelectUI();
   }
-  CAM_VISUAL_STYLE = document.getElementById('setting-cam-style').value || 'hide';
-  safeStorage.setItem('cam_visual_style_v15', CAM_VISUAL_STYLE);
   ROBOT.sizeLevel = normalizeSizeKey(document.getElementById('setting-size-level').value);
   ROBOT.bodyType = normalizeBodyKey(document.getElementById('setting-body-type').value);
-  ROBOT.posture = getSafePostureAt(ROBOT.pos.x, ROBOT.pos.z, getRobotHeightLevel());
-  clampCharSubPosForBodySize();
+  syncPostureForCurrentCell();
   safeStorage.setItem('api_groq', document.getElementById('setting-groq-key').value.trim());
 
-  if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
   if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
   applyRobotBulbColor();
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  if (typeof updateAreaAndPetBadgeUI === 'function') updateAreaAndPetBadgeUI();
   saveWorldState();
   closeModal('modal-settings');
-
-  if (jumpId && typeof window.switchAreaById === 'function') {
-    window.switchAreaById(jumpId, true);
-  } else {
-    showToast('⚙️ 設定を保存しました');
-  }
+  showToast('⚙️ 設定を保存しました');
 }
 
 function showToast(msg) {
