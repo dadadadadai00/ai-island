@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 1/8：voxel_world.js】
+// 【新土台 1/5：voxel_world.js】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
 // ・地上・地下・掘った穴・積んだ土・水際保護壁・建物(交換所)・湧き水・アイテムを1本化
+// ・湧き水／交換所の直下(y=-1)は見た目を緑の草ブロック(GRASS_TOP)のまま掘削保護
 // ・床探索は「現在yより下のみ」を参照（横穴・地下での天井ワープを原理的に根絶）
-// ・RLE圧縮による軽量セーブ＆タイムマシン高速スナップショット対応
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -32,8 +32,8 @@
       BUILDING:   9  // 豆腐型建物（交換所など・掘れない・上面は屋根として立てる）
     },
     BLOCK_COLOR: {
-      1: 0xa7f3d0, // 明るい草
-      2: 0x86efac, // 草下層
+      1: 0xa7f3d0, // 明るい草（地上から1層目）
+      2: 0x86efac, // 草下層（地上から2層目）
       3: 0xd4a373, // 乾いた土
       4: 0xb07d56, // 地下浅層
       5: 0x9c6644, // 地下中層
@@ -45,10 +45,9 @@
   };
 
   const B = CONST.BLOCK;
-  const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z; // 31,250 bytes
+  const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z;
   const grid = new Uint8Array(TOTAL_CELLS);
 
-  // 固定施設（生命に関わる2施設のみ。リンゴ等の一般物は items 配列で管理）
   const SPRING_SPOT = VW.SPRING_SPOT = {
     id: 'spring',
     icon: '💧',
@@ -71,10 +70,8 @@
     needSoil: 5
   };
 
-  // ワールド上に落ちている一般アイテム（すべて分割座標 x, y, z）
   VW.items = [];
 
-  // --- 配列インデックス変換 ---
   function inBounds(x, y, z) {
     return x >= CONST.MIN_X && x <= CONST.MAX_X
       && y >= CONST.MIN_Y && y <= CONST.MAX_Y
@@ -103,7 +100,6 @@
   function voxelToWorldY(y) { return y * CONST.SUB_SIZE; }
   function voxelToWorldZ(z) { return (z - 2) * CONST.SUB_SIZE; }
 
-  // --- フットプリント・外周距離（全モジュール共通の単一計算） ---
   function getFootprintBounds(wRank) {
     const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
     return { minOff: -Math.floor((w - 1) / 2), maxOff: Math.floor(w / 2) };
@@ -162,7 +158,6 @@
     };
   }
 
-  // --- ボクセル読み書き・性質判定 ---
   function get(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     if (!inBounds(ix, iy, iz)) {
@@ -196,7 +191,6 @@
     return get(x, y, z) === B.BUILDING;
   }
 
-  // 湧き水エリア判定（浅瀬：y=0 の範囲、底面 y=-1 は掘れない保護床）
   function isSpringOverlap(x, z, wRank = 1) {
     return getEdgeDist(x, z, wRank, SPRING_SPOT.x, SPRING_SPOT.z, SPRING_SPOT.wRank) === 0;
   }
@@ -205,7 +199,10 @@
     return y <= -1 && isSpringOverlap(x, z, 1);
   }
 
-  // 水面下の外周保護壁（y <= -3）＋最下層岩盤（y === MIN_Y）
+  function isExchangeBedCell(x, y, z) {
+    return y <= -1 && getEdgeDist(x, z, 1, EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank) === 0;
+  }
+
   function isWaterProtected(x, y, z) {
     if (y <= CONST.MIN_Y) return true;
     if (y > -3) return false;
@@ -217,6 +214,7 @@
     if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING) return false;
     if (isWaterProtected(x, y, z)) return false;
     if (isSpringBedCell(x, y, z)) return false;
+    if (isExchangeBedCell(x, y, z)) return false;
     return true;
   }
 
@@ -227,7 +225,6 @@
       || !isOpaqueTerrain(x, y, z + 1) || !isOpaqueTerrain(x, y, z - 1);
   }
 
-  // --- 床・天井・屋根判定（すべて現在 y 以下のみを参照＝天井ワープ原理的にゼロ） ---
   function findFloorBelowCell(x, startY, z) {
     const ix = Math.round(x), iz = Math.round(z);
     const sy = Math.min(CONST.MAX_Y + 1, Math.floor(startY));
@@ -297,7 +294,6 @@
     return false;
   }
 
-  // カメラ視界の壁遮蔽チェック（3Dグリッド上の軽量レイ判定・完全無料）
   function hasLineOfSight(sx, sy, sz, tx, ty, tz, selfW = 1, targetW = 1) {
     const dx = tx - sx, dy = ty - sy, dz = tz - sz;
     const dist = Math.hypot(dx, dy, dz);
@@ -321,7 +317,6 @@
     return true;
   }
 
-  // --- 一般アイテム操作（単一リスト管理） ---
   function addItem(id, x, y, z, count = 1) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     const hit = VW.items.find(it => it.id === id && it.x === ix && it.y === iy && it.z === iz);
@@ -362,7 +357,6 @@
     ];
   }
 
-  // --- 初期パステル島生成（5×5×5基準・地上も地下も完全同一の3D配列） ---
   function getDefaultLayerBlock(y) {
     if (y === -1) return B.GRASS_TOP;
     if (y === -2) return B.GRASS_MID;
@@ -387,20 +381,22 @@
       }
     }
 
-    // 2. 湧き水の底面保護（y = -1 を岩盤化、y = 0 は浅瀬のため空気）
+    // 2. 湧き水の下（y = -1 は必ず緑の草ブロック、y = -2 は緑下層を維持。掘削禁止は isSpringBedCell で保護）
     const spRect = getFootprintRect(SPRING_SPOT.x, SPRING_SPOT.z, SPRING_SPOT.wRank);
     for (let x = spRect.minX; x <= spRect.maxX; x++) {
       for (let z = spRect.minZ; z <= spRect.maxZ; z++) {
-        set(x, -1, z, B.BEDROCK);
+        set(x, -1, z, B.GRASS_TOP);
+        if (!isSolid(x, -2, z)) set(x, -2, z, B.GRASS_MID);
         if (get(x, 0, z) === B.LOOSE_SOIL) set(x, 0, z, B.AIR);
       }
     }
 
-    // 3. 交換所（豆腐型建物：2×2×2の BUILDING ボクセルを配置 → 屋根 y=2 に着地可能）
+    // 3. 交換所（豆腐型建物：直下 y = -1 は緑の草ブロックを維持し、y = 0..1 に BUILDING 配置）
     const exRect = getFootprintRect(EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank);
     for (let x = exRect.minX; x <= exRect.maxX; x++) {
       for (let z = exRect.minZ; z <= exRect.maxZ; z++) {
-        set(x, -1, z, B.BEDROCK);
+        set(x, -1, z, B.GRASS_TOP);
+        if (!isSolid(x, -2, z)) set(x, -2, z, B.GRASS_MID);
         for (let y = EXCHANGE_SPOT.baseY; y < EXCHANGE_SPOT.baseY + EXCHANGE_SPOT.roofH; y++) {
           set(x, y, z, B.BUILDING);
         }
@@ -411,7 +407,6 @@
   function resetToDefault() {
     grid.fill(B.AIR);
 
-    // 基礎地盤（y = -25 〜 -1、平地面は y = 0）
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
         for (let y = CONST.MIN_Y; y <= -1; y++) {
@@ -441,7 +436,7 @@
     VW.items = [{ id: 'apple', x: -3, y: 0, z: -3, count: 1 }];
   }
 
-  // --- 3D描画用：露出ボクセルを一括列挙 ---
+  // 3D描画用：露出ボクセルを一括列挙（地下2層目 y=-2 の底面も下層透過時に綺麗に見えるよう露出扱い）
   function forEachExposedVoxel(cb) {
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       const wx = voxelToWorldX(x);
@@ -450,14 +445,14 @@
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           const id = grid[idxOf(x, y, z)];
           if (id === B.AIR || id === B.BUILDING) continue;
-          if (!isExposed(x, y, z)) continue;
+          const forceGreenBottom = (y === -2); // 緑2層目は地下透視時に蓋として見せる
+          if (!forceGreenBottom && !isExposed(x, y, z)) continue;
           cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
         }
       }
     }
   }
 
-  // --- RLE圧縮セーブ＆復元（タイムマシン・localStorage両対応） ---
   function exportState() {
     const rle = [];
     let cur = grid[0], cnt = 1;
@@ -506,7 +501,6 @@
     return true;
   }
 
-  // 初期島を構築
   resetToDefault();
 
   VW.inBounds = inBounds;
@@ -531,6 +525,7 @@
   VW.isBuilding = isBuilding;
   VW.isSpringOverlap = isSpringOverlap;
   VW.isSpringBedCell = isSpringBedCell;
+  VW.isExchangeBedCell = isExchangeBedCell;
   VW.isWaterProtected = isWaterProtected;
   VW.isDiggable = isDiggable;
   VW.isExposed = isExposed;
