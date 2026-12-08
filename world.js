@@ -1,12 +1,12 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
-// ・キャラ視点カメラとAI視点カメラ（ai_camera.js）の目の位置・視界を単一情報源で完全統一
-// ・追従カメラの地下観察窓は「頭上に実際の天井あり」または「5段以上深い地下」のみで発動（浅いくぼみ誤発動防止）
+// ・キャラ視点カメラとAI視点カメラ（ai_camera.js）の位置・角度・デフォルト画角を完全統一
+// ・水色ライト廃止：純白ニュートラル土台で素材色を明確化し、後から演出照明を足せる WORLD_LIGHTING を整備
+// ・追従カメラの地下観察窓は「頭上に実際の天井あり」または「5段以上深い地下」のみで発動
 // ・1分割ずつの定速歩行＋L字よじ登り／放物線落下(arc_fall)／階段／入水・上陸・浅瀬モーション
 // ・海・湧き水の高所飛び込み時のみ体格差×落下高さ連動の軽量水しぶきを発動（平ら入水はなし）
 // ・交換所（豆腐型建物）の天板上面を屋根判定(2分割＝0.40)と一致させ、高所落下着地に対応
-// ・到着後に感情モーションを5秒見せて自然体（ゆらゆら待機）へ自動復帰
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -806,13 +806,56 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 container.appendChild(renderer.domElement);
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-const dirLight = new THREE.DirectionalLight(0xfffbeb, 0.85);
+// ============================================================================
+// 【照明土台ベース（WORLD_LIGHTING）：素材色を明確にする純白ベース＋演出ライト追加層】
+// ・水色ライト（0xbae6fd）を廃止し、左右壁の極端な色差・天井の水色化を解消
+// ・今後、夕焼け／夜／洞窟／松明などの演出ライトは effectGroup へそのまま付け足し可能
+// ============================================================================
+const baseAmbientLight = new THREE.AmbientLight(0xffffff, 0.82);
+scene.add(baseAmbientLight);
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.24);
 dirLight.position.set(8, 16, 10);
 scene.add(dirLight);
-const underLight = new THREE.DirectionalLight(0xbae6fd, 0.52);
-underLight.position.set(-5, -14, -5);
+
+const underLight = new THREE.DirectionalLight(0xffffff, 0.14);
+underLight.position.set(-8, -10, -8);
 scene.add(underLight);
+
+const effectLightGroup = new THREE.Group();
+scene.add(effectLightGroup);
+
+window.WORLD_LIGHTING = {
+  ambientLight: baseAmbientLight,
+  keyLight: dirLight,
+  fillLight: underLight,
+  effectGroup: effectLightGroup,
+  setBaseLights(opts = {}) {
+    if (opts.ambientColor !== undefined) baseAmbientLight.color.set(opts.ambientColor);
+    if (Number.isFinite(opts.ambientIntensity)) baseAmbientLight.intensity = opts.ambientIntensity;
+    if (opts.keyColor !== undefined) dirLight.color.set(opts.keyColor);
+    if (Number.isFinite(opts.keyIntensity)) dirLight.intensity = opts.keyIntensity;
+    if (opts.fillColor !== undefined) underLight.color.set(opts.fillColor);
+    if (Number.isFinite(opts.fillIntensity)) underLight.intensity = opts.fillIntensity;
+  },
+  resetBaseLights() {
+    baseAmbientLight.color.setHex(0xffffff);
+    baseAmbientLight.intensity = 0.82;
+    dirLight.color.setHex(0xffffff);
+    dirLight.intensity = 0.24;
+    underLight.color.setHex(0xffffff);
+    underLight.intensity = 0.14;
+  },
+  addEffectLight(lightObj) {
+    if (lightObj) effectLightGroup.add(lightObj);
+    return lightObj;
+  },
+  clearEffectLights() {
+    while (effectLightGroup.children.length) {
+      effectLightGroup.remove(effectLightGroup.children[0]);
+    }
+  }
+};
 
 const subCubeGeo = new THREE.BoxGeometry(0.2025, 0.2025, 0.2025);
 const fullCubeEdgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.002, 1.002, 1.002));
@@ -2225,8 +2268,12 @@ function updateAllCamerasTransform() {
     fpvZoomFactor = Math.max(0.50, Math.min(1.15, fpvZoomFactor));
     const isCrawl = (ROBOT.posture === 'crawl');
     const curAspect = window.innerWidth / Math.max(1, window.innerHeight);
-    const portraitBoost = curAspect < 0.75 ? 10 : 0;
-    const baseFov = isCrawl ? (68 + portraitBoost * 0.6) : (98 + portraitBoost);
+    const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+
+    // AI視点カメラ（ai_camera.js）と完全同一のデフォルト画角を参照
+    const baseFov = (camMod && typeof camMod.getUnifiedFpvBaseVFov === 'function')
+      ? camMod.getUnifiedFpvBaseVFov(curAspect, ROBOT.posture)
+      : (isCrawl ? (68 + (curAspect < 0.75 ? 6 : 0)) : (98 + (curAspect < 0.75 ? 10 : 0)));
     const nextFov = Math.max(45, Math.min(118, baseFov * fpvZoomFactor));
     if (Math.abs(innerRobotCam.fov - nextFov) > 0.05) {
       innerRobotCam.fov = nextFov;
@@ -2238,7 +2285,6 @@ function updateAllCamerasTransform() {
     const lookDirX = Math.sin(lookYaw), lookDirZ = Math.cos(lookYaw);
 
     // AI視点カメラ（ai_camera.js）と完全同一の目の中心位置を参照（ズレ・後ろはみ出しゼロ）
-    const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
     let eyeX, eyeY, eyeZ;
     if (camMod && typeof camMod.getSafeEyePosition === 'function') {
       const eye = camMod.getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z, lookYaw);
