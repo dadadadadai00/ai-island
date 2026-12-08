@@ -1,61 +1,42 @@
 // ============================================================================
 // 【分割AI通信モジュール 2/4：ai_camera.js】
-// ・1人称モニター撮影（captureRobotFirstPersonImage）と方角変換に特化
-// ・world.js のカメラ制御・1人称ピンチズーム・レンズ至近透過を上書き破壊しないクリーン構成
-// ・壁めり込み防止・座標高さを ActionEngine 単一情報源へ完全統一（旧 window.DIG 参照廃止）
+// ・キャラ視点カメラ（world.js）とAI視点カメラ（モニター撮影）の目線・座標の単一情報源
+// ・後方引き下がりを廃止し、本来キャラがいる目の中心位置（ズレゼロ）を両カメラで共用
+// ・湧き水（浅瀬）・海上・ほふく姿勢の高さ補正も ActionEngine 基準で完全統一
 // ============================================================================
 (function initAiCameraModule() {
   const SYS = window.AI_SYS;
   if (!SYS || !SYS.state) return;
 
-  // 体格サイズ（極小:0.20 〜 巨大:1.00）に応じた目線高さ
+  // 湧き水（浅瀬）内での底面オフセット（world.js と完全一致）
+  function getSpringBottomOffset(scaleY) {
+    const sy = Number.isFinite(scaleY) ? scaleY : 0.20;
+    return Math.max(0, 0.055 - sy * 0.10);
+  }
+
+  // 体格サイズ（極小:0.20 〜 巨大:1.00）に応じた目線高さ（キャラ視点・AI視点共通）
   function getSafeRobotEyeHeight() {
     const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) || { scaleY: 0.20 };
     const sy = Number.isFinite(sSpec.scaleY) ? sSpec.scaleY : 0.20;
     if (ROBOT.posture === 'crawl') {
       return Math.max(0.11, Math.min(0.24, 0.18 * sy + 0.07));
     }
-    return Math.max(0.17, Math.min(0.86, 0.01 + 0.81 * sy));
+    if (ROBOT.posture === 'sit') {
+      return Math.max(0.13, Math.min(0.68, 0.01 + 0.62 * sy));
+    }
+    return Math.max(0.16, Math.min(0.86, 0.01 + 0.80 * sy));
   }
 
-  // 壁めり込みを防ぐ安全な後方オフセット計算（ActionEngine の地形判定を使用）
+  // 本来の目の位置（後ろへ引かず、キャラ自身の頭の中心位置にピタッと固定＝壁裏はみ出しゼロ）
   function getSafeEyePosition(rx, ry, rz, lookYaw) {
-    const eyeY = ry + getSafeRobotEyeHeight();
-    const backX = -Math.sin(lookYaw);
-    const backZ = -Math.cos(lookYaw);
-    const AE = window.ActionEngine;
-    const inWater = Boolean(AE && AE.state && AE.state.inWater);
-
-    if (inWater) {
-      return { eyeX: rx + backX * 0.10, eyeY, eyeZ: rz + backZ * 0.10 };
-    }
-
-    const maxPull = 0.13;
-    let safePull = 0;
-
-    for (let step = 1; step <= 4; step++) {
-      const d = (maxPull * step) / 4;
-      const tx = rx + backX * d;
-      const tz = rz + backZ * d;
-      if (tx < -2.38 || tx > 2.38 || tz < -2.38 || tz > 2.38) break;
-
-      if (AE && typeof AE.hasSolidTerrainAtAbsSubY === 'function') {
-        const absX = Math.round(tx / 0.2 + 2);
-        const absZ = Math.round(tz / 0.2 + 2);
-        const subY = Math.floor(eyeY / 0.2);
-        if (AE.hasSolidTerrainAtAbsSubY(absX, subY, absZ)) break;
-      }
-      safePull = d;
-    }
-
     return {
-      eyeX: rx + backX * safePull,
-      eyeY,
-      eyeZ: rz + backZ * safePull
+      eyeX: rx,
+      eyeY: ry + getSafeRobotEyeHeight(),
+      eyeZ: rz
     };
   }
 
-  // 互換用インターフェース（正面基準）
+  // 正面基準の初期角度（キャラ視点・AI視点共通）
   function getFaceLookOffsets() {
     return { yawOff: 0, pitch: (ROBOT.posture === 'crawl') ? -0.04 : -0.08, tag: '' };
   }
@@ -80,16 +61,20 @@
     return best.name;
   }
 
-  // ActionEngine 基準の論理座標（散らばり土の上・海上含む）
+  // ActionEngine 基準の論理座標（散らばり土・建物屋根・湧き水浅瀬・海上すべて統一）
   function getLogicalRobotWorldPos() {
     const AE = window.ActionEngine;
+    const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) || { scaleY: 0.20 };
     if (AE && typeof AE.getFootprintRect === 'function' && typeof AE.getRobotAbsPos === 'function') {
       const stats = AE.getBodyStats();
       const { absX, absZ } = AE.getRobotAbsPos();
       const rect = AE.getFootprintRect(absX, absZ, stats.wRank);
       const baseSubY = AE.getRobotBaseSubY();
       const inWater = Boolean(AE.state && AE.state.inWater);
-      const ry = inWater ? (baseSubY * 0.20 - 0.10) : (baseSubY * 0.20);
+      const inSpring = !inWater && Boolean(AE.state && AE.state.inSpring);
+      const ry = inWater
+        ? (baseSubY * 0.20 - 0.10)
+        : (inSpring ? (baseSubY * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (baseSubY * 0.20));
       return { rx: rect.centerWX, ry, rz: rect.centerWZ };
     }
     const sx = Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2;
@@ -172,7 +157,7 @@
       const frontDir = rotToShortDirName(baseRot);
       const rightDir = rotToShortDirName(baseRot - Math.PI / 3);
       const fSuffix = face.tag ? `/${face.tag}` : '';
-      const modeTag = narrowMode ? '移動広角' : '広角視野';
+      const modeTag = narrowMode ? '走行視野' : '広角視野';
       const titleText = `左(${leftDir})  ◀  【${modeTag}】正面(${frontDir}${fSuffix})  ▶  右(${rightDir})`;
 
       ctx.fillStyle = '#0c4a6e';
@@ -198,7 +183,9 @@
   }
 
   SYS.camera = {
+    getSpringBottomOffset,
     getSafeRobotEyeHeight,
+    getSafeEyePosition,
     getFaceLookOffsets,
     rotToShortDirName,
     getLogicalRobotWorldPos,
