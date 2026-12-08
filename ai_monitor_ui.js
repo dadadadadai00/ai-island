@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 8/8：ai_monitor_ui.js】
-// ・1ターン答え合わせ2タブモーダル（文字重なり解消・送信データ・AI要約・実行結果のコピペ確認）
+// 【新土台 5/5：ai_monitor_ui.js】
+// ・1ターン答え合わせ2タブモーダル（送信データ・AI要約・実行結果のコピペ確認）
 // ・カメラ視界（歩く＝クリア／将来走る用暗部UI温存）＋到着済み手帳地図＆AI発見メモ表示
-// ・既存の📖日記帳モーダル上部へも「📍手帳の地図＆📝AI発見メモ」を自動表示
+// ・固定ヘッダー／固定フッター化済み📖日記帳のスクロール領域（#diary-scroll-body）へ適合
 // ・①自動タイムマシン（直前5ターン巻き戻し）＆②直前の実AI判断再テスト（API消費ゼロ）UI
 // ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・巻き戻し操作）
 // ・「本当の輪っか」可視化インジケーター（ゾーン🔥バッジ連動）
@@ -77,21 +77,21 @@
     `;
   }
 
-  // 既存の📖日記帳モーダル（#modal-diary）上部へ手帳地図＆発見メモを同期表示
+  // 📖日記帳モーダルのスクロール本体（#diary-scroll-body）上部へ手帳地図＆発見メモを同期表示
   function syncDiaryNotebookPanel() {
     const diaryModal = document.getElementById('modal-diary');
     if (!diaryModal) return;
-    const content = diaryModal.querySelector('.modal-content');
-    if (!content) return;
+    const targetBody = document.getElementById('diary-scroll-body') || diaryModal.querySelector('.modal-content');
+    if (!targetBody) return;
 
     let box = document.getElementById('diary-notebook-summary-box');
     if (!box) {
       box = document.createElement('div');
       box.id = 'diary-notebook-summary-box';
-      box.style.cssText = 'flex-shrink:0;background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:7px 9px;margin-bottom:4px;';
-      const titleEl = content.querySelector('.modal-title');
-      if (titleEl && titleEl.nextSibling) content.insertBefore(box, titleEl.nextSibling);
-      else content.insertBefore(box, content.firstChild);
+      box.style.cssText = 'flex-shrink:0;background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:7px 9px;';
+      targetBody.insertBefore(box, targetBody.firstChild);
+    } else if (box.parentNode !== targetBody) {
+      targetBody.insertBefore(box, targetBody.firstChild);
     }
     box.innerHTML = buildNotebookHtml();
   }
