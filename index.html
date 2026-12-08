@@ -9,7 +9,6 @@
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #0b1528; font-family: 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', Meiryo, sans-serif; touch-action: none; }
     #canvas-container { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; display: block; touch-action: none; }
-    #area-fade { position: fixed; inset: 0; background: #0b1528; opacity: 0; pointer-events: none; transition: opacity 0.24s; z-index: 90; }
     #status-panel { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); width: 95%; max-width: 430px; background: rgba(255,255,255,0.96); border-radius: 16px; box-shadow: 0 4px 18px rgba(0,0,0,0.28); padding: 8px 10px; z-index: 10; transition: opacity 0.3s, transform 0.3s; }
     #status-panel.sky-hidden { opacity: 0; pointer-events: none; transform: translate(-50%, -20px); }
 
@@ -79,10 +78,9 @@
     .fan-item { position: absolute; top: 4px; left: 4px; width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 18px; cursor: pointer; opacity: 0; pointer-events: none; transform: translate(0,0) scale(0.4); transition: transform 0.26s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s; z-index: 1; }
     .fan-label { position: absolute; bottom: -16px; font-size: 9px; font-weight: 900; color: #fff; background: rgba(15,23,42,0.85); padding: 1px 5px; border-radius: 6px; white-space: nowrap; pointer-events: none; }
     #fan-menu-wrapper.open .fan-item { opacity: 1; pointer-events: auto; }
-    #fan-menu-wrapper.open .fan-item:nth-child(1) { transform: translate(-96px, -36px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(2) { transform: translate(-36px, -84px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(3) { transform: translate(36px, -84px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(4) { transform: translate(96px, -36px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(1) { transform: translate(-76px, -48px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(2) { transform: translate(0px, -82px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(3) { transform: translate(76px, -48px) scale(1); }
 
     #bottom-panel { position: fixed; bottom: 0; left: 0; width: 100%; background: rgba(255,255,255,0.98); border-top-left-radius: 20px; border-top-right-radius: 20px; box-shadow: 0 -4px 20px rgba(0,0,0,0.2); padding: 10px 14px 12px; z-index: 10; display: flex; flex-direction: column; gap: 7px; }
     .panel-header { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: #475569; }
@@ -102,8 +100,8 @@
     .modal-title { font-size: 15px; font-weight: 900; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
     #modal-settings .modal-content { overflow: hidden; padding-bottom: 12px; }
-    .settings-tab-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; background: #f1f5f9; padding: 4px; border-radius: 12px; flex-shrink: 0; }
-    .settings-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 9px; padding: 7px 4px; font-size: 11px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
+    .settings-tab-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; flex-shrink: 0; }
+    .settings-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 9px; padding: 7px 6px; font-size: 11.5px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
     .settings-tab-btn.active { background: #ffffff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
     #settings-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 14px; }
     .settings-tab-panel { display: flex; flex-direction: column; gap: 8px; }
@@ -114,34 +112,28 @@
     .diary-six-sub { font-size: 9px; font-weight: 700; color: #64748b; display: block; margin-top: 1px; }
 
     .area-diary-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 6px 10px; font-size: 11px; font-weight: 800; color: #1e3a8a; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .btn-mini-home { background: #2563eb; color: #fff; border: none; border-radius: 7px; padding: 4px 8px; font-size: 10px; font-weight: 900; cursor: pointer; flex-shrink: 0; }
     .spec-switch-row-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
     .spec-chip { border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 5px 2px; font-size: 10px; font-weight: 800; text-align: center; background: #f8fafc; color: #475569; cursor: pointer; line-height: 1.2; }
     .spec-chip.active { background: #fef9c3; border-color: #eab308; color: #854d0e; box-shadow: 0 0 0 1.5px rgba(234,179,8,0.25); }
     .bag-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; background: #f8fafc; padding: 7px; border-radius: 10px; border: 1px solid #e2e8f0; }
-    .bag-slot { aspect-ratio: 1; background: #fff; border: 1px dashed #cbd5e1; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 17px; cursor: pointer; }
+    .bag-slot { aspect-ratio: 1; background: #fff; border: 1px dashed #cbd5e1; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 17px; }
     .bag-slot.filled { border: 1px solid #93c5fd; background: #eff6ff; }
     .setting-group { display: flex; flex-direction: column; gap: 4px; }
     .setting-label { font-size: 12px; font-weight: bold; color: #475569; }
     .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #fff; color: #1e293b; }
     .setting-input.locked-dark { background: #1e293b; color: #64748b; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
     .comm-toggle-card { background: #f5f3ff; border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-    .comm-toggle-card.resident-card { background: #f0fdf4; border-color: #86efac; }
     .comm-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .comm-toggle-title { font-size: 12px; font-weight: 900; color: #4c1d95; }
-    .comm-toggle-card.resident-card .comm-toggle-title { color: #166534; }
     .comm-toggle-sub { font-size: 10px; font-weight: 700; color: #6d28d9; }
-    .comm-toggle-card.resident-card .comm-toggle-sub { color: #15803d; }
     .toggle-switch { position: relative; display: inline-block; width: 48px; height: 26px; flex-shrink: 0; }
     .toggle-switch input { opacity: 0; width: 0; height: 0; }
     .toggle-slider { position: absolute; cursor: pointer; inset: 0; background: #94a3b8; transition: 0.25s; border-radius: 26px; }
     .toggle-slider::before { position: absolute; content: ""; height: 20px; width: 20px; left: 3px; bottom: 3px; background: #fff; transition: 0.25s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.25); }
     .toggle-switch input:checked + .toggle-slider { background: #7c3aed; }
-    .comm-toggle-card.resident-card .toggle-switch input:checked + .toggle-slider { background: #16a34a; }
     .toggle-switch input:checked + .toggle-slider::before { transform: translateX(22px); }
     .btn-primary { background: #3b82f6; color: #fff; border: none; padding: 11px; border-radius: 10px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; }
     .btn-accent { background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); color: #fff; border: none; padding: 11px; border-radius: 12px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; box-shadow: 0 3px 10px rgba(109,40,217,0.3); }
-    .btn-pink { background: #ec4899; color: #fff; border: none; padding: 11px; border-radius: 10px; font-weight: bold; cursor: pointer; width: 100%; }
     .btn-sub { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 9px; border-radius: 10px; font-weight: 800; cursor: pointer; width: 100%; }
     .btn-danger { background: #ef4444; color: #fff; border: none; padding: 10px; border-radius: 10px; font-weight: bold; cursor: pointer; width: 100%; }
     .rig-tab-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; }
@@ -173,9 +165,8 @@
 <body>
 
 <div id="canvas-container"></div>
-<div id="area-fade"></div>
 
-<!-- 上部パネル：新・基本6ゲージ（3列×2段・漢字統一・5段階管理＆点滅対応） -->
+<!-- 上部パネル：基本6ゲージ（3列×2段・5段階管理＆点滅対応） -->
 <div id="status-panel">
   <div class="gauge-grid-6">
     <div class="gauge-box" id="gauge-box-health">
@@ -215,7 +206,7 @@
     </div>
   </div>
   <div class="area-info-row">
-    <span class="area-pill" id="ui-area-name">🏠 マイホーム（パステル島・創作保存）</span>
+    <span class="area-pill" id="ui-area-name">🏠 パステル島（3Dボクセル土台）</span>
     <span class="pet-pill" id="ui-pet-badge">🍎 交換所 土0/5</span>
   </div>
 </div>
@@ -230,7 +221,6 @@
 <div id="fan-menu-wrapper">
   <div class="fan-item" onclick="quickDropApple()">🍎<span class="fan-label">リンゴ</span></div>
   <div class="fan-item" onclick="quickStackSubStep()">🪜<span class="fan-label">土を積む</span></div>
-  <div class="fan-item" onclick="openModal('modal-gacha'); closeFanMenu();">🎰<span class="fan-label">ガチャ</span></div>
   <div class="fan-item" onclick="setTinySlimPreset(); closeFanMenu();">🧚<span class="fan-label">極小×やせ</span></div>
   <div id="plus-main-btn" title="補助メニュー">＋</div>
 </div>
@@ -243,7 +233,7 @@
   <div id="message-box">⚙️設定の通信トグルをONにするとGroqと通信して自由に動き始めるよ！</div>
   <div class="action-history">
     <span class="history-tag" id="history-action">👟 行動 待機中</span>
-    <span id="history-loc" style="color:#2563eb; font-weight:800;">🤖追従(観察窓)・地下1層目</span>
+    <span id="history-loc" style="color:#2563eb; font-weight:800;">🤖追従・地表</span>
   </div>
   <button class="btn-think" id="btn-action">⚡ 今すぐ考える</button>
 </div>
@@ -260,8 +250,8 @@
       <div style="font-size:26px;" id="diary-emo-icon">🙂</div>
       <div style="flex:1; min-width:0;">
         <div style="font-weight:900; font-size:12.5px; color:#1e293b;" id="diary-robo-name">1号機（🎲サイコロ箱型・生存 1日目）</div>
-        <div style="font-size:10px; color:#64748b;" id="diary-robo-height">現在：地下1層目 / 高さ：極小(1) / 太さ：やせっちょ(1)</div>
-        <div style="font-size:10px; color:#0f766e; font-weight:800;" id="diary-step-rule">🪜 階段:0段 / 🧗 よじ登り:1段 / ✋ 素手掘り:1個(到達2段)</div>
+        <div style="font-size:10px; color:#64748b;" id="diary-robo-height">現在：地表 / 高さ：極小(1) / 太さ：やせっちょ(1)</div>
+        <div style="font-size:10px; color:#0f766e; font-weight:800;" id="diary-step-rule">🪜 階段:0段 / 🧗 よじ登り:1段 / ✋ 素手掘り:1個(リーチ1段)</div>
       </div>
     </div>
 
@@ -276,10 +266,9 @@
 
     <div class="area-diary-box" style="flex-shrink:0;">
       <div style="min-width:0;">
-        <div id="diary-area-label">📍 🏠 マイホーム（パステル島・創作保存ON）</div>
-        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🏝️ 単独観察中（住人非表示） ｜ 🍎 西端交換所：土 0/5個</div>
+        <div id="diary-area-label">📍 🏠 パステル島（5×5×5ボクセル立体空間）</div>
+        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🍎 西端交換所：土 0/5個</div>
       </div>
-      <button type="button" class="btn-mini-home" onclick="if(window.switchAreaById){window.switchAreaById('home', true);} closeModal('modal-diary');">🏠 住居へ戻る</button>
     </div>
 
     <div style="display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
@@ -384,74 +373,20 @@
   </div>
 </div>
 
-<!-- 🎰 ガチャモーダル -->
-<div class="modal-overlay" id="modal-gacha" style="display:none;">
-  <div class="modal-content">
-    <div class="modal-close" onclick="closeModal('modal-gacha')">✕</div>
-    <div class="modal-title" style="color:#be185d;">🎰 パステル・ガチャガチャ</div>
-    <div style="text-align:center; padding:6px 0;">
-      <svg width="110" height="145" viewBox="0 0 120 160">
-        <circle cx="60" cy="52" r="44" fill="#f0f9ff" stroke="#f472b6" stroke-width="4"/>
-        <circle cx="45" cy="62" r="12" fill="#fde047"/><circle cx="72" cy="65" r="12" fill="#c084fc"/><circle cx="58" cy="44" r="12" fill="#6ee7b7"/>
-        <path d="M22 92 L98 92 L90 152 L30 152 Z" fill="#f472b6" stroke="#db2777" stroke-width="3"/>
-        <circle cx="60" cy="114" r="12" fill="#fff" stroke="#db2777" stroke-width="3"/>
-        <rect x="46" y="132" width="28" height="14" rx="4" fill="#9d174d"/>
-      </svg>
-      <div id="gacha-result-text" style="font-size:12px; font-weight:800; color:#be185d; min-height:20px; margin-top:4px;">🍎リンゴ・🌸パステル花・🪨丸い石・🪵流木 が出るよ！</div>
-    </div>
-    <div style="display:flex; gap:8px;">
-      <button class="btn-pink" id="btn-spin">スタート</button>
-      <button class="btn-sub" onclick="closeModal('modal-gacha')">閉じる</button>
-    </div>
-  </div>
-</div>
-
-<!-- ⚙️ システム設定モーダル -->
+<!-- ⚙️ システム設定モーダル（2タブ簡潔構成） -->
 <div class="modal-overlay" id="modal-settings" style="display:none;">
   <div class="modal-content">
     <div class="modal-close" onclick="closeModal('modal-settings')">✕</div>
     <div class="modal-title">⚙️ システム設定</div>
 
     <div class="settings-tab-bar">
-      <button type="button" class="settings-tab-btn active" id="tab-set-chara" onclick="switchSettingsTab('chara')">🤖 キャラ・世界</button>
+      <button type="button" class="settings-tab-btn active" id="tab-set-chara" onclick="switchSettingsTab('chara')">🤖 キャラ・体格</button>
       <button type="button" class="settings-tab-btn" id="tab-set-comm" onclick="switchSettingsTab('comm')">📡 通信・AI</button>
-      <button type="button" class="settings-tab-btn" id="tab-set-obs" onclick="switchSettingsTab('obs')">🔭 観察・空</button>
     </div>
 
     <div id="settings-scroll-body" data-allow-inner-scroll="1">
       <div id="settings-tab-panel-chara" class="settings-tab-panel">
         <button type="button" class="btn-accent" onclick="openExpressionModalFromSettings()">🎭 キャラ基本表現（20種モーション・3D骨組み切替）</button>
-
-        <!-- 🏝️ 住人（ミント・ルカ）の表示・非表示トグル（デフォルトOFF） -->
-        <div class="comm-toggle-card resident-card">
-          <div class="comm-toggle-text">
-            <div class="comm-toggle-title" id="residents-toggle-label">🏝️ 他の住人（ミント・ルカ）：非表示（デフォルト）</div>
-            <div class="comm-toggle-sub">OFFで1号機だけの単独検証（通信・表示・衝突も除外）</div>
-          </div>
-          <label class="toggle-switch">
-            <input type="checkbox" id="setting-show-residents" onchange="if(window.toggleShowResidents){window.toggleShowResidents(this.checked);}">
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-
-        <div class="setting-group">
-          <label class="setting-label">🗺️ 第1段階エリア切替（マイホーム・天1・地1）</label>
-          <select id="setting-jump-area" class="setting-input">
-            <option value="">── 今いるエリアのまま ──</option>
-            <option value="home">🏠 マイホーム（パステル島・創作保存）</option>
-            <option value="sky_1">☀️ 天1：そよ風の丘</option>
-            <option value="earth_1">⛏️ 地1：しめり土の入り口</option>
-          </select>
-        </div>
-
-        <div class="setting-group">
-          <label class="setting-label">🎥 追従カメラの観察窓（スポット透過）・分割線</label>
-          <select id="setting-cam-style" class="setting-input">
-            <option value="hide">③ 観察窓くっきり消去＋削り断面のみ立体表示（推奨）</option>
-            <option value="glass_noline">① 観察窓すりガラス透過（分割線なし）</option>
-            <option value="glass_line">② 詳細5×5×5分割線あり・すりガラス透過</option>
-          </select>
-        </div>
 
         <div class="setting-group">
           <label class="setting-label">📏 1号機の大きさ（高さ5段階：分割1〜5ブロック）</label>
@@ -510,12 +445,6 @@
         </div>
       </div>
 
-      <div id="settings-tab-panel-obs" class="settings-tab-panel" style="display:none;">
-        <div id="settings-obs-sky-placeholder" style="font-size:11px; color:#64748b; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:10px; padding:8px 10px;">
-          🔭 コンパス・二重球体・現在地の空設定はこのタブに表示されます。
-        </div>
-      </div>
-
       <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
         <button type="button" class="btn-danger" onclick="resetGameDirectly()">🔄 すべて0に戻して最初からやり直す（初期化）</button>
       </div>
@@ -549,7 +478,7 @@
 
 <script>
   window.switchSettingsTab = function(tabName) {
-    ['chara', 'comm', 'obs'].forEach(t => {
+    ['chara', 'comm'].forEach(t => {
       const btn = document.getElementById('tab-set-' + t);
       const panel = document.getElementById('settings-tab-panel-' + t);
       if (btn) btn.classList.toggle('active', t === tabName);
@@ -561,47 +490,13 @@
 </script>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="debug_guard.js"></script>
-<script>
-  if (window.DebugGuard) {
-    window.DebugGuard.expect([
-      'action_engine.js', 'ai_api.js', 'ai_camera.js', 'ai_core.js', 'ai_monitor_ui.js'
-    ]);
-  }
-</script>
+<script src="voxel_world.js"></script>
 <script src="brain.js"></script>
 <script src="action_engine.js"></script>
 <script src="world.js"></script>
-<script src="area_sky.js"></script>
-<script src="area_earth.js"></script>
-<script src="entities.js"></script>
 <script src="ai_api.js"></script>
 <script src="ai_camera.js"></script>
 <script src="ai_core.js"></script>
 <script src="ai_monitor_ui.js"></script>
-<script src="compass_ring.js"></script>
-<script src="sky_time.js"></script>
-
-<script>
-  (function organizeInjectedSettingsNodes() {
-    function run() {
-      const modalContent = document.querySelector('#modal-settings .modal-content');
-      const obsPanel = document.getElementById('settings-tab-panel-obs');
-      const placeholder = document.getElementById('settings-obs-sky-placeholder');
-      if (!modalContent || !obsPanel) return;
-      const fixedIds = new Set(['settings-scroll-body', 'settings-fixed-footer']);
-      Array.from(modalContent.children).forEach(child => {
-        if (fixedIds.has(child.id)) return;
-        if (child.classList.contains('modal-close') || child.classList.contains('modal-title') || child.classList.contains('settings-tab-bar')) return;
-        obsPanel.appendChild(child);
-        if (placeholder) placeholder.style.display = 'none';
-      });
-    }
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(run, 120));
-    else setTimeout(run, 120);
-  })();
-</script>
 </body>
 </html>
