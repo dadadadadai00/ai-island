@@ -5,7 +5,8 @@
 // ・放物線落下ルール：3段以上の崖から歩いて踏み出すと高さ×体格に応じた弧を描いて落下
 // ・豆腐型建物（交換所ほか）の屋根着地対応：横からは障害物、高所からの落下のみ屋根上着地可
 // ・掘削の体格差ルール：リーチ＝身長(1〜5)、上限＝幅×身長(1〜25・count自由選択)、手前から逐次掘削
-// ・湧き水（浅瀬）は平地歩行ではフチ停止（drink可）、高所からは飛び込んで浸かれる共通ルール
+// ・湧き水（浅瀬）：平地歩行はフチ停止、高所からは飛び込み可、浅瀬内は睡眠不可
+// ・飲水判定：高所・深穴からは届かず不可、水分90以上はタプタプで不可（居座り回復ループ防止）
 // ・海・湧き水とも高さ差あり飛び込みのみ水しぶき＋軽減落下ダメージ＋充実+1（平ら入水は水しぶきなし）
 // ・oil / grass を含む全アイテムの性質タグ駆動・統合セーブ（exportState / importState）対応
 // ============================================================================
@@ -25,7 +26,8 @@
     MAX_DIVE_TURNS: 3,
     DEFAULT_SLEEP_TURNS: 8,
     EXCHANGE_NEED_SOIL: 5,
-    EXCHANGE_ROOF_HEIGHT_SUB: 2 // 交換所の豆腐型天板高さ（2分割＝0.40単位）
+    EXCHANGE_ROOF_HEIGHT_SUB: 2, // 交換所の豆腐型天板高さ（2分割＝0.40単位）
+    DRINK_FULL_THRESHOLD: 90     // 水分90以上はお腹タプタプでdrink不可
   };
 
   const ITEM_TAGS = AE.ITEM_TAGS = {
@@ -243,7 +245,6 @@
         roofSubY: baseFloorY + roofH
       });
     }
-    // 将来追加される豆腐型建物（window.WORLD_BUILDINGS）を自動取り込み
     if (typeof window !== 'undefined' && Array.isArray(window.WORLD_BUILDINGS)) {
       window.WORLD_BUILDINGS.forEach((b, idx) => {
         if (!b || (b.areaId && b.areaId !== areaId)) return;
@@ -303,11 +304,9 @@
     const hasCustomObs = (typeof effHooks.checkOverlapObstacle === 'function');
     const obs = hasCustomObs ? effHooks.checkOverlapObstacle(nextAbsX, nextAbsZ, wRank) : { blocked: false };
 
-    // 豆腐型建物の屋根判定（高所からの落下着地、または既に屋根上から屋根上を歩く場合は許可）
     if (bld && opts && opts.allowBuildingRoof) {
       const aboveRoof = Number.isFinite(opts.curBaseSubY) && (opts.curBaseSubY >= bld.roofSubY);
       if (aboveRoof) {
-        // 建物以外の障害物（住人など）がなければ屋根上を通行・着地許可
         const lbl = obs && obs.blocked ? extractObstacleShortLabel(obs) : '';
         if (!obs || !obs.blocked || lbl === bld.name || lbl === '交換所') {
           return { blocked: false, buildingRoofAllowed: true, building: bld };
@@ -316,7 +315,6 @@
     }
 
     if (!obs || !obs.blocked) {
-      // 将来の WORLD_BUILDINGS 建物で平地から側面衝突する場合も共通保護
       if (bld) {
         return { blocked: true, shortLabel: bld.name, reason: `目の前に${bld.name}があり進めない` };
       }
@@ -707,7 +705,6 @@
     const yCheck = Math.floor(probeSubY);
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
 
-    // 建物以外の障害物（住人等）チェック
     const bld = findOverlappingBuilding(tx, tz, stats.wRank, areaId);
     if (typeof effHooks.checkOverlapObstacle === 'function') {
       const obs = effHooks.checkOverlapObstacle(tx, tz, stats.wRank);
@@ -726,7 +723,6 @@
       return { blocked: true, reason: `${bld.name}の側面に衝突` };
     }
 
-    // 地形壁・積み土チェック（キャラの高さ分が空いているか）
     for (let ox = minOff; ox <= maxOff; ox++) {
       for (let oz = minOff; oz <= maxOff; oz++) {
         const cx = tx + ox, cz = tz + oz;
@@ -748,7 +744,6 @@
     const areaId = getCurAreaId();
     const rotY = Math.atan2(dx, dz);
 
-    // step=1 の着地候補を初期ベストとして確保
     let best = {
       absX: startX + dx,
       absZ: startZ + dz,
@@ -766,7 +761,6 @@
       return finalizeArcResult(best, startSubY, stats, rotY);
     }
 
-    // step=2 〜 maxHoriz まで1分割ずつ放物線上を追跡
     for (let step = 2; step <= maxHoriz; step++) {
       const tx = startX + dx * step;
       const tz = startZ + dz * step;
@@ -775,7 +769,6 @@
       const prevArcY = startSubY - firstDrop * (tPrev * tPrev);
       const curArcY = startSubY - firstDrop * (tCur * tCur);
 
-      // 滝の外へ出た場合
       if (isBeyondWaterfallEdgeAbs(tx, tz)) {
         if (isAdventureMax200()) {
           best = {
@@ -788,7 +781,6 @@
         break;
       }
 
-      // 海の上へ出た場合
       if (isInsideSwimmableSeaAbs(tx, tz)) {
         const seaY = CONST.WATER_SURFACE_SUB_Y;
         best = {
@@ -801,14 +793,9 @@
         continue;
       }
 
-      // 空中衝突チェック（壁・建物側面・住人など）
       const midChk = checkMidAirBlockAt(tx, tz, prevArcY, stats, effHooks);
-      if (midChk.blocked) {
-        // 貫通せず手前マス（best）で真下へ着地確定
-        break;
-      }
+      if (midChk.blocked) break;
 
-      // このマスの着地面高さ（地形＋積み土、または屋根より上なら建物屋根）
       const bld = midChk.building || findOverlappingBuilding(tx, tz, stats.wRank, areaId);
       const terrainFloorY = computeTerrainOnlyFloorSubY(tx, tz, stats.wRank, Math.ceil(prevArcY) + 1);
       let landY = terrainFloorY;
@@ -842,7 +829,6 @@
         waterfallGameOver: false
       };
 
-      // 放物線が地面・建物屋根・湧き水に達したらここで着地完了
       if (curArcY <= landY) break;
     }
 
@@ -903,7 +889,6 @@
       };
     }
 
-    // 建物屋根上へ入る／落ちる場合
     if (obs && obs.buildingRoofAllowed && obs.building) {
       const bld = obs.building;
       const destFloorY = bld.roofSubY;
@@ -1125,7 +1110,7 @@
     return list;
   }
 
-  // --- AI視界サマリー（移動・掘削と同一の障害物窓口を参照＋壁の実際高さを正確に計測） ---
+  // --- AI視界サマリー（移動・掘削・飲水と同一の高さ／障害物窓口を参照） ---
   function getSurroundingsSummary(hooks = {}) {
     const effHooks = resolveHooks(hooks);
     const areaId = getCurAreaId();
@@ -1135,6 +1120,9 @@
     const spInfo = getSpringSpotInfo();
     const curInSpring = !AE.state.inWater && isOverlappingSpring(absX, absZ, stats.wRank);
     AE.state.inSpring = curInSpring;
+    if ((AE.state.inWater || curInSpring) && AE.state.sleepTurnsLeft > 0) {
+      AE.state.sleepTurnsLeft = 0;
+    }
     const curBld = !AE.state.inWater ? findOverlappingBuilding(absX, absZ, stats.wRank, areaId) : null;
     AE.state.onBuildingId = (curBld && baseSubY >= curBld.roofSubY) ? curBld.id : '';
 
@@ -1164,8 +1152,9 @@
         if (obs && obs.blocked) {
           const lbl = extractObstacleShortLabel(obs);
           if (lbl === '湧き水' && spInfo) {
-            if (curInSpring) notes.push(`${d.name}:湧き水(浅瀬)`);
-            else if (baseSubY > spInfo.floorSubY) notes.push(`${d.name}:湧き水(飛び込み可)`);
+            if (curInSpring) notes.push(`${d.name}:湧き水(浅瀬・rest不可)`);
+            else if (baseSubY > spInfo.floorSubY) notes.push(`${d.name}:湧き水(高所・飛び込み可・drink不可)`);
+            else if (baseSubY < spInfo.floorSubY - stats.hRank) notes.push(`${d.name}:湧き水(上段・drink不可)`);
             else notes.push(`${d.name}:湧き水(フチ・drink可)`);
           } else if (bld && baseSubY >= bld.roofSubY) {
             const rDiff = bld.roofSubY - baseSubY;
@@ -1182,7 +1171,6 @@
         return;
       }
 
-      // 連続する壁の実際高さを上方向へ正確に計測（洞窟天井を誤検出しない）
       const hasWallAtFoot = hasSolidTerrainAtAbsSubY(tx, baseSubY, tz);
       let effectiveTop;
       let loose = 0;
@@ -1235,7 +1223,7 @@
       inSpring: curInSpring,
       onBuildingId: AE.state.onBuildingId,
       diveDepth: AE.state.diveDepth,
-      sleepTurnsLeft: AE.state.sleepTurnsLeft || 0,
+      sleepTurnsLeft: (AE.state.inWater || curInSpring) ? 0 : (AE.state.sleepTurnsLeft || 0),
       exchangeSoilDeposited: AE.state.exchangeSoilDeposited || 0,
       soilInBag,
       absX, absZ, baseSubY,
@@ -1329,7 +1317,7 @@
     const dName = (dir && dir.name) ? dir.name.replace('(斜め)', '') : '正面';
 
     AE.state.inSpring = !AE.state.inWater && isOverlappingSpring(absX, absZ, stats.wRank);
-    if (action !== 'rest') AE.state.sleepTurnsLeft = 0;
+    if (action !== 'rest' || AE.state.inWater || AE.state.inSpring) AE.state.sleepTurnsLeft = 0;
 
     const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture'];
     if (directionalActions.includes(action) && dir && Number.isFinite(dir.rot) && typeof ROBOT !== 'undefined' && ROBOT) {
@@ -1394,7 +1382,6 @@
 
         if (!ev.ok) { stopReason = ev.reason; break; }
 
-        // 3段以上の崖から歩いて踏み出した場合：放物線落下で着地先（湧き水・建物屋根・地面・海）を決定
         let arcUsed = false;
         let horizSteps = 1;
         if (!AE.state.inWater && !ev.waterfallGameOver && (ev.diffSub <= -3)) {
@@ -1801,7 +1788,6 @@
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${modeJa}は掘れなかった`, physicalResult: reason };
       }
 
-      // 1) 掘削直後の共通重力チェック（A：過半数ルールで足場が抜けたら真下へ落下）
       let digDropSub = 0;
       let underFallDmg = 0;
       const stepPath = [];
@@ -1837,7 +1823,6 @@
         }
       }
 
-      // 2) 掘った土の行き場（空き床へ散らす／狭い縦穴は手持ち吸収／満杯時のみ足元）
       dugList.forEach(t => {
         const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, curSubY, stats, areaId, effHooks);
         if (spot) {
@@ -1853,7 +1838,6 @@
         }
       });
 
-      // 3) 真上掘りの土かぶりダメージ
       const overheadDmg = computeOverheadDigDamage(overheadDugCount, stats);
       const totalDigDamage = underFallDmg + overheadDmg;
 
@@ -2092,11 +2076,40 @@
       return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし（digで土を掘りpickupで拾い、西端の交換所で土5個→リンゴ1個に交換できる）' };
     }
 
-    // 10. drink（高所判定バグは検証用にそのまま保持）
+    // 10. drink（高さ判定＋満水90以上タプタプ判定）
     if (action === 'drink') {
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（陸の湧き水スポットへ移動する必要あり）' };
       }
+
+      const spInfo = getSpringSpotInfo();
+      if (spInfo && getFootprintEdgeDist(absX, absZ, stats.wRank, spInfo.absX, spInfo.absZ, spInfo.wRank) <= 1) {
+        const dy = baseSubY - spInfo.floorSubY;
+        if (dy > 0) {
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: `💧 高所(+${dy}段)のため湧き水に届かず`,
+            physicalResult: `湧き水より${dy}段高い場所にいるため水面に手が届かなかった（降りるか飛び込む必要あり）`
+          };
+        }
+        if (dy < -stats.hRank) {
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: `💧 深い穴(${dy}段)のため湧き水に届かず`,
+            physicalResult: `湧き水より${-dy}段低い穴の中にいるため水面に手が届かなかった（段差を登る必要あり）`
+          };
+        }
+      }
+
+      if (lifeObj && Number.isFinite(lifeObj.thirst) && lifeObj.thirst >= CONST.DRINK_FULL_THRESHOLD) {
+        const curThirst = Math.round(lifeObj.thirst);
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: `💧 お腹がタプタプで飲めず(水分${curThirst})`,
+          physicalResult: `水分が十分(${curThirst}/100)でお腹がタプタプのため飲めなかった（水分${CONST.DRINK_FULL_THRESHOLD - 1}以下で飲める）`
+        };
+      }
+
       if (typeof effHooks.onDrinkFreshWater === 'function') {
         const res = effHooks.onDrinkFreshWater(absX, absZ, stats.wRank);
         if (res && res.drank) {
@@ -2112,9 +2125,20 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💧 距離1分割に湧き水なし', physicalResult: '湧き水スポットのフチ(距離1分割以内)にいない' };
     }
 
-    // 11. rest
+    // 11. rest（海中・湧き水浅瀬の中では眠れない）
     if (action === 'rest') {
-      if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可' };
+      if (AE.state.inWater) {
+        return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可' };
+      }
+      if (AE.state.inSpring) {
+        AE.state.sleepTurnsLeft = 0;
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '💧 湧き水の中では眠れず',
+          physicalResult: '湧き水(浅瀬)の中では眠れない（陸へ上がってからrestする必要あり）'
+        };
+      }
       const startingNew = (AE.state.sleepTurnsLeft || 0) <= 0;
       if (startingNew) AE.state.sleepTurnsLeft = CONST.DEFAULT_SLEEP_TURNS - 1;
       else AE.state.sleepTurnsLeft = Math.max(0, AE.state.sleepTurnsLeft - 1);
