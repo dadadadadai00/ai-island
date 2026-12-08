@@ -2,12 +2,11 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
+// ・放物線落下ルール：3段以上の崖から歩いて踏み出すと高さ×体格に応じた弧を描いて落下
+// ・豆腐型建物（交換所ほか）の屋根着地対応：横からは障害物、高所からの落下のみ屋根上着地可
 // ・掘削の体格差ルール：リーチ＝身長(1〜5)、上限＝幅×身長(1〜25・count自由選択)、手前から逐次掘削
-// ・掘削ターゲット4種（front正面壁 / down正面地面逆ピラミッド / under真下 / up真上）
-// ・真上掘りの土かぶりダメージ（直上個数比例×体格軽減）／真下掘りの過半数足場抜け共通重力落下
 // ・湧き水（浅瀬）は平地歩行ではフチ停止（drink可）、高所からは飛び込んで浸かれる共通ルール
 // ・海・湧き水とも高さ差あり飛び込みのみ水しぶき＋軽減落下ダメージ＋充実+1（平ら入水は水しぶきなし）
-// ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
 // ・oil / grass を含む全アイテムの性質タグ駆動・統合セーブ（exportState / importState）対応
 // ============================================================================
 (function initActionEngine() {
@@ -25,7 +24,8 @@
     SEA_SWIM_MAX_ABS: 22,
     MAX_DIVE_TURNS: 3,
     DEFAULT_SLEEP_TURNS: 8,
-    EXCHANGE_NEED_SOIL: 5
+    EXCHANGE_NEED_SOIL: 5,
+    EXCHANGE_ROOF_HEIGHT_SUB: 2 // 交換所の豆腐型天板高さ（2分割＝0.40単位）
   };
 
   const ITEM_TAGS = AE.ITEM_TAGS = {
@@ -52,6 +52,7 @@
       droppedItems: [],
       inWater: false,
       inSpring: false,
+      onBuildingId: '',
       diveDepth: 0,
       diveTurns: 0,
       sleepTurnsLeft: 0,
@@ -75,6 +76,7 @@
       if (!AE.state.worldSubSoils || typeof AE.state.worldSubSoils !== 'object') AE.state.worldSubSoils = {};
       if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
       AE.state.inSpring = Boolean(AE.state.inSpring);
+      AE.state.onBuildingId = String(AE.state.onBuildingId || '');
     } else {
       AE.state = base;
     }
@@ -221,13 +223,72 @@
     };
   }
 
+  // --- 豆腐型建物（交換所・将来追加建物）の屋根共通窓口 ---
+  function getBuildingsInArea(areaId = getCurAreaId()) {
+    const list = [];
+    if (areaId === 'home') {
+      const ex = (typeof window !== 'undefined' && window.EXCHANGE_SPOT)
+        ? window.EXCHANGE_SPOT
+        : { absX: -8, absZ: 2, wRank: 2, needSoil: 5 };
+      const baseFloorY = computeTerrainOnlyFloorSubY(ex.absX, ex.absZ, ex.wRank, 20);
+      const roofH = Number.isFinite(ex.roofHeightSub) ? ex.roofHeightSub : CONST.EXCHANGE_ROOF_HEIGHT_SUB;
+      list.push({
+        id: 'exchange',
+        name: '交換所',
+        absX: ex.absX,
+        absZ: ex.absZ,
+        wRank: ex.wRank || 2,
+        baseSubY: baseFloorY,
+        roofHeightSub: roofH,
+        roofSubY: baseFloorY + roofH
+      });
+    }
+    // 将来追加される豆腐型建物（window.WORLD_BUILDINGS）を自動取り込み
+    if (typeof window !== 'undefined' && Array.isArray(window.WORLD_BUILDINGS)) {
+      window.WORLD_BUILDINGS.forEach((b, idx) => {
+        if (!b || (b.areaId && b.areaId !== areaId)) return;
+        const w = Math.max(1, Math.round(b.wRank || 2));
+        const baseY = Number.isFinite(b.baseSubY) ? b.baseSubY : computeTerrainOnlyFloorSubY(b.absX, b.absZ, w, 20);
+        const roofH = Math.max(1, Math.round(b.roofHeightSub || 5));
+        list.push({
+          id: b.id || `building_${idx}`,
+          name: b.name || '建物',
+          absX: Math.round(b.absX),
+          absZ: Math.round(b.absZ),
+          wRank: w,
+          baseSubY: baseY,
+          roofHeightSub: roofH,
+          roofSubY: baseY + roofH
+        });
+      });
+    }
+    return list;
+  }
+
+  function findOverlappingBuilding(absX, absZ, wRank = 1, areaId = getCurAreaId()) {
+    const blds = getBuildingsInArea(areaId);
+    let best = null;
+    for (let i = 0; i < blds.length; i++) {
+      const b = blds[i];
+      if (getFootprintEdgeDist(absX, absZ, wRank, b.absX, b.absZ, b.wRank) === 0) {
+        if (!best || b.roofSubY > best.roofSubY) best = b;
+      }
+    }
+    return best;
+  }
+
+  function getBuildingRoofAtCell(cx, cz, areaId = getCurAreaId()) {
+    const b = findOverlappingBuilding(cx, cz, 1, areaId);
+    return b ? b.roofSubY : null;
+  }
+
   // --- 湧き水（浅瀬）単一情報源ヘルパー ---
   function getSpringSpotInfo() {
     if (getCurAreaId() !== 'home') return null;
     const sp = (typeof window !== 'undefined' && window.SPRING_SPOT)
       ? window.SPRING_SPOT
       : { absX: 7, absZ: -3, wRank: 3 };
-    const floorSubY = computeSupportFloorSubY(sp.absX, sp.absZ, sp.wRank, 20);
+    const floorSubY = computeTerrainOnlyFloorSubY(sp.absX, sp.absZ, sp.wRank, 20);
     return { absX: sp.absX, absZ: sp.absZ, wRank: sp.wRank, floorSubY };
   }
 
@@ -237,10 +298,30 @@
     return getFootprintEdgeDist(absX, absZ, wRank, sp.absX, sp.absZ, sp.wRank) === 0;
   }
 
-  function checkObstacleWithSpringRule(nextAbsX, nextAbsZ, wRank, opts, effHooks) {
-    if (typeof effHooks.checkOverlapObstacle !== 'function') return { blocked: false };
-    const obs = effHooks.checkOverlapObstacle(nextAbsX, nextAbsZ, wRank);
-    if (!obs || !obs.blocked) return { blocked: false };
+  function checkObstacleWithHeightRule(nextAbsX, nextAbsZ, wRank, opts, effHooks) {
+    const bld = findOverlappingBuilding(nextAbsX, nextAbsZ, wRank);
+    const hasCustomObs = (typeof effHooks.checkOverlapObstacle === 'function');
+    const obs = hasCustomObs ? effHooks.checkOverlapObstacle(nextAbsX, nextAbsZ, wRank) : { blocked: false };
+
+    // 豆腐型建物の屋根判定（高所からの落下着地、または既に屋根上から屋根上を歩く場合は許可）
+    if (bld && opts && opts.allowBuildingRoof) {
+      const aboveRoof = Number.isFinite(opts.curBaseSubY) && (opts.curBaseSubY >= bld.roofSubY);
+      if (aboveRoof) {
+        // 建物以外の障害物（住人など）がなければ屋根上を通行・着地許可
+        const lbl = obs && obs.blocked ? extractObstacleShortLabel(obs) : '';
+        if (!obs || !obs.blocked || lbl === bld.name || lbl === '交換所') {
+          return { blocked: false, buildingRoofAllowed: true, building: bld };
+        }
+      }
+    }
+
+    if (!obs || !obs.blocked) {
+      // 将来の WORLD_BUILDINGS 建物で平地から側面衝突する場合も共通保護
+      if (bld) {
+        return { blocked: true, shortLabel: bld.name, reason: `目の前に${bld.name}があり進めない` };
+      }
+      return { blocked: false };
+    }
 
     const label = extractObstacleShortLabel(obs);
     if (label === '湧き水' && opts && opts.allowSpring) {
@@ -300,9 +381,9 @@
       standH: hRank,
       crawlH: CONST.CRAWL_H_BY_H[hRank] || 1,
       bodyHeight: isCrawl ? (CONST.CRAWL_H_BY_H[hRank] || 1) : hRank,
-      digReach: hRank,          // 届く距離（前後・上下リーチ＝身長1〜5分割）
-      digReachH: hRank,         // 後方互換参照用
-      digQuota: wRank * hRank,  // 1ターン掘削上限（1〜25個）
+      digReach: hRank,
+      digReachH: hRank,
+      digQuota: wRank * hRank,
       moveStep: 6 - wRank,
       safeDropH: hRank,
       maxStackHeight: hRank * 2,
@@ -311,7 +392,17 @@
     }, meta);
   }
 
-  // 通常移動の落下ダメージ（落下段数 > 身長）
+  // 放物線落下の水平飛距離（3〜5段で全サイズ2〜3分割・湧き水中央へ、25段で極小7〜巨大13分割）
+  function computeArcHorizontalDist(dropSubY, stats) {
+    const drop = Math.max(0, Math.round(dropSubY));
+    if (drop < 3) return 1;
+    const s01 = Math.max(0, Math.min(1, ((stats.sizeAvg || 1) - 1) / 4));
+    const baseAt5 = 3.0 + s01 * 0.4;
+    const exp = 0.52 + s01 * 0.30;
+    return Math.max(2, Math.round(baseAt5 * Math.pow(drop / 5, exp)));
+  }
+
+  // 通常移動・放物線着地（陸・建物屋根）の落下ダメージ（落下段数 > 身長）
   function computeFallDamage(dropSubY, stats) {
     const excess = Math.max(0, Math.round(dropSubY) - stats.safeDropH);
     if (excess <= 0) return 0;
@@ -466,10 +557,12 @@
     const probeStart = Math.round(refSubY) + 3;
     const solid = findFloorSubYBelow(ax, az, probeStart);
     const loose = getLooseSoilAtFloor(ax, az, solid, areaId);
-    return (solid + loose) * CONST.SUB_SIZE;
+    let topSub = solid + loose;
+    const roofY = getBuildingRoofAtCell(ax, az, areaId);
+    if (roofY !== null && refSubY >= roofY) topSub = Math.max(topSub, roofY);
+    return topSub * CONST.SUB_SIZE;
   }
 
-  // 周囲の空き床探索（狭い縦穴で空きがない場合は null を返し、呼び出し側で手持ち吸収へフォールバック）
   function findScatterLandingSpot(dugAbsX, dugAbsZ, dugSubY, pAbsX, pAbsZ, baseSubY, stats, areaId, hooks = {}) {
     const effHooks = resolveHooks(hooks);
     const candidates = [];
@@ -518,8 +611,8 @@
     });
   }
 
-  // --- 共通重力ルール（A：フットプリント全マスの過半数で支えを判定・将来空洞マップでも共用） ---
-  function computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, refSubY = 20) {
+  // 純粋な地形＋積み土の過半数床高さ（建物屋根を含まない基準床）
+  function computeTerrainOnlyFloorSubY(centerAbsX, centerAbsZ, wRank, refSubY = 20) {
     const areaId = getCurAreaId();
     const { minOff, maxOff } = getFootprintBounds(wRank);
     const samples = [];
@@ -535,16 +628,40 @@
     }
     if (!samples.length) return getMinSubY();
     samples.sort((a, b) => a - b);
-    // 昇順ソートの中央値＝過半数のマスが支えられる最高高さ（半分以上が抜けると下の床へ落ちる）
+    return samples[Math.floor((samples.length - 1) / 2)];
+  }
+
+  // --- 共通重力ルール（地形＋積み土＋建物屋根を考慮した過半数支え判定） ---
+  function computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, refSubY = 20, includeRoofs = false) {
+    const areaId = getCurAreaId();
+    const { minOff, maxOff } = getFootprintBounds(wRank);
+    const samples = [];
+
+    for (let ox = minOff; ox <= maxOff; ox++) {
+      for (let oz = minOff; oz <= maxOff; oz++) {
+        const cx = centerAbsX + ox, cz = centerAbsZ + oz;
+        if (!isInsideLandAbs(cx, cz)) continue;
+        const solid = findFloorSubYBelow(cx, cz, refSubY);
+        const loose = getLooseSoilAtFloor(cx, cz, solid, areaId);
+        let h = Math.min(refSubY, solid + loose);
+        if (includeRoofs) {
+          const roofY = getBuildingRoofAtCell(cx, cz, areaId);
+          if (roofY !== null && refSubY >= roofY) h = Math.max(h, roofY);
+        }
+        samples.push(h);
+      }
+    }
+    if (!samples.length) return getMinSubY();
+    samples.sort((a, b) => a - b);
     return samples[Math.floor((samples.length - 1) / 2)];
   }
 
   function computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
-    return computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
+    return computeTerrainOnlyFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
   }
 
   function computeFootprintFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
-    return computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
+    return computeTerrainOnlyFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
   }
 
   function getRobotBaseSubY() {
@@ -553,7 +670,7 @@
     if (Number.isFinite(r.subY)) return Math.round(r.subY);
     const stats = getBodyStats();
     const { absX, absZ } = getRobotAbsPos();
-    const fy = computeFootprintGravityFloorSubY(absX, absZ, stats.wRank, 20);
+    const fy = computeFootprintGravityFloorSubY(absX, absZ, stats.wRank, 20, true);
     if (r) r.subY = fy;
     return fy;
   }
@@ -584,10 +701,174 @@
     return minClear;
   }
 
+  // 指定座標で放物線飛行中の高さ probeY に壁・天井・非屋根障害物があるか判定
+  function checkMidAirBlockAt(tx, tz, probeSubY, stats, effHooks) {
+    const areaId = getCurAreaId();
+    const yCheck = Math.floor(probeSubY);
+    const { minOff, maxOff } = getFootprintBounds(stats.wRank);
+
+    // 建物以外の障害物（住人等）チェック
+    const bld = findOverlappingBuilding(tx, tz, stats.wRank, areaId);
+    if (typeof effHooks.checkOverlapObstacle === 'function') {
+      const obs = effHooks.checkOverlapObstacle(tx, tz, stats.wRank);
+      if (obs && obs.blocked) {
+        const lbl = extractObstacleShortLabel(obs);
+        if (lbl === '湧き水') {
+          const sp = getSpringSpotInfo();
+          if (sp && probeSubY <= sp.floorSubY) return { blocked: true, reason: '湧き水フチに衝突' };
+        } else if (bld && (lbl === bld.name || lbl === '交換所')) {
+          if (probeSubY < bld.roofSubY) return { blocked: true, reason: `${bld.name}の側面に衝突` };
+        } else {
+          return { blocked: true, reason: obs.reason || '空中で障害物に衝突' };
+        }
+      }
+    } else if (bld && probeSubY < bld.roofSubY) {
+      return { blocked: true, reason: `${bld.name}の側面に衝突` };
+    }
+
+    // 地形壁・積み土チェック（キャラの高さ分が空いているか）
+    for (let ox = minOff; ox <= maxOff; ox++) {
+      for (let oz = minOff; oz <= maxOff; oz++) {
+        const cx = tx + ox, cz = tz + oz;
+        if (!isInsideLandAbs(cx, cz)) continue;
+        for (let h = 0; h < stats.bodyHeight; h++) {
+          if (hasSolidTerrainAtAbsSubY(cx, yCheck + h, cz) || hasLooseSoilAtSubY(cx, yCheck + h, cz, areaId)) {
+            return { blocked: true, reason: '空中で壁に衝突' };
+          }
+        }
+      }
+    }
+    return { blocked: false, building: bld };
+  }
+
+  // 3段以上の崖から歩いて踏み出したときの放物線落下シミュレーション
+  function resolveArcFallLanding(startX, startZ, startSubY, dx, dz, firstEv, curPosture, stats, effHooks) {
+    const firstDrop = Math.max(3, startSubY - firstEv.destSubY);
+    const maxHoriz = computeArcHorizontalDist(firstDrop, stats);
+    const areaId = getCurAreaId();
+    const rotY = Math.atan2(dx, dz);
+
+    // step=1 の着地候補を初期ベストとして確保
+    let best = {
+      absX: startX + dx,
+      absZ: startZ + dz,
+      destSubY: firstEv.destSubY,
+      enterWater: Boolean(firstEv.enterWater),
+      enterSpring: Boolean(firstEv.enterSpring),
+      onBuilding: firstEv.onBuilding || null,
+      nextPosture: firstEv.nextPosture,
+      diffSub: firstEv.destSubY - startSubY,
+      horizSteps: 1,
+      waterfallGameOver: Boolean(firstEv.waterfallGameOver)
+    };
+
+    if (best.waterfallGameOver || maxHoriz <= 1) {
+      return finalizeArcResult(best, startSubY, stats, rotY);
+    }
+
+    // step=2 〜 maxHoriz まで1分割ずつ放物線上を追跡
+    for (let step = 2; step <= maxHoriz; step++) {
+      const tx = startX + dx * step;
+      const tz = startZ + dz * step;
+      const tPrev = (step - 1) / maxHoriz;
+      const tCur = step / maxHoriz;
+      const prevArcY = startSubY - firstDrop * (tPrev * tPrev);
+      const curArcY = startSubY - firstDrop * (tCur * tCur);
+
+      // 滝の外へ出た場合
+      if (isBeyondWaterfallEdgeAbs(tx, tz)) {
+        if (isAdventureMax200()) {
+          best = {
+            absX: tx, absZ: tz, destSubY: -25,
+            enterWater: true, enterSpring: false, onBuilding: null,
+            nextPosture: 'fall', diffSub: -25 - startSubY,
+            horizSteps: step, waterfallGameOver: true
+          };
+        }
+        break;
+      }
+
+      // 海の上へ出た場合
+      if (isInsideSwimmableSeaAbs(tx, tz)) {
+        const seaY = CONST.WATER_SURFACE_SUB_Y;
+        best = {
+          absX: tx, absZ: tz, destSubY: seaY,
+          enterWater: true, enterSpring: false, onBuilding: null,
+          nextPosture: 'swim', diffSub: seaY - startSubY,
+          horizSteps: step, waterfallGameOver: false
+        };
+        if (curArcY <= seaY) break;
+        continue;
+      }
+
+      // 空中衝突チェック（壁・建物側面・住人など）
+      const midChk = checkMidAirBlockAt(tx, tz, prevArcY, stats, effHooks);
+      if (midChk.blocked) {
+        // 貫通せず手前マス（best）で真下へ着地確定
+        break;
+      }
+
+      // このマスの着地面高さ（地形＋積み土、または屋根より上なら建物屋根）
+      const bld = midChk.building || findOverlappingBuilding(tx, tz, stats.wRank, areaId);
+      const terrainFloorY = computeTerrainOnlyFloorSubY(tx, tz, stats.wRank, Math.ceil(prevArcY) + 1);
+      let landY = terrainFloorY;
+      let landedBuilding = null;
+
+      if (bld && prevArcY >= bld.roofSubY && bld.roofSubY >= terrainFloorY) {
+        landY = bld.roofSubY;
+        landedBuilding = bld;
+      }
+
+      const clear = getCeilingClearanceSubAt(tx, tz, landY, stats.wRank, 0);
+      let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
+      if (nextPosture === 'stand' && clear < stats.standH) {
+        if (clear >= stats.crawlH) nextPosture = 'crawl';
+        else break;
+      } else if (nextPosture === 'crawl' && clear < stats.crawlH) {
+        break;
+      }
+
+      const inSpringHere = !landedBuilding && isOverlappingSpring(tx, tz, stats.wRank);
+      best = {
+        absX: tx,
+        absZ: tz,
+        destSubY: landY,
+        enterWater: false,
+        enterSpring: inSpringHere,
+        onBuilding: landedBuilding,
+        nextPosture,
+        diffSub: landY - startSubY,
+        horizSteps: step,
+        waterfallGameOver: false
+      };
+
+      // 放物線が地面・建物屋根・湧き水に達したらここで着地完了
+      if (curArcY <= landY) break;
+    }
+
+    return finalizeArcResult(best, startSubY, stats, rotY);
+  }
+
+  function finalizeArcResult(best, startSubY, stats, rotY) {
+    const drop = Math.max(0, startSubY - best.destSubY);
+    if (best.waterfallGameOver) {
+      return Object.assign(best, { stepKind: 'waterfall_fall', splash: false, rotY });
+    }
+    if (best.enterWater) {
+      return Object.assign(best, { stepKind: 'enter_water', splash: drop > 0, rotY });
+    }
+    if (best.enterSpring) {
+      return Object.assign(best, { stepKind: 'enter_spring', splash: drop > 0, rotY });
+    }
+    const stepKind = (best.horizSteps >= 2) ? 'arc_fall' : ((drop <= stats.safeDropH) ? 'safe_drop' : 'high_drop');
+    return Object.assign(best, { stepKind, splash: false, rotY });
+  }
+
   function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}, moveOpts = {}) {
     const effHooks = resolveHooks(hooks);
     const fromInSpring = Boolean(moveOpts.fromInSpring);
     const forceSpringEnter = Boolean(moveOpts.forceSpringEnter || extraClimb > 0);
+    const areaId = getCurAreaId();
 
     if (isBeyondWaterfallEdgeAbs(nextAbsX, nextAbsZ)) {
       if (isAdventureMax200()) {
@@ -596,9 +877,9 @@
       return { ok: false, reason: '外洋の滝の強い水流に押し戻された' };
     }
 
-    const obs = checkObstacleWithSpringRule(
+    const obs = checkObstacleWithHeightRule(
       nextAbsX, nextAbsZ, stats.wRank,
-      { allowSpring: true, curBaseSubY, fromInSpring, forceSpringEnter },
+      { allowSpring: true, allowBuildingRoof: true, curBaseSubY, fromInSpring, forceSpringEnter },
       effHooks
     );
     if (obs && obs.blocked) {
@@ -613,6 +894,7 @@
         ok: true,
         enterWater: true,
         enterSpring: false,
+        onBuilding: null,
         destSubY: seaSubY,
         nextPosture: 'swim',
         diffSub,
@@ -621,7 +903,32 @@
       };
     }
 
-    const areaId = getCurAreaId();
+    // 建物屋根上へ入る／落ちる場合
+    if (obs && obs.buildingRoofAllowed && obs.building) {
+      const bld = obs.building;
+      const destFloorY = bld.roofSubY;
+      const diffSub = destFloorY - curBaseSubY;
+      const clear = getCeilingClearanceSubAt(nextAbsX, nextAbsZ, destFloorY, stats.wRank, 0);
+      let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
+      if (nextPosture === 'stand' && clear < stats.standH) {
+        if (clear >= stats.crawlH) nextPosture = 'crawl';
+        else return { ok: false, reason: `天井が低すぎて入れない（空き${clear}段）` };
+      }
+      let stepKind = 'flat';
+      if (diffSub < 0) stepKind = ((-diffSub) <= stats.safeDropH) ? 'safe_drop' : 'high_drop';
+      return {
+        ok: true,
+        enterWater: false,
+        enterSpring: false,
+        onBuilding: bld,
+        destSubY: destFloorY,
+        nextPosture,
+        diffSub,
+        stepKind,
+        splash: false
+      };
+    }
+
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
     const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb;
     const footSamples = [];
@@ -702,6 +1009,7 @@
       ok: true,
       enterWater: false,
       enterSpring: destInSpring,
+      onBuilding: null,
       destSubY: destFloorY,
       nextPosture,
       diffSub,
@@ -725,7 +1033,7 @@
 
   // --- 体格差掘削：ターゲット別候補セル生成（手前・近い順に並べる） ---
   function buildDigCandidates(mode, absX, absZ, baseSubY, dx, dz, stats) {
-    const reach = stats.digReach; // 1〜5分割（身長連動）
+    const reach = stats.digReach;
     const rect = getFootprintRect(absX, absZ, stats.wRank);
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
     const fdx = (dx === 0 && dz === 0) ? 0 : dx;
@@ -741,7 +1049,6 @@
     };
 
     if (mode === 'front') {
-      // 正面の壁：手前1分割〜奥行きreach分割、高さは足元〜頭上(hRank-1)
       for (let step = 1; step <= reach; step++) {
         for (let h = stats.hRank - 1; h >= 0; h--) {
           const cy = baseSubY + h;
@@ -756,7 +1063,6 @@
               addCell(cx, cy, absZ + oz, step * 100 + Math.abs(oz) * 10 + (stats.hRank - h), false);
             }
           } else {
-            // 斜め方向：角から奥へ
             const cxBase = (fdx > 0 ? rect.maxX : rect.minX) + fdx * step;
             const czBase = (fdz > 0 ? rect.maxZ : rect.minZ) + fdz * step;
             addCell(cxBase, cy, czBase, step * 100 + (stats.hRank - h), false);
@@ -770,17 +1076,16 @@
         }
       }
     } else if (mode === 'down') {
-      // 正面・周囲の地面（深さ1〜reach・深くなるほど水平範囲が狭まる逆ピラミッド）
       for (let d = 1; d <= reach; d++) {
         const cy = baseSubY - d;
         const maxHoriz = Math.max(1, reach - d + 1);
         for (let cx = rect.minX - maxHoriz; cx <= rect.maxX + maxHoriz; cx++) {
           for (let cz = rect.minZ - maxHoriz; cz <= rect.maxZ + maxHoriz; cz++) {
             const distOut = getFootprintChebyshevDistToCell(absX, absZ, stats.wRank, cx, cz);
-            if (distOut < 1 || distOut > maxHoriz) continue; // 距離0（真下）は under 専用
+            if (distOut < 1 || distOut > maxHoriz) continue;
             const relX = cx - absX, relZ = cz - absZ;
             const dot = relX * fdx + relZ * fdz;
-            if (dot < 0) continue; // 背面側は除外し、向いている前方・斜め前方側を掘る
+            if (dot < 0) continue;
             const sideDist = Math.abs(relX * (-fdz) + relZ * fdx);
             const prio = d * 1000 + distOut * 100 + sideDist * 10 - dot;
             addCell(cx, cy, cz, prio, false);
@@ -788,7 +1093,6 @@
         }
       }
     } else if (mode === 'under') {
-      // 自分の真下（フットプリント直下・浅い層から深さreachまで）
       for (let d = 1; d <= reach; d++) {
         const cy = baseSubY - d;
         for (let ox = minOff; ox <= maxOff; ox++) {
@@ -800,7 +1104,6 @@
         }
       }
     } else if (mode === 'up') {
-      // 自分の真上〜上部（真上を優先、上へ行くほど狭まる逆ピラミッド／真上のみ土かぶりダメージ）
       const headY = baseSubY + stats.bodyHeight;
       for (let u = 0; u < reach; u++) {
         const cy = headY + u;
@@ -811,7 +1114,6 @@
             if (distOut > maxHoriz) continue;
             const isDirectOverhead = (distOut === 0);
             const centerDist = Math.hypot(cx - absX, cz - absZ);
-            // 真上（距離0）を優先し、次に周囲の近いマス
             const prio = (isDirectOverhead ? 0 : 5000) + u * 500 + distOut * 100 + centerDist * 10;
             addCell(cx, cy, cz, prio, isDirectOverhead);
           }
@@ -823,7 +1125,7 @@
     return list;
   }
 
-  // --- AI視界サマリー（移動・掘削と同一の障害物窓口を参照） ---
+  // --- AI視界サマリー（移動・掘削と同一の障害物窓口を参照＋壁の実際高さを正確に計測） ---
   function getSurroundingsSummary(hooks = {}) {
     const effHooks = resolveHooks(hooks);
     const areaId = getCurAreaId();
@@ -833,6 +1135,8 @@
     const spInfo = getSpringSpotInfo();
     const curInSpring = !AE.state.inWater && isOverlappingSpring(absX, absZ, stats.wRank);
     AE.state.inSpring = curInSpring;
+    const curBld = !AE.state.inWater ? findOverlappingBuilding(absX, absZ, stats.wRank, areaId) : null;
+    AE.state.onBuildingId = (curBld && baseSubY >= curBld.roofSubY) ? curBld.id : '';
 
     const dirs = [
       { name: '北', dx: 0, dz: -1 },
@@ -854,6 +1158,7 @@
         return;
       }
 
+      const bld = findOverlappingBuilding(stepX, stepZ, stats.wRank, areaId);
       if (typeof effHooks.checkOverlapObstacle === 'function') {
         const obs = effHooks.checkOverlapObstacle(stepX, stepZ, stats.wRank);
         if (obs && obs.blocked) {
@@ -862,6 +1167,9 @@
             if (curInSpring) notes.push(`${d.name}:湧き水(浅瀬)`);
             else if (baseSubY > spInfo.floorSubY) notes.push(`${d.name}:湧き水(飛び込み可)`);
             else notes.push(`${d.name}:湧き水(フチ・drink可)`);
+          } else if (bld && baseSubY >= bld.roofSubY) {
+            const rDiff = bld.roofSubY - baseSubY;
+            notes.push(`${d.name}:${bld.name}屋根${rDiff === 0 ? '(平)' : `(${rDiff})`}`);
           } else {
             notes.push(`${d.name}:${lbl}(進入不可)`);
           }
@@ -874,11 +1182,20 @@
         return;
       }
 
-      const probeTop = baseSubY + stats.digReach + 1;
-      const floorY = findFloorSubYBelow(tx, tz, probeTop);
-      const loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
-      const effectiveTop = floorY + loose;
+      // 連続する壁の実際高さを上方向へ正確に計測（洞窟天井を誤検出しない）
       const hasWallAtFoot = hasSolidTerrainAtAbsSubY(tx, baseSubY, tz);
+      let effectiveTop;
+      let loose = 0;
+      if (hasWallAtFoot) {
+        let topY = baseSubY;
+        while (topY < baseSubY + 25 && hasSolidTerrainAtAbsSubY(tx, topY, tz)) topY++;
+        loose = getLooseSoilAtFloor(tx, tz, topY, areaId);
+        effectiveTop = topY + loose;
+      } else {
+        const floorY = findFloorSubYBelow(tx, tz, baseSubY + 1);
+        loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
+        effectiveTop = floorY + loose;
+      }
       const diff = effectiveTop - baseSubY;
 
       if (hasWallAtFoot && diff > stats.climbMax) notes.push(`${d.name}:壁+${diff}`);
@@ -916,6 +1233,7 @@
     return {
       inWater: AE.state.inWater,
       inSpring: curInSpring,
+      onBuildingId: AE.state.onBuildingId,
       diveDepth: AE.state.diveDepth,
       sleepTurnsLeft: AE.state.sleepTurnsLeft || 0,
       exchangeSoilDeposited: AE.state.exchangeSoilDeposited || 0,
@@ -1032,7 +1350,7 @@
       return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
     }
 
-    // 1. move
+    // 1. move（3段以上の崖からは弧を描く放物線落下＋湧き水ダイブ／建物屋根着地対応）
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -1047,12 +1365,14 @@
       let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
       let moved = 0, fallDamageTotal = 0, diveFulfillGain = 0, stopReason = '', lastKind = 'walk';
       let didSplashDive = false, didEnterSpring = false, didEnterSea = false;
+      let landedRoofName = '';
       let slidCorner = false;
       const stepPath = [];
 
       for (let s = 0; s < reqSteps; s++) {
         const mOpts = { fromInSpring: curInSpring };
-        let nx = curX + dx, nz = curZ + dz;
+        let stepDx = dx, stepDz = dz;
+        let nx = curX + stepDx, nz = curZ + stepDz;
         let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, effHooks, mOpts);
 
         if (!ev.ok && dx !== 0 && dz !== 0) {
@@ -1060,28 +1380,53 @@
           const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, effHooks, mOpts);
           if (evX.ok && evZ.ok) {
             if (Math.abs(evX.diffSub || 0) <= Math.abs(evZ.diffSub || 0)) {
-              nx = curX + dx; nz = curZ; ev = evX;
+              stepDx = dx; stepDz = 0; nx = curX + dx; nz = curZ; ev = evX;
             } else {
-              nx = curX; nz = curZ + dz; ev = evZ;
+              stepDx = 0; stepDz = dz; nx = curX; nz = curZ + dz; ev = evZ;
             }
             slidCorner = true;
           } else if (evX.ok) {
-            nx = curX + dx; nz = curZ; ev = evX; slidCorner = true;
+            stepDx = dx; stepDz = 0; nx = curX + dx; nz = curZ; ev = evX; slidCorner = true;
           } else if (evZ.ok) {
-            nx = curX; nz = curZ + dz; ev = evZ; slidCorner = true;
+            stepDx = 0; stepDz = dz; nx = curX; nz = curZ + dz; ev = evZ; slidCorner = true;
           }
         }
 
         if (!ev.ok) { stopReason = ev.reason; break; }
+
+        // 3段以上の崖から歩いて踏み出した場合：放物線落下で着地先（湧き水・建物屋根・地面・海）を決定
+        let arcUsed = false;
+        let horizSteps = 1;
+        if (!AE.state.inWater && !ev.waterfallGameOver && (ev.diffSub <= -3)) {
+          const arcRes = resolveArcFallLanding(curX, curZ, curY, stepDx, stepDz, ev, curPosture, stats, effHooks);
+          nx = arcRes.absX;
+          nz = arcRes.absZ;
+          horizSteps = arcRes.horizSteps || 1;
+          arcUsed = horizSteps >= 2;
+          ev = {
+            ok: true,
+            waterfallGameOver: Boolean(arcRes.waterfallGameOver),
+            enterWater: Boolean(arcRes.enterWater),
+            enterSpring: Boolean(arcRes.enterSpring),
+            onBuilding: arcRes.onBuilding || null,
+            destSubY: arcRes.destSubY,
+            nextPosture: arcRes.nextPosture,
+            diffSub: arcRes.diffSub,
+            stepKind: arcRes.stepKind,
+            splash: Boolean(arcRes.splash)
+          };
+        }
 
         const stepRotY = Math.atan2(nx - curX, nz - curZ);
 
         if (ev.waterfallGameOver) {
           stepPath.push({
             absX: nx, absZ: nz, subY: ev.destSubY, posture: 'fall',
-            inWater: true, inSpring: false, rotY: stepRotY, stepKind: 'waterfall_fall', diffSub: ev.diffSub, splash: false
+            inWater: true, inSpring: false, rotY: stepRotY, stepKind: 'waterfall_fall',
+            diffSub: ev.diffSub, horizSteps, splash: false
           });
           AE.state.inSpring = false;
+          AE.state.onBuildingId = '';
           applyAbsPositionToRobot(nx, nz, ev.destSubY, 'fall');
           saveState();
           return {
@@ -1092,14 +1437,16 @@
         }
 
         if (ev.enterWater) {
-          AE.state.inWater = true; AE.state.inSpring = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
+          AE.state.inWater = true; AE.state.inSpring = false; AE.state.onBuildingId = ''; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
           curInSpring = false;
           if (ev.stepKind === 'enter_water') didEnterSea = true;
         } else {
           if (AE.state.inWater) { AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
           curInSpring = Boolean(ev.enterSpring);
           AE.state.inSpring = curInSpring;
+          AE.state.onBuildingId = ev.onBuilding ? ev.onBuilding.id : '';
           if (ev.stepKind === 'enter_spring') didEnterSpring = true;
+          if (ev.onBuilding && (ev.diffSub || 0) < 0) landedRoofName = ev.onBuilding.name;
         }
 
         const isSplashHere = Boolean(ev.splash);
@@ -1107,13 +1454,13 @@
           didSplashDive = true;
           fallDamageTotal += computeWaterFallDamage(-(ev.diffSub || 0), stats);
           diveFulfillGain += 1;
-        } else if (ev.stepKind === 'high_drop') {
-          fallDamageTotal += computeFallDamage(-ev.diffSub, stats);
+        } else if (ev.stepKind === 'high_drop' || ev.stepKind === 'arc_fall') {
+          fallDamageTotal += computeFallDamage(-(ev.diffSub || 0), stats);
         }
 
         curX = nx; curZ = nz; curY = ev.destSubY; curPosture = ev.nextPosture;
         lastKind = ev.stepKind;
-        moved++;
+        moved += horizSteps;
 
         stepPath.push({
           absX: curX,
@@ -1125,10 +1472,11 @@
           rotY: stepRotY,
           stepKind: ev.stepKind,
           diffSub: ev.diffSub,
+          horizSteps,
           splash: isSplashHere
         });
 
-        if (ev.stepKind === 'enter_spring' || ev.stepKind === 'enter_water' || ev.stepKind === 'scramble_climb' || ev.stepKind === 'high_drop' || ev.stepKind === 'land_from_water') break;
+        if (arcUsed || ev.stepKind === 'enter_spring' || ev.stepKind === 'enter_water' || ev.stepKind === 'scramble_climb' || ev.stepKind === 'high_drop' || ev.stepKind === 'arc_fall' || ev.stepKind === 'land_from_water') break;
       }
 
       if (moved > 0) {
@@ -1145,14 +1493,17 @@
         let labelText = `👣 ${dName}へ${moved}分割移動${slideNote}${landDmgText}`;
         let resultText = `${dName}へ${moved}分割移動した${slideNote}${landDmgText}${stopText}`;
         if (didEnterSpring && didSplashDive) {
-          labelText = `💦 高い場所から湧き水へ飛び込んだ（水しぶき・充実+1）${dmgText}`;
-          resultText = `高い場所から湧き水へ飛び込んで水しぶきが上がった（浅瀬に浸かり充実+1）${dmgText}`;
+          labelText = `💦 高い場所から弧を描いて湧き水へ着水（水しぶき・充実+1）${dmgText}`;
+          resultText = `高い場所から弧を描いて湧き水へ飛び込み水しぶきが上がった（浅瀬に浸かり充実+1）${dmgText}`;
         } else if (didEnterSea && didSplashDive) {
           labelText = `💦 ${dName}の海へ飛び込んだ（水しぶき・充実+1）${dmgText}`;
           resultText = `${dName}の海へ高い岸から飛び込み水しぶきが上がった（充実+1）${dmgText}`;
         } else if (didEnterSea) {
           labelText = `🌊 ${dName}の海へ静かに入った`;
           resultText = `${dName}の海へ平らな岸から静かに入った（水しぶきなし）`;
+        } else if (landedRoofName) {
+          labelText = `🏠 高所から${landedRoofName}の屋根へ着地した${landDmgText}`;
+          resultText = `高所から弧を描いて${landedRoofName}の屋根の上へ着地した${landDmgText}`;
         }
 
         return {
@@ -1181,6 +1532,7 @@
         if (isInsideSwimmableSeaAbs(nx, nz)) {
           AE.state.inWater = true;
           AE.state.inSpring = false;
+          AE.state.onBuildingId = '';
           AE.state.diveDepth = (action === 'dive') ? 1 : 0;
           AE.state.diveTurns = (action === 'dive') ? 1 : 0;
           const subY = CONST.WATER_SURFACE_SUB_Y - AE.state.diveDepth;
@@ -1194,7 +1546,7 @@
           const dmgText = waterDmg > 0 ? `（水軽減落下ダメージ-${waterDmg}）` : '';
           return {
             ok: true, moved: true, fallDamage: waterDmg, fulfillmentGain: fulfillUp,
-            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, inSpring: false, rotY, stepKind: 'enter_water', diffSub, splash: isSplash }],
+            stepPath: [{ absX: nx, absZ: nz, subY, posture: 'swim', inWater: true, inSpring: false, rotY, stepKind: 'enter_water', diffSub, horizSteps: 1, splash: isSplash }],
             energyCost: 5, thirstCost: 1, hungerCost: 2,
             motionHint: action === 'dive' ? 'dive' : 'swim',
             actionLabel: isSplash
@@ -1213,12 +1565,13 @@
             const fulfillUp = isSplash ? 1 : 0;
             const rotY = Math.atan2(nx - absX, nz - absZ);
             AE.state.inSpring = true;
+            AE.state.onBuildingId = '';
             applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
             saveState();
             const dmgText = waterDmg > 0 ? `（水軽減落下ダメージ-${waterDmg}）` : '';
             return {
               ok: true, moved: true, fallDamage: waterDmg, fulfillmentGain: fulfillUp,
-              stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, inSpring: true, rotY, stepKind: 'enter_spring', diffSub: ev.diffSub, splash: isSplash }],
+              stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, inSpring: true, rotY, stepKind: 'enter_spring', diffSub: ev.diffSub, horizSteps: 1, splash: isSplash }],
               energyCost: 2, motionHint: 'enter_spring',
               actionLabel: isSplash ? `💦 湧き水へ飛び込んだ（水しぶき・充実+1）${dmgText}` : '💧 湧き水（浅瀬）の中へ静かに入った',
               physicalResult: isSplash ? `湧き水へ飛び込んで水しぶきが上がった（充実+1）${dmgText}` : '湧き水（浅瀬）の中へ静かに入って浸かった'
@@ -1256,7 +1609,7 @@
           saveState();
           return {
             ok: true, moved: true,
-            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, inSpring: false, rotY: swimRotY, stepKind: 'waterfall_fall', diffSub: -20, splash: false }],
+            stepPath: [{ absX: nx, absZ: nz, subY: -25, posture: 'fall', inWater: true, inSpring: false, rotY: swimRotY, stepKind: 'waterfall_fall', diffSub: -20, horizSteps: 1, splash: false }],
             gameOver: true, gameOverReason: 'waterfall_adventure_200', motionHint: 'fall', energyCost: 5,
             actionLabel: '🌊 冒険心MAXで大滝から落下した！',
             physicalResult: 'ぼうけん合計200（MAX）で大滝から落下した（ゲームオーバー）'
@@ -1270,12 +1623,12 @@
         if (!ev.ok) {
           return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `岸が高く上がれず（${ev.reason}・岸の上2段を素手で削ると登れる）` };
         }
-        AE.state.inWater = false; AE.state.inSpring = Boolean(ev.enterSpring); AE.state.diveDepth = 0; AE.state.diveTurns = 0;
+        AE.state.inWater = false; AE.state.inSpring = Boolean(ev.enterSpring); AE.state.onBuildingId = ''; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
         applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
         saveState();
         return {
           ok: true, moved: true,
-          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, inSpring: Boolean(ev.enterSpring), rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destSubY - curSeaY, splash: false }],
+          stepPath: [{ absX: nx, absZ: nz, subY: ev.destSubY, posture: ev.nextPosture, inWater: false, inSpring: Boolean(ev.enterSpring), rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destSubY - curSeaY, horizSteps: 1, splash: false }],
           energyCost: 4, motionHint: 'scramble_climb',
           actionLabel: `🏖️ 海から${dName}の岸へ上がった`, physicalResult: `海から${dName}の岸へ上陸した`
         };
@@ -1286,7 +1639,7 @@
       saveState();
       return {
         ok: true, moved: true,
-        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, inSpring: false, rotY: swimRotY, stepKind: 'swim', diffSub: 0, splash: false }],
+        stepPath: [{ absX: nx, absZ: nz, subY: nextSeaY, posture: nextSeaPosture, inWater: true, inSpring: false, rotY: swimRotY, stepKind: 'swim', diffSub: 0, horizSteps: 1, splash: false }],
         energyCost: 4, thirstCost: 1, hungerCost: 1, motionHint: nextSeaPosture,
         actionLabel: `🏊 ${dName}へ1分割泳いだ`, physicalResult: `${dName}へ1分割泳いだ`
       };
@@ -1318,6 +1671,7 @@
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
             AE.state.inSpring = Boolean(ev.enterSpring);
+            AE.state.onBuildingId = ev.onBuilding ? ev.onBuilding.id : '';
             const jRot = Math.atan2(dx, dz);
             const jDiff = ev.destSubY - baseSubY;
             const jKind = ev.enterWater ? 'enter_water' : (ev.enterSpring ? 'enter_spring' : 'jump_step');
@@ -1329,7 +1683,7 @@
             const dmgText = jDmg > 0 ? `（水軽減落下ダメージ-${jDmg}）` : '';
             return {
               ok: true, moved: true, fallDamage: jDmg, fulfillmentGain: jFul,
-              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: Boolean(ev.enterSpring), rotY: jRot, stepKind: jKind, diffSub: jDiff, splash: jSplash }],
+              stepPath: [{ absX: absX + dx, absZ: absZ + dz, subY: ev.destSubY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: Boolean(ev.enterSpring), rotY: jRot, stepKind: jKind, diffSub: jDiff, horizSteps: 1, splash: jSplash }],
               energyCost: 5, thirstCost: 1, motionHint: 'jump',
               actionLabel: jSplash ? `💦 ${dName}へジャンプ飛び込み（水しぶき・充実+1）${dmgText}` : `🦘 ${dName}へジャンプした`,
               physicalResult: jSplash ? `${dName}の水場へ飛び込み水しぶきが上がった（充実+1）${dmgText}` : `${dName}へ1分割ジャンプした`
@@ -1353,7 +1707,6 @@
       else if (target === 'up') primaryMode = 'up';
       else if (target === 'down') primaryMode = 'down';
 
-      // front指定時のみ平地空振り防止で down へフォールバック（under / up 明示指定時は別箇所を勝手に掘らない）
       const modeOrder = (primaryMode === 'front') ? ['front', 'down'] : [primaryMode];
 
       let hitProtected = false;
@@ -1383,6 +1736,12 @@
                 continue;
               }
             }
+            const bld = findOverlappingBuilding(c.absX, c.absZ, 1, areaId);
+            if (bld) {
+              if (!hitObstacleLabel) hitObstacleLabel = bld.name;
+              c.done = true;
+              continue;
+            }
 
             const tX = absToTile(c.absX), tZ = absToTile(c.absZ), yInfo = subYToLvSy(c.subY);
             if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
@@ -1395,7 +1754,7 @@
               continue;
             }
             if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
-              continue; // 手前が掘られたあとに露出する可能性があるため保留
+              continue;
             }
 
             pickedCell = { c, tX, tZ, yInfo };
@@ -1442,14 +1801,14 @@
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${modeJa}は掘れなかった`, physicalResult: reason };
       }
 
-      // 1) 掘削直後の共通重力チェック（A：過半数ルールで足場が抜けたら下の床へ落下）
+      // 1) 掘削直後の共通重力チェック（A：過半数ルールで足場が抜けたら真下へ落下）
       let digDropSub = 0;
       let underFallDmg = 0;
       const stepPath = [];
       let curSubY = baseSubY;
 
       if (!AE.state.inWater) {
-        const newFloorY = computeFootprintGravityFloorSubY(absX, absZ, stats.wRank, baseSubY);
+        const newFloorY = computeFootprintGravityFloorSubY(absX, absZ, stats.wRank, baseSubY, true);
         if (newFloorY < baseSubY) {
           digDropSub = baseSubY - newFloorY;
           curSubY = newFloorY;
@@ -1472,12 +1831,13 @@
             rotY: (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : 0,
             stepKind: underFallDmg > 0 ? 'high_drop' : 'safe_drop',
             diffSub: -digDropSub,
+            horizSteps: 0,
             splash: false
           });
         }
       }
 
-      // 2) 掘った土の行き場（周囲に空き床があれば散らす／狭い縦穴は手持ち上限まで吸収／満杯時のみ足元）
+      // 2) 掘った土の行き場（空き床へ散らす／狭い縦穴は手持ち吸収／満杯時のみ足元）
       dugList.forEach(t => {
         const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, curSubY, stats, areaId, effHooks);
         if (spot) {
@@ -1493,7 +1853,7 @@
         }
       });
 
-      // 3) 真上掘りの土かぶりダメージ（フットプリント直上を削った個数比例×体格軽減）
+      // 3) 真上掘りの土かぶりダメージ
       const overheadDmg = computeOverheadDigDamage(overheadDugCount, stats);
       const totalDigDamage = underFallDmg + overheadDmg;
 
@@ -1889,7 +2249,7 @@
       robotObj.posture = 'stand';
       robotObj.pos = { x: 0, z: 0, lv: 0, sx: 2, sz: 2, subY: 0 };
     }
-    AE.state.inWater = false; AE.state.inSpring = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
+    AE.state.inWater = false; AE.state.inSpring = false; AE.state.onBuildingId = ''; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
     AE.state.sleepTurnsLeft = 0;
     saveState();
   }
@@ -1906,11 +2266,14 @@
   AE.getFootprintChebyshevDistToCell = getFootprintChebyshevDistToCell;
   AE.getAngleBetweenFootprints = getAngleBetweenFootprints;
   AE.getRelativeDirName = getRelativeDirName;
+  AE.getBuildingsInArea = getBuildingsInArea;
+  AE.findOverlappingBuilding = findOverlappingBuilding;
   AE.getSpringSpotInfo = getSpringSpotInfo;
   AE.isOverlappingSpring = isOverlappingSpring;
   AE.getNearestLandShoreInfo = getNearestLandShoreInfo;
   AE.computeMetabolismBySizeAvg = computeMetabolismBySizeAvg;
   AE.getBodyStats = getBodyStats;
+  AE.computeArcHorizontalDist = computeArcHorizontalDist;
   AE.computeFallDamage = computeFallDamage;
   AE.computeUnderDigFallDamage = computeUnderDigFallDamage;
   AE.computeOverheadDigDamage = computeOverheadDigDamage;
