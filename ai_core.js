@@ -1,7 +1,8 @@
 // ============================================================================
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
-// ・カメラ視界検知（生命施設＋見かけた一般物）＋到着時自動手帳記録＋AI自由日記メモ(diary_memo)
+// ・カメラ視界検知（生命施設＋見かけた一般物）＋到着時自動手帳記録＋発見専用自由メモ(diary_memo)
+// ・海上からの水面浮力上陸（平地岸へ上陸可／高壁は別岸へ泳ぐかdig）の物理事実を正確に提示
 // ・歩くは基本視界（左右）クリア、走る動作追加時用の狭視野・暗部フックを温存
 // ・持ち物満杯時の事実明示（満杯pickup空振り防止）
 // ・掘削の体格差ルール対応（リーチ＝身長1〜5、count 1〜幅×身長の自由選択、front/down/under/up）
@@ -315,7 +316,7 @@
     const condFacts = [];
     if (surr.inWater) {
       const shorePart = surr.nearestShoreText ? `・${surr.nearestShoreText}` : '';
-      condFacts.push(`現在海上（外側の水は海水のためdrink不可${shorePart}・swimで島の岸へ上陸可）`);
+      condFacts.push(`現在海上（外側の水は海水のためdrink不可${shorePart}・水面から平地岸へswimで上陸可、高い壁は横の低い岸へ泳ぐかdig）`);
     }
     if (surr.inSpring) {
       condFacts.push('現在湧き水(浅瀬)の中（ここではrest不可・陸へ上がると休める）');
@@ -373,9 +374,10 @@
       ? `give:距離2の住人へ渡す(交換所距離1で土預けも可) / talk:距離2の住人と会話 / `
       : '';
 
+    const memoSchemaDesc = '新しい物(リンゴ/宝箱等)や場所の発見時のみ記録(通常の行動・移動・失敗は書かず必ず空文字"")';
     const jsonSchemaLine = showRes
-      ? `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","talk_line":"1号機が住人に話す一言(talk時のみ)","diary_memo":"任意・覚えておきたい発見や場所を日記帳へ記録(不要なら空)","long_memory":{"goal":"","personality":"","learnings":"","resident_note":""},"residents":[{"id":"mint","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ミントの返事(35字以内・無言は空)"},{"id":"luca","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ルカの返事(35字以内・無言は空)"}]}`
-      : `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","diary_memo":"任意・覚えておきたい発見や場所を日記帳へ記録(不要なら空)","long_memory":{"goal":"","personality":"","learnings":""}}`;
+      ? `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","talk_line":"1号機が住人に話す一言(talk時のみ)","diary_memo":"${memoSchemaDesc}","long_memory":{"goal":"","personality":"","learnings":"","resident_note":""},"residents":[{"id":"mint","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ミントの返事(35字以内・無言は空)"},{"id":"luca","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ルカの返事(35字以内・無言は空)"}]}`
+      : `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","diary_memo":"${memoSchemaDesc}","long_memory":{"goal":"","personality":"","learnings":""}}`;
 
     const promptText = `[日時] ${GAME_DAY}日目 ${tp.short}(${TIME_STEP + 1}/${maxTurns}T) ${sleepNote}
 [1号機6ゲージ(70良好/40普通/20注意/1危険/0限界)]
@@ -388,14 +390,14 @@ ${bagHeader} ${surr.bag.length ? surr.bag.join('・') : 'なし'} (うち土:${s
 生命施設:${vis.visibleVitalsText}
 見かけた物:${vis.visibleGeneralText}
 [手帳の地図(到着時に自動記録)] ${vis.notebookMapText}
-[手帳の自由メモ(個性で任意記録)] ${vis.aiMemosText}
+[手帳の発見メモ(新しい物や場所の発見時のみ記録)] ${vis.aiMemosText}
 [周囲(1分割距離)] 地形:${surr.surroundingsText} / 散らばり土:${surr.nearbySoilText} / 足元の物:${surr.nearbyItemsText}${residentSection}
 [長期記憶]
 ${ltmBlock}
 [一時記憶5P]
 ${shortMemText}
 [1号機動作ID]
-move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳上陸・浅瀬入 / dive(target:down/up)
+move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳ぐ・水面から平地岸へ上陸(高壁は横の低い岸へ泳ぐかdig)・浅瀬入 / dive(target:down/up)
 dig(dir,target:front/down/under/up,count 1~${bs.digQuota}):素手掘り(手前からリーチ${digReach}分割・front正面壁/down正面地面/under真下[足場過半数抜けで落下]/up真上[直上土かぶりダメージ]) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
 exchange:交換所(距離1)へ持っている土を預ける(累計5個でリンゴ1個獲得・複数回預け可) / ${socialActionsLine}throw(dir):投げる / push(dir):土を押す・蹴り崩す
 eat:食べる(所持or距離1) / drink:湧き水(陸上・距離1・同高度のみ・水分89以下) / rest:睡眠8T(陸上のみ・この時long_memory更新) / play:遊ぶ
@@ -464,12 +466,12 @@ ${jsonSchemaLine}`;
       AE.updateHiddenParamWithStreak(ROBOT, hiddenField, Boolean(actionRes.ok));
     }
 
-    // AIがキャラ個性の判断で書き留めた自由手帳メモを日記帳へ保存
+    // 発見専用フィルタを通過したメモのみ日記帳へ保存（行動・失敗ログや重複は自動除外）
     let savedMemoText = '';
     if (diaryMemo && AE && typeof AE.addAiNotebookMemo === 'function') {
       if (AE.addAiNotebookMemo(diaryMemo, ST.turnSequenceNo)) {
         savedMemoText = diaryMemo.slice(0, 60);
-        DIARY_LOGS.push(`📝 ${GAME_DAY}日目[手帳メモ]：${savedMemoText}`);
+        DIARY_LOGS.push(`📝 ${GAME_DAY}日目[発見メモ]：${savedMemoText}`);
       }
     }
 
@@ -827,7 +829,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '7.5-camera-vision-notebook',
+    version: '7.6-buoyancy-discovery-memo',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
