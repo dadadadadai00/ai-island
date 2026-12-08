@@ -2,9 +2,11 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・移動／掘削／設置／AI視界／カメラが同じ障害物・地形窓口を見る単一情報源設計
+// ・掘削の体格差ルール：リーチ＝身長(1〜5)、上限＝幅×身長(1〜25・count自由選択)、手前から逐次掘削
+// ・掘削ターゲット4種（front正面壁 / down正面地面逆ピラミッド / under真下 / up真上）
+// ・真上掘りの土かぶりダメージ（直上個数比例×体格軽減）／真下掘りの過半数足場抜け共通重力落下
 // ・湧き水（浅瀬）は平地歩行ではフチ停止（drink可）、高所からは飛び込んで浸かれる共通ルール
 // ・海・湧き水とも高さ差あり飛び込みのみ水しぶき＋軽減落下ダメージ＋充実+1（平ら入水は水しぶきなし）
-// ・移動時に1歩ごとの通過ルート配列（stepPath: stepKind / diffSub / splash / inSpring）を返却
 // ・西端交換所（分割土ブロック累計5個 → リンゴ1個・複数回預け入れ対応）
 // ・oil / grass を含む全アイテムの性質タグ駆動・統合セーブ（exportState / importState）対応
 // ============================================================================
@@ -187,6 +189,13 @@
     return dx + dz;
   }
 
+  function getFootprintChebyshevDistToCell(absX, absZ, wRank, cx, cz) {
+    const r = getFootprintRect(absX, absZ, wRank);
+    const dx = Math.max(0, cx - r.maxX, r.minX - cx);
+    const dz = Math.max(0, cz - r.maxZ, r.minZ - cz);
+    return Math.max(dx, dz);
+  }
+
   function getAngleBetweenFootprints(ax, az, wA, bx, bz, wB) {
     const rA = getFootprintRect(ax, az, wA);
     const rB = getFootprintRect(bx, bz, wB);
@@ -291,8 +300,9 @@
       standH: hRank,
       crawlH: CONST.CRAWL_H_BY_H[hRank] || 1,
       bodyHeight: isCrawl ? (CONST.CRAWL_H_BY_H[hRank] || 1) : hRank,
-      digReachH: hRank + 1,
-      digQuota: wRank * hRank,
+      digReach: hRank,          // 届く距離（前後・上下リーチ＝身長1〜5分割）
+      digReachH: hRank,         // 後方互換参照用
+      digQuota: wRank * hRank,  // 1ターン掘削上限（1〜25個）
       moveStep: 6 - wRank,
       safeDropH: hRank,
       maxStackHeight: hRank * 2,
@@ -301,10 +311,27 @@
     }, meta);
   }
 
+  // 通常移動の落下ダメージ（落下段数 > 身長）
   function computeFallDamage(dropSubY, stats) {
     const excess = Math.max(0, Math.round(dropSubY) - stats.safeDropH);
     if (excess <= 0) return 0;
     return excess * (10 + stats.wRank * 2);
+  }
+
+  // 真下掘りによる足場抜け落下ダメージ（落下段数 >= 身長：極小1段〜／巨大5段〜）
+  function computeUnderDigFallDamage(dropSubY, stats) {
+    const drop = Math.max(0, Math.round(dropSubY));
+    if (drop < stats.hRank) return 0;
+    const stepsOver = drop - stats.hRank + 1;
+    return stepsOver * (8 + stats.wRank * 2);
+  }
+
+  // 真上掘り（フットプリント直上）の土かぶりダメージ（削った個数比例×体格軽減）
+  function computeOverheadDigDamage(overheadDugCount, stats) {
+    const cnt = Math.max(0, Math.round(overheadDugCount));
+    if (cnt <= 0) return 0;
+    const perBlock = Math.max(0.8, 3.0 - (stats.sizeAvg - 1) * 0.5);
+    return Math.max(1, Math.round(cnt * perBlock));
   }
 
   // 水面・湧き水への高所飛び込みダメージ（陸より軽減しつつ、無限ループ防止のため残す）
@@ -442,6 +469,7 @@
     return (solid + loose) * CONST.SUB_SIZE;
   }
 
+  // 周囲の空き床探索（狭い縦穴で空きがない場合は null を返し、呼び出し側で手持ち吸収へフォールバック）
   function findScatterLandingSpot(dugAbsX, dugAbsZ, dugSubY, pAbsX, pAbsZ, baseSubY, stats, areaId, hooks = {}) {
     const effHooks = resolveHooks(hooks);
     const candidates = [];
@@ -474,7 +502,7 @@
       candidates.sort((a, b) => a.score - b.score);
       return candidates[0];
     }
-    return { absX: dugAbsX, absZ: dugAbsZ, floorSubY: findFloorSubYBelow(dugAbsX, dugAbsZ, dugSubY) };
+    return null;
   }
 
   function syncDugCellsToChipMap() {
@@ -490,29 +518,33 @@
     });
   }
 
-  function computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
+  // --- 共通重力ルール（A：フットプリント全マスの過半数で支えを判定・将来空洞マップでも共用） ---
+  function computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, refSubY = 20) {
     const areaId = getCurAreaId();
-    const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
-    const minOff = w >= 3 ? -1 : 0;
-    const maxOff = w >= 3 ? 1 : (w === 2 ? 1 : 0);
+    const { minOff, maxOff } = getFootprintBounds(wRank);
     const samples = [];
 
     for (let ox = minOff; ox <= maxOff; ox++) {
       for (let oz = minOff; oz <= maxOff; oz++) {
         const cx = centerAbsX + ox, cz = centerAbsZ + oz;
         if (!isInsideLandAbs(cx, cz)) continue;
-        const solid = findFloorSubYBelow(cx, cz, hintSubY);
+        const solid = findFloorSubYBelow(cx, cz, refSubY);
         const loose = getLooseSoilAtFloor(cx, cz, solid, areaId);
-        samples.push(solid + loose);
+        samples.push(Math.min(refSubY, solid + loose));
       }
     }
     if (!samples.length) return getMinSubY();
     samples.sort((a, b) => a - b);
+    // 昇順ソートの中央値＝過半数のマスが支えられる最高高さ（半分以上が抜けると下の床へ落ちる）
     return samples[Math.floor((samples.length - 1) / 2)];
   }
 
+  function computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
+    return computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
+  }
+
   function computeFootprintFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY = 20) {
-    return computeSupportFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
+    return computeFootprintGravityFloorSubY(centerAbsX, centerAbsZ, wRank, hintSubY);
   }
 
   function getRobotBaseSubY() {
@@ -521,7 +553,7 @@
     if (Number.isFinite(r.subY)) return Math.round(r.subY);
     const stats = getBodyStats();
     const { absX, absZ } = getRobotAbsPos();
-    const fy = computeSupportFloorSubY(absX, absZ, stats.wRank, 20);
+    const fy = computeFootprintGravityFloorSubY(absX, absZ, stats.wRank, 20);
     if (r) r.subY = fy;
     return fy;
   }
@@ -591,10 +623,8 @@
 
     const areaId = getCurAreaId();
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
-    const coreMin = stats.wRank >= 3 ? -1 : 0;
-    const coreMax = stats.wRank >= 3 ? 1 : (stats.wRank === 2 ? 1 : 0);
     const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb;
-    const coreSamples = [];
+    const footSamples = [];
 
     for (let ox = minOff; ox <= maxOff; ox++) {
       for (let oz = minOff; oz <= maxOff; oz++) {
@@ -625,15 +655,13 @@
           cellFloorY = Math.min(curBaseSubY, solidBelow + looseBelow);
         }
 
-        if (ox >= coreMin && ox <= coreMax && oz >= coreMin && oz <= coreMax) {
-          coreSamples.push(cellFloorY);
-        }
+        footSamples.push(cellFloorY);
       }
     }
 
-    if (!coreSamples.length) return { ok: false, reason: '足場がない' };
-    coreSamples.sort((a, b) => a - b);
-    const destFloorY = coreSamples[Math.floor((coreSamples.length - 1) / 2)];
+    if (!footSamples.length) return { ok: false, reason: '足場がない' };
+    footSamples.sort((a, b) => a - b);
+    const destFloorY = footSamples[Math.floor((footSamples.length - 1) / 2)];
     const diffSub = destFloorY - curBaseSubY;
 
     if (diffSub > maxClimbUp) {
@@ -657,7 +685,7 @@
     if (destInSpring) {
       if (!fromInSpring) {
         stepKind = 'enter_spring';
-        splash = (diffSub < 0); // 高さ差がある飛び込みのみ水しぶき
+        splash = (diffSub < 0);
       } else {
         stepKind = 'spring_walk';
       }
@@ -693,6 +721,106 @@
     ROBOT.pos.subY = subY;
     ROBOT.pos.lv = floorSubYToRobotLv(subY);
     ROBOT.posture = posture;
+  }
+
+  // --- 体格差掘削：ターゲット別候補セル生成（手前・近い順に並べる） ---
+  function buildDigCandidates(mode, absX, absZ, baseSubY, dx, dz, stats) {
+    const reach = stats.digReach; // 1〜5分割（身長連動）
+    const rect = getFootprintRect(absX, absZ, stats.wRank);
+    const { minOff, maxOff } = getFootprintBounds(stats.wRank);
+    const fdx = (dx === 0 && dz === 0) ? 0 : dx;
+    const fdz = (dx === 0 && dz === 0) ? 1 : dz;
+    const list = [];
+    const seen = new Set();
+
+    const addCell = (cx, cy, cz, priority, isOverhead = false) => {
+      const k = `${cx},${cy},${cz}`;
+      if (seen.has(k) || !isInsideLandAbs(cx, cz)) return;
+      seen.add(k);
+      list.push({ absX: cx, subY: cy, absZ: cz, priority, isOverhead });
+    };
+
+    if (mode === 'front') {
+      // 正面の壁：手前1分割〜奥行きreach分割、高さは足元〜頭上(hRank-1)
+      for (let step = 1; step <= reach; step++) {
+        for (let h = stats.hRank - 1; h >= 0; h--) {
+          const cy = baseSubY + h;
+          if (fdx === 0) {
+            const cz = (fdz > 0 ? rect.maxZ : rect.minZ) + fdz * step;
+            for (let ox = minOff; ox <= maxOff; ox++) {
+              addCell(absX + ox, cy, cz, step * 100 + Math.abs(ox) * 10 + (stats.hRank - h), false);
+            }
+          } else if (fdz === 0) {
+            const cx = (fdx > 0 ? rect.maxX : rect.minX) + fdx * step;
+            for (let oz = minOff; oz <= maxOff; oz++) {
+              addCell(cx, cy, absZ + oz, step * 100 + Math.abs(oz) * 10 + (stats.hRank - h), false);
+            }
+          } else {
+            // 斜め方向：角から奥へ
+            const cxBase = (fdx > 0 ? rect.maxX : rect.minX) + fdx * step;
+            const czBase = (fdz > 0 ? rect.maxZ : rect.minZ) + fdz * step;
+            addCell(cxBase, cy, czBase, step * 100 + (stats.hRank - h), false);
+            for (let ox = minOff; ox <= maxOff; ox++) {
+              addCell(absX + ox, cy, czBase, step * 100 + 20 + Math.abs(ox) * 5 + (stats.hRank - h), false);
+            }
+            for (let oz = minOff; oz <= maxOff; oz++) {
+              addCell(cxBase, cy, absZ + oz, step * 100 + 20 + Math.abs(oz) * 5 + (stats.hRank - h), false);
+            }
+          }
+        }
+      }
+    } else if (mode === 'down') {
+      // 正面・周囲の地面（深さ1〜reach・深くなるほど水平範囲が狭まる逆ピラミッド）
+      for (let d = 1; d <= reach; d++) {
+        const cy = baseSubY - d;
+        const maxHoriz = Math.max(1, reach - d + 1);
+        for (let cx = rect.minX - maxHoriz; cx <= rect.maxX + maxHoriz; cx++) {
+          for (let cz = rect.minZ - maxHoriz; cz <= rect.maxZ + maxHoriz; cz++) {
+            const distOut = getFootprintChebyshevDistToCell(absX, absZ, stats.wRank, cx, cz);
+            if (distOut < 1 || distOut > maxHoriz) continue; // 距離0（真下）は under 専用
+            const relX = cx - absX, relZ = cz - absZ;
+            const dot = relX * fdx + relZ * fdz;
+            if (dot < 0) continue; // 背面側は除外し、向いている前方・斜め前方側を掘る
+            const sideDist = Math.abs(relX * (-fdz) + relZ * fdx);
+            const prio = d * 1000 + distOut * 100 + sideDist * 10 - dot;
+            addCell(cx, cy, cz, prio, false);
+          }
+        }
+      }
+    } else if (mode === 'under') {
+      // 自分の真下（フットプリント直下・浅い層から深さreachまで）
+      for (let d = 1; d <= reach; d++) {
+        const cy = baseSubY - d;
+        for (let ox = minOff; ox <= maxOff; ox++) {
+          for (let oz = minOff; oz <= maxOff; oz++) {
+            const cx = absX + ox, cz = absZ + oz;
+            const centerDist = Math.hypot(ox, oz);
+            addCell(cx, cy, cz, d * 1000 + centerDist * 10, false);
+          }
+        }
+      }
+    } else if (mode === 'up') {
+      // 自分の真上〜上部（真上を優先、上へ行くほど狭まる逆ピラミッド／真上のみ土かぶりダメージ）
+      const headY = baseSubY + stats.bodyHeight;
+      for (let u = 0; u < reach; u++) {
+        const cy = headY + u;
+        const maxHoriz = Math.max(0, reach - u - 1);
+        for (let cx = rect.minX - maxHoriz; cx <= rect.maxX + maxHoriz; cx++) {
+          for (let cz = rect.minZ - maxHoriz; cz <= rect.maxZ + maxHoriz; cz++) {
+            const distOut = getFootprintChebyshevDistToCell(absX, absZ, stats.wRank, cx, cz);
+            if (distOut > maxHoriz) continue;
+            const isDirectOverhead = (distOut === 0);
+            const centerDist = Math.hypot(cx - absX, cz - absZ);
+            // 真上（距離0）を優先し、次に周囲の近いマス
+            const prio = (isDirectOverhead ? 0 : 5000) + u * 500 + distOut * 100 + centerDist * 10;
+            addCell(cx, cy, cz, prio, isDirectOverhead);
+          }
+        }
+      }
+    }
+
+    list.sort((a, b) => a.priority - b.priority);
+    return list;
   }
 
   // --- AI視界サマリー（移動・掘削と同一の障害物窓口を参照） ---
@@ -746,7 +874,7 @@
         return;
       }
 
-      const probeTop = baseSubY + stats.digReachH + 1;
+      const probeTop = baseSubY + stats.digReach + 1;
       const floorY = findFloorSubYBelow(tx, tz, probeTop);
       const loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
       const effectiveTop = floorY + loose;
@@ -766,7 +894,7 @@
       for (let oz = minOff - 1; oz <= maxOff + 1; oz++) {
         const stacks = getLooseSoilStacksInColumn(absX + ox, absZ + oz, areaId);
         stacks.forEach(s => {
-          if (Math.abs(s.floorSubY - baseSubY) <= stats.digReachH) totalReachableSoil += s.count;
+          if (Math.abs(s.floorSubY - baseSubY) <= Math.max(2, stats.digReach)) totalReachableSoil += s.count;
         });
       }
     }
@@ -873,7 +1001,8 @@
     const action = String(cmd.action || 'rest').toLowerCase();
     const dir = cmd.dir || { name: '南', dx: 0, dz: 1, rot: 0 };
     const target = String(cmd.target || '').toLowerCase();
-    const reqStepsRaw = Number(cmd.steps || cmd.count || 0);
+    const reqStepsRaw = Number(cmd.steps || 0);
+    const reqCountRaw = Number(cmd.count || 0);
     const lifeObj = cmd.lifeObj || (typeof life !== 'undefined' ? life : null);
     const stats = getBodyStats();
     const areaId = getCurAreaId();
@@ -903,7 +1032,7 @@
       return runExchangeWithSpot(absX, absZ, baseSubY, stats, areaId, effHooks);
     }
 
-    // 1. move（1歩ごとの通過マス・歩種・段差量・水しぶき有無を stepPath に記録）
+    // 1. move
     if (action === 'move') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
@@ -1044,7 +1173,7 @@
       };
     }
 
-    // 2. swim / dive（海への出入り＋平地から湧き水浅瀬へ入る操作にも対応）
+    // 2. swim / dive
     if (action === 'swim' || action === 'dive') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (!AE.state.inWater) {
@@ -1076,7 +1205,6 @@
               : (action === 'dive' ? '平らな岸から海へ静かに潜った' : '平らな岸から海へ静かに入って泳ぎ始めた')
           };
         }
-        // 平地から湧き水（浅瀬）へあえて入りたい場合
         if (action === 'swim' && isOverlappingSpring(nx, nz, stats.wRank)) {
           const ev = evaluateStepTarget(nx, nz, baseSubY, 'stand', stats, 0, effHooks, { fromInSpring: AE.state.inSpring, forceSpringEnter: true });
           if (ev.ok && ev.enterSpring) {
@@ -1213,96 +1341,194 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した` };
     }
 
-    // 4. dig（失敗時はミスリード誘導をやめ、純粋な物理事実のみを返す）
+    // 4. dig（体格差ルール：リーチ＝身長、上限＝幅×身長・count自由選択、手前から逐次掘削）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
-      const { minOff, maxOff } = getFootprintBounds(stats.wRank);
-      const edge = getFrontEdgeOffset(dx || 0, dz || 1, stats.wRank);
-      const frontCells = [];
-      if ((dx || 0) === 0) {
-        for (let ox = minOff; ox <= maxOff; ox++) frontCells.push({ absX: absX + ox, absZ: absZ + edge.oz });
-      } else if ((dz || 0) === 0) {
-        for (let oz = minOff; oz <= maxOff; oz++) frontCells.push({ absX: absX + edge.ox, absZ: absZ + oz });
-      } else {
-        frontCells.push({ absX: absX + edge.ox, absZ: absZ + edge.oz });
-      }
+      const maxDig = (Number.isFinite(reqCountRaw) && reqCountRaw > 0)
+        ? Math.max(1, Math.min(stats.digQuota, Math.floor(reqCountRaw)))
+        : stats.digQuota;
 
-      const targets = [];
-      const seen = new Set();
+      let primaryMode = 'front';
+      if (target === 'under') primaryMode = 'under';
+      else if (target === 'up') primaryMode = 'up';
+      else if (target === 'down') primaryMode = 'down';
+
+      // front指定時のみ平地空振り防止で down へフォールバック（under / up 明示指定時は別箇所を勝手に掘らない）
+      const modeOrder = (primaryMode === 'front') ? ['front', 'down'] : [primaryMode];
+
       let hitProtected = false;
       let hitObstacleLabel = '';
-      const maxH = stats.digReachH - 1;
-      const wantDown = (target === 'down' || target === 'under');
+      let dugCount = 0;
+      let overheadDugCount = 0;
+      let baggedCount = 0;
+      let scatteredCount = 0;
+      let droppedBackCount = 0;
+      let usedMode = primaryMode;
+      const dugList = [];
 
-      const collectAtHeights = (hFrom, hTo) => {
-        for (let h = hFrom; h >= hTo && targets.length < stats.digQuota; h--) {
-          for (let i = 0; i < frontCells.length && targets.length < stats.digQuota; i++) {
-            const cx = frontCells[i].absX, cz = frontCells[i].absZ, cy = baseSubY + h;
-            const key = `${cx},${cy},${cz}`;
-            if (seen.has(key) || !isInsideLandAbs(cx, cz)) continue;
-            seen.add(key);
+      const runDigPass = (modeName) => {
+        const candidates = buildDigCandidates(modeName, absX, absZ, baseSubY, dx, dz, stats);
+        let dugInPass = 0;
+        while (dugCount < maxDig) {
+          let pickedCell = null;
+          for (let i = 0; i < candidates.length; i++) {
+            const c = candidates[i];
+            if (c.done) continue;
 
             if (typeof effHooks.checkOverlapObstacle === 'function') {
-              const obs = effHooks.checkOverlapObstacle(cx, cz, 1);
+              const obs = effHooks.checkOverlapObstacle(c.absX, c.absZ, 1);
               if (obs && obs.blocked) {
                 if (!hitObstacleLabel) hitObstacleLabel = extractObstacleShortLabel(obs);
+                c.done = true;
                 continue;
               }
             }
 
-            const tX = absToTile(cx), tZ = absToTile(cz), yInfo = subYToLvSy(cy);
-            if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
-            if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) continue;
-            if (isWaterProtectedCell(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
-              hitProtected = true; continue;
+            const tX = absToTile(c.absX), tZ = absToTile(c.absZ), yInfo = subYToLvSy(c.subY);
+            if (!hasSolidTerrainSubVoxel(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
+              c.done = true;
+              continue;
             }
-            targets.push({ tx: tX.tile, tz: tZ.tile, lv: yInfo.lv, sx: tX.sub, sy: yInfo.sy, sz: tZ.sub, absX: cx, absZ: cz, subY: cy });
+            if (isWaterProtectedCell(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
+              hitProtected = true;
+              c.done = true;
+              continue;
+            }
+            if (!isExposedToAir(tX.tile, tZ.tile, yInfo.lv, tX.sub, yInfo.sy, tZ.sub)) {
+              continue; // 手前が掘られたあとに露出する可能性があるため保留
+            }
+
+            pickedCell = { c, tX, tZ, yInfo };
+            break;
           }
+
+          if (!pickedCell) break;
+          pickedCell.c.done = true;
+
+          const { c, tX, tZ, yInfo } = pickedCell;
+          const chipKey = `${tX.tile},${tZ.tile},${yInfo.lv}`;
+          const tag = `${tX.sub},${yInfo.sy},${tZ.sub}`;
+          if (typeof CHIP_MAP !== 'undefined') {
+            if (!CHIP_MAP[chipKey]) CHIP_MAP[chipKey] = {};
+            CHIP_MAP[chipKey][tag] = true;
+          }
+          const stateKey = `${areaId}|${chipKey}`;
+          if (!AE.state.dugCells[stateKey]) AE.state.dugCells[stateKey] = [];
+          if (!AE.state.dugCells[stateKey].includes(tag)) AE.state.dugCells[stateKey].push(tag);
+
+          dugList.push({ absX: c.absX, absZ: c.absZ, subY: c.subY, isOverhead: Boolean(c.isOverhead) });
+          if (c.isOverhead) overheadDugCount++;
+          dugCount++;
+          dugInPass++;
         }
+        return dugInPass;
       };
 
-      if (wantDown) {
-        collectAtHeights(-1, -2);
-        if (!targets.length) collectAtHeights(maxH, 0);
-      } else {
-        collectAtHeights(maxH, 0);
-        if (!targets.length) collectAtHeights(-1, -2);
+      for (let m = 0; m < modeOrder.length && dugCount === 0; m++) {
+        const gained = runDigPass(modeOrder[m]);
+        if (gained > 0) usedMode = modeOrder[m];
       }
 
-      if (!targets.length) {
+      if (dugCount === 0) {
+        const modeJa = primaryMode === 'under' ? '真下' : (primaryMode === 'up' ? '真上' : `${dName}の正面`);
         let reason;
         if (hitObstacleLabel) {
-          reason = `${dName}は${hitObstacleLabel}があり掘れない`;
+          reason = `${modeJa}は${hitObstacleLabel}があり掘れない`;
         } else if (hitProtected) {
-          reason = `${dName}は水面下の保護壁で掘れない`;
+          reason = `${modeJa}は水面下の保護壁で掘れない`;
         } else {
-          reason = `${dName}の正面(上〜2段下)に手が届く土がない（すでに掘られているか空洞）`;
+          reason = `${modeJa}(リーチ${stats.digReach}分割)に手が届く土がない（すでに掘られているか空洞）`;
         }
-        return { ok: false, motionHint: 'dig', actionLabel: `✋ ${dName}は掘れなかった`, physicalResult: reason };
+        return { ok: false, motionHint: 'dig', actionLabel: `✋ ${modeJa}は掘れなかった`, physicalResult: reason };
       }
 
-      let dugCount = 0;
-      targets.forEach(t => {
-        const chipKey = `${t.tx},${t.tz},${t.lv}`;
-        const tag = `${t.sx},${t.sy},${t.sz}`;
-        if (typeof CHIP_MAP !== 'undefined') {
-          if (!CHIP_MAP[chipKey]) CHIP_MAP[chipKey] = {};
-          CHIP_MAP[chipKey][tag] = true;
-        }
-        const stateKey = `${areaId}|${chipKey}`;
-        if (!AE.state.dugCells[stateKey]) AE.state.dugCells[stateKey] = [];
-        if (!AE.state.dugCells[stateKey].includes(tag)) AE.state.dugCells[stateKey].push(tag);
+      // 1) 掘削直後の共通重力チェック（A：過半数ルールで足場が抜けたら下の床へ落下）
+      let digDropSub = 0;
+      let underFallDmg = 0;
+      const stepPath = [];
+      let curSubY = baseSubY;
 
-        const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, baseSubY, stats, areaId, effHooks);
-        addLooseSoilAtFloor(spot.absX, spot.absZ, spot.floorSubY, 1, areaId);
-        dugCount++;
+      if (!AE.state.inWater) {
+        const newFloorY = computeFootprintGravityFloorSubY(absX, absZ, stats.wRank, baseSubY);
+        if (newFloorY < baseSubY) {
+          digDropSub = baseSubY - newFloorY;
+          curSubY = newFloorY;
+          underFallDmg = computeUnderDigFallDamage(digDropSub, stats);
+
+          const curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
+          const clear = getCeilingClearanceSubAt(absX, absZ, newFloorY, stats.wRank, 0);
+          let nextPosture = (curPosture === 'sit') ? 'stand' : curPosture;
+          if (nextPosture === 'stand' && clear < stats.standH && clear >= stats.crawlH) {
+            nextPosture = 'crawl';
+          }
+          applyAbsPositionToRobot(absX, absZ, newFloorY, nextPosture);
+          stepPath.push({
+            absX,
+            absZ,
+            subY: newFloorY,
+            posture: nextPosture,
+            inWater: false,
+            inSpring: isOverlappingSpring(absX, absZ, stats.wRank),
+            rotY: (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : 0,
+            stepKind: underFallDmg > 0 ? 'high_drop' : 'safe_drop',
+            diffSub: -digDropSub,
+            splash: false
+          });
+        }
+      }
+
+      // 2) 掘った土の行き場（周囲に空き床があれば散らす／狭い縦穴は手持ち上限まで吸収／満杯時のみ足元）
+      dugList.forEach(t => {
+        const spot = findScatterLandingSpot(t.absX, t.absZ, t.subY, absX, absZ, curSubY, stats, areaId, effHooks);
+        if (spot) {
+          addLooseSoilAtFloor(spot.absX, spot.absZ, spot.floorSubY, 1, areaId);
+          scatteredCount++;
+        } else if (AE.state.bag.length < stats.carryCap) {
+          AE.state.bag.push('soil');
+          baggedCount++;
+        } else {
+          const fy = findFloorSubYBelow(t.absX, t.absZ, Math.max(t.subY, curSubY));
+          addLooseSoilAtFloor(t.absX, t.absZ, fy, 1, areaId);
+          droppedBackCount++;
+        }
       });
 
+      // 3) 真上掘りの土かぶりダメージ（フットプリント直上を削った個数比例×体格軽減）
+      const overheadDmg = computeOverheadDigDamage(overheadDugCount, stats);
+      const totalDigDamage = underFallDmg + overheadDmg;
+
       saveState();
+
+      const modeLabel = usedMode === 'under' ? '真下' : (usedMode === 'up' ? '真上' : dName);
+      const soilNotes = [];
+      if (scatteredCount > 0) soilNotes.push(`周囲へ${scatteredCount}個散らばった`);
+      if (baggedCount > 0) soilNotes.push(`狭い穴のため${baggedCount}個を手持ちへ入れた`);
+      if (droppedBackCount > 0) soilNotes.push(`手持ち満杯で${droppedBackCount}個が足元に残った`);
+
+      const eventNotes = [];
+      if (digDropSub > 0) {
+        eventNotes.push(
+          underFallDmg > 0
+            ? `足場が抜けて${digDropSub}段落下(ダメージ-${underFallDmg})`
+            : `足場が抜けて${digDropSub}段下へ降りた(無傷)`
+        );
+      }
+      if (overheadDmg > 0) {
+        eventNotes.push(`真上の土${overheadDugCount}個をかぶった(土かぶりダメージ-${overheadDmg})`);
+      }
+
+      const extraText = eventNotes.length ? `・${eventNotes.join('・')}` : '';
       return {
-        ok: true, energyCost: dugCount >= 10 ? 7 : 4, thirstCost: 2, hungerCost: 2, motionHint: 'dig',
-        actionLabel: `✋ ${dName}の土を${dugCount}分割掘り周囲へ散らばらせた`,
-        physicalResult: `${dName}を素手で${dugCount}分割掘り、土が周囲の床へ散らばった（pickupで拾える）`
+        ok: true,
+        moved: digDropSub > 0,
+        stepPath,
+        fallDamage: totalDigDamage,
+        energyCost: dugCount >= 10 ? 7 : (dugCount >= 4 ? 5 : 4),
+        thirstCost: dugCount >= 10 ? 3 : 2,
+        hungerCost: dugCount >= 10 ? 3 : 2,
+        motionHint: totalDigDamage > 0 ? 'struggle' : 'dig',
+        actionLabel: `✋ ${modeLabel}の土を${dugCount}分割掘った${extraText}`,
+        physicalResult: `${modeLabel}を素手で${dugCount}分割掘り、${soilNotes.join('・')}${extraText}`
       };
     }
 
@@ -1327,7 +1553,7 @@
         if (obs && obs.blocked) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は塞がっていて置けず`, physicalResult: `${dName}は${extractObstacleShortLabel(obs)}があり置けず` };
       }
 
-      const floorY = findFloorSubYBelow(tx, tz, baseSubY + stats.digReachH);
+      const floorY = findFloorSubYBelow(tx, tz, baseSubY + stats.digReach + 1);
       const curStack = getLooseSoilAtFloor(tx, tz, floorY, areaId);
       if (curStack >= stats.maxStackHeight) {
         return { ok: false, motionHint: 'idle', actionLabel: `🟫 積み上限(${stats.maxStackHeight}段)`, physicalResult: `${dName}は積み上限(${stats.maxStackHeight}段)で置けず` };
@@ -1377,7 +1603,7 @@
         for (let oz = minOff - 1; oz <= maxOff + 1; oz++) {
           const tx = absX + ox, tz = absZ + oz;
           const stacks = getLooseSoilStacksInColumn(tx, tz, areaId);
-          const st = stacks.find(s => s.count > 0 && Math.abs(s.floorSubY - baseSubY) <= stats.digReachH);
+          const st = stacks.find(s => s.count > 0 && Math.abs(s.floorSubY - baseSubY) <= Math.max(2, stats.digReach));
           if (st) {
             if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.rotY = getAngleBetweenFootprints(absX, absZ, stats.wRank, tx, tz, 1);
             addLooseSoilAtFloor(tx, tz, st.floorSubY, -1, areaId);
@@ -1446,7 +1672,7 @@
       const edge = getFrontEdgeOffset(dx, dz, stats.wRank);
       const px = absX + edge.ox, pz = absZ + edge.oz;
       const stacks = getLooseSoilStacksInColumn(px, pz, areaId);
-      const st = stacks.find(s => s.count > 0 && Math.abs(s.floorSubY - baseSubY) <= stats.digReachH);
+      const st = stacks.find(s => s.count > 0 && Math.abs(s.floorSubY - baseSubY) <= Math.max(2, stats.digReach));
       if (st) {
         const nx = px + dx, nz = pz + dz;
         if (isInsideLandAbs(nx, nz) && !hasSolidTerrainAtAbsSubY(nx, baseSubY, nz)) {
@@ -1506,7 +1732,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられる物なし', physicalResult: '手元・距離1分割に食べ物なし（digで土を掘りpickupで拾い、西端の交換所で土5個→リンゴ1個に交換できる）' };
     }
 
-    // 10. drink（湧き水のフチでも浅瀬の中でも飲める）
+    // 10. drink（高所判定バグは検証用にそのまま保持）
     if (action === 'drink') {
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（陸の湧き水スポットへ移動する必要あり）' };
@@ -1560,7 +1786,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💬 距離2分割に話せる相手なし', physicalResult: '距離2分割以内に住人なし' };
     }
 
-    // play（湧き水の中なら水遊び）
+    // play
     if (AE.state.inSpring) {
       return {
         ok: true, energyCost: 3, thirstCost: 0, hungerCost: 1, fulfillmentGain: 10, motionHint: 'play',
@@ -1677,6 +1903,7 @@
   AE.getFootprintBounds = getFootprintBounds;
   AE.getFootprintRect = getFootprintRect;
   AE.getFootprintEdgeDist = getFootprintEdgeDist;
+  AE.getFootprintChebyshevDistToCell = getFootprintChebyshevDistToCell;
   AE.getAngleBetweenFootprints = getAngleBetweenFootprints;
   AE.getRelativeDirName = getRelativeDirName;
   AE.getSpringSpotInfo = getSpringSpotInfo;
@@ -1685,12 +1912,15 @@
   AE.computeMetabolismBySizeAvg = computeMetabolismBySizeAvg;
   AE.getBodyStats = getBodyStats;
   AE.computeFallDamage = computeFallDamage;
+  AE.computeUnderDigFallDamage = computeUnderDigFallDamage;
+  AE.computeOverheadDigDamage = computeOverheadDigDamage;
   AE.computeWaterFallDamage = computeWaterFallDamage;
   AE.isAdventureMax200 = isAdventureMax200;
   AE.getRobotAbsPos = getRobotAbsPos;
   AE.getRobotBaseSubY = getRobotBaseSubY;
   AE.hasSolidTerrainAtAbsSubY = hasSolidTerrainAtAbsSubY;
   AE.getGroundYAtWorldXZ = getGroundYAtWorldXZ;
+  AE.computeFootprintGravityFloorSubY = computeFootprintGravityFloorSubY;
   AE.computeSupportFloorSubY = computeSupportFloorSubY;
   AE.computeFootprintFloorSubY = computeFootprintFloorSubY;
   AE.isInsideLandAbs = isInsideLandAbs;
