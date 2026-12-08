@@ -2,7 +2,8 @@
 // 【分割AI通信モジュール 3/4：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅）
 // ・住人非表示（デフォルト）時は1号機単独データ＆単独JSON枠へ最適化
-// ・共通窓口（ENTITY_HOOKS）経由で周囲地形・障害物・最寄り岸の物理事実を正確に提示
+// ・共通窓口（ENTITY_HOOKS）経由で周囲地形・障害物・最寄り岸・浅瀬の物理事実を正確に提示
+// ・掘削の体格差ルール対応（リーチ＝身長1〜5、count 1〜幅×身長の自由選択、front/down/under/up）
 // ・自動タイムマシン（直前5ターン分の開始前状態＋実AI判断JSONを自動保存・巻き戻し）
 // ・直前の実AI判断JSONを再テストする共通実行パス（API消費ゼロ・修正答え合わせ用）
 // ・1分割ずつの定速じりじり歩行 → 到着後5秒で自然体（ゆらゆら待機）へ自動復帰を連携
@@ -25,7 +26,7 @@
   const TIMEMACHINE_KEY = 'ais_island_timemachine_v1';
   const MAX_TM_HISTORY = 5;
   const tmState = {
-    history: [],       // [{ turnNo, day, timeStep, savedAt, beforeSnapshot, decision, resMeta, promptText, auditLite }]
+    history: [],        // [{ turnNo, day, timeStep, savedAt, beforeSnapshot, decision, resMeta, promptText, auditLite }]
     pendingReplay: null // 巻き戻し済みの直前ターンエントリ（何回でも再テスト可能）
   };
 
@@ -43,7 +44,6 @@
     try {
       store.setItem(TIMEMACHINE_KEY, JSON.stringify(payload));
     } catch (e) {
-      // 容量不足時は古い履歴を削って再保存
       while (payload.history.length > 1) {
         payload.history.shift();
         try {
@@ -68,7 +68,6 @@
       if (parsed && parsed.pendingReplay && typeof parsed.pendingReplay === 'object') {
         tmState.pendingReplay = parsed.pendingReplay;
       }
-      // リロード直後でも答え合わせモニターで直前ターンの判断を確認できるよう軽量復元
       const latest = tmState.pendingReplay || tmState.history[tmState.history.length - 1];
       if (latest && latest.auditLite && !ST.lastTurnAudit.hasData) {
         ST.lastTurnAudit = Object.assign({}, ST.lastTurnAudit, latest.auditLite, { hasData: true });
@@ -301,10 +300,11 @@
     const AE = window.ActionEngine;
     const bs = AE
       ? AE.getBodyStats()
-      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReachH: 2, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, eatHungerGain: 60, drinkThirstGain: 65 };
+      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReach: 1, digReachH: 1, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, eatHungerGain: 60, drinkThirstGain: 65 };
+    const digReach = bs.digReach || bs.digReachH || bs.hRank || 1;
     const surr = AE
       ? AE.getSurroundingsSummary(window.ENTITY_HOOKS || {})
-      : { inWater: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, soilInBag: 0, absX: 2, absZ: 2, bagCount: 0, carryCap: 3, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし', nearestShoreText: '' };
+      : { inWater: false, inSpring: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, soilInBag: 0, absX: 2, absZ: 2, bagCount: 0, carryCap: 3, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし', nearestShoreText: '' };
     const entText = (typeof getSurroundingsEntitiesSummary === 'function') ? getSurroundingsEntitiesSummary() : 'なし';
     const residentsBlock = showRes && (typeof window.getResidentsStatusForPrompt === 'function') ? window.getResidentsStatusForPrompt() : '';
 
@@ -348,6 +348,9 @@
 
     const sleepNote = surr.sleepTurnsLeft > 0 ? `睡眠中(残${surr.sleepTurnsLeft}T)` : '起床';
     const fpvImageUrl = CAM.captureRobotFirstPersonImage(isMoving, true, true);
+    const placeStatus = surr.inWater
+      ? `海中(深${surr.diveDepth}・海水)`
+      : (surr.inSpring ? `湧き水浅瀬(${ROBOT.posture || 'stand'})` : `陸(${ROBOT.posture || 'stand'})`);
 
     const residentSection = (showRes && residentsBlock)
       ? `\n[自律住人たち(各自6ゲージで独立生活)]\n${residentsBlock}`
@@ -358,15 +361,15 @@
       : '';
 
     const jsonSchemaLine = showRes
-      ? `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"target":"front/down/soil/apple/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","talk_line":"1号機が住人に話す一言(talk時のみ)","long_memory":{"goal":"","personality":"","learnings":"","resident_note":""},"residents":[{"id":"mint","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ミントの返事(35字以内・無言は空)"},{"id":"luca","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ルカの返事(35字以内・無言は空)"}]}`
-      : `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"target":"front/down/soil/apple/stand/crawl/jump/sit/look/up/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","long_memory":{"goal":"","personality":"","learnings":""}}`;
+      ? `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","talk_line":"1号機が住人に話す一言(talk時のみ)","long_memory":{"goal":"","personality":"","learnings":"","resident_note":""},"residents":[{"id":"mint","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ミントの返事(35字以内・無言は空)"},{"id":"luca","action":"move/drink/eat/rest/talk/play","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"say":"ルカの返事(35字以内・無言は空)"}]}`
+      : `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","long_memory":{"goal":"","personality":"","learnings":""}}`;
 
     const promptText = `[日時] ${GAME_DAY}日目 ${tp.short}(${TIME_STEP + 1}/${maxTurns}T) ${sleepNote}
 [1号機6ゲージ(70良好/40普通/20注意/1危険/0限界)]
 体:${st.health}(${stLbl(st.health)}) 水:${st.thirst}(${stLbl(st.thirst)}) 食:${st.hunger}(${stLbl(st.hunger)}) 元:${st.energy}(${stLbl(st.energy)}) 充:${st.fulfillment}(${st.isZone ? 'ゾーン' : stLbl(st.fulfillment)}) 経:${st.totalExp}
 (1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} 回復 食+${bs.eatHungerGain}/水+${bs.drinkThirstGain})${condLine}
 [特徴+裏] ぼうけん:${tr.adventure}+${hd.adventure}/200 げいじゅつ:${tr.art}+${hd.art} ちから:${tr.power}+${hd.power} やさしさ:${tr.kindness}+${hd.kindness} かしこさ:${tr.wisdom}+${hd.wisdom}
-[身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘${bs.digQuota}(高${bs.digReachH}) 積${bs.maxStackHeight} 座標(${surr.absX},${surr.absZ}) 向:${facing} ${surr.inWater ? `海中(深${surr.diveDepth}・海水)` : `陸(${ROBOT.posture || 'stand'})`}
+[身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘1~${bs.digQuota}(リーチ${digReach}) 積${bs.maxStackHeight} 座標(${surr.absX},${surr.absZ}) 向:${facing} ${placeStatus}
 [所持(${surr.bagCount}/${surr.carryCap})] ${surr.bag.length ? surr.bag.join('・') : 'なし'} (うち土:${surr.soilInBag}個)
 [周囲(1分割距離)] 地形:${surr.surroundingsText} / 散らばり土:${surr.nearbySoilText} / 落下物:${surr.nearbyItemsText} / 環境:${entText}${residentSection}
 [長期記憶]
@@ -374,8 +377,8 @@ ${ltmBlock}
 [一時記憶5P]
 ${shortMemText}
 [1号機動作ID]
-move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳上陸 / dive(target:down/up)
-dig(dir,target:front/down):素手掘り(正面1マスの壁frontか正面1〜2段下の地面downを掘り、土が周囲へ散らばる) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
+move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳上陸・浅瀬入 / dive(target:down/up)
+dig(dir,target:front/down/under/up,count 1~${bs.digQuota}):素手掘り(手前からリーチ${digReach}分割・front正面壁/down正面地面/under真下[足場過半数抜けで落下]/up真上[直上土かぶりダメージ]) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
 exchange:交換所(距離1)へ持っている土を預ける(累計5個でリンゴ1個獲得・複数回預け可) / ${socialActionsLine}throw(dir):投げる / push(dir):土を押す・蹴り崩す
 eat:食べる(所持or距離1) / drink:湧き水(陸上・距離1のみ・海水不可) / rest:睡眠8T(この時のみlong_memory更新) / play:遊ぶ
 [JSON出力(自然文は日本語のみ・英語禁止)]
@@ -421,6 +424,8 @@ ${jsonSchemaLine}`;
     const targetStr = String(dec.target || '').trim().toLowerCase();
     const stepsNum = (Number.isFinite(Number(dec.steps)) && Number(dec.steps) > 0)
       ? Math.floor(Number(dec.steps)) : 0;
+    const countNum = (Number.isFinite(Number(dec.count)) && Number(dec.count) > 0)
+      ? Math.floor(Number(dec.count)) : 0;
     const talkLine = (typeof dec.talk_line === 'string') ? dec.talk_line.trim() : '';
 
     const hooks = Object.assign({}, window.ENTITY_HOOKS || {});
@@ -431,7 +436,7 @@ ${jsonSchemaLine}`;
 
     const AE = window.ActionEngine;
     const actionRes = AE
-      ? AE.executeAction({ action: actionId, dir, target: targetStr, steps: stepsNum, lifeObj: life }, hooks)
+      ? AE.executeAction({ action: actionId, dir, target: targetStr, steps: stepsNum, count: countNum, lifeObj: life }, hooks)
       : { ok: true, actionLabel: `🔄 ${actionId}`, physicalResult: `${actionId}を実行した` };
 
     if (AE) {
@@ -571,7 +576,8 @@ ${jsonSchemaLine}`;
       promptText: payload.promptText || '', rawResponse: resMeta.raw || JSON.stringify(dec), parsedJson: dec,
       actionId, dirName: dirShort,
       subVal: '-', targetVal: targetStr || '-', shapeVal: '-', faceVal: '-',
-      itemName: '-', countVal: stepsNum > 0 ? String(stepsNum) : '-',
+      itemName: '-',
+      countVal: (actionId === 'dig' && countNum > 0) ? String(countNum) : (stepsNum > 0 ? String(stepsNum) : '-'),
       goalText: ROBOT.longTermMemory?.goal || `一時記憶 ${ROBOT.diaryPages.length}/5P`,
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
       thoughtText,
@@ -579,7 +585,6 @@ ${jsonSchemaLine}`;
       physicalResult: actionRes.physicalResult, error: ''
     };
 
-    // 通常ターンのみタイムマシン履歴へ自動追加（最大5件）
     if (!isReplay && beforeSnapshot) {
       const auditLite = Object.assign({}, ST.lastTurnAudit, { beforeImageUrl: null, afterImageUrl: null });
       tmState.history.push({
@@ -686,7 +691,6 @@ ${jsonSchemaLine}`;
       return { ok: false, message: '再テスト用データが不足しています' };
     }
 
-    // 何度押しても必ず同じ開始地点から厳密に再テストできるよう先に巻き戻す
     restoreWorldSnapshot(entry.beforeSnapshot);
     const livePayload = buildPerceptionPayload(ST.visionMode, Boolean(entry.beforeSnapshot.lastTurnWasMoving));
     const replayPayload = Object.assign({}, livePayload, {
@@ -787,7 +791,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '7.3-timemachine-replay',
+    version: '7.4-dig-body-scale',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
