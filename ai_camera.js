@@ -1,8 +1,8 @@
 // ============================================================================
-// 【分割AI通信モジュール 2/4：ai_camera.js】
-// ・キャラ視点カメラ（world.js）とAI視点カメラ（モニター撮影）の目線・角度・画角の単一情報源
-// ・デフォルト画角（getUnifiedFpvBaseVFov）を完全統一し、ズーム倍率・距離感のズレをゼロ化
-// ・後方引き下がりを廃止し、本来キャラがいる目の中心位置を両カメラで共用
+// 【新土台 6/8：ai_camera.js】
+// ・キャラ視点カメラ（world.js）とAI視点カメラ（モニター撮影）の位置・角度・画角の単一情報源
+// ・VoxelWorld と ROBOT.pos.{x, y, z} のみに完全準拠（旧 sx/sz/lv 参照を全撤去）
+// ・後方引き下がりなし：キャラ自身の頭の中心位置にピタッと固定（壁裏はみ出しゼロ）
 // ============================================================================
 (function initAiCameraModule() {
   const SYS = window.AI_SYS;
@@ -27,8 +27,8 @@
     return Math.max(0.16, Math.min(0.86, 0.01 + 0.80 * sy));
   }
 
-  // 本来の目の位置（後ろへ引かず、キャラ自身の頭の中心位置に固定＝壁裏はみ出しゼロ）
-  function getSafeEyePosition(rx, ry, rz, lookYaw) {
+  // 本来の目の位置（後ろへ引かず、キャラ自身の頭の中心位置に固定）
+  function getSafeEyePosition(rx, ry, rz) {
     return {
       eyeX: rx,
       eyeY: ry + getSafeRobotEyeHeight(),
@@ -72,28 +72,28 @@
     return best.name;
   }
 
-  // ActionEngine 基準の論理座標（散らばり土・建物屋根・湧き水浅瀬・海上すべて統一）
+  // VoxelWorld / ActionEngine 基準の論理座標（地上・地下・屋根・湧き水浅瀬・海上すべて単一計算）
   function getLogicalRobotWorldPos() {
+    const VW = window.VoxelWorld;
     const AE = window.ActionEngine;
     const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) || { scaleY: 0.20 };
-    if (AE && typeof AE.getFootprintRect === 'function' && typeof AE.getRobotAbsPos === 'function') {
-      const stats = AE.getBodyStats();
-      const { absX, absZ } = AE.getRobotAbsPos();
-      const rect = AE.getFootprintRect(absX, absZ, stats.wRank);
-      const baseSubY = AE.getRobotBaseSubY();
+    const bSpec = (typeof BODY_SPECS !== 'undefined' && BODY_SPECS[ROBOT.bodyType]) || { reqWidth: 1 };
+
+    if (VW && AE && typeof AE.getRobotPos === 'function') {
+      const pos = AE.getRobotPos();
+      const rect = VW.getFootprintRect(pos.x, pos.z, bSpec.reqWidth);
       const inWater = Boolean(AE.state && AE.state.inWater);
       const inSpring = !inWater && Boolean(AE.state && AE.state.inSpring);
       const ry = inWater
-        ? (baseSubY * 0.20 - 0.10)
-        : (inSpring ? (baseSubY * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (baseSubY * 0.20));
-      return { rx: rect.centerWX, ry, rz: rect.centerWZ };
+        ? (pos.y * 0.20 - 0.10)
+        : (inSpring ? (pos.y * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (pos.y * 0.20));
+      return { rx: rect.centerWX, ry, rz: rect.centerWZ, gridY: pos.y };
     }
-    const sx = Number.isFinite(ROBOT.pos.sx) ? ROBOT.pos.sx : 2;
-    const sz = Number.isFinite(ROBOT.pos.sz) ? ROBOT.pos.sz : 2;
-    const rx = ROBOT.pos.x + (sx - 2) * 0.2;
-    const rz = ROBOT.pos.z + (sz - 2) * 0.2;
+
+    const rx = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.x : 0;
     const ry = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.y : 0;
-    return { rx, ry, rz };
+    const rz = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.position.z : 0;
+    return { rx, ry, rz, gridY: (ROBOT && ROBOT.pos && Number.isFinite(ROBOT.pos.y)) ? ROBOT.pos.y : 0 };
   }
 
   function captureRobotFirstPersonImage(isMoving = SYS.state.lastTurnWasMoving, useLogicalPos = false, alwaysPanorama = true) {
@@ -102,18 +102,15 @@
       const prevRobotVisible = (typeof robotGroup !== 'undefined') ? robotGroup.visible : true;
       const prevFov = innerRobotCam.fov;
       const prevAspect = innerRobotCam.aspect;
-      const h = (typeof getRobotHeightLevel === 'function') ? getRobotHeightLevel() : (ROBOT.pos.lv || 0);
       const face = getFaceLookOffsets();
       const baseRot = (ROBOT.rotY || 0) + face.yawOff;
       const pitch = face.pitch;
 
-      let rx = (typeof robotGroup !== 'undefined') ? robotGroup.position.x : ROBOT.pos.x;
-      let ry = (typeof robotGroup !== 'undefined') ? robotGroup.position.y : 0;
-      let rz = (typeof robotGroup !== 'undefined') ? robotGroup.position.z : ROBOT.pos.z;
-      if (useLogicalPos) {
-        const lp = getLogicalRobotWorldPos();
-        rx = lp.rx; ry = lp.ry; rz = lp.rz;
-      }
+      const lp = getLogicalRobotWorldPos();
+      const rx = useLogicalPos ? lp.rx : ((typeof robotGroup !== 'undefined') ? robotGroup.position.x : lp.rx);
+      const ry = useLogicalPos ? lp.ry : ((typeof robotGroup !== 'undefined') ? robotGroup.position.y : lp.ry);
+      const rz = useLogicalPos ? lp.rz : ((typeof robotGroup !== 'undefined') ? robotGroup.position.z : lp.rz);
+      const gridY = lp.gridY;
 
       const srcW = renderer.domElement.width || 360;
       const srcH = renderer.domElement.height || 640;
@@ -135,14 +132,12 @@
         cropY = Math.floor((srcH - cropH) / 2);
       }
 
-      // キャラ視点カメラ（デフォルト・ズーム1.0）と完全に同じ画角を使用
       const vFovDeg = getUnifiedFpvBaseVFov(srcAspect, ROBOT.posture);
-
       innerRobotCam.fov = vFovDeg;
       innerRobotCam.aspect = srcAspect;
       innerRobotCam.updateProjectionMatrix();
 
-      const eye = getSafeEyePosition(rx, ry, rz, baseRot);
+      const eye = getSafeEyePosition(rx, ry, rz);
       const lx = Math.sin(baseRot), lz = Math.cos(baseRot);
       const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
 
@@ -150,7 +145,7 @@
       innerRobotCam.lookAt(eye.eyeX + 20 * cosP * lx, eye.eyeY + 20 * sinP, eye.eyeZ + 20 * cosP * lz);
 
       if (typeof updateTransparencyAndOcclusion === 'function') {
-        updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, rx, ry, rz, h, lx, lz);
+        updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, rx, ry, rz, gridY);
       }
       renderer.render(scene, innerRobotCam);
 
@@ -160,15 +155,13 @@
       const ctx = outCanvas.getContext('2d');
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(0, 0, outW, outH + headerH);
-
       ctx.drawImage(renderer.domElement, cropX, cropY, cropW, cropH, 0, headerH, outW, outH);
 
       const leftDir = rotToShortDirName(baseRot + Math.PI / 3);
       const frontDir = rotToShortDirName(baseRot);
       const rightDir = rotToShortDirName(baseRot - Math.PI / 3);
-      const fSuffix = face.tag ? `/${face.tag}` : '';
       const modeTag = narrowMode ? '走行視野' : '広角視野';
-      const titleText = `左(${leftDir})  ◀  【${modeTag}】正面(${frontDir}${fSuffix})  ▶  右(${rightDir})`;
+      const titleText = `左(${leftDir})  ◀  【${modeTag}】正面(${frontDir})  ▶  右(${rightDir})`;
 
       ctx.fillStyle = '#0c4a6e';
       ctx.fillRect(0, 0, outW, headerH);
@@ -202,5 +195,4 @@
     getLogicalRobotWorldPos,
     captureRobotFirstPersonImage
   };
-  if (window.DebugGuard) window.DebugGuard.markLoaded('ai_camera.js');
 })();
