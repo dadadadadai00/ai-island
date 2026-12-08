@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 5/8：world.js】
+// 【新土台 4/5：world.js】
 // ・VoxelWorld（単一3Dボクセル配列）をそのまま描画するクリーン3Dレンダラー
-// ・片足IK（天井ワープ原因）＆すりガラス3種切替＆海消滅バグを完全撤去
-// ・追従カメラは「カメラ〜キャラ視線を遮るブロックと真上の天井だけ」を抜く単一ルール（床・海は絶対に消さない）
+// ・追従カメラ：分割ブロックの透過を削除（全ブロック不透明表示・階段欠けゼロ）
+// ・地下カメラ：地上〜緑2層目(y >= -2)は透過せず不透明維持、周囲ブロックそのまま＋手前地下側面のみ半透明透視
 // ・キャラ視点カメラとAI視点カメラ（ai_camera.js）の位置・角度・デフォルト画角を完全統一
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーション・定速歩行・放物線落下・水しぶき・純白ベース照明を保持
 // ============================================================================
@@ -46,7 +46,6 @@ function smooth01(x) {
   return t * t * (3 - 2 * t);
 }
 
-// 湧き水（浅瀬）内での自然な浸かり底面オフセット
 function getSpringBottomOffset(scaleY) {
   const sy = Number.isFinite(scaleY) ? scaleY : 0.20;
   return Math.max(0, 0.055 - sy * 0.10);
@@ -558,14 +557,25 @@ window.WORLD_LIGHTING = {
 };
 
 // ============================================================================
-// 【単一ボクセル描画メッシュ（VoxelWorld から直接構築）】
+// 【単一ボクセル描画メッシュ（不透明＋地下カメラ手前透視用半透明）】
 // ============================================================================
-const MAX_SUB_INSTANCES = 22000;
+const MAX_SUB_INSTANCES = 24000;
 const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
 const opaqueSubMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
 const opaqueSubMesh = new THREE.InstancedMesh(subCubeGeo, opaqueSubMat, MAX_SUB_INSTANCES);
 opaqueSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 scene.add(opaqueSubMesh);
+
+const translucentSubMat = new THREE.MeshLambertMaterial({
+  color: 0xffffff,
+  transparent: true,
+  opacity: 0.24,
+  depthWrite: false
+});
+const translucentSubMesh = new THREE.InstancedMesh(subCubeGeo, translucentSubMat, MAX_SUB_INSTANCES);
+translucentSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+translucentSubMesh.visible = false;
+scene.add(translucentSubMesh);
 
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
@@ -667,6 +677,7 @@ function rebuildTerrainAndItems() {
 
   const colors = VW.CONST.BLOCK_COLOR;
   const B = VW.CONST.BLOCK;
+  const { MIN_X, MAX_X, MIN_Z, MAX_Z } = VW.CONST;
   let subIdx = 0;
 
   VW.forEachExposedVoxel((x, y, z, id, wx, wy, wz) => {
@@ -675,10 +686,14 @@ function rebuildTerrainAndItems() {
     const shade = (id === B.LOOSE_SOIL) ? (((x + y + z) % 2 === 0) ? 1.0 : 0.94) : 1.0;
     tempColor.setHex(hex).multiplyScalar(shade);
     opaqueSubMesh.setColorAt(subIdx, tempColor);
+    translucentSubMesh.setColorAt(subIdx, tempColor);
 
     const fullMat = new THREE.Matrix4().makeTranslation(wx, wy, wz);
     opaqueSubMesh.setMatrixAt(subIdx, fullMat);
-    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, fullMat, hidden: false });
+    translucentSubMesh.setMatrixAt(subIdx, zeroMatrix);
+
+    const isOuterWall = (x === MIN_X || x === MAX_X || z === MIN_Z || z === MAX_Z);
+    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, isOuterWall, fullMat, mode: 'opaque' });
     subIdx++;
   });
 
@@ -686,7 +701,11 @@ function rebuildTerrainAndItems() {
   opaqueSubMesh.instanceMatrix.needsUpdate = true;
   if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
 
-  // 一般アイテム（リンゴ・花・石など）を VoxelWorld.items から単一描画
+  translucentSubMesh.count = subIdx;
+  translucentSubMesh.instanceMatrix.needsUpdate = true;
+  if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
+  translucentSubMesh.visible = false;
+
   (VW.items || []).forEach(it => {
     if (!it || it.count <= 0) return;
     const wx = VW.voxelToWorldX(it.x);
@@ -964,7 +983,6 @@ SB.ankleR = new THREE.Group(); SB.ankleR.position.set(0, -0.16, 0); SB.kneeR.add
 SB.ankleR.add(makeSphereJoint(0.034));
 const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matStickFrame); stickFootR.position.set(0, -0.02, 0.03); SB.ankleR.add(stickFootR);
 
-// 論理座標 ROBOT.pos.{x,y,z} をそのまま3Dワールド座標へ変換（片足IK・上空探索を完全廃止＝ワープゼロ）
 function getTargetCharacterWorldPos() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
@@ -1020,7 +1038,6 @@ function syncRobot3DPosition(instant = false) {
   applyRobotBulbColor();
 }
 
-// --- 移動ステップ中の専用モーション ---
 function applyActiveStepRigPose(t, st, traj) {
   const phaseTag = traj.phaseTag;
   const lu = traj.localU;
@@ -1417,7 +1434,9 @@ function updateRobotUnifiedAnimation(t) {
 }
 
 // ============================================================================
-// 【シンプル単一ルール透過カメラ（地上・地下・横穴共通・海と床は絶対に消さない）】
+// 【カメラ描画制御】
+// ・追従／地上固定／キャラ視点：分割ブロックの透過なし（すべてそのまま不透明）
+// ・地下カメラ：地上〜緑2層目(y >= -2)は透過せず不透明維持、周囲ブロックそのまま＋手前地下側面のみ半透明
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
@@ -1429,94 +1448,67 @@ function syncCameraButtonsUI() {
   document.getElementById('cam-fpv-btn').classList.toggle('cam-active', manualCameraMode === 'robot');
 }
 
-function setVoxelHidden(sv, shouldHide) {
-  if (sv.hidden === shouldHide) return false;
-  sv.hidden = shouldHide;
-  opaqueSubMesh.setMatrixAt(sv.idx, shouldHide ? zeroMatrix : sv.fullMat);
+function setVoxelRenderMode(sv, nextMode) {
+  if (sv.mode === nextMode) return false;
+  sv.mode = nextMode;
+  if (nextMode === 'translucent') {
+    opaqueSubMesh.setMatrixAt(sv.idx, zeroMatrix);
+    translucentSubMesh.setMatrixAt(sv.idx, sv.fullMat);
+  } else {
+    opaqueSubMesh.setMatrixAt(sv.idx, sv.fullMat);
+    translucentSubMesh.setMatrixAt(sv.idx, zeroMatrix);
+  }
   return true;
 }
 
-function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, focusZ, focusGridY = 0) {
+function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, focusZ) {
   let changed = false;
 
-  // 地上全体・キャラ視点（AI視点共通）：壁も海も一切消さずありのまま表示
-  if (modeType === 'ground_fixed' || modeType === 'robot_fpv') {
+  // 追従・地上全体・キャラ視点：分割ブロックの透過なし（全ブロックそのまま不透明表示）
+  if (modeType !== 'underground_fixed') {
     waterfallMesh.visible = true; seaMesh.visible = true;
     waterfallMat.opacity = 0.92; seaMat.opacity = 0.95;
     for (let i = 0; i < subVoxelsMeta.length; i++) {
-      if (setVoxelHidden(subVoxelsMeta[i], false)) changed = true;
+      if (setVoxelRenderMode(subVoxelsMeta[i], 'opaque')) changed = true;
     }
-    if (changed) opaqueSubMesh.instanceMatrix.needsUpdate = true;
+    translucentSubMesh.visible = false;
+    if (changed) {
+      opaqueSubMesh.instanceMatrix.needsUpdate = true;
+      translucentSubMesh.instanceMatrix.needsUpdate = true;
+    }
     return;
   }
 
-  // 外カメラ（地下固定）：手前側と地表層だけを抜いて地下の断面を見せる
-  if (modeType === 'underground_fixed') {
-    waterfallMesh.visible = true; seaMesh.visible = true;
-    waterfallMat.opacity = 0.16; seaMat.opacity = 0.18;
-    const dirX = refCamPos.x - focusX, dirZ = refCamPos.z - focusZ;
-    const lenXZ = Math.hypot(dirX, dirZ) || 1;
-    const nx = dirX / lenXZ, nz = dirZ / lenXZ;
-
-    for (let i = 0; i < subVoxelsMeta.length; i++) {
-      const sv = subVoxelsMeta[i];
-      let hide = false;
-      if (sv.y >= -1) {
-        hide = true;
-      } else {
-        const relX = sv.wx - focusX, relZ = sv.wz - focusZ;
-        const dotFront = relX * nx + relZ * nz;
-        const perpDist = Math.abs(-relX * nz + relZ * nx);
-        if (dotFront > 0.35 && perpDist < 2.2) hide = true;
-      }
-      if (setVoxelHidden(sv, hide)) changed = true;
-    }
-    if (changed) opaqueSubMesh.instanceMatrix.needsUpdate = true;
-    return;
-  }
-
-  // 追従カメラ（地上・地下・横穴すべて共通ルール）：
-  // 海・滝・キャラ足元より下の床（sv.y < focusGridY）は絶対に消さない。
-  // カメラ〜キャラ間の視線トンネルを塞ぐブロックと、頭上の天井ブロックだけを抜く。
+  // 外カメラ（地下固定）：
+  // ・地上(y >= 0)および地表から2層目までの緑分割ブロック(y === -1, -2)は透過しない（不透明維持）
+  // ・地下3層目以下(y <= -3)も周囲ブロックはそのまま残し、カメラ手前の外周面だけを半透明にして中を透視
   waterfallMesh.visible = true; seaMesh.visible = true;
-  waterfallMat.opacity = 0.92; seaMat.opacity = 0.95;
+  waterfallMat.opacity = 0.22; seaMat.opacity = 0.26;
 
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const targetY = focusY + Math.max(0.12, sSpec.scaleY * 0.55);
-  const segX = focusX - refCamPos.x;
-  const segY = targetY - refCamPos.y;
-  const segZ = focusZ - refCamPos.z;
-  const segLenSq = Math.max(0.0001, segX * segX + segY * segY + segZ * segZ);
-  const tunnelRadiusSq = 0.56 * 0.56;
+  const dirX = refCamPos.x - focusX, dirZ = refCamPos.z - focusZ;
+  const lenXZ = Math.hypot(dirX, dirZ) || 1;
+  const nx = dirX / lenXZ, nz = dirZ / lenXZ;
+  let hasTranslucent = false;
 
   for (let i = 0; i < subVoxelsMeta.length; i++) {
     const sv = subVoxelsMeta[i];
-    if (sv.y < focusGridY) {
-      if (setVoxelHidden(sv, false)) changed = true;
-      continue;
+    let nextMode = 'opaque';
+    if (sv.y <= -3 && sv.isOuterWall) {
+      const relX = sv.wx - focusX, relZ = sv.wz - focusZ;
+      const dotFront = relX * nx + relZ * nz;
+      if (dotFront > 0.25) {
+        nextMode = 'translucent';
+        hasTranslucent = true;
+      }
     }
-    let hide = false;
-    // 1. カメラとキャラを結ぶ視線線分の周囲を塞ぐブロック
-    const vx = sv.wx - refCamPos.x;
-    const vy = sv.wy - refCamPos.y;
-    const vz = sv.wz - refCamPos.z;
-    const u = (vx * segX + vy * segY + vz * segZ) / segLenSq;
-    if (u > 0.05 && u < 0.97) {
-      const px = refCamPos.x + segX * u;
-      const py = refCamPos.y + segY * u;
-      const pz = refCamPos.z + segZ * u;
-      const dSq = (sv.wx - px) * (sv.wx - px) + (sv.wy - py) * (sv.wy - py) + (sv.wz - pz) * (sv.wz - pz);
-      if (dSq < tunnelRadiusSq) hide = true;
-    }
-    // 2. キャラの真上を直接覆う天井ブロック（横穴・洞窟用）
-    if (!hide && sv.wy > focusY + sSpec.scaleY * 0.65) {
-      const hDistSq = (sv.wx - focusX) * (sv.wx - focusX) + (sv.wz - focusZ) * (sv.wz - focusZ);
-      if (hDistSq < 0.48 * 0.48) hide = true;
-    }
-    if (setVoxelHidden(sv, hide)) changed = true;
+    if (setVoxelRenderMode(sv, nextMode)) changed = true;
   }
 
-  if (changed) opaqueSubMesh.instanceMatrix.needsUpdate = true;
+  translucentSubMesh.visible = hasTranslucent;
+  if (changed) {
+    opaqueSubMesh.instanceMatrix.needsUpdate = true;
+    translucentSubMesh.instanceMatrix.needsUpdate = true;
+  }
 }
 
 function updateAllCamerasTransform() {
@@ -1525,8 +1517,6 @@ function updateAllCamerasTransform() {
 
   const statusPanel = document.getElementById('status-panel');
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const focusGridY = (window.ActionEngine && typeof window.ActionEngine.getRobotBaseSubY === 'function')
-    ? window.ActionEngine.getRobotBaseSubY() : (ROBOT.pos.y || 0);
 
   if (manualCameraMode === 'robot') {
     robotGroup.visible = false;
@@ -1565,7 +1555,7 @@ function updateAllCamerasTransform() {
     );
     statusPanel.classList.toggle('sky-hidden', fpvPitch > 0.35);
     activeCamera = innerRobotCam;
-    updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, robotGroup.position.x, robotGroup.position.y, robotGroup.position.z, focusGridY);
+    updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
 
   } else if (manualCameraMode === 'ground') {
     robotGroup.visible = true;
@@ -1578,7 +1568,7 @@ function updateAllCamerasTransform() {
     );
     outerGroundCam.lookAt(0, centerTargetY, 0);
     activeCamera = outerGroundCam;
-    updateTransparencyAndOcclusion('ground_fixed', outerGroundCam.position, 0, centerTargetY, 0, -25);
+    updateTransparencyAndOcclusion('ground_fixed', outerGroundCam.position, 0, centerTargetY, 0);
 
   } else if (manualCameraMode === 'underground') {
     robotGroup.visible = true;
@@ -1592,7 +1582,7 @@ function updateAllCamerasTransform() {
     );
     outerUnderCam.lookAt(0, -2.7, 0);
     activeCamera = outerUnderCam;
-    updateTransparencyAndOcclusion('underground_fixed', outerUnderCam.position, 0, -2.7, 0, -25);
+    updateTransparencyAndOcclusion('underground_fixed', outerUnderCam.position, 0, -2.7, 0);
 
   } else {
     robotGroup.visible = true;
@@ -1609,7 +1599,7 @@ function updateAllCamerasTransform() {
     );
     followCam.lookAt(tx, ty, tz);
     activeCamera = followCam;
-    updateTransparencyAndOcclusion('follow', followCam.position, tx, robotGroup.position.y, tz, focusGridY);
+    updateTransparencyAndOcclusion('follow', followCam.position, tx, robotGroup.position.y, tz);
   }
 
   syncCameraButtonsUI();
@@ -1628,13 +1618,6 @@ window.triggerHealthDamageFlash = function() {
 function updateEnvironmentAndUI() {
   const st = life.getState();
   const hLevel = getRobotHeightLevel();
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const eSpec = getExpressionSpec(ROBOT.emotion);
-  const rigBadge = ROBOT.rigType === 'stick' ? '🦴3D骨組み' : '🎲箱型';
-  const aeState = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
-  const inSpringState = Boolean(aeState && aeState.inSpring && !aeState.inWater);
-  const onBuildingState = Boolean(aeState && aeState.onBuilding && !aeState.inWater);
 
   function setSixGauge(key, val) {
     const vEl = document.getElementById(`val-${key}`);
@@ -1673,8 +1656,8 @@ function updateEnvironmentAndUI() {
   if (expBarEl) expBarEl.style.width = `${Math.min(100, (st.totalExp % 100))}%`;
   if (expStgEl) expStgEl.innerText = `当日+${st.expToday}`;
 
-  document.getElementById('ui-robot-id').innerText = `${rigBadge}・${ROBOT.unitModel}号機`;
-  document.getElementById('ui-days').innerText = `🌱 ${GAME_DAY}日目`;
+  const daysEl = document.getElementById('ui-days');
+  if (daysEl) daysEl.innerText = `🌱 ${GAME_DAY}日目`;
 
   const tp = getTimePeriodInfo(TIME_STEP);
   let starOpacity = tp.starOpacity;
@@ -1683,44 +1666,9 @@ function updateEnvironmentAndUI() {
   }
   scene.background.setHex(tp.skyHex);
   starMat.opacity = starOpacity;
-  document.getElementById('ui-time').innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
 
-  const petBadge = document.getElementById('ui-pet-badge');
-  if (petBadge) {
-    const dep = (aeState && Number.isFinite(aeState.exchangeSoilDeposited)) ? aeState.exchangeSoilDeposited : 0;
-    petBadge.innerText = `🍎 交換所 土${dep}/5`;
-  }
-
-  let postureOrEmoIcon;
-  if (isWalkingSteps) {
-    if (currentWalkStepKind === 'scramble_climb') postureOrEmoIcon = '🧗よじ登り';
-    else if (currentWalkStepKind === 'stairs_up') postureOrEmoIcon = '🪜段差登り';
-    else if (currentWalkStepKind === 'arc_fall') postureOrEmoIcon = '⬇️飛び降り';
-    else if (currentWalkStepKind === 'safe_drop' || currentWalkStepKind === 'high_drop') postureOrEmoIcon = '⬇️段差降り';
-    else if (currentWalkStepKind === 'enter_spring') postureOrEmoIcon = (activeStep && activeStep.splash) ? '💦飛び込み' : '💧浅瀬入り';
-    else if (currentWalkStepKind === 'spring_walk' || currentWalkInSpring) postureOrEmoIcon = '💧浅瀬';
-    else if (currentWalkStepKind === 'enter_water') postureOrEmoIcon = (activeStep && activeStep.splash) ? '💦海へ飛び込み' : '🌊入水';
-    else if (currentWalkStepKind === 'land_from_water') postureOrEmoIcon = '🏖️上陸';
-    else if (currentWalkStepKind === 'jump_step') postureOrEmoIcon = '🦘ジャンプ';
-    else if (currentWalkInWater || currentWalkStepKind === 'swim') postureOrEmoIcon = '🏊泳ぎ';
-    else if (currentWalkPosture === 'crawl') postureOrEmoIcon = '🐛ほふく';
-    else postureOrEmoIcon = '🚶歩き';
-  } else if (ROBOT.posture === 'crawl') postureOrEmoIcon = '🐛ほふく';
-  else if (ROBOT.posture === 'swim' || ROBOT.posture === 'dive') postureOrEmoIcon = '🏊泳ぎ';
-  else if (inSpringState) postureOrEmoIcon = ROBOT.emotion === 'normal' ? '💧浅瀬' : `💧${eSpec.icon}${eSpec.label}`;
-  else if (onBuildingState) postureOrEmoIcon = ROBOT.emotion === 'normal' ? '🏠屋根上' : `🏠${eSpec.icon}${eSpec.label}`;
-  else if (ROBOT.posture === 'sit') postureOrEmoIcon = ROBOT.emotion === 'normal' ? '🪑座り' : `🪑${eSpec.icon}${eSpec.label}`;
-  else postureOrEmoIcon = `${eSpec.icon}${eSpec.label}`;
-  document.getElementById('ui-mood').innerText = `${postureOrEmoIcon}(${sSpec.label}${sSpec.subH}・${bSpec.label}${bSpec.reqWidth})`;
-
-  const facingName = getDirNameFromRot(ROBOT.rotY || 0).replace('(斜め)', '');
-  const camBadge = manualCameraMode === 'ground'
-    ? '🌌外カメラ(地上)'
-    : (manualCameraMode === 'underground'
-      ? '⛏️外カメラ(地下)'
-      : (manualCameraMode === 'robot' ? `🤖視点(${facingName})` : '🤖追従'));
-  document.getElementById('history-loc').innerText = `${camBadge}・${formatHeightText(hLevel)}`;
-  document.getElementById('ai-status').innerText = getActiveBrainBadgeText();
+  const timeEl = document.getElementById('ui-time');
+  if (timeEl) timeEl.innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
 }
 
 // --- ボタン・カメラ操作 ---
