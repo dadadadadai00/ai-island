@@ -1,8 +1,8 @@
 // ============================================================================
 // 【分割AI通信モジュール 2/4：ai_camera.js】
-// ・キャラ視点カメラ（world.js）とAI視点カメラ（モニター撮影）の目線・座標の単一情報源
-// ・後方引き下がりを廃止し、本来キャラがいる目の中心位置（ズレゼロ）を両カメラで共用
-// ・湧き水（浅瀬）・海上・ほふく姿勢の高さ補正も ActionEngine 基準で完全統一
+// ・キャラ視点カメラ（world.js）とAI視点カメラ（モニター撮影）の目線・角度・画角の単一情報源
+// ・デフォルト画角（getUnifiedFpvBaseVFov）を完全統一し、ズーム倍率・距離感のズレをゼロ化
+// ・後方引き下がりを廃止し、本来キャラがいる目の中心位置を両カメラで共用
 // ============================================================================
 (function initAiCameraModule() {
   const SYS = window.AI_SYS;
@@ -27,7 +27,7 @@
     return Math.max(0.16, Math.min(0.86, 0.01 + 0.80 * sy));
   }
 
-  // 本来の目の位置（後ろへ引かず、キャラ自身の頭の中心位置にピタッと固定＝壁裏はみ出しゼロ）
+  // 本来の目の位置（後ろへ引かず、キャラ自身の頭の中心位置に固定＝壁裏はみ出しゼロ）
   function getSafeEyePosition(rx, ry, rz, lookYaw) {
     return {
       eyeX: rx,
@@ -39,6 +39,17 @@
   // 正面基準の初期角度（キャラ視点・AI視点共通）
   function getFaceLookOffsets() {
     return { yawOff: 0, pitch: (ROBOT.posture === 'crawl') ? -0.04 : -0.08, tag: '' };
+  }
+
+  // デフォルトの縦画角（vFov）をキャラ視点カメラとAI視点カメラで完全統一
+  function getUnifiedFpvBaseVFov(srcAspect, posture) {
+    const asp = (Number.isFinite(srcAspect) && srcAspect > 0.1)
+      ? srcAspect
+      : (window.innerWidth / Math.max(1, window.innerHeight));
+    const p = posture || (typeof ROBOT !== 'undefined' && ROBOT ? ROBOT.posture : 'stand');
+    const isCrawl = (p === 'crawl');
+    const portraitBoost = asp < 0.75 ? 10 : 0;
+    return isCrawl ? (68 + portraitBoost * 0.6) : (98 + portraitBoost);
   }
 
   function rotToShortDirName(rot) {
@@ -114,7 +125,6 @@
       const outH = narrowMode ? 340 : 360;
       const headerH = 26;
       const outAspect = outW / outH;
-      const targetHFovRad = (narrowMode ? 96 : 118) * (Math.PI / 180);
 
       let cropX = 0, cropY = 0, cropW = srcW, cropH = srcH;
       if (srcAspect > outAspect) {
@@ -125,8 +135,8 @@
         cropY = Math.floor((srcH - cropH) / 2);
       }
 
-      const fullHalfTanX = Math.tan(targetHFovRad / 2) * (srcW / cropW);
-      const vFovDeg = Math.min(126, Math.max(55, 2 * Math.atan(fullHalfTanX / srcAspect) * (180 / Math.PI)));
+      // キャラ視点カメラ（デフォルト・ズーム1.0）と完全に同じ画角を使用
+      const vFovDeg = getUnifiedFpvBaseVFov(srcAspect, ROBOT.posture);
 
       innerRobotCam.fov = vFovDeg;
       innerRobotCam.aspect = srcAspect;
@@ -187,6 +197,7 @@
     getSafeRobotEyeHeight,
     getSafeEyePosition,
     getFaceLookOffsets,
+    getUnifiedFpvBaseVFov,
     rotToShortDirName,
     getLogicalRobotWorldPos,
     captureRobotFirstPersonImage
