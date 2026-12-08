@@ -53,26 +53,21 @@
     }
     .gauge-box.health-hit-flash { animation: healthHitFlash 0.42s ease-in-out 3; }
 
-    .robot-status-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding-top: 5px; border-top: 1px solid #f1f5f9; gap: 4px; flex-wrap: nowrap; }
-    .area-info-row { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; padding-top: 4px; border-top: 1px dashed #e2e8f0; gap: 6px; font-size: 10px; font-weight: 800; }
-    .area-pill { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
-    .pet-pill { background: #fdf2f8; color: #be185d; border: 1px solid #fbcfe8; padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
-    .status-left-group { display: flex; align-items: center; gap: 4px; flex-shrink: 1; min-width: 0; }
-    .status-right-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-    .robot-id-tag { font-size: 11px; font-weight: 900; color: #334155; white-space: nowrap; }
-    .badge { font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 999px; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+    .robot-status-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding-top: 5px; border-top: 1px solid #f1f5f9; gap: 6px; flex-wrap: nowrap; }
+    .status-left-group { display: flex; align-items: center; gap: 5px; flex-shrink: 1; min-width: 0; }
+    .status-right-group { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .badge { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 999px; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
     .badge-days { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
     .badge-time { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
-    .badge-mood { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; cursor: pointer; }
     .btn-icon { width: 26px; height: 26px; border-radius: 50%; background: #f1f5f9; display: flex; justify-content: center; align-items: center; font-size: 14px; cursor: pointer; border: 1px solid #cbd5e1; flex-shrink: 0; }
 
-    #side-icon-column { position: fixed; top: 174px; right: 12px; display: flex; flex-direction: column; gap: 9px; z-index: 12; }
+    #side-icon-column { position: fixed; top: 146px; right: 12px; display: flex; flex-direction: column; gap: 9px; z-index: 12; }
     .side-circle-btn { width: 44px; height: 44px; background: rgba(255,255,255,0.96); border-radius: 50%; box-shadow: 0 4px 12px rgba(0,0,0,0.25); display: flex; justify-content: center; align-items: center; font-size: 20px; cursor: pointer; border: 2.5px solid #e2e8f0; position: relative; transition: transform 0.18s, background-color 0.18s, border-color 0.18s; }
     .side-circle-btn:active { transform: scale(0.92); }
     .side-circle-btn.cam-active { background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%); border-color: #fde047; box-shadow: 0 0 0 3px rgba(253,224,71,0.55), 0 6px 14px rgba(29,78,216,0.5); transform: scale(1.08); }
     .side-circle-btn.cam-active::after { content: 'ON'; position: absolute; bottom: -5px; right: -4px; background: #ef4444; color: #fff; font-size: 9px; font-weight: 900; padding: 1px 5px; border-radius: 999px; border: 1.5px solid #fff; line-height: 1.1; box-shadow: 0 2px 4px rgba(0,0,0,0.3); }
 
-    #fan-menu-wrapper { position: fixed; bottom: 300px; left: 50%; transform: translateX(-50%); width: 50px; height: 50px; z-index: 15; }
+    #fan-menu-wrapper { position: fixed; bottom: 236px; left: 50%; transform: translateX(-50%); width: 50px; height: 50px; z-index: 15; }
     #plus-main-btn { width: 50px; height: 50px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #e2e8f0; box-shadow: 0 4px 14px rgba(0,0,0,0.28); display: flex; justify-content: center; align-items: center; font-size: 28px; font-weight: bold; color: #334155; cursor: pointer; position: relative; z-index: 2; transition: transform 0.22s, background-color 0.22s; }
     #fan-menu-wrapper.open #plus-main-btn { transform: rotate(45deg); background: #f1f5f9; }
     .fan-item { position: absolute; top: 4px; left: 4px; width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 18px; cursor: pointer; opacity: 0; pointer-events: none; transform: translate(0,0) scale(0.4); transition: transform 0.26s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s; z-index: 1; }
@@ -83,15 +78,11 @@
     #fan-menu-wrapper.open .fan-item:nth-child(3) { transform: translate(76px, -48px) scale(1); }
 
     #bottom-panel { position: fixed; bottom: 0; left: 0; width: 100%; background: rgba(255,255,255,0.98); border-top-left-radius: 20px; border-top-right-radius: 20px; box-shadow: 0 -4px 20px rgba(0,0,0,0.2); padding: 10px 14px 12px; z-index: 10; display: flex; flex-direction: column; gap: 7px; }
-    .panel-header { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: #475569; }
-    .ai-badge { background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 10px; font-size: 10.5px; font-weight: bold; }
     #message-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 600; color: #1e293b; height: 62px; overflow-y: auto; line-height: 1.45; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
-    .action-history { font-size: 11px; color: #64748b; display: flex; justify-content: space-between; align-items: center; font-weight: 700; gap: 6px; }
-    .history-tag { background: #f1f5f9; padding: 2px 8px; border-radius: 8px; color: #334155; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 58%; }
     .btn-think { background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 100%); color: #fff; border: none; border-radius: 12px; padding: 11px; font-size: 15px; font-weight: 900; text-align: center; box-shadow: 0 4px 0 #2563eb; cursor: pointer; display: flex; justify-content: center; align-items: center; gap: 6px; }
     .btn-think:active { transform: translateY(3px); box-shadow: 0 1px 0 #2563eb; }
     .btn-think:disabled { opacity: 0.6; pointer-events: none; }
-    #toast { position: fixed; top: 156px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: bold; opacity: 0; pointer-events: none; transition: opacity 0.3s; z-index: 100; white-space: nowrap; }
+    #toast { position: fixed; top: 136px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: bold; opacity: 0; pointer-events: none; transition: opacity 0.3s; z-index: 100; white-space: nowrap; }
 
     .modal-overlay { position: fixed; inset: 0; width: 100%; height: 100dvh; background: rgba(15,23,42,0.75); z-index: 50; display: none; justify-content: center; align-items: center; padding: 12px 0; }
     .modal-overlay.active { display: flex; }
@@ -99,6 +90,14 @@
     .modal-close { position: absolute; top: 12px; right: 15px; font-size: 20px; font-weight: bold; color: #94a3b8; cursor: pointer; z-index: 10; }
     .modal-title { font-size: 15px; font-weight: 900; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
+    /* 📖 日記帳モーダル：固定ヘッダー＋スクロール本体＋固定フッター */
+    #modal-diary .modal-content { overflow: hidden; padding: 12px 14px; gap: 0; }
+    #diary-fixed-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
+    #diary-fixed-header .modal-close { position: static; line-height: 1; padding: 2px 4px; }
+    #diary-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 12px; }
+    #diary-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; }
+
+    /* ⚙️ 設定モーダル：固定タブ＋スクロール本体＋固定フッター */
     #modal-settings .modal-content { overflow: hidden; padding-bottom: 12px; }
     .settings-tab-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; flex-shrink: 0; }
     .settings-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 9px; padding: 7px 6px; font-size: 11.5px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
@@ -111,10 +110,6 @@
     .diary-six-cell { background: #fff; border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px 5px; font-size: 10.5px; font-weight: 900; color: #1e293b; text-align: center; }
     .diary-six-sub { font-size: 9px; font-weight: 700; color: #64748b; display: block; margin-top: 1px; }
 
-    .area-diary-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 6px 10px; font-size: 11px; font-weight: 800; color: #1e3a8a; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .spec-switch-row-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
-    .spec-chip { border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 5px 2px; font-size: 10px; font-weight: 800; text-align: center; background: #f8fafc; color: #475569; cursor: pointer; line-height: 1.2; }
-    .spec-chip.active { background: #fef9c3; border-color: #eab308; color: #854d0e; box-shadow: 0 0 0 1.5px rgba(234,179,8,0.25); }
     .bag-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; background: #f8fafc; padding: 7px; border-radius: 10px; border: 1px solid #e2e8f0; }
     .bag-slot { aspect-ratio: 1; background: #fff; border: 1px dashed #cbd5e1; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 17px; }
     .bag-slot.filled { border: 1px solid #93c5fd; background: #eff6ff; }
@@ -166,7 +161,7 @@
 
 <div id="canvas-container"></div>
 
-<!-- 上部パネル：基本6ゲージ（3列×2段・5段階管理＆点滅対応） -->
+<!-- 上部パネル：基本6ゲージ＋日数・時刻・設定ボタンのみ -->
 <div id="status-panel">
   <div class="gauge-grid-6">
     <div class="gauge-box" id="gauge-box-health">
@@ -196,23 +191,17 @@
   </div>
   <div class="robot-status-row">
     <div class="status-left-group">
-      <div class="robot-id-tag" id="ui-robot-id">🎲箱型・1号機</div>
       <div class="badge badge-days" id="ui-days">🌱 1日目</div>
       <div class="badge badge-time" id="ui-time">☀️ 朝 1/25</div>
     </div>
     <div class="status-right-group">
-      <div class="badge badge-mood" id="ui-mood" onclick="cycleBodyAndCrawlTest()" title="タップで体格切替">🙂通常(極小1・やせ1)</div>
       <button class="btn-icon" id="btn-settings" aria-label="設定">⚙️</button>
     </div>
-  </div>
-  <div class="area-info-row">
-    <span class="area-pill" id="ui-area-name">🏠 パステル島（3Dボクセル土台）</span>
-    <span class="pet-pill" id="ui-pet-badge">🍎 交換所 土0/5</span>
   </div>
 </div>
 
 <div id="side-icon-column">
-  <div class="side-circle-btn" id="diary-btn" title="日記帳（6ゲージ・キャラの特徴・記憶）">📖</div>
+  <div class="side-circle-btn" id="diary-btn" title="日記帳">📖</div>
   <div class="side-circle-btn" id="cam-ground-btn" title="外カメラ（地上・全体固定）">🌌</div>
   <div class="side-circle-btn" id="cam-ug-btn" title="外カメラ（地下・全体固定）">⛏️</div>
   <div class="side-circle-btn" id="cam-fpv-btn" title="内カメラ（キャラ視点）">🤖</div>
@@ -226,150 +215,112 @@
 </div>
 
 <div id="bottom-panel">
-  <div class="panel-header">
-    <span id="panel-header-title">💭 キャラのきもち（非プロンプト自律思考）</span>
-    <div class="ai-badge" id="ai-status">⏸️ 通信OFF(輪っか停止)</div>
-  </div>
   <div id="message-box">⚙️設定の通信トグルをONにするとGroqと通信して自由に動き始めるよ！</div>
-  <div class="action-history">
-    <span class="history-tag" id="history-action">👟 行動 待機中</span>
-    <span id="history-loc" style="color:#2563eb; font-weight:800;">🤖追従・地表</span>
-  </div>
   <button class="btn-think" id="btn-action">⚡ 今すぐ考える</button>
 </div>
 
 <div id="toast">💾 データを保存したよ</div>
 
-<!-- 📖 日記帳モーダル -->
+<!-- 📖 日記帳モーダル（固定ヘッダー＋スクロール本体＋固定フッター） -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
-  <div class="modal-content" data-allow-inner-scroll="1">
-    <div class="modal-close" onclick="closeModal('modal-diary')">✕</div>
-    <div class="modal-title">📖 1号機の日記帳（基本6ゲージ・キャラの特徴・記憶）</div>
-
-    <div style="display:flex; align-items:center; gap:10px; background:#f8fafc; padding:7px 10px; border-radius:12px; border:1px solid #e2e8f0; flex-shrink:0;">
-      <div style="font-size:26px;" id="diary-emo-icon">🙂</div>
-      <div style="flex:1; min-width:0;">
-        <div style="font-weight:900; font-size:12.5px; color:#1e293b;" id="diary-robo-name">1号機（🎲サイコロ箱型・生存 1日目）</div>
-        <div style="font-size:10px; color:#64748b;" id="diary-robo-height">現在：地表 / 高さ：極小(1) / 太さ：やせっちょ(1)</div>
-        <div style="font-size:10px; color:#0f766e; font-weight:800;" id="diary-step-rule">🪜 階段:0段 / 🧗 よじ登り:1段 / ✋ 素手掘り:1個(リーチ1段)</div>
-      </div>
+  <div class="modal-content">
+    <div id="diary-fixed-header">
+      <div class="modal-title">📖 日記帳</div>
+      <div class="modal-close" onclick="closeModal('modal-diary')">✕</div>
     </div>
 
-    <div class="diary-six-grid" id="diary-six-grid">
-      <div class="diary-six-cell">❤️ 体力：100<span class="diary-six-sub">良好</span></div>
-      <div class="diary-six-cell">💧 水分：100<span class="diary-six-sub">良好</span></div>
-      <div class="diary-six-cell">🍙 空腹：100<span class="diary-six-sub">良好</span></div>
-      <div class="diary-six-cell">⚡ 元気：100<span class="diary-six-sub">良好</span></div>
-      <div class="diary-six-cell">✨ 充実：60<span class="diary-six-sub">普通</span></div>
-      <div class="diary-six-cell">🎓 経験：0<span class="diary-six-sub">確定0＋当日0</span></div>
+    <div id="diary-scroll-body" data-allow-inner-scroll="1">
+      <div class="diary-six-grid" id="diary-six-grid">
+        <div class="diary-six-cell">❤️ 体力：100<span class="diary-six-sub">良好</span></div>
+        <div class="diary-six-cell">💧 水分：100<span class="diary-six-sub">良好</span></div>
+        <div class="diary-six-cell">🍙 空腹：100<span class="diary-six-sub">良好</span></div>
+        <div class="diary-six-cell">⚡ 元気：100<span class="diary-six-sub">良好</span></div>
+        <div class="diary-six-cell">✨ 充実：60<span class="diary-six-sub">普通</span></div>
+        <div class="diary-six-cell">🎓 経験：0<span class="diary-six-sub">確定0＋当日0</span></div>
+      </div>
+
+      <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">持ち物</div>
+      <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
+
+      <div class="rig-tab-bar" style="flex-shrink:0;">
+        <div class="rig-tab-btn active" id="tab-diary-base" onclick="switchDiaryParamTab('base')">🟢 キャラの特徴（0スタート・調整可）</div>
+        <div class="rig-tab-btn" id="tab-diary-hidden" onclick="switchDiaryParamTab('hidden')">🔴 裏ゲージ（0スタート・操作不可）</div>
+      </div>
+
+      <div class="lab-panel" id="diary-panel-base" style="flex-shrink:0;">
+        <div style="font-size:10px; font-weight:900; color:#1e3a8a; display:flex; justify-content:space-between;">
+          <span>✨ キャラの特徴（初期化時0）</span>
+          <span style="font-size:9px; color:#64748b;">※ぼうけん100＋裏100で滝落下</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">🗡️ ぼうけん</span>
+          <input type="range" min="0" max="100" id="param-adventure" class="param-slider" oninput="onTraitSliderInput('adventure', this.value)">
+          <span class="param-val" id="val-param-adventure">0 / 100</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">🎵 げいじゅつ</span>
+          <input type="range" min="0" max="100" id="param-art" class="param-slider" oninput="onTraitSliderInput('art', this.value)">
+          <span class="param-val" id="val-param-art">0 / 100</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">💪 ちから</span>
+          <input type="range" min="0" max="100" id="param-power" class="param-slider" oninput="onTraitSliderInput('power', this.value)">
+          <span class="param-val" id="val-param-power">0 / 100</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">💖 やさしさ</span>
+          <input type="range" min="0" max="100" id="param-kindness" class="param-slider" oninput="onTraitSliderInput('kindness', this.value)">
+          <span class="param-val" id="val-param-kindness">0 / 100</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">💡 かしこさ</span>
+          <input type="range" min="0" max="100" id="param-wisdom" class="param-slider" oninput="onTraitSliderInput('wisdom', this.value)">
+          <span class="param-val" id="val-param-wisdom">0 / 100</span>
+        </div>
+      </div>
+
+      <div class="lab-panel hidden-tab" id="diary-panel-hidden" style="display:none; flex-shrink:0;">
+        <div style="font-size:10px; font-weight:900; color:#9f1239; display:flex; justify-content:space-between;">
+          <span>🔒 裏ゲージ（体験蓄積・操作不可・ゲームオーバーで0）</span>
+          <span id="adv-total-badge" style="font-size:9px; color:#be123c;">冒険合計 0/200</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">🗡️ ぼうけん</span>
+          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-adventure" style="width:0%"></div></div>
+          <span class="eff-val-box" id="eff-val-adventure">裏0 (計0/200)</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">🎵 げいじゅつ</span>
+          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-art" style="width:0%"></div></div>
+          <span class="eff-val-box" id="eff-val-art">裏0 (計0/200)</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">💪 ちから</span>
+          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-power" style="width:0%"></div></div>
+          <span class="eff-val-box" id="eff-val-power">裏0 (計0/200)</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">💖 やさしさ</span>
+          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-kindness" style="width:0%"></div></div>
+          <span class="eff-val-box" id="eff-val-kindness">裏0 (計0/200)</span>
+        </div>
+        <div class="param-row">
+          <span class="param-label">💡 かしこさ</span>
+          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-wisdom" style="width:0%"></div></div>
+          <span class="eff-val-box" id="eff-val-wisdom">裏0 (計0/200)</span>
+        </div>
+      </div>
+
+      <div style="font-size:11px; font-weight:900; color:#854d0e; flex-shrink:0;">長期記憶</div>
+      <div class="long-mem-box" id="diary-long-memory">（まだ白紙です。眠る・休むを選ぶと今日の体験から個性が育ちます）</div>
+
+      <div style="font-size:11px; font-weight:bold; color:#475569; flex-shrink:0;">一時記憶</div>
+      <div id="diary-logs" data-allow-inner-scroll="1" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px; font-size:10.5px; color:#334155; min-height:86px; max-height:160px; overflow-y:auto; -webkit-overflow-scrolling:touch; touch-action:pan-y; line-height:1.45; flex-shrink:0;"></div>
     </div>
 
-    <div class="area-diary-box" style="flex-shrink:0;">
-      <div style="min-width:0;">
-        <div id="diary-area-label">📍 🏠 パステル島（5×5×5ボクセル立体空間）</div>
-        <div id="diary-pet-label" style="font-size:10px; color:#be185d;">🍎 西端交換所：土 0/5個</div>
-      </div>
+    <div id="diary-fixed-footer">
+      <button type="button" class="btn-sub" onclick="closeModal('modal-diary')">日記帳を閉じる</button>
     </div>
-
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
-      <span style="font-size:11px; font-weight:900; color:#0f766e;">📏 大きさ(高さ：分割1〜5ブロック)</span>
-      <button type="button" onclick="setTinySlimPreset()" style="font-size:9.5px; font-weight:900; padding:2px 7px; border-radius:6px; border:1px solid #14b8a6; background:#f0fdfa; color:#0f766e; cursor:pointer;">🧚 極小×やせっちょ(1×1)にする</button>
-    </div>
-    <div class="spec-switch-row-5" style="flex-shrink:0;">
-      <div class="spec-chip" id="size-chip-giant" onclick="changeRobotSizeFromDiary('giant')">巨大<br>(高5)</div>
-      <div class="spec-chip" id="size-chip-large" onclick="changeRobotSizeFromDiary('large')">大<br>(高4)</div>
-      <div class="spec-chip" id="size-chip-medium" onclick="changeRobotSizeFromDiary('medium')">標準<br>(高3)</div>
-      <div class="spec-chip" id="size-chip-small" onclick="changeRobotSizeFromDiary('small')">小<br>(高2)</div>
-      <div class="spec-chip" id="size-chip-tiny" onclick="changeRobotSizeFromDiary('tiny')">極小<br>(高1)</div>
-    </div>
-
-    <div style="font-size:11px; font-weight:900; color:#0f766e; flex-shrink:0;">🐛 太さ(横幅：分割1〜5ブロック)</div>
-    <div class="spec-switch-row-5" style="flex-shrink:0;">
-      <div class="spec-chip" id="body-chip-fat5" onclick="changeRobotBodyFromDiary('fat5')">でぶっちょ<br>(幅5)</div>
-      <div class="spec-chip" id="body-chip-fat4" onclick="changeRobotBodyFromDiary('fat4')">ちょいでぶ<br>(幅4)</div>
-      <div class="spec-chip" id="body-chip-normal3" onclick="changeRobotBodyFromDiary('normal3')">標準<br>(幅3)</div>
-      <div class="spec-chip" id="body-chip-slim2" onclick="changeRobotBodyFromDiary('slim2')">ちょいやせ<br>(幅2)</div>
-      <div class="spec-chip" id="body-chip-slim1" onclick="changeRobotBodyFromDiary('slim1')">やせっちょ<br>(幅1)</div>
-    </div>
-
-    <div class="rig-tab-bar" style="flex-shrink:0;">
-      <div class="rig-tab-btn active" id="tab-diary-base" onclick="switchDiaryParamTab('base')">🟢 キャラの特徴（0スタート・調整可）</div>
-      <div class="rig-tab-btn" id="tab-diary-hidden" onclick="switchDiaryParamTab('hidden')">🔴 裏ゲージ（0スタート・操作不可）</div>
-    </div>
-
-    <div class="lab-panel" id="diary-panel-base" style="flex-shrink:0;">
-      <div style="font-size:10px; font-weight:900; color:#1e3a8a; display:flex; justify-content:space-between;">
-        <span>✨ キャラの特徴（初期化時0）</span>
-        <span style="font-size:9px; color:#64748b;">※ぼうけん100＋裏100で滝落下</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">🗡️ ぼうけん</span>
-        <input type="range" min="0" max="100" id="param-adventure" class="param-slider" oninput="onTraitSliderInput('adventure', this.value)">
-        <span class="param-val" id="val-param-adventure">0 / 100</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">🎵 げいじゅつ</span>
-        <input type="range" min="0" max="100" id="param-art" class="param-slider" oninput="onTraitSliderInput('art', this.value)">
-        <span class="param-val" id="val-param-art">0 / 100</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">💪 ちから</span>
-        <input type="range" min="0" max="100" id="param-power" class="param-slider" oninput="onTraitSliderInput('power', this.value)">
-        <span class="param-val" id="val-param-power">0 / 100</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">💖 やさしさ</span>
-        <input type="range" min="0" max="100" id="param-kindness" class="param-slider" oninput="onTraitSliderInput('kindness', this.value)">
-        <span class="param-val" id="val-param-kindness">0 / 100</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">💡 かしこさ</span>
-        <input type="range" min="0" max="100" id="param-wisdom" class="param-slider" oninput="onTraitSliderInput('wisdom', this.value)">
-        <span class="param-val" id="val-param-wisdom">0 / 100</span>
-      </div>
-    </div>
-
-    <div class="lab-panel hidden-tab" id="diary-panel-hidden" style="display:none; flex-shrink:0;">
-      <div style="font-size:10px; font-weight:900; color:#9f1239; display:flex; justify-content:space-between;">
-        <span>🔒 裏ゲージ（体験蓄積・操作不可・ゲームオーバーで0）</span>
-        <span id="adv-total-badge" style="font-size:9px; color:#be123c;">冒険合計 0/200</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">🗡️ ぼうけん</span>
-        <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-adventure" style="width:0%"></div></div>
-        <span class="eff-val-box" id="eff-val-adventure">裏0 (計0/200)</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">🎵 げいじゅつ</span>
-        <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-art" style="width:0%"></div></div>
-        <span class="eff-val-box" id="eff-val-art">裏0 (計0/200)</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">💪 ちから</span>
-        <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-power" style="width:0%"></div></div>
-        <span class="eff-val-box" id="eff-val-power">裏0 (計0/200)</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">💖 やさしさ</span>
-        <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-kindness" style="width:0%"></div></div>
-        <span class="eff-val-box" id="eff-val-kindness">裏0 (計0/200)</span>
-      </div>
-      <div class="param-row">
-        <span class="param-label">💡 かしこさ</span>
-        <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-wisdom" style="width:0%"></div></div>
-        <span class="eff-val-box" id="eff-val-wisdom">裏0 (計0/200)</span>
-      </div>
-    </div>
-
-    <div style="font-size:11px; font-weight:900; color:#854d0e; flex-shrink:0;">🧠 長期記憶（睡眠時にAI自身が要約・更新）</div>
-    <div class="long-mem-box" id="diary-long-memory">（まだ白紙です。眠る・休むを選ぶと今日の体験から個性が育ちます）</div>
-
-    <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">🤲 素手で抱えている持ち物（性質タグ駆動）</div>
-    <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
-
-    <div style="font-size:11px; font-weight:bold; color:#475569; flex-shrink:0;">📝 一時記憶（直近5ページ）＆ 行動記録</div>
-    <div id="diary-logs" data-allow-inner-scroll="1" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px; font-size:10.5px; color:#334155; min-height:86px; max-height:150px; overflow-y:auto; -webkit-overflow-scrolling:touch; touch-action:pan-y; line-height:1.45; flex-shrink:0;"></div>
-    <button class="btn-sub" style="flex-shrink:0; margin-top:4px;" onclick="closeModal('modal-diary')">日記帳を閉じる</button>
   </div>
 </div>
 
