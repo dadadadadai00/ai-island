@@ -183,6 +183,11 @@
     return get(x, y, z) !== B.AIR;
   }
 
+  function isOpaqueTerrain(x, y, z) {
+    const id = get(x, y, z);
+    return id !== B.AIR && id !== B.BUILDING;
+  }
+
   function isLooseSoil(x, y, z) {
     return get(x, y, z) === B.LOOSE_SOIL;
   }
@@ -216,10 +221,10 @@
   }
 
   function isExposed(x, y, z) {
-    if (!isSolid(x, y, z)) return false;
-    return !isSolid(x + 1, y, z) || !isSolid(x - 1, y, z)
-      || !isSolid(x, y + 1, z) || !isSolid(x, y - 1, z)
-      || !isSolid(x, y, z + 1) || !isSolid(x, y, z - 1);
+    if (!isOpaqueTerrain(x, y, z)) return false;
+    return !isOpaqueTerrain(x + 1, y, z) || !isOpaqueTerrain(x - 1, y, z)
+      || !isOpaqueTerrain(x, y + 1, z) || !isOpaqueTerrain(x, y - 1, z)
+      || !isOpaqueTerrain(x, y, z + 1) || !isOpaqueTerrain(x, y, z - 1);
   }
 
   // --- 床・天井・屋根判定（すべて現在 y 以下のみを参照＝天井ワープ原理的にゼロ） ---
@@ -424,7 +429,7 @@
         }
       }
       for (let z = -5; z <= -1; z++) {
-        const topH = -z; // z=-5 -> 5段(0..4), z=-4 -> 4段(0..3) ... z=-1 -> 1段(0)
+        const topH = -z;
         for (let y = 0; y < topH; y++) {
           const blk = (y === topH - 1) ? B.GRASS_TOP : (y === topH - 2 ? B.GRASS_MID : B.SOIL);
           set(x, y, z, blk);
@@ -444,7 +449,7 @@
         const wy = y * CONST.SUB_SIZE + 0.10;
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           const id = grid[idxOf(x, y, z)];
-          if (id === B.AIR || id === B.BUILDING) continue; // 建物は専用モデルで描画
+          if (id === B.AIR || id === B.BUILDING) continue;
           if (!isExposed(x, y, z)) continue;
           cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
         }
@@ -521,6 +526,7 @@
   VW.get = get;
   VW.set = set;
   VW.isSolid = isSolid;
+  VW.isOpaqueTerrain = isOpaqueTerrain;
   VW.isLooseSoil = isLooseSoil;
   VW.isBuilding = isBuilding;
   VW.isSpringOverlap = isSpringOverlap;
