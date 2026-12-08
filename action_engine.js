@@ -2,10 +2,11 @@
 // 【共通動作エンジン：action_engine.js】
 // ・1分割ブロック（0.2単位）の外周フットプリント基準・辺隣接距離（dx + dz）
 // ・カメラ視界検知（広角クリア／将来走る用の狭視野フック付・壁遮蔽レイ判定・完全無料）
-// ・生命施設（湧き水・交換所）の到着時自動手帳記録＋AI自由手帳メモの永続管理
-// ・リンゴ等の一般物は生命施設枠に含めず、視界に映った時のみ通知（遠距離壁貫通レーダー廃止）
+// ・生命施設（湧き水・交換所）の到着時自動手帳記録＋AI自由手帳メモ（発見専用・重複＆行動ログ自動除外）
+// ・海からの上陸浮力補正（水面のみ+1段：極小でも平地の岸へ上陸可、高い崖は実際段差を通知）
+// ・横穴掘り時の上壁判定（横穴・上壁あり表示）
 // ・放物線落下ルール・豆腐型建物屋根着地・掘削の体格差ルール・湧き水浅瀬＆水しぶき
-// ・持ち物満杯時の pickup 不可表示修正・統合セーブ（exportState / importState）対応
+// ・持ち物満杯時の pickup 不可表示・統合セーブ（exportState / importState）対応
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -25,7 +26,7 @@
     EXCHANGE_NEED_SOIL: 5,
     EXCHANGE_ROOF_HEIGHT_SUB: 2, // 交換所の豆腐型天板高さ（2分割＝0.40単位）
     DRINK_FULL_THRESHOLD: 90,    // 水分90以上はお腹タプタプでdrink不可
-    MAX_AI_NOTEBOOK_MEMOS: 6     // AIが個性で自由に書き留める手帳メモ上限
+    MAX_AI_NOTEBOOK_MEMOS: 6     // AIが個性で自由に書き留める発見メモ上限
   };
 
   const ITEM_TAGS = AE.ITEM_TAGS = {
@@ -50,8 +51,8 @@
       dugCells: {},
       worldSubSoils: {},
       droppedItems: [],
-      notebookLocations: {}, // 到着時に自動記録する生命施設（areaId|id -> { areaId, id, name, absX, absZ, wRank, discoveredDay }）
-      aiNotebookMemos: [],   // AIが個性判断で自由に日記帳へ残す発見メモ（[{ day, turn, text }]）
+      notebookLocations: {},
+      aiNotebookMemos: [],
       inWater: false,
       inSpring: false,
       onBuildingId: '',
@@ -301,7 +302,7 @@
     return getFootprintEdgeDist(absX, absZ, wRank, sp.absX, sp.absZ, sp.wRank) === 0;
   }
 
-  // --- 生命に関わる固定施設一覧（湧き水・交換所のみ。リンゴ等の一般物は含めない） ---
+  // --- 生命に関わる固定施設一覧（湧き水・交換所のみ） ---
   function getVitalFacilitiesInArea(areaId = getCurAreaId()) {
     const list = [];
     if (areaId === 'home') {
@@ -339,7 +340,6 @@
     return list;
   }
 
-  // 到着時に生命施設を手帳へ自動記録（距離1以内・または浅瀬/屋根上）
   function checkAndRecordVitalLocations(absX, absZ, wRank, areaId = getCurAreaId()) {
     if (!AE.state.notebookLocations || typeof AE.state.notebookLocations !== 'object') {
       AE.state.notebookLocations = {};
@@ -372,19 +372,47 @@
     return newlyDiscovered;
   }
 
-  // AIの自由判断による日記帳メモを追加（リンゴの場所・気になる発見など）
+  // 文字列バイグラム類似度（似たメモの連続書き込み防止用）
+  function computeBigramSimilarity(a, b) {
+    const s1 = String(a || '').replace(/[\s。、,.!！?？・()（）「」]/g, '');
+    const s2 = String(b || '').replace(/[\s。、,.!！?？・()（）「」]/g, '');
+    if (!s1 || !s2) return 0;
+    if (s1 === s2) return 1;
+    if (s1.length < 2 || s2.length < 2) return 0;
+    const set1 = new Set();
+    for (let i = 0; i < s1.length - 1; i++) set1.add(s1.slice(i, i + 2));
+    let hit = 0;
+    const total2 = s2.length - 1;
+    for (let i = 0; i < total2; i++) {
+      if (set1.has(s2.slice(i, i + 2))) hit++;
+    }
+    return (2 * hit) / (set1.size + total2);
+  }
+
+  // AI自由メモ（発見専用フィルタ：単なる移動・試行・失敗ログや似た文面の連続書き込みを自動除外）
   function addAiNotebookMemo(text, turnNo = 0) {
     const clean = String(text || '').trim().replace(/\s+/g, ' ').slice(0, 60);
-    if (!clean) return false;
+    if (!clean || clean.length < 4) return false;
+    if (/^(なし|特になし|不要|空|none|null|-)$/i.test(clean)) return false;
+
+    // 発見・場所・アイテム系の具体的な言葉を含まない単なる行動予定・試行ログは保存しない
+    const hasDiscoveryKeyword = /(リンゴ|りんご|宝箱|湧き水|交換所|パステル花|丸い石|流木|オイル|草ブロック|洞窟|穴|秘密|住人|ミント|ルカ|発見|見つけ|見えた|落ち|生えて|置い|ある場所|座標|\(-?\d+,\s*-?\d+\))/.test(clean);
+    const isRoutineActionLog = /(予定|目指す|試みる|試みた|再挑戦|再度|もう一度|上陸成功|上陸でき|上れず|登れず|向かう|移動し|歩いた|泳いだ|泳いで|掘った|拾った|食べた|飲んだ|眠った|休んだ|押して)/.test(clean);
+    if (isRoutineActionLog && !hasDiscoveryKeyword) return false;
+
     if (!Array.isArray(AE.state.aiNotebookMemos)) AE.state.aiNotebookMemos = [];
-    // 同じ内容の重複連打を防止
-    const existingIdx = AE.state.aiNotebookMemos.findIndex(m => m && m.text === clean);
-    const dayNow = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
-    const entry = { day: dayNow, turn: turnNo || 0, text: clean };
-    if (existingIdx >= 0) {
-      AE.state.aiNotebookMemos.splice(existingIdx, 1);
+
+    // 既存メモと重複または高類似（60%以上）なら連打を弾く
+    for (let i = 0; i < AE.state.aiNotebookMemos.length; i++) {
+      const m = AE.state.aiNotebookMemos[i];
+      if (!m || !m.text) continue;
+      if (m.text === clean || computeBigramSimilarity(m.text, clean) >= 0.60) {
+        return false;
+      }
     }
-    AE.state.aiNotebookMemos.push(entry);
+
+    const dayNow = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
+    AE.state.aiNotebookMemos.push({ day: dayNow, turn: turnNo || 0, text: clean });
     while (AE.state.aiNotebookMemos.length > CONST.MAX_AI_NOTEBOOK_MEMOS) {
       AE.state.aiNotebookMemos.shift();
     }
@@ -403,7 +431,6 @@
     return { locations: locs, memos };
   }
 
-  // カメラ視界の壁遮蔽チェック（3Dグリッド上の軽量レイ判定・完全無料）
   function hasClearLineOfSight(sx, sy, sz, tx, ty, tz, selfW, targetW) {
     const dx = tx - sx, dy = ty - sy, dz = tz - sz;
     const dist = Math.hypot(dx, dy, dz);
@@ -431,7 +458,6 @@
     return true;
   }
 
-  // カメラビュー視界内（左・正面・右）の判定（歩く＝広角クリア、将来走る時のみ isRunning=true で狭視野）
   function classifyInCameraFov(selfX, selfZ, selfW, targetX, targetZ, targetW, rotY, isRunning = false) {
     const rA = getFootprintRect(selfX, selfZ, selfW);
     const rB = getFootprintRect(targetX, targetZ, targetW);
@@ -447,9 +473,8 @@
 
     const fwdDot = vx * fwdX + vz * fwdZ;
     const rightDot = vx * rightX + vz * rightZ;
-    const relAngle = Math.atan2(rightDot, fwdDot); // 負＝左、正＝右
+    const relAngle = Math.atan2(rightDot, fwdDot);
 
-    // 歩く＝基本クリア（広角約±62°＝カメラ映像と一致）、将来走る時のみ正面約±22°
     const maxHalfFov = isRunning ? 0.39 : 1.08;
     if (Math.abs(relAngle) > maxHalfFov) {
       return { visible: false, sector: '', relAngle };
@@ -461,17 +486,15 @@
     return { visible: true, sector, relAngle };
   }
 
-  // カメラ視界（生命施設＋見かけた一般物）と到着済み手帳の統合サマリー（0円計算）
   function getCameraVisionAndNotebookSummary(opts = {}) {
     const areaId = getCurAreaId();
     const stats = getBodyStats();
     const { absX, absZ } = getRobotAbsPos();
     const baseSubY = getRobotBaseSubY();
     const rotY = (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI;
-    const isRunning = Boolean(opts.isRunning); // 歩くは基本false（左右クリア）
+    const isRunning = Boolean(opts.isRunning);
     const eyeSubY = baseSubY + Math.max(0.9, stats.bodyHeight * 0.78);
 
-    // 現在地で未記録の生命施設に到着していれば自動記録
     checkAndRecordVitalLocations(absX, absZ, stats.wRank, areaId);
 
     const facilities = getVitalFacilitiesInArea(areaId);
@@ -500,7 +523,6 @@
           : `預け${dep}/${need}`;
       }
 
-      // 視界チェック（距離1以内は足元・目の前のため視界内扱い、それ以外は広角FOV＋壁遮蔽判定）
       let inSight = false;
       let sectorLabel = '';
       if (dist <= 1) {
@@ -515,9 +537,7 @@
       }
 
       if (inSight) {
-        const posTag = (sectorLabel === '足元' || sectorLabel === '目の前')
-          ? `${sectorLabel}(${dirName}${dist})`
-          : `${sectorLabel}(${dirName}${dist})`;
+        const posTag = `${sectorLabel}(${dirName}${dist})`;
         const recTag = isRecorded ? '・手帳済' : '・未到着';
         visibleVitals.push(`${posTag}:${f.name}(${statusNote}${recTag})`);
       }
@@ -527,7 +547,6 @@
       }
     });
 
-    // 一般の落ちている物（リンゴ・花・石等）：生命施設枠には含めず、視界に映った物のみさりげなく見える（壁裏は不可）
     const visibleGeneralItems = [];
     const seenGeneral = new Set();
     const pushGeneralIfVisible = (label, tx, ty, tz, itemId) => {
@@ -1123,6 +1142,15 @@
     return Object.assign(best, { stepKind, splash: false, rotY });
   }
 
+  // 海面から陸へ上がる際の岸の高さ差計測（正確な失敗メッセージ用）
+  function measureLandWallDiffFromSea(nextAbsX, nextAbsZ, seaSubY, areaId = getCurAreaId()) {
+    let topY = seaSubY;
+    while (topY < seaSubY + 25 && (hasSolidTerrainAtAbsSubY(nextAbsX, topY, nextAbsZ) || hasLooseSoilAtSubY(nextAbsX, topY, nextAbsZ, areaId))) {
+      topY++;
+    }
+    return Math.max(0, topY - seaSubY);
+  }
+
   function evaluateStepTarget(nextAbsX, nextAbsZ, curBaseSubY, curPosture, stats, extraClimb = 0, hooks = {}, moveOpts = {}) {
     const effHooks = resolveHooks(hooks);
     const fromInSpring = Boolean(moveOpts.fromInSpring);
@@ -1187,8 +1215,10 @@
       };
     }
 
+    // 海面（diveDepth === 0）から陸の岸へ上がるときだけ浮力補正（+1段）を付与
+    const seaLandingBuoyancy = (AE.state.inWater && (AE.state.diveDepth || 0) === 0 && isInsideLandAbs(nextAbsX, nextAbsZ)) ? 1 : 0;
     const { minOff, maxOff } = getFootprintBounds(stats.wRank);
-    const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb;
+    const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb + seaLandingBuoyancy;
     const footSamples = [];
 
     for (let ox = minOff; ox <= maxOff; ox++) {
@@ -1205,11 +1235,15 @@
           }
         }
         if (openY === null) {
+          const wallDiff = measureLandWallDiffFromSea(cx, cz, curBaseSubY, areaId);
           return {
             ok: false,
+            wallDiff,
             reason: curPosture === 'crawl'
               ? 'しゃがみ姿勢では登れない段差・積み土'
-              : `高さが届かない壁・積み土（よじ登り上限${stats.climbMax}段）`
+              : (seaLandingBuoyancy > 0
+                ? `岸が+${wallDiff}段あり高すぎる（上陸上限${maxClimbUp}段）`
+                : `高さが届かない壁・積み土（よじ登り上限${stats.climbMax}段）`)
           };
         }
 
@@ -1230,7 +1264,7 @@
     const diffSub = destFloorY - curBaseSubY;
 
     if (diffSub > maxClimbUp) {
-      return { ok: false, reason: `段差が急で登れない（+${diffSub}段）` };
+      return { ok: false, wallDiff: diffSub, reason: `段差が急で登れない（+${diffSub}段）` };
     }
 
     const stepUpTol = Math.max(maxClimbUp, Math.max(0, curBaseSubY - destFloorY) + maxClimbUp);
@@ -1382,7 +1416,7 @@
     return list;
   }
 
-  // --- AI視界サマリー（持ち物満杯時の pickup可 誤表示修正済み） ---
+  // --- AI視界サマリー（横穴・上壁あり判定＆海面浮力補正込みの岸表示対応） ---
   function getSurroundingsSummary(hooks = {}) {
     const effHooks = resolveHooks(hooks);
     const areaId = getCurAreaId();
@@ -1444,24 +1478,49 @@
       }
 
       const hasWallAtFoot = hasSolidTerrainAtAbsSubY(tx, baseSubY, tz);
+      const seaBuoyancy = (AE.state.inWater && (AE.state.diveDepth || 0) === 0 && isInsideLandAbs(tx, tz)) ? 1 : 0;
+      const effClimbLimit = stats.climbMax + seaBuoyancy;
       let effectiveTop;
       let loose = 0;
+
       if (hasWallAtFoot) {
         let topY = baseSubY;
         while (topY < baseSubY + 25 && hasSolidTerrainAtAbsSubY(tx, topY, tz)) topY++;
         loose = getLooseSoilAtFloor(tx, tz, topY, areaId);
         effectiveTop = topY + loose;
-      } else {
-        const floorY = findFloorSubYBelow(tx, tz, baseSubY + 1);
-        loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
-        effectiveTop = floorY + loose;
+        const diff = effectiveTop - baseSubY;
+
+        if (diff > effClimbLimit) notes.push(`${d.name}:壁+${diff}`);
+        else if (seaBuoyancy > 0) notes.push(`${d.name}:岸+${diff}(上陸可)`);
+        else notes.push(`${d.name}:+${diff}${loose > 0 ? `(土${loose})` : ''}`);
+        if (loose > 0) nearSoils.push(`${d.name}土${loose}`);
+        return;
       }
+
+      // 足元が空いている場合：横穴（上に壁・天井が被さっているか）をチェック
+      const floorY = findFloorSubYBelow(tx, tz, baseSubY + 1);
+      loose = getLooseSoilAtFloor(tx, tz, floorY, areaId);
+      effectiveTop = floorY + loose;
       const diff = effectiveTop - baseSubY;
 
-      if (hasWallAtFoot && diff > stats.climbMax) notes.push(`${d.name}:壁+${diff}`);
-      else if (diff > 0) notes.push(`${d.name}:+${diff}${loose > 0 ? `(土${loose})` : ''}`);
-      else if (diff < 0) notes.push(`${d.name}:${diff}`);
-      else notes.push(`${d.name}:平`);
+      let hasOverheadWall = false;
+      for (let up = 1; up <= 10; up++) {
+        if (hasSolidTerrainAtAbsSubY(tx, effectiveTop + up, tz)) {
+          hasOverheadWall = true;
+          break;
+        }
+      }
+
+      if (hasOverheadWall) {
+        const diffPart = diff === 0 ? '' : (diff > 0 ? `+${diff}` : `${diff}`);
+        notes.push(`${d.name}:横穴${diffPart}(上壁あり)`);
+      } else if (diff > 0) {
+        notes.push(`${d.name}:+${diff}${loose > 0 ? `(土${loose})` : ''}`);
+      } else if (diff < 0) {
+        notes.push(`${d.name}:${diff}`);
+      } else {
+        notes.push(`${d.name}:平`);
+      }
       if (loose > 0) nearSoils.push(`${d.name}土${loose}`);
     });
 
@@ -1891,7 +1950,17 @@
         const curSeaY = getRobotBaseSubY();
         const ev = evaluateStepTarget(nx, nz, curSeaY, 'swim', stats, 0, effHooks, { fromInSpring: false });
         if (!ev.ok) {
-          return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `岸が高く上がれず（${ev.reason}・岸の上2段を素手で削ると登れる）` };
+          const wallDiff = Number.isFinite(ev.wallDiff) ? ev.wallDiff : measureLandWallDiffFromSea(nx, nz, curSeaY, areaId);
+          const hint = (AE.state.diveDepth > 0)
+            ? 'まずdive(target:up)で水面へ浮上してから上陸する必要あり'
+            : (wallDiff > 0
+              ? `岸が+${wallDiff}段あり高すぎる（左右の低い平地岸へ泳ぐか、正面をdigで削る必要あり）`
+              : ev.reason);
+          return {
+            ok: false, motionHint: 'swim',
+            actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`,
+            physicalResult: `海から${dName}へ上陸失敗：${hint}`
+          };
         }
         AE.state.inWater = false; AE.state.inSpring = Boolean(ev.enterSpring); AE.state.onBuildingId = ''; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
         applyAbsPositionToRobot(nx, nz, ev.destSubY, ev.nextPosture);
