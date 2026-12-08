@@ -1,6 +1,8 @@
 // ============================================================================
 // 【分割AI通信モジュール 4/4：ai_monitor_ui.js】
-// ・1ターン答え合わせ2タブモーダル（送信データ・AI要約・実行結果のコピペ確認）
+// ・1ターン答え合わせ2タブモーダル（文字重なり解消・送信データ・AI要約・実行結果のコピペ確認）
+// ・カメラ視界（歩く＝クリア／将来走る用暗部UI温存）＋到着済み手帳地図＆AI自由メモ表示
+// ・既存の📖日記帳モーダル上部へも「📍手帳の地図＆📝AI自由メモ」を自動表示
 // ・①自動タイムマシン（直前5ターン巻き戻し）＆②直前の実AI判断再テスト（API消費ゼロ）UI
 // ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・巻き戻し操作）
 // ・「本当の輪っか」可視化インジケーター（ゾーン🔥バッジ連動）
@@ -44,6 +46,52 @@
     return Array.from(document.querySelectorAll('.modal-overlay')).some(
       el => el.classList.contains('active') || (el.style.display && el.style.display !== 'none')
     );
+  }
+
+  // --- 手帳の地図（到着済み生命施設）＆AI自由メモ HTML生成 ---
+  function buildNotebookHtml() {
+    const AE = window.ActionEngine;
+    const data = (AE && typeof AE.getNotebookSummaryData === 'function')
+      ? AE.getNotebookSummaryData()
+      : { locations: [], memos: [] };
+
+    const locHtml = data.locations.length
+      ? data.locations.map(l =>
+          `<span style="display:inline-block;background:#e0f2fe;border:1px solid #38bdf8;color:#075985;border-radius:6px;padding:1px 6px;margin:1px 3px 1px 0;font-weight:800;">${API.escapeHtml(l.icon || '📍')}${API.escapeHtml(l.name)}(${l.absX},${l.absZ})</span>`
+        ).join('')
+      : '<span style="color:#64748b;">まだ未到着（湧き水・交換所へ到着すると自動記録）</span>';
+
+    const memoHtml = data.memos.length
+      ? data.memos.slice().reverse().map(m =>
+          `<div style="margin-top:2px;color:#334155;">・${API.escapeHtml(m.text)} <span style="color:#64748b;font-size:9px;">(${m.day}日目)</span></div>`
+        ).join('')
+      : '<div style="color:#64748b;">まだ自由メモなし（見つけたリンゴや宝箱などをAIの個性で記録）</div>';
+
+    return `
+      <div style="font-size:10px;line-height:1.45;">
+        <div><strong>📍 到着済み地図：</strong>${locHtml}</div>
+        <div style="margin-top:3px;"><strong>📝 AIの自由メモ：</strong>${memoHtml}</div>
+      </div>
+    `;
+  }
+
+  // 既存の📖日記帳モーダル（#modal-diary）上部へ手帳地図＆自由メモを同期表示
+  function syncDiaryNotebookPanel() {
+    const diaryModal = document.getElementById('modal-diary');
+    if (!diaryModal) return;
+    const content = diaryModal.querySelector('.modal-content');
+    if (!content) return;
+
+    let box = document.getElementById('diary-notebook-summary-box');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'diary-notebook-summary-box';
+      box.style.cssText = 'flex-shrink:0;background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:7px 9px;margin-bottom:4px;';
+      const titleEl = content.querySelector('.modal-title');
+      if (titleEl && titleEl.nextSibling) content.insertBefore(box, titleEl.nextSibling);
+      else content.insertBefore(box, content.firstChild);
+    }
+    box.innerHTML = buildNotebookHtml();
   }
 
   // --- ①自動タイムマシン＆②再テストボタンの表示同期 ---
@@ -101,6 +149,7 @@
     const res = CORE.rewindOneTurn();
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
     syncTimeMachineButtonsUI();
+    syncDiaryNotebookPanel();
     if (fromSettings) {
       if (res && res.ok && typeof closeModal === 'function') closeModal('modal-settings');
     } else {
@@ -111,10 +160,10 @@
   function handleReplayClick() {
     if (autoPlayEnabled) stopAutoPlay('🔁 再テストのため自動思考を停止しました');
     if (typeof CORE.replayLastDecision !== 'function') return;
-    // 3D画面上でキャラの動きを目視確認できるよう先にモニターを閉じる
     closeVisionMonitor();
     const res = CORE.replayLastDecision();
     syncTimeMachineButtonsUI();
+    syncDiaryNotebookPanel();
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
   }
 
@@ -128,7 +177,7 @@
     wrap.style.cssText = 'background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:5px 8px;display:flex;flex-direction:column;gap:4px;transition:all 0.25s;';
     wrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:3px;font-size:10px;font-weight:900;text-align:center;">
-        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 状況・記憶</span>
+        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 視界・手帳</span>
         <span style="color:#64748b;">➡</span>
         <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai判断</span>
         <span style="color:#64748b;">➡</span>
@@ -185,6 +234,7 @@
     }
     if (line && detailText) line.innerText = detailText;
     syncTimeMachineButtonsUI();
+    syncDiaryNotebookPanel();
   }
 
   function updateAutoPlayButtonUI() {
@@ -287,7 +337,7 @@
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
     if (!a.hasData) {
-      const p = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
+      const p = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
       return [
         '=== 【通信前プレビュー（まだ1ターン未実行）】 ===',
         `向いている方角: ${CAM.rotToShortDirName(ROBOT.rotY || 0)}`,
@@ -298,7 +348,7 @@
     const lines = [
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
       `使用モデル: ${a.modelId} / 向き: ${a.facingBefore} → ${a.facingAfter}`,
-      '', '--- [1] AIへ送信した事実データ・3層記憶 ---', a.promptText || '(なし)',
+      '', '--- [1] AIへ送信した事実データ・視界・手帳・3層記憶 ---', a.promptText || '(なし)',
       '', '--- [2] AIからの返答（判断・表現・記憶要約） ---'
     ];
     if (a.error) {
@@ -306,6 +356,7 @@
     } else {
       lines.push(`気持ち枠: ${a.thoughtText}`);
       lines.push(`選んだ行動 / 方角: ${a.actionId} / ${a.dirName} (対象:${a.targetVal})`);
+      if (a.diaryMemo) lines.push(`手帳メモ: ${a.diaryMemo}`);
       lines.push(`モーション: ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
     }
     lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`, '================================================');
@@ -402,6 +453,7 @@
         resetZoom();
         if (nowVis) {
           syncTimeMachineButtonsUI();
+          syncDiaryNotebookPanel();
           if (autoPlayEnabled) stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました');
         }
       }
@@ -474,8 +526,9 @@
     }
   }
 
-  function applyDimOverlayState(isMovingDim) {
-    currentDimMoving = Boolean(isMovingDim);
+  // 歩く＝基本クリア、走行（将来追加）時の暗部オーバーレイを温存
+  function applyDimOverlayState(isRunningDim) {
+    currentDimMoving = Boolean(isRunningDim);
     const lM = document.getElementById('mon-dim-left'), rM = document.getElementById('mon-dim-right');
     const cBtn = document.getElementById('btn-dim-clear'), mBtn = document.getElementById('btn-dim-move');
     if (lM) lM.style.opacity = currentDimMoving ? '1' : '0';
@@ -498,6 +551,8 @@
     }
 
     syncTimeMachineButtonsUI();
+    const nbBox = document.getElementById('mon-notebook-box');
+    if (nbBox) nbBox.innerHTML = buildNotebookHtml();
 
     const metaEl = document.getElementById('mon-meta'), imgEl = document.getElementById('mon-img');
     const pLblEl = document.getElementById('mon-prompt-label'), pEl = document.getElementById('mon-prompt');
@@ -517,10 +572,12 @@
         if (rSumEl) rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
       } else {
         const goalLine = a.goalText ? `<div><strong>🧠 目標・記憶状態：</strong>${API.escapeHtml(a.goalText)}</div>` : '';
+        const memoLine = a.diaryMemo ? `<div><strong>📝 手帳メモ記録：</strong>${API.escapeHtml(a.diaryMemo)}</div>` : '';
         if (rSumEl) {
           rSumEl.innerHTML = [
             goalLine,
             `<div><strong>💬 気持ち枠：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
+            memoLine,
             `<div><strong>🧭 行動 / 方角：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ <strong>${API.escapeHtml(a.dirName)}</strong>　<strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
           ].filter(Boolean).join('');
         }
@@ -531,11 +588,11 @@
 
     if (isBefore) {
       if (!a.hasData) {
-        const live = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
+        const live = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
         if (metaEl) metaEl.innerText = `未実行（通信前） ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
         if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
-        applyDimOverlayState(live.isMoving);
-        if (pLblEl) pLblEl.innerText = '📤 AIへ送る予定の事実データ（送信前）';
+        applyDimOverlayState(Boolean(live.isMoving));
+        if (pLblEl) pLblEl.innerText = '📤 AIへ送る予定の視界・手帳・事実データ（送信前）';
         if (pEl) { pEl.textContent = live.promptText || ''; pEl.scrollTop = 0; }
         fillReply('📥 AIからの返答（判断・表現・記憶要約）');
         return;
@@ -545,20 +602,20 @@
         if (a.beforeImageUrl) {
           imgEl.src = a.beforeImageUrl;
         } else {
-          const fallbackLive = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
+          const fallbackLive = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
           if (fallbackLive.fpvImageUrl) imgEl.src = fallbackLive.fpvImageUrl;
         }
       }
-      applyDimOverlayState(a.isMovingBefore);
-      if (pLblEl) pLblEl.innerText = '📤 AIへ送信した事実データ・3層記憶';
+      applyDimOverlayState(Boolean(a.isMovingBefore));
+      if (pLblEl) pLblEl.innerText = '📤 AIへ送信した視界・手帳・3層記憶';
       if (pEl) { pEl.textContent = a.promptText || ''; pEl.scrollTop = 0; }
       fillReply('📥 AIからの返答（判断・表現・記憶要約）');
     } else {
-      const live = CORE.buildPerceptionPayload('map', ST.lastTurnWasMoving);
+      const live = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
       if (metaEl) metaEl.innerText = `${a.hasData ? `第${a.turnNo}ターン後(${a.day}日目 ${a.time})` : '現在状態（未実行）'} ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
       if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
-      applyDimOverlayState(live.isMoving);
-      if (pLblEl) pLblEl.innerText = '📤 現在の状態データ（次に送る情報）';
+      applyDimOverlayState(Boolean(live.isMoving));
+      if (pLblEl) pLblEl.innerText = '📤 現在の視界・手帳・状態データ（次に送る情報）';
       if (pEl) { pEl.textContent = live.promptText || ''; pEl.scrollTop = 0; }
       fillReply('📥 直前ターンのAI返答');
     }
@@ -572,6 +629,8 @@
     renderUnifiedMonitor(initialTab || (ST.lastTurnAudit.hasData ? 'before' : 'after'));
     modal.style.display = 'flex';
     modal.classList.add('active');
+    const mc = modal.querySelector('.modal-content');
+    if (mc) mc.scrollTop = 0;
   }
 
   function closeVisionMonitor() {
@@ -608,6 +667,7 @@
   function injectVisionControlsUI() {
     injectTrueLoopVisualizer();
     injectAutoPlayButton();
+    syncDiaryNotebookPanel();
 
     const settingsModal = document.getElementById('modal-settings');
     if (settingsModal && !document.getElementById('setting-auto-interval')) {
@@ -651,29 +711,34 @@
 
     if (!document.getElementById('modal-ai-vision')) {
       const overlay = document.createElement('div');
-      overlay.id = 'modal-ai-vision'; overlay.className = 'modal-overlay'; overlay.style.display = 'none';
+      overlay.id = 'modal-ai-vision';
+      overlay.className = 'modal-overlay';
+      overlay.style.cssText = 'display:none;z-index:2000;padding:12px 10px;box-sizing:border-box;';
       overlay.innerHTML = `
-        <div class="modal-content" style="max-height:92vh;gap:7px;">
-          <div class="modal-close" id="btn-close-vision-mon-x">✕</div>
-          <div class="modal-title" style="font-size:14px;">👁️ 1ターン答え合わせ（データ駆動・記憶循環）</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <div class="modal-content" style="max-height:88vh;overflow-y:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;padding:14px 12px;">
+          <div style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="modal-title" style="font-size:13.5px;margin:0;padding:0;text-align:left;">👁️ 1ターン答え合わせ（視界・手帳・記憶）</div>
+            <button type="button" id="btn-close-vision-mon-x" style="border:none;background:#e2e8f0;color:#334155;width:28px;height:28px;border-radius:999px;font-size:13px;font-weight:900;cursor:pointer;flex-shrink:0;">✕</button>
+          </div>
+          <div style="flex-shrink:0;display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             <button type="button" id="btn-tab-before" style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏪ 今すぐ考える前</button>
             <button type="button" id="btn-tab-after"  style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏩ 考えた結果</button>
           </div>
-          <div id="mon-tm-box" style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:9px;padding:6px 7px;display:flex;flex-direction:column;gap:5px;">
+          <div id="mon-tm-box" style="flex-shrink:0;background:#fffbeb;border:1.5px solid #f59e0b;border-radius:9px;padding:6px 7px;display:flex;flex-direction:column;gap:5px;">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
               <button type="button" id="btn-mon-rewind-turn" style="padding:7px 5px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:900;cursor:pointer;">⏪ 1ターン戻す</button>
               <button type="button" id="btn-mon-replay-turn" style="padding:7px 5px;border:1.5px solid #0284c7;border-radius:8px;background:#e0f2fe;color:#075985;font-size:10.5px;font-weight:900;cursor:pointer;">🔁 再テスト</button>
             </div>
-            <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.3;"></div>
+            <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.35;"></div>
           </div>
-          <div id="mon-meta" style="font-size:10px;font-weight:800;color:#0369a1;background:#f0f9ff;padding:5px 8px;border-radius:8px;border:1px solid #bae6fd;"></div>
-          <div id="mon-img-wrap" style="background:#0f172a;padding:6px;border-radius:10px;">
+          <div id="mon-meta" style="flex-shrink:0;font-size:10px;font-weight:800;color:#0369a1;background:#f0f9ff;padding:5px 8px;border-radius:8px;border:1px solid #bae6fd;"></div>
+          <div id="mon-notebook-box" style="flex-shrink:0;background:#f8fafc;border:1.5px solid #94a3b8;border-radius:9px;padding:6px 8px;"></div>
+          <div id="mon-img-wrap" style="flex-shrink:0;background:#0f172a;padding:6px;border-radius:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
               <span style="font-size:11px;color:#f8fafc;font-weight:900;">📷 キャラの視点3D</span>
               <div style="display:inline-flex;background:#1e293b;border:1px solid #334155;border-radius:999px;padding:2px;gap:2px;">
-                <button type="button" id="btn-dim-clear" style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">クリア</button>
-                <button type="button" id="btn-dim-move"  style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">移動視点</button>
+                <button type="button" id="btn-dim-clear" style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">クリア(歩行)</button>
+                <button type="button" id="btn-dim-move"  style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">走行視点</button>
               </div>
             </div>
             <div style="position:relative;width:100%;overflow:hidden;border-radius:8px;border:1px solid #38bdf8;background:#020617;">
@@ -682,14 +747,14 @@
               <div id="mon-dim-right" style="position:absolute;top:0;right:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
             </div>
           </div>
-          <div id="mon-prompt-label" style="font-size:11px;font-weight:900;color:#334155;"></div>
-          <pre id="mon-prompt" data-allow-inner-scroll="1" style="background:#0f172a;color:#e2e8f0;padding:8px;border-radius:10px;font-size:10px;line-height:1.35;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:135px;white-space:pre-wrap;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
-          <div id="mon-reply-label" style="font-size:11px;font-weight:900;color:#334155;"></div>
-          <div id="mon-reply-summary" style="background:#f0fdf4;border:1.5px solid #86efac;color:#14532d;padding:6px 8px;border-radius:9px;font-size:10.5px;line-height:1.45;min-height:54px;"></div>
-          <pre id="mon-raw-json" data-allow-inner-scroll="1" style="background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;padding:6px 7px;border-radius:8px;font-size:9.5px;line-height:1.3;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:56px;white-space:pre-wrap;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
-          <div id="mon-phys-result" style="background:#fffbeb;border:1.5px solid #fcd34d;color:#78350f;padding:5px 8px;border-radius:8px;font-size:10.5px;line-height:1.35;"></div>
-          <button type="button" id="btn-copy-turn-report" class="btn-primary" style="padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;margin-top:2px;">📋 1ターン答え合わせをコピペ</button>
-          <button type="button" id="btn-close-vision-mon" class="btn-sub" style="font-size:11.5px;">閉じる</button>
+          <div id="mon-prompt-label" style="flex-shrink:0;font-size:11px;font-weight:900;color:#334155;"></div>
+          <pre id="mon-prompt" data-allow-inner-scroll="1" style="flex-shrink:0;background:#0f172a;color:#e2e8f0;padding:8px;border-radius:10px;font-size:10px;line-height:1.38;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:140px;white-space:pre-wrap;word-break:break-word;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
+          <div id="mon-reply-label" style="flex-shrink:0;font-size:11px;font-weight:900;color:#334155;"></div>
+          <div id="mon-reply-summary" style="flex-shrink:0;background:#f0fdf4;border:1.5px solid #86efac;color:#14532d;padding:7px 8px;border-radius:9px;font-size:10.5px;line-height:1.5;word-break:break-word;"></div>
+          <pre id="mon-raw-json" data-allow-inner-scroll="1" style="flex-shrink:0;background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;padding:6px 7px;border-radius:8px;font-size:9.5px;line-height:1.35;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:68px;white-space:pre-wrap;word-break:break-word;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
+          <div id="mon-phys-result" style="flex-shrink:0;background:#fffbeb;border:1.5px solid #fcd34d;color:#78350f;padding:6px 8px;border-radius:8px;font-size:10.5px;line-height:1.4;word-break:break-word;"></div>
+          <button type="button" id="btn-copy-turn-report" class="btn-primary" style="flex-shrink:0;padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;margin-top:2px;">📋 1ターン答え合わせをコピペ</button>
+          <button type="button" id="btn-close-vision-mon" class="btn-sub" style="flex-shrink:0;font-size:11.5px;">閉じる</button>
         </div>
       `;
       document.body.appendChild(overlay);
@@ -719,19 +784,21 @@
     }
     enablePinchZoomOnAllModals();
     syncTimeMachineButtonsUI();
+    syncDiaryNotebookPanel();
   }
 
   SYS.ui = {
     openVisionMonitor, closeVisionMonitor,
     enablePinchZoomOnAllModals, resetAllModalZooms,
     buildTurnCopyText, setAutoPlay, stopAutoPlay, isAutoPlay: () => autoPlayEnabled,
-    setTrueLoopState, syncTimeMachineButtonsUI
+    setTrueLoopState, syncTimeMachineButtonsUI, syncDiaryNotebookPanel
   };
 
   injectVisionControlsUI();
   setTimeout(() => {
     enablePinchZoomOnAllModals();
     syncTimeMachineButtonsUI();
+    syncDiaryNotebookPanel();
   }, 500);
   CORE.setEnabled(ST.commEnabled);
   CORE.setVisionMode(ST.visionMode);
