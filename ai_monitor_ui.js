@@ -1,8 +1,8 @@
 // ============================================================================
-// 【分割AI通信モジュール 4/4：ai_monitor_ui.js】
+// 【新土台 8/8：ai_monitor_ui.js】
 // ・1ターン答え合わせ2タブモーダル（文字重なり解消・送信データ・AI要約・実行結果のコピペ確認）
-// ・カメラ視界（歩く＝クリア／将来走る用暗部UI温存）＋到着済み手帳地図＆AI自由メモ表示
-// ・既存の📖日記帳モーダル上部へも「📍手帳の地図＆📝AI自由メモ」を自動表示
+// ・カメラ視界（歩く＝クリア／将来走る用暗部UI温存）＋到着済み手帳地図＆AI発見メモ表示
+// ・既存の📖日記帳モーダル上部へも「📍手帳の地図＆📝AI発見メモ」を自動表示
 // ・①自動タイムマシン（直前5ターン巻き戻し）＆②直前の実AI判断再テスト（API消費ゼロ）UI
 // ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・巻き戻し操作）
 // ・「本当の輪っか」可視化インジケーター（ゾーン🔥バッジ連動）
@@ -48,7 +48,7 @@
     );
   }
 
-  // --- 手帳の地図（到着済み生命施設）＆AI自由メモ HTML生成 ---
+  // --- 手帳の地図（到着済み生命施設）＆AI発見メモ HTML生成 ---
   function buildNotebookHtml() {
     const AE = window.ActionEngine;
     const data = (AE && typeof AE.getNotebookSummaryData === 'function')
@@ -56,26 +56,28 @@
       : { locations: [], memos: [] };
 
     const locHtml = data.locations.length
-      ? data.locations.map(l =>
-          `<span style="display:inline-block;background:#e0f2fe;border:1px solid #38bdf8;color:#075985;border-radius:6px;padding:1px 6px;margin:1px 3px 1px 0;font-weight:800;">${API.escapeHtml(l.icon || '📍')}${API.escapeHtml(l.name)}(${l.absX},${l.absZ})</span>`
-        ).join('')
+      ? data.locations.map(l => {
+          const lx = Number.isFinite(l.x) ? l.x : l.absX;
+          const lz = Number.isFinite(l.z) ? l.z : l.absZ;
+          return `<span style="display:inline-block;background:#e0f2fe;border:1px solid #38bdf8;color:#075985;border-radius:6px;padding:1px 6px;margin:1px 3px 1px 0;font-weight:800;">${API.escapeHtml(l.icon || '📍')}${API.escapeHtml(l.name)}(${lx},${lz})</span>`;
+        }).join('')
       : '<span style="color:#64748b;">まだ未到着（湧き水・交換所へ到着すると自動記録）</span>';
 
     const memoHtml = data.memos.length
       ? data.memos.slice().reverse().map(m =>
           `<div style="margin-top:2px;color:#334155;">・${API.escapeHtml(m.text)} <span style="color:#64748b;font-size:9px;">(${m.day}日目)</span></div>`
         ).join('')
-      : '<div style="color:#64748b;">まだ自由メモなし（見つけたリンゴや宝箱などをAIの個性で記録）</div>';
+      : '<div style="color:#64748b;">まだ発見メモなし（見つけたリンゴや場所などをAIの個性で記録）</div>';
 
     return `
       <div style="font-size:10px;line-height:1.45;">
         <div><strong>📍 到着済み地図：</strong>${locHtml}</div>
-        <div style="margin-top:3px;"><strong>📝 AIの自由メモ：</strong>${memoHtml}</div>
+        <div style="margin-top:3px;"><strong>📝 AIの発見メモ：</strong>${memoHtml}</div>
       </div>
     `;
   }
 
-  // 既存の📖日記帳モーダル（#modal-diary）上部へ手帳地図＆自由メモを同期表示
+  // 既存の📖日記帳モーダル（#modal-diary）上部へ手帳地図＆発見メモを同期表示
   function syncDiaryNotebookPanel() {
     const diaryModal = document.getElementById('modal-diary');
     if (!diaryModal) return;
@@ -125,11 +127,9 @@
 
     const monHint = document.getElementById('mon-tm-hint');
     if (monHint) {
-      if (canReplay) {
-        monHint.innerText = `タイムマシン控え ${st.historyCount}/${st.maxHistory}件 ／ 🔁押下で画面を閉じて「${st.replayLabel}」をAPI消費なしで物理再実行`;
-      } else {
-        monHint.innerText = `タイムマシン控え 0/${st.maxHistory}件（1ターン実行するごとに直前状態を自動保存します）`;
-      }
+      monHint.innerText = canReplay
+        ? `タイムマシン控え ${st.historyCount}/${st.maxHistory}件 ／ 🔁押下で画面を閉じて「${st.replayLabel}」をAPI消費なしで物理再実行`
+        : `タイムマシン控え 0/${st.maxHistory}件（1ターン実行するごとに直前状態を自動保存します）`;
     }
 
     const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
@@ -269,23 +269,12 @@
   async function runAutoTick() {
     autoTimerId = null;
     if (!autoPlayEnabled) return;
-    if (!ST.commEnabled) {
-      stopAutoPlay('⏸️ 通信OFFのため自動思考を停止しました');
-      return;
-    }
-    if (isAnyModalOpen()) {
-      stopAutoPlay('⏹ モニター/設定画面を開いたため自動思考を停止しました');
-      return;
-    }
-    if (autoBusy) {
-      scheduleNextAutoTick(500);
-      return;
-    }
+    if (!ST.commEnabled) { stopAutoPlay('⏸️ 通信OFFのため自動思考を停止しました'); return; }
+    if (isAnyModalOpen()) { stopAutoPlay('⏹ モニター/設定画面を開いたため自動思考を停止しました'); return; }
+    if (autoBusy) { scheduleNextAutoTick(500); return; }
+
     const actBtn = document.getElementById('btn-action');
-    if (actBtn && actBtn.disabled) {
-      scheduleNextAutoTick(500);
-      return;
-    }
+    if (actBtn && actBtn.disabled) { scheduleNextAutoTick(500); return; }
 
     autoBusy = true;
     try {
@@ -298,10 +287,7 @@
     autoBusy = false;
 
     if (!autoPlayEnabled) return;
-    if (isAnyModalOpen()) {
-      stopAutoPlay('⏹ モニター/設定画面を開いたため自動思考を停止しました');
-      return;
-    }
+    if (isAnyModalOpen()) { stopAutoPlay('⏹ モニター/設定画面を開いたため自動思考を停止しました'); return; }
     if (ST.lastTurnAudit && ST.lastTurnAudit.error) {
       const is429 = String(ST.lastTurnAudit.error).includes('429');
       stopAutoPlay(is429
@@ -313,10 +299,7 @@
   }
 
   function setAutoPlay(isOn) {
-    if (!isOn) {
-      stopAutoPlay('⏹ 自動思考を停止しました');
-      return;
-    }
+    if (!isOn) { stopAutoPlay('⏹ 自動思考を停止しました'); return; }
     if (!ST.commEnabled) {
       if (typeof showToast === 'function') showToast('⚠️ 先に⚙️設定で通信ONにしてください');
       updateAutoPlayButtonUI();
@@ -356,7 +339,7 @@
     } else {
       lines.push(`気持ち枠: ${a.thoughtText}`);
       lines.push(`選んだ行動 / 方角: ${a.actionId} / ${a.dirName} (対象:${a.targetVal})`);
-      if (a.diaryMemo) lines.push(`手帳メモ: ${a.diaryMemo}`);
+      if (a.diaryMemo) lines.push(`発見メモ: ${a.diaryMemo}`);
       lines.push(`モーション: ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
     }
     lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`, '================================================');
@@ -526,7 +509,7 @@
     }
   }
 
-  // 歩く＝基本クリア、走行（将来追加）時の暗部オーバーレイを温存
+  // 歩く＝基本クリア、将来走行機能追加時の暗部オーバーレイを温存
   function applyDimOverlayState(isRunningDim) {
     currentDimMoving = Boolean(isRunningDim);
     const lM = document.getElementById('mon-dim-left'), rM = document.getElementById('mon-dim-right');
@@ -572,7 +555,7 @@
         if (rSumEl) rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
       } else {
         const goalLine = a.goalText ? `<div><strong>🧠 目標・記憶状態：</strong>${API.escapeHtml(a.goalText)}</div>` : '';
-        const memoLine = a.diaryMemo ? `<div><strong>📝 手帳メモ記録：</strong>${API.escapeHtml(a.diaryMemo)}</div>` : '';
+        const memoLine = a.diaryMemo ? `<div><strong>📝 発見メモ記録：</strong>${API.escapeHtml(a.diaryMemo)}</div>` : '';
         if (rSumEl) {
           rSumEl.innerHTML = [
             goalLine,
@@ -803,6 +786,4 @@
   CORE.setEnabled(ST.commEnabled);
   CORE.setVisionMode(ST.visionMode);
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-
-  if (window.DebugGuard) window.DebugGuard.markLoaded('ai_monitor_ui.js');
 })();
