@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 3/8：brain.js】
+// 【新土台 3/5：brain.js】
 // ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
 // ・座標は VoxelWorld と完全共通の分割整数 { x, y, z } 一本のみ（二重座標・天井ワープ根絶）
-// ・外部通信はGroq APIのみ（Firebase・住人・ガチャ・エリア切替の干渉コードを完全撤去）
+// ・整理済みUI（上部・下部・固定ヘッダー/フッター日記帳）へ完全適合
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -247,7 +247,7 @@ function createZeroRobotState() {
     unitModel: 1,
     gen: 1,
     rigType: 'box',
-    pos: { x: 2, y: 0, z: 2 }, // 分割ボクセル座標（島中央 = x:2, y:0, z:2）
+    pos: { x: 2, y: 0, z: 2 },
     rotY: Math.PI,
     sizeLevel: 'tiny',
     bodyType: 'slim1',
@@ -284,7 +284,6 @@ function applyRobotBulbColor() {
   }
 }
 
-// 体格変更時：現在位置 y を変えず（天井ワープ禁止）、天井クリアランスだけで立ち/しゃがみを判定
 function syncPostureForCurrentCell() {
   if (!ROBOT || !ROBOT.pos) return;
   if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater) {
@@ -353,10 +352,6 @@ function applyLoadedWorldData(d) {
     const msgEl = document.getElementById('message-box');
     if (msgEl) msgEl.innerText = d.lastMessage;
   }
-  if (d.lastAction && typeof d.lastAction === 'string') {
-    const actEl = document.getElementById('history-action');
-    if (actEl) actEl.innerText = d.lastAction;
-  }
 }
 
 (function loadLocalWorldState() {
@@ -369,7 +364,6 @@ function applyLoadedWorldData(d) {
 
 function saveWorldState() {
   const msgEl = document.getElementById('message-box');
-  const actEl = document.getElementById('history-action');
   const actionState = (window.ActionEngine && typeof window.ActionEngine.exportState === 'function')
     ? window.ActionEngine.exportState()
     : (window.ActionEngine && window.ActionEngine.state ? window.ActionEngine.state : null);
@@ -385,7 +379,6 @@ function saveWorldState() {
     day: GAME_DAY,
     time: TIME_STEP,
     lastMessage: msgEl ? msgEl.innerText : '',
-    lastAction: actEl ? actEl.innerText : '',
     actionState
   };
   safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(payload));
@@ -458,44 +451,19 @@ function setTinySlimPreset() {
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   saveWorldState();
-  renderDiaryModal();
   showToast('🧚 極小(高1)×やせっちょ(幅1) に切り替えました');
-}
-
-function changeRobotSizeFromDiary(sizeKey) {
-  if (!SIZE_SPECS[sizeKey]) return;
-  ROBOT.sizeLevel = sizeKey;
-  syncPostureForCurrentCell();
-  const sSel = document.getElementById('setting-size-level');
-  if (sSel) sSel.value = sizeKey;
-  if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
-  applyRobotBulbColor();
-  if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  saveWorldState();
-  renderDiaryModal();
-}
-
-function changeRobotBodyFromDiary(bodyKey) {
-  if (!BODY_SPECS[bodyKey]) return;
-  ROBOT.bodyType = bodyKey;
-  syncPostureForCurrentCell();
-  const bSel = document.getElementById('setting-body-type');
-  if (bSel) bSel.value = bodyKey;
-  if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
-  applyRobotBulbColor();
-  if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  saveWorldState();
-  renderDiaryModal();
 }
 
 function switchDiaryParamTab(tabKey) {
   currentDiaryTab = (tabKey === 'hidden') ? 'hidden' : 'base';
-  document.getElementById('tab-diary-base').className = 'rig-tab-btn' + (currentDiaryTab === 'base' ? ' active' : '');
-  document.getElementById('tab-diary-hidden').className = 'rig-tab-btn' + (currentDiaryTab === 'hidden' ? ' active-danger' : '');
-  document.getElementById('diary-panel-base').style.display = (currentDiaryTab === 'base') ? 'flex' : 'none';
-  document.getElementById('diary-panel-hidden').style.display = (currentDiaryTab === 'hidden') ? 'flex' : 'none';
+  const tabBase = document.getElementById('tab-diary-base');
+  const tabHidden = document.getElementById('tab-diary-hidden');
+  const panelBase = document.getElementById('diary-panel-base');
+  const panelHidden = document.getElementById('diary-panel-hidden');
+  if (tabBase) tabBase.className = 'rig-tab-btn' + (currentDiaryTab === 'base' ? ' active' : '');
+  if (tabHidden) tabHidden.className = 'rig-tab-btn' + (currentDiaryTab === 'hidden' ? ' active-danger' : '');
+  if (panelBase) panelBase.style.display = (currentDiaryTab === 'base') ? 'flex' : 'none';
+  if (panelHidden) panelHidden.style.display = (currentDiaryTab === 'hidden') ? 'flex' : 'none';
   renderDiaryModal();
 }
 
@@ -610,21 +578,6 @@ function confirmExpressionModal() {
 
 function cancelExpressionModal() { closeModal('modal-expressions'); }
 
-function cycleBodyAndCrawlTest() {
-  const sizeOrder = ['tiny', 'small', 'medium', 'large', 'giant'];
-  const bodyOrder = ['slim1', 'slim2', 'normal3', 'fat4', 'fat5'];
-  const nextIdx = (sizeOrder.indexOf(ROBOT.sizeLevel) + 1) % sizeOrder.length;
-  ROBOT.sizeLevel = sizeOrder[nextIdx];
-  ROBOT.bodyType = bodyOrder[nextIdx];
-  syncPostureForCurrentCell();
-  if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
-  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  saveWorldState();
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel];
-  const bSpec = BODY_SPECS[ROBOT.bodyType];
-  showToast(`📏 体格切替：${sSpec.label}(高${sSpec.subH}) × ${bSpec.label}(幅${bSpec.reqWidth})`);
-}
-
 function closeFanMenu() {
   const fanWrapper = document.getElementById('fan-menu-wrapper');
   if (fanWrapper) fanWrapper.classList.remove('open');
@@ -705,6 +658,8 @@ function openModal(id) {
     el.classList.add('active');
     const mc = el.querySelector('.modal-content');
     if (mc) mc.scrollTop = 0;
+    const dBody = document.getElementById('diary-scroll-body');
+    if (id === 'modal-diary' && dBody) dBody.scrollTop = 0;
   }
 }
 
@@ -717,21 +672,6 @@ function closeModal(id) {
 
 function renderDiaryModal() {
   const st = life.getState();
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const eSpec = getExpressionSpec(ROBOT.emotion);
-  const rigName = ROBOT.rigType === 'stick' ? '🦴3D骨組み' : '🎲サイコロ箱型';
-  const bStats = window.ActionEngine ? window.ActionEngine.getBodyStats() : null;
-  const digQuota = bStats ? bStats.digQuota : (sSpec.subH * bSpec.reqWidth);
-  const stepMax = bStats ? bStats.moveStep : (6 - bSpec.reqWidth);
-  const metaNote = bStats
-    ? ` / 基礎消費(水-${bStats.baseThirstDrain}・食-${bStats.baseHungerDrain}・元-${bStats.baseEnergyDrain}) / 回復(食+${bStats.eatHungerGain}・水+${bStats.drinkThirstGain})`
-    : '';
-
-  document.getElementById('diary-emo-icon').innerText = eSpec.icon;
-  document.getElementById('diary-robo-name').innerText = `${ROBOT.unitModel}号機（${rigName}・生存 ${GAME_DAY}日目 ${TIME_STEP + 1}/${TURNS_PER_DAY}T）`;
-  document.getElementById('diary-robo-height').innerText = `現在：${formatHeightText(getRobotHeightLevel())} (${ROBOT.pos.x},${ROBOT.pos.y},${ROBOT.pos.z}) / 高さ：${sSpec.label}(${sSpec.subH}) / 太さ：${bSpec.label}(${bSpec.reqWidth})`;
-  document.getElementById('diary-step-rule').innerText = `👣 1T歩数:${stepMax}分割 / 🪜 階段:${sSpec.stairMax} / ✋ 素手掘り:${digQuota}個(リーチ${sSpec.subH}段)${metaNote}`;
 
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
@@ -750,10 +690,19 @@ function renderDiaryModal() {
     ].join('');
   }
 
-  const dpEl = document.getElementById('diary-pet-label');
-  if (dpEl) {
-    const exDep = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.exchangeSoilDeposited || 0) : 0;
-    dpEl.innerText = `🍎 西端交換所：土 ${exDep}/5個`;
+  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
+    ? window.ActionEngine.state.bag : [];
+  const iconMap = { soil: '🟫', apple: '🍎', flower: '🌸', stone: '🪨', wood: '🪵', oil: '🧴', grass: '🌿' };
+  const grid = document.getElementById('bag-grid');
+  if (grid) {
+    grid.innerHTML = '';
+    for (let i = 0; i < 10; i++) {
+      const slot = document.createElement('div');
+      const item = aeBag[i];
+      slot.className = 'bag-slot' + (item ? ' filled' : '');
+      slot.innerText = iconMap[item] || '';
+      grid.appendChild(slot);
+    }
   }
 
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -779,38 +728,18 @@ function renderDiaryModal() {
     }
   }
 
-  ['giant', 'large', 'medium', 'small', 'tiny'].forEach(k => {
-    const chip = document.getElementById(`size-chip-${k}`);
-    if (chip) chip.classList.toggle('active', ROBOT.sizeLevel === k);
-  });
-  ['fat5', 'fat4', 'normal3', 'slim2', 'slim1'].forEach(k => {
-    const chip = document.getElementById(`body-chip-${k}`);
-    if (chip) chip.classList.toggle('active', ROBOT.bodyType === k);
-  });
-
-  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
-    ? window.ActionEngine.state.bag : [];
-  const iconMap = { soil: '🟫', apple: '🍎', flower: '🌸', stone: '🪨', wood: '🪵', oil: '🧴', grass: '🌿' };
-  const grid = document.getElementById('bag-grid');
-  grid.innerHTML = '';
-  for (let i = 0; i < 10; i++) {
-    const slot = document.createElement('div');
-    const item = aeBag[i];
-    slot.className = 'bag-slot' + (item ? ' filled' : '');
-    slot.innerText = iconMap[item] || '';
-    grid.appendChild(slot);
+  const logsEl = document.getElementById('diary-logs');
+  if (logsEl) {
+    const pages = Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages : [];
+    const fivePageHtml = [
+      `<div style="font-weight:900;color:#92400e;margin-bottom:4px;">${pages.length}/5ページ</div>`,
+      pages.length === 0
+        ? `<div style="color:#64748b;margin-bottom:6px;">（まだ白紙です）</div>`
+        : pages.map((p, idx) => `<div style="background:#fefce8;border-left:3px solid #eab308;padding:3px 6px;margin-bottom:3px;border-radius:4px;"><b>${idx + 1}P(${p.time || ''}):</b> ${p.text}</div>`).join(''),
+      `<hr style="border:0;border-top:1px dashed #cbd5e1;margin:5px 0;">`
+    ].join('');
+    logsEl.innerHTML = fivePageHtml + DIARY_LOGS.slice().reverse().map(l => `<div>・${l}</div>`).join('');
   }
-
-  const pages = Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages : [];
-  const fivePageHtml = [
-    `<div style="font-weight:900;color:#92400e;margin-bottom:4px;">📖 一時記憶（${pages.length}/5ページ・睡眠時に長期記憶へ定着）</div>`,
-    pages.length === 0
-      ? `<div style="color:#64748b;margin-bottom:6px;">（まだ白紙です）</div>`
-      : pages.map((p, idx) => `<div style="background:#fefce8;border-left:3px solid #eab308;padding:3px 6px;margin-bottom:3px;border-radius:4px;"><b>${idx + 1}P(${p.time || ''}):</b> ${p.text}</div>`).join(''),
-    `<hr style="border:0;border-top:1px dashed #cbd5e1;margin:5px 0;">`
-  ].join('');
-
-  document.getElementById('diary-logs').innerHTML = fivePageHtml + DIARY_LOGS.slice().reverse().map(l => `<div>・${l}</div>`).join('');
 }
 
 function saveSettings() {
