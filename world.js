@@ -1,11 +1,12 @@
 // ============================================================================
 // 【コア③後半：Three.js 3D空間・海・滝・亀・星座・本番3D骨組みリグ・観察窓カメラ制御】
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーションを完全保持（削除禁止）
+// ・キャラ視点カメラとAI視点カメラ（ai_camera.js）の目の位置・視界を単一情報源で完全統一
+// ・追従カメラの地下観察窓は「頭上に実際の天井あり」または「5段以上深い地下」のみで発動（浅いくぼみ誤発動防止）
 // ・1分割ずつの定速歩行＋L字よじ登り／放物線落下(arc_fall)／階段／入水・上陸・浅瀬モーション
 // ・海・湧き水の高所飛び込み時のみ体格差×落下高さ連動の軽量水しぶきを発動（平ら入水はなし）
 // ・交換所（豆腐型建物）の天板上面を屋根判定(2分割＝0.40)と一致させ、高所落下着地に対応
 // ・到着後に感情モーションを5秒見せて自然体（ゆらゆら待機）へ自動復帰
-// ・座る(sit)／しゃがむ(crawl)／寝る(sleep)／水中は姿勢を維持し立ち上げない
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -15,11 +16,11 @@ const aspect = window.innerWidth / window.innerHeight;
 const outerGroundCam = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
 const outerUnderCam  = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
 const followCam      = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
-const innerRobotCam  = new THREE.PerspectiveCamera(102, aspect, 0.04, 180);
+const innerRobotCam  = new THREE.PerspectiveCamera(102, aspect, 0.02, 180);
 
 let activeCamera = followCam;
 let manualCameraMode = null;
-let fpvYawOffset = 0, fpvPitch = -0.06, fpvZoomFactor = 1.0;
+let fpvYawOffset = 0, fpvPitch = -0.08, fpvZoomFactor = 1.0;
 
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
@@ -99,7 +100,7 @@ function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
 }
 
 function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, horizSteps = 1) {
-  const heavyMul = 0.88 + wRank * 0.06; // 太いほど少しどっしりゆっくり
+  const heavyMul = 0.88 + wRank * 0.06;
   const absDiff = Math.abs(diffSub || 0);
   const hSteps = Math.max(1, Number(horizSteps) || 1);
 
@@ -107,7 +108,7 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
     return Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
   }
   if (stepKind === 'scramble_climb') {
-    const heightEase = 1.24 - hRank * 0.07; // 背が低いほどよじ登りに時間がかかる
+    const heightEase = 1.24 - hRank * 0.07;
     return Math.max(0.56, (0.40 + absDiff * 0.16 * heightEase) * heavyMul);
   }
   if (stepKind === 'land_from_water') {
@@ -460,7 +461,6 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
   if (stepKind === 'enter_spring') {
     if (diffSub < 0) {
       if ((horizSteps || 1) >= 2) {
-        // 崖から湧き水中央へ弧を描くダイブ
         const fallEnd = 0.74;
         if (u < fallEnd) {
           const p = u / fallEnd;
@@ -498,7 +498,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     return { x: sx + dx * smooth01(u), y: sy + dy * smooth01(u) + stepArc, z: sz + dz * smooth01(u), waterBlend: 0, phaseTag: 'spring_walk', localU: u };
   }
 
-  // 階段・小段差登り：先に足を上げて高さを確保してから前へ踏み込む
+  // 階段・小段差登り
   if (stepKind === 'stairs_up') {
     if (u < 0.48) {
       const p = smooth01(u / 0.48);
@@ -523,7 +523,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // よじ登り（L字3段階：壁際接近 → 壁に沿って垂直上昇 → 上段へ乗り込み）
+  // よじ登り（L字3段階）
   if (stepKind === 'scramble_climb') {
     if (u < 0.18) {
       const p = smooth01(u / 0.18);
@@ -559,7 +559,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // 海から地上へ上がる（泳ぎ接近 → 岸へ手をかけて垂直引き上げ＆体起こし → 上陸）
+  // 海から地上へ上がる
   if (stepKind === 'land_from_water') {
     if (u < 0.24) {
       const p = smooth01(u / 0.24);
@@ -594,7 +594,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // 段差を下りる／高所飛び降り／真下掘り落下（逆L字：フチから水平踏み出し → 重力落下 → 着地衝撃吸収）
+  // 段差を下りる／高所飛び降り／真下掘り落下
   if (stepKind === 'safe_drop' || stepKind === 'high_drop') {
     const isHigh = (stepKind === 'high_drop');
     const isVerticalOnly = (Math.hypot(dx, dz) < 0.02);
@@ -635,7 +635,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // 陸から海へ入る：高所からは飛び込み＋着水時水しぶき／平らな岸からは静かに滑り込み
+  // 陸から海へ入る
   if (stepKind === 'enter_water') {
     if (diffSub < 0) {
       if ((horizSteps || 1) >= 2) {
@@ -752,10 +752,38 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
   return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend: st.inWater ? 1 : 0, phaseTag: 'flat', localU: u };
 }
 
+// キャラ視点の初期アングルを AI視点カメラ（ai_camera.js）と完全一致させる
 function resetFpvToRobotFront() {
-  fpvYawOffset = 0;
-  fpvPitch = (ROBOT.posture === 'crawl') ? -0.03 : -0.06;
+  const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+  if (camMod && typeof camMod.getFaceLookOffsets === 'function') {
+    const face = camMod.getFaceLookOffsets();
+    fpvYawOffset = face.yawOff || 0;
+    fpvPitch = Number.isFinite(face.pitch) ? face.pitch : -0.08;
+  } else {
+    fpvYawOffset = 0;
+    fpvPitch = (ROBOT.posture === 'crawl') ? -0.04 : -0.08;
+  }
   fpvZoomFactor = 1.0;
+}
+
+// 浅いくぼみでの地下モード誤発動を防ぐ厳密な地下判定
+// （頭上に実際の天井ブロックがある、または地表から5段以上深く潜ったときだけ地下扱い）
+function isRobotActuallyUnderground() {
+  const AE = window.ActionEngine;
+  if (AE && AE.state && AE.state.inWater) return false;
+  if (AE && typeof AE.getRobotAbsPos === 'function' && typeof AE.getRobotBaseSubY === 'function' && typeof AE.hasSolidTerrainAtAbsSubY === 'function') {
+    const stats = AE.getBodyStats();
+    const { absX, absZ } = AE.getRobotAbsPos();
+    const baseSubY = AE.getRobotBaseSubY();
+    for (let up = stats.bodyHeight; up <= stats.bodyHeight + 12; up++) {
+      if (AE.hasSolidTerrainAtAbsSubY(absX, baseSubY + up, absZ)) {
+        return true;
+      }
+    }
+    return baseSubY <= -5;
+  }
+  const h = getRobotHeightLevel();
+  return (h <= -2 && h !== -99);
 }
 
 function getCamPhiLimits(mode) {
@@ -879,7 +907,7 @@ function buildExchangeSpot() {
   const rect = AE ? AE.getFootprintRect(ex.absX, ex.absZ, ex.wRank) : { centerWX: -1.9, centerWZ: 0.1 };
   const baseSubY = AE ? AE.computeFootprintFloorSubY(ex.absX, ex.absZ, ex.wRank, 20) : 0;
   const baseY = baseSubY * 0.20;
-  const roofH = ((AE && AE.CONST && AE.CONST.EXCHANGE_ROOF_HEIGHT_SUB) || 2) * 0.20; // 0.40
+  const roofH = ((AE && AE.CONST && AE.CONST.EXCHANGE_ROOF_HEIGHT_SUB) || 2) * 0.20;
   const deposited = (AE && AE.state && Number.isFinite(AE.state.exchangeSoilDeposited)) ? AE.state.exchangeSoilDeposited : 0;
 
   const g = new THREE.Group();
@@ -1522,7 +1550,7 @@ function syncRobot3DPosition(instant = false) {
   applyRobotBulbColor();
 }
 
-// --- 移動ステップ中の専用モーション（平地歩行・浅瀬歩行・階段・よじ登り・放物線落下・入水・上陸・泳ぎ・ほふく） ---
+// --- 移動ステップ中の専用モーション ---
 function applyActiveStepRigPose(t, st, traj) {
   const phaseTag = traj.phaseTag;
   const lu = traj.localU;
@@ -1532,7 +1560,6 @@ function applyActiveStepRigPose(t, st, traj) {
   boxTool.visible = false;
   stickTool.visible = false;
 
-  // 1. 泳ぎ／水際アプローチ／着水直後
   if (phaseTag === 'swim' || phaseTag === 'land_approach' || phaseTag === 'water_settle') {
     const sw = Math.sin(t * 7.8);
     if (!isStick) {
@@ -1558,7 +1585,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 2. 海への飛び込み（入水ジャンプ）
   if (phaseTag === 'water_dive_out' || phaseTag === 'water_splash') {
     const reach = phaseTag === 'water_dive_out' ? smooth01(lu) : 1.0;
     if (!isStick) {
@@ -1584,7 +1610,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 3. よじ登り（壁登り・上陸の引き上げ＆乗り込み）
   if (phaseTag === 'climb_approach' || phaseTag === 'climb_pull' || phaseTag === 'climb_mantle') {
     const cyc = Math.sin(t * (9.5 + hFactor * 2.5));
     const isPull = (phaseTag === 'climb_pull');
@@ -1623,7 +1648,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 4. 階段・小段差登り（片足をしっかり上げて踏み込む）
   if (phaseTag === 'stairs_lift' || phaseTag === 'stairs_step') {
     const liftAmt = (phaseTag === 'stairs_lift' ? Math.sin(lu * Math.PI * 0.5) : (1 - lu)) * Math.min(1.0, 0.65 * hFactor);
     if (!isStick) {
@@ -1649,7 +1673,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 5. 段差を下りる／放物線落下／湧き水飛び込み／ジャンプ空中／着地衝撃吸収
   if (phaseTag === 'drop_stepout' || phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'drop_land' || phaseTag === 'drop_land_high' || phaseTag === 'jump_air') {
     const isAir = (phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'jump_air');
     const isHigh = (phaseTag === 'drop_fall_high' || phaseTag === 'drop_land_high');
@@ -1706,7 +1729,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 6. ほふく前進
   if (st.posture === 'crawl') {
     const cw = Math.sin(t * 5.8);
     if (!isStick) {
@@ -1732,7 +1754,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 7. 平地歩行／浅瀬歩行（腕振り控えめ・浅瀬では少し足を上げて歩く）
   const isWading = (phaseTag === 'spring_walk');
   const walkPhase = t * (isWading ? 5.2 : 6.4);
   const wSin = Math.sin(walkPhase);
@@ -1793,7 +1814,6 @@ function updateRobotUnifiedAnimation(t) {
     visualPosInitialized = true;
   }
 
-  // --- 1分割ずつの自然軌道ステップ再生 ---
   if (isWalkingSteps) {
     if (!activeStep) startNextQueuedStep();
     if (activeStep) {
@@ -1827,7 +1847,6 @@ function updateRobotUnifiedAnimation(t) {
     }
   }
 
-  // --- 静止・感情・待機モーション ---
   const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
   currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
   currentVisualPos.y += (target.y - currentVisualPos.y) * 0.16;
@@ -2121,25 +2140,16 @@ function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, foc
     return;
   }
 
+  // 1人称（キャラ視点・AI視点共通）：目の前の壁も海も一切消さずありのまま表示
   if (modeType === 'robot_fpv') {
-    const inUndergroundFpv = (targetFloorLv < 0 && targetFloorLv !== -99) || ROBOT.posture === 'crawl';
-    waterfallMesh.visible = !inUndergroundFpv;
-    seaMesh.visible = !inUndergroundFpv;
-    glassDepthMesh.visible = false; glassSubMesh.visible = false;
-    const curGx = ROBOT.pos.x, curGz = ROBOT.pos.z;
+    waterfallMesh.visible = true;
+    seaMesh.visible = true;
+    waterfallMat.opacity = 0.92;
+    seaMat.opacity = 0.95;
+    glassDepthMesh.visible = false;
+    glassSubMesh.visible = false;
     for (let i = 0; i < subVoxelsMeta.length; i++) {
-      const sv = subVoxelsMeta[i];
-      if (sv.isWaterWall) {
-        if (applyVoxelVisState(sv, 0, false)) opaqueChanged = true;
-        continue;
-      }
-      const dx = sv.wx - refCamPos.x, dy = sv.wy - refCamPos.y, dz = sv.wz - refCamPos.z;
-      const distToEye = Math.hypot(dx, dy, dz);
-      const dotLook = dx * lookDirX + dz * lookDirZ;
-      const isSelfCellCeiling = (sv.gx === curGx && sv.gz === curGz && sv.lv > targetFloorLv && ROBOT.posture === 'stand');
-      const isTooCloseToLens = (distToEye < 0.34 && (dotLook < 0.18 || sv.wy > focusY + 0.05));
-      const targetState = (isSelfCellCeiling || isTooCloseToLens) ? 1 : 0;
-      if (applyVoxelVisState(sv, targetState, false)) opaqueChanged = true;
+      if (applyVoxelVisState(subVoxelsMeta[i], 0, false)) opaqueChanged = true;
     }
     lastAppliedFrostedState = false;
     if (opaqueChanged) opaqueSubMesh.instanceMatrix.needsUpdate = true;
@@ -2164,7 +2174,8 @@ function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, foc
 
   for (let i = 0; i < subVoxelsMeta.length; i++) {
     const sv = subVoxelsMeta[i];
-    if (sv.lv <= targetFloorLv) {
+    // 足元より下の床ブロックは絶対にくり抜かない（空中浮遊防止）
+    if (sv.lv <= targetFloorLv || (modeType === 'follow_spot' && sv.wy <= focusY + 0.05)) {
       if (applyVoxelVisState(sv, 0, useFrostedGlass)) { opaqueChanged = true; glassChanged = true; }
       continue;
     }
@@ -2206,7 +2217,7 @@ function updateAllCamerasTransform() {
 
   const statusPanel = document.getElementById('status-panel');
   const h = getRobotHeightLevel();
-  const isRobotUG = (h < 0 && h !== -99) || (ROBOT.posture === 'crawl');
+  const isRobotUG = isRobotActuallyUnderground();
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
 
   if (manualCameraMode === 'robot') {
@@ -2222,15 +2233,24 @@ function updateAllCamerasTransform() {
       innerRobotCam.updateProjectionMatrix();
     }
 
-    const eyeH = isCrawl ? (0.18 * sSpec.scaleY) : Math.max(0.14, 0.52 * sSpec.scaleY);
-    const forwardOffset = isCrawl ? 0.06 : (-0.26 * fpvZoomFactor);
     const rot = ROBOT.rotY || 0;
     const lookYaw = rot + fpvYawOffset;
     const lookDirX = Math.sin(lookYaw), lookDirZ = Math.cos(lookYaw);
 
-    const eyeX = robotGroup.position.x + lookDirX * forwardOffset;
-    const eyeY = robotGroup.position.y + eyeH;
-    const eyeZ = robotGroup.position.z + lookDirZ * forwardOffset;
+    // AI視点カメラ（ai_camera.js）と完全同一の目の中心位置を参照（ズレ・後ろはみ出しゼロ）
+    const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+    let eyeX, eyeY, eyeZ;
+    if (camMod && typeof camMod.getSafeEyePosition === 'function') {
+      const eye = camMod.getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z, lookYaw);
+      eyeX = eye.eyeX; eyeY = eye.eyeY; eyeZ = eye.eyeZ;
+    } else {
+      const eyeH = isCrawl
+        ? Math.max(0.11, Math.min(0.24, 0.18 * sSpec.scaleY + 0.07))
+        : Math.max(0.16, Math.min(0.86, 0.01 + 0.80 * sSpec.scaleY));
+      eyeX = robotGroup.position.x;
+      eyeY = robotGroup.position.y + eyeH;
+      eyeZ = robotGroup.position.z;
+    }
 
     innerRobotCam.position.set(eyeX, eyeY, eyeZ);
     innerRobotCam.lookAt(
