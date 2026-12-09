@@ -1,35 +1,40 @@
 // ============================================================================
-// 【新土台 4/8：action_engine.js】
+// 【新土台 4/7：action_engine.js】
 // ・VoxelWorld（3Dボクセル単一配列）のみを参照する共通物理エンジン
-// ・地上・地下・横穴・積み土・建物屋根・海・湧き水を例外ゼロの同一ルールで処理
-// ・床探索は現在y以下のみを参照（横穴・地下での天井ワープを原理的に根絶）
-// ・カメラ視界検知（広角クリア／将来走る用フック温存）＋到着時自動手帳＋発見専用メモ
-// ・6ゲージ更新・裏ゲージ＆連敗補正・体格差代謝・放物線落下・海面浮力上陸(+1段)
+// ・交換所3種：土5→ペットボトルの水(水分+50) / 土5→おにぎり(空腹+50) / 宝石1→湧き水(設置用)
+// ・保管庫（東端）：土・宝石を個数無制限で預け入れ(store)／取り出し(take)
+// ・1×1×1設置型湧き水：何度でも飲める(水分+100・水分100時は不可)・真下ブロック削りで崩壊消滅
+// ・地中宝石（BLOCK.GEM）：露出時に視界検知、digで掘ると宝石アイテムを入手
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
 
   const CONST = AE.CONST = {
-    STORAGE_KEY: 'ais_island_action_state_v3',
+    STORAGE_KEY: 'ais_island_action_state_v4',
     HEIGHT_RANK: { tiny: 1, small: 2, medium: 3, large: 4, giant: 5 },
     WIDTH_RANK:  { slim1: 1, slim2: 2, normal3: 3, fat4: 4, fat5: 5 },
     STAIR_MAX_BY_H: [0, 0, 1, 1, 2, 2],
     CRAWL_H_BY_H:   [0, 1, 1, 2, 2, 3],
     MAX_DIVE_TURNS: 3,
     DEFAULT_SLEEP_TURNS: 8,
-    DRINK_FULL_THRESHOLD: 90,
+    DRINK_FULL_THRESHOLD: 100, // 水分100のときは飲めない
+    WATER_BOTTLE_RECOVERY: 50,
+    ONIGIRI_RECOVERY: 50,
+    SPRING_RECOVERY: 100,
     MAX_AI_NOTEBOOK_MEMOS: 6
   };
 
   const ITEM_TAGS = AE.ITEM_TAGS = {
-    soil:   { id: 'soil',   name: '土の塊',     tags: ['持てる', '置ける', '積める', '投げられる', '交換できる', '自然'] },
-    apple:  { id: 'apple',  name: 'リンゴ',     tags: ['持てる', '置ける', '投げられる', '食べられる', '甘い'] },
-    water:  { id: 'water',  name: '湧き水',     tags: ['飲める', '冷たい', '清潔'] },
-    flower: { id: 'flower', name: 'パステル花', tags: ['持てる', '置ける', '投げられる', 'きれい'] },
-    stone:  { id: 'stone',  name: '丸い石',     tags: ['持てる', '置ける', '投げられる', '硬い'] },
-    wood:   { id: 'wood',   name: '流木',       tags: ['持てる', '置ける', '投げられる', '浮かぶ'] },
-    oil:    { id: 'oil',    name: 'オイル',     tags: ['持てる', '置ける', '投げられる', 'すべる'] },
-    grass:  { id: 'grass',  name: '草ブロック', tags: ['持てる', '置ける', '投げられる', '自然'] }
+    soil:         { id: 'soil',         name: '土の塊',           tags: ['持てる', '置ける', '積める', '投げられる', '交換できる', '保管できる', '自然'] },
+    water_bottle: { id: 'water_bottle', name: 'ペットボトルの水', tags: ['持てる', '置ける', '投げられる', '飲める'] },
+    onigiri:      { id: 'onigiri',      name: 'おにぎり',         tags: ['持てる', '置ける', '投げられる', '食べられる'] },
+    gem:          { id: 'gem',          name: '宝石',             tags: ['持てる', '置ける', '投げられる', '交換できる', '保管できる', '貴重'] },
+    spring_item:  { id: 'spring_item',  name: '湧き水(設置用)',   tags: ['持てる', '置ける', '設置できる'] },
+    flower:       { id: 'flower',       name: 'パステル花',       tags: ['持てる', '置ける', '投げられる', 'きれい'] },
+    stone:        { id: 'stone',        name: '丸い石',           tags: ['持てる', '置ける', '投げられる', '硬い'] },
+    wood:         { id: 'wood',         name: '流木',             tags: ['持てる', '置ける', '投げられる', '浮かぶ'] },
+    oil:          { id: 'oil',          name: 'オイル',           tags: ['持てる', '置ける', '投げられる', 'すべる'] },
+    grass:        { id: 'grass',        name: '草ブロック',       tags: ['持てる', '置ける', '投げられる', '自然'] }
   };
 
   function hasTag(itemId, tag) {
@@ -40,8 +45,9 @@
   function createDefaultActionState() {
     return {
       bag: [],
-      notebookLocations: {}, // 到着時に自動記録する生命施設（id -> { id, icon, name, x, z, wRank, discoveredDay }）
-      aiNotebookMemos: [],   // AIが発見時に任意で書き留めるメモ（[{ day, turn, text }]）
+      storage: { soil: 0, gem: 0 }, // 保管庫（個数無限）
+      notebookLocations: {},
+      aiNotebookMemos: [],
       inWater: false,
       inSpring: false,
       onBuilding: false,
@@ -63,11 +69,14 @@
     if (saved && typeof saved === 'object') {
       AE.state = Object.assign(base, JSON.parse(JSON.stringify(saved)));
       if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
+      if (!AE.state.storage || typeof AE.state.storage !== 'object') AE.state.storage = { soil: 0, gem: 0 };
+      AE.state.storage.soil = Math.max(0, Math.floor(Number(AE.state.storage.soil) || 0));
+      AE.state.storage.gem  = Math.max(0, Math.floor(Number(AE.state.storage.gem) || 0));
       if (!AE.state.notebookLocations || typeof AE.state.notebookLocations !== 'object') AE.state.notebookLocations = {};
       if (!Array.isArray(AE.state.aiNotebookMemos)) AE.state.aiNotebookMemos = [];
       if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
       AE.state.inWater = Boolean(AE.state.inWater);
-      AE.state.inSpring = Boolean(AE.state.inSpring);
+      AE.state.inSpring = false;
       AE.state.onBuilding = Boolean(AE.state.onBuilding);
     } else {
       AE.state = base;
@@ -116,10 +125,10 @@
       sleepEnergyGain: Math.round(12 - s * 0.8),
       sleepThirstDrain: Math.max(1, Math.round(s * 0.5)),
       sleepHungerDrain: Math.max(1, Math.round(s * 0.5)),
-      eatHungerGain: Math.round(70 - s * 10),
-      eatHealthGain: s <= 2 ? 6 : (s <= 3.5 ? 4 : 2),
-      drinkThirstGain: Math.round(75 - s * 10),
-      drinkHealthGain: s <= 2 ? 5 : (s <= 3.5 ? 3 : 2)
+      eatHungerGain: CONST.ONIGIRI_RECOVERY,
+      eatHealthGain: 0,
+      drinkThirstGain: CONST.WATER_BOTTLE_RECOVERY,
+      drinkHealthGain: 0
     };
   }
 
@@ -195,7 +204,7 @@
     return (tAdv === 100 && hAdv === 100 && (tAdv + hAdv) === 200);
   }
 
-  // --- キャラ座標ヘルパー（単一整数座標 ROBOT.pos.{x,y,z}） ---
+  // --- キャラ座標ヘルパー ---
   function getRobotPos() {
     const p = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 };
     const x = Number.isFinite(p.x) ? Math.round(p.x) : 2;
@@ -248,24 +257,42 @@
     return null;
   }
 
-  // --- 手帳（到着時自動記録＋AI発見専用メモ） ---
-  function checkAndRecordVitalLocations(x, z, wRank) {
+  // --- 手帳（到着時自動記録＋崩壊湧き水掃除＋AI発見専用メモ） ---
+  function pruneCollapsedSpringsFromNotebook() {
+    const VW = window.VoxelWorld;
+    if (!VW || !AE.state.notebookLocations) return;
+    const aliveIds = new Set(VW.getVitalFacilities().map(f => f.id));
+    let removed = false;
+    Object.keys(AE.state.notebookLocations).forEach(k => {
+      if (k.startsWith('spring_') && !aliveIds.has(k)) {
+        delete AE.state.notebookLocations[k];
+        removed = true;
+      }
+    });
+    if (removed) saveState();
+  }
+
+  function checkAndRecordVitalLocations(x, z, wRank, y = null) {
     const VW = window.VoxelWorld;
     if (!VW) return [];
     if (!AE.state.notebookLocations || typeof AE.state.notebookLocations !== 'object') {
       AE.state.notebookLocations = {};
     }
+    pruneCollapsedSpringsFromNotebook();
     const newlyDiscovered = [];
     const dayNow = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
+    const curY = Number.isFinite(y) ? y : getRobotBaseSubY();
 
     VW.getVitalFacilities().forEach(f => {
       const dist = VW.getEdgeDist(x, z, wRank, f.x, f.z, f.wRank);
-      if (dist <= 1 && !AE.state.notebookLocations[f.id]) {
+      const yOk = !f.isPlacedSpring || Math.abs(curY - f.floorY) <= 2;
+      if (dist <= 1 && yOk && !AE.state.notebookLocations[f.id]) {
         AE.state.notebookLocations[f.id] = {
           id: f.id,
           icon: f.icon,
           name: f.name,
           x: f.x,
+          y: f.floorY,
           z: f.z,
           absX: f.x,
           absZ: f.z,
@@ -301,7 +328,7 @@
     if (!clean || clean.length < 4) return false;
     if (/^(なし|特になし|不要|空|none|null|-)$/i.test(clean)) return false;
 
-    const hasDiscoveryKeyword = /(リンゴ|りんご|宝箱|湧き水|交換所|パステル花|丸い石|流木|オイル|草ブロック|洞窟|穴|秘密|発見|見つけ|見えた|落ち|生えて|置い|ある場所|座標|\(-?\d+,\s*-?\d+\))/.test(clean);
+    const hasDiscoveryKeyword = /(宝石|湧き水|交換所|保管庫|おにぎり|ペットボトル|水|宝箱|パステル花|丸い石|流木|オイル|草ブロック|洞窟|穴|地下|秘密|発見|見つけ|見えた|落ち|置い|ある場所|座標|\(-?\d+,\s*-?\d+\))/.test(clean);
     const isRoutineActionLog = /(予定|目指す|試みる|試みた|再挑戦|再度|もう一度|上陸成功|上陸でき|上れず|登れず|向かう|移動し|歩いた|泳いだ|泳いで|掘った|拾った|食べた|飲んだ|眠った|休んだ|押して)/.test(clean);
     if (isRoutineActionLog && !hasDiscoveryKeyword) return false;
 
@@ -320,6 +347,7 @@
   }
 
   function getNotebookSummaryData() {
+    pruneCollapsedSpringsFromNotebook();
     const locs = [];
     const mapObj = AE.state.notebookLocations || {};
     Object.keys(mapObj).forEach(k => { if (mapObj[k]) locs.push(mapObj[k]); });
@@ -327,7 +355,13 @@
     return { locations: locs, memos };
   }
 
-  // --- カメラ視界検知（歩く＝広角クリア、将来走る時のみ isRunning=true で正面狭視野） ---
+  // --- カメラ視界検知（体格差の広角視野にも対応・壁裏は見えない） ---
+  function getVisionHalfFovRad(wRank, isRunning = false) {
+    if (isRunning) return 0.39;
+    // でぶっちょほど広角、やせっちょほど引き締まった視野（ai_camera.jsと連動）
+    return 0.96 + (Math.max(1, Math.min(5, wRank || 1)) - 1) * 0.055;
+  }
+
   function classifyInCameraFov(selfX, selfZ, selfW, targetX, targetZ, targetW, rotY, isRunning = false) {
     const VW = window.VoxelWorld;
     const rA = VW.getFootprintRect(selfX, selfZ, selfW);
@@ -345,13 +379,30 @@
     const rightDot = vx * rightX + vz * rightZ;
     const relAngle = Math.atan2(rightDot, fwdDot);
 
-    const maxHalfFov = isRunning ? 0.39 : 1.08;
+    const maxHalfFov = getVisionHalfFovRad(selfW, isRunning);
     if (Math.abs(relAngle) > maxHalfFov) return { visible: false, sector: '', relAngle };
 
     let sector = '正面';
     if (relAngle < -0.35) sector = '左';
     else if (relAngle > 0.35) sector = '右';
     return { visible: true, sector, relAngle };
+  }
+
+  function findReachablePlacedSpring(pos, stats) {
+    const VW = window.VoxelWorld;
+    if (!VW) return null;
+    const springs = VW.getPlacedSprings();
+    let best = null;
+    let bestScore = 9999;
+    springs.forEach(sp => {
+      const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, sp.x, sp.z, 1);
+      const dy = Math.abs(pos.y - sp.y);
+      if (dist <= 1 && dy <= Math.max(1, stats.hRank)) {
+        const sc = dist * 10 + dy;
+        if (sc < bestScore) { bestScore = sc; best = sp; }
+      }
+    });
+    return best;
   }
 
   function getCameraVisionAndNotebookSummary(opts = {}) {
@@ -364,7 +415,7 @@
     const isRunning = Boolean(opts.isRunning);
     const eyeY = pos.y + Math.max(0.9, stats.bodyHeight * 0.78);
 
-    checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank);
+    checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
 
     const visibleVitals = [];
     const notebookVitals = [];
@@ -375,19 +426,25 @@
       const isRecorded = Boolean(AE.state.notebookLocations && AE.state.notebookLocations[f.id]);
 
       let statusNote = '';
-      if (f.id === 'spring') {
-        const dy = pos.y - f.floorY;
-        if (AE.state.inWater) statusNote = '海上からdrink不可';
-        else if (dist <= 1 && dy > 0) statusNote = `高所+${dy}・飛び込み可・drink不可`;
-        else if (dist <= 1 && dy < -stats.hRank) statusNote = `深穴${dy}・drink不可`;
-        else if (dist <= 1) statusNote = '今drink可';
-        else statusNote = '遠くて今drink不可';
-      } else if (f.id === 'exchange') {
+      if (f.id === 'exchange') {
         const dep = AE.state.exchangeSoilDeposited || 0;
         const need = f.needSoil || 5;
         statusNote = (dist <= 1 && !AE.state.inWater)
-          ? `今exchange可・預け${dep}/${need}`
-          : `預け${dep}/${need}`;
+          ? `今exchange可・預け土${dep}/${need}(土5→水/おにぎり・宝石1→湧き水)`
+          : `預け土${dep}/${need}`;
+      } else if (f.id === 'storage') {
+        const stSoil = AE.state.storage?.soil || 0;
+        const stGem = AE.state.storage?.gem || 0;
+        statusNote = (dist <= 1 && !AE.state.inWater)
+          ? `今store/take可・保管(土${stSoil}/宝石${stGem})`
+          : `保管(土${stSoil}/宝石${stGem})`;
+      } else if (f.isPlacedSpring) {
+        const dy = Math.abs(pos.y - f.floorY);
+        if (!AE.state.inWater && dist <= 1 && dy <= Math.max(1, stats.hRank)) {
+          statusNote = '設置湧き水・今drink可(水分+100・何度でも可・水分100時不可)';
+        } else {
+          statusNote = `設置湧き水(高さ${f.floorY})`;
+        }
       }
 
       let inSight = false;
@@ -408,13 +465,15 @@
         visibleVitals.push(`${sectorLabel}(${dirName}${dist}):${f.name}(${statusNote}${recTag})`);
       }
       if (isRecorded) {
-        notebookVitals.push(`${f.icon}${f.name}(${dirName}${dist}・座標${f.x},${f.z}・${statusNote})`);
+        const coordText = f.isPlacedSpring ? `${f.x},${f.floorY},${f.z}` : `${f.x},${f.z}`;
+        notebookVitals.push(`${f.icon}${f.name}(${dirName}${dist}・座標${coordText}・${statusNote})`);
       }
     });
 
-    // 一般アイテム（リンゴ等）：カメラ視界に映った物だけ通知（壁裏・遠距離レーダーなし）
+    // 一般アイテム＆露出した地中宝石ブロック（壁裏は見えない）
     const visibleGeneralItems = [];
     const seenGeneral = new Set();
+
     (VW.items || []).forEach(it => {
       if (!it || it.count <= 0) return;
       const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, it.x, it.z, 1);
@@ -435,11 +494,34 @@
       const dirName = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, it.x, it.z, 1);
       const countPart = it.count > 1 ? `×${it.count}` : '';
       const canReach = (dist <= 1 && Math.abs(pos.y - it.y) <= stats.hRank && !AE.state.inWater);
-      const actionTag = canReach
-        ? (it.id === 'apple' ? '・今eat/pickup可' : (AE.state.bag.length < stats.carryCap ? '・今pickup可' : '・満杯'))
-        : '';
+      let actionTag = '';
+      if (canReach) {
+        if (it.id === 'onigiri') actionTag = '・今eat/pickup可';
+        else if (it.id === 'water_bottle') actionTag = '・今drink/pickup可';
+        else actionTag = AE.state.bag.length < stats.carryCap ? '・今pickup可' : '・満杯';
+      }
       visibleGeneralItems.push(`${sector}(${dirName}${dist}):${meta.name}${countPart}${actionTag}`);
     });
+
+    // 露出している宝石ブロック（BLOCK.GEM）が視界内にあれば通知
+    const scanR = 8;
+    for (let x = Math.max(VW.CONST.MIN_X, pos.x - scanR); x <= Math.min(VW.CONST.MAX_X, pos.x + scanR); x++) {
+      for (let z = Math.max(VW.CONST.MIN_Z, pos.z - scanR); z <= Math.min(VW.CONST.MAX_Z, pos.z + scanR); z++) {
+        for (let y = Math.max(VW.CONST.MIN_Y, pos.y - 6); y <= Math.min(VW.CONST.MAX_Y, pos.y + 6); y++) {
+          if (!VW.isGem(x, y, z) || !VW.isExposed(x, y, z)) continue;
+          const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, x, z, 1);
+          const fov = classifyInCameraFov(pos.x, pos.z, stats.wRank, x, z, 1, rotY, isRunning);
+          if (dist > 1 && !fov.visible) continue;
+          if (dist > 1 && !VW.hasLineOfSight(pos.x, eyeY, pos.z, x, y + 0.5, z, stats.wRank, 1)) continue;
+          const dirName = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, x, z, 1);
+          const sector = dist <= 1 ? '目の前' : fov.sector;
+          visibleGeneralItems.push(`${sector}(${dirName}${dist}):💎宝石ブロック(高さ${y}・digで入手可)`);
+          if (visibleGeneralItems.length >= 6) break;
+        }
+        if (visibleGeneralItems.length >= 6) break;
+      }
+      if (visibleGeneralItems.length >= 6) break;
+    }
 
     const memos = Array.isArray(AE.state.aiNotebookMemos) ? AE.state.aiNotebookMemos : [];
     const memosText = memos.length
@@ -448,13 +530,13 @@
 
     return {
       visibleVitalsText: visibleVitals.join(' / ') || 'なし（周囲を見渡すと見つかる）',
-      visibleGeneralText: visibleGeneralItems.slice(0, 4).join(' / ') || 'なし',
-      notebookMapText: notebookVitals.join(' / ') || '未記録（到着した湧き水・交換所が自動記録される）',
+      visibleGeneralText: visibleGeneralItems.slice(0, 6).join(' / ') || 'なし',
+      notebookMapText: notebookVitals.join(' / ') || '未記録（到着した交換所・保管庫・設置湧き水が自動記録される）',
       aiMemosText: memosText
     };
   }
 
-  // --- 移動・よじ登り・放物線落下（VoxelWorld単一判定・地上/地下完全同一ルール） ---
+  // --- 移動・よじ登り・放物線落下 ---
   function measureWallHeightAbove(x, fromY, z) {
     const VW = window.VoxelWorld;
     let y = fromY;
@@ -478,10 +560,8 @@
     return false;
   }
 
-  function evaluateStepTarget(nextX, nextZ, curY, curPosture, stats, extraClimb = 0, moveOpts = {}) {
+  function evaluateStepTarget(nextX, nextZ, curY, curPosture, stats, extraClimb = 0) {
     const VW = window.VoxelWorld;
-    const fromInSpring = Boolean(moveOpts.fromInSpring);
-    const forceSpringEnter = Boolean(moveOpts.forceSpringEnter || extraClimb > 0);
 
     if (VW.isWaterfallXZ(nextX, nextZ)) {
       if (isAdventureMax200()) {
@@ -507,14 +587,6 @@
       };
     }
 
-    // 湧き水浅瀬への進入ルール（平地歩行ではフチで止まり、高所落下・浅瀬内・swim/jumpで進入）
-    const sp = VW.SPRING_SPOT;
-    const destIsSpring = VW.isSpringOverlap(nextX, nextZ, stats.wRank);
-    if (destIsSpring && !fromInSpring && !forceSpringEnter && curY <= sp.baseY) {
-      return { ok: false, reason: '目の前に湧き水スポットがある（フチからdrink可・中へ入るにはswimか高所から）' };
-    }
-
-    // 海面（diveDepth === 0）から陸の岸へ上がるときだけ浮力補正（+1段）を付与
     const seaBuoyancy = (AE.state.inWater && (AE.state.diveDepth || 0) === 0) ? 1 : 0;
     const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb + seaBuoyancy;
     const { minOff, maxOff } = VW.getFootprintBounds(stats.wRank);
@@ -534,8 +606,9 @@
           }
         }
         if (openY === null) {
-          const hitBld = VW.isBuilding(cx, curY, cz);
-          if (hitBld) return { ok: false, reason: '目の前に交換所があり進めない' };
+          if (VW.isBuilding(cx, curY, cz)) {
+            return { ok: false, reason: `目の前に${VW.getBuildingNameAt(cx, cz)}があり進めない` };
+          }
           const wallDiff = measureWallHeightAbove(cx, curY, cz);
           return {
             ok: false,
@@ -548,12 +621,10 @@
           };
         }
 
-        // 建物の側面から直接よじ登るのは不可（高所から屋根へ降りるのみ可）
         if (openY > curY && VW.isBuilding(cx, openY - 1, cz)) {
-          return { ok: false, reason: '目の前に交換所があり登れない' };
+          return { ok: false, reason: `目の前に${VW.getBuildingNameAt(cx, cz)}があり登れない` };
         }
 
-        // openY === curY のときだけ下方向へ床を探す（現在高さ以下のみ＝天井ワープ絶対にゼロ）
         const cellFloorY = (openY === curY) ? VW.findFloorBelowCell(cx, curY, cz) : openY;
         footSamples.push(cellFloorY);
       }
@@ -568,7 +639,6 @@
       return { ok: false, wallDiff: diffSub, reason: `段差が急で登れない（+${diffSub}段）` };
     }
 
-    // 移動先の頭上クリアランス確認（足元マス自体に埋まりがないかも含めて厳密確認）
     const clearance = VW.getCeilingClearance(nextX, destY, nextZ, stats.wRank);
     let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
     if (nextPosture === 'stand' && clearance < stats.standH) {
@@ -579,18 +649,8 @@
     }
 
     const onBuilding = VW.isOnBuildingRoof(nextX, destY, nextZ, stats.wRank);
-    const inSpringAtDest = !onBuilding && destIsSpring && destY === sp.baseY;
     let stepKind = 'flat';
-    let splash = false;
-
-    if (inSpringAtDest) {
-      if (!fromInSpring) {
-        stepKind = 'enter_spring';
-        splash = (diffSub < 0);
-      } else {
-        stepKind = 'spring_walk';
-      }
-    } else if (AE.state.inWater) {
+    if (AE.state.inWater) {
       stepKind = 'land_from_water';
     } else if (diffSub > 0) {
       stepKind = (diffSub <= stats.stairMax) ? 'stairs_up' : 'scramble_climb';
@@ -601,13 +661,13 @@
     return {
       ok: true,
       enterWater: false,
-      enterSpring: inSpringAtDest,
+      enterSpring: false,
       onBuilding,
       destY,
       nextPosture,
       diffSub,
       stepKind,
-      splash
+      splash: false
     };
   }
 
@@ -622,7 +682,7 @@
       z: startZ + dz,
       destY: firstEv.destY,
       enterWater: Boolean(firstEv.enterWater),
-      enterSpring: Boolean(firstEv.enterSpring),
+      enterSpring: false,
       onBuilding: Boolean(firstEv.onBuilding),
       nextPosture: firstEv.nextPosture,
       diffSub: firstEv.destY - startY,
@@ -679,10 +739,9 @@
       }
 
       const onBuilding = VW.isOnBuildingRoof(tx, landY, tz, stats.wRank);
-      const inSpring = !onBuilding && VW.isSpringOverlap(tx, tz, stats.wRank) && landY === VW.SPRING_SPOT.baseY;
       best = {
         x: tx, z: tz, destY: landY,
-        enterWater: false, enterSpring: inSpring, onBuilding,
+        enterWater: false, enterSpring: false, onBuilding,
         nextPosture, diffSub: landY - startY,
         horizSteps: step, waterfallGameOver: false
       };
@@ -697,7 +756,6 @@
     const drop = Math.max(0, startY - best.destY);
     if (best.waterfallGameOver) return Object.assign(best, { stepKind: 'waterfall_fall', splash: false, rotY });
     if (best.enterWater) return Object.assign(best, { stepKind: 'enter_water', splash: drop > 0, rotY });
-    if (best.enterSpring) return Object.assign(best, { stepKind: 'enter_spring', splash: drop > 0, rotY });
     const stepKind = (best.horizSteps >= 2) ? 'arc_fall' : ((drop <= stats.safeDropH) ? 'safe_drop' : 'high_drop');
     return Object.assign(best, { stepKind, splash: false, rotY });
   }
@@ -816,10 +874,10 @@
         if (!VW.isLandXZ(cx, cz)) continue;
         if (cx >= rMinX && cx <= rMaxX && cz >= rMinZ && cz <= rMaxZ) continue;
         if (cx === dugX && cz === dugZ) continue;
-        if (VW.isSpringOverlap(cx, cz, 1)) continue;
         if (VW.isSolid(cx, py, cz)) continue;
         const fy = VW.findFloorBelowCell(cx, py + 1, cz);
         if (!VW.inBounds(cx, fy, cz) || VW.isSolid(cx, fy, cz)) continue;
+        if (VW.isSpringBlock(cx, fy - 1, cz)) continue;
         const looseCnt = countLooseSoilStackAt(cx, fy, cz);
         const distFromDug = Math.hypot(cx - dugX, cz - dugZ);
         const distFromPlayer = VW.getEdgeDist(px, pz, stats.wRank, cx, cz, 1);
@@ -846,12 +904,10 @@
     const VW = window.VoxelWorld;
     const stats = getBodyStats();
     const pos = getRobotPos();
-    const sp = VW.SPRING_SPOT;
 
-    const curInSpring = !AE.state.inWater && VW.isSpringOverlap(pos.x, pos.z, stats.wRank) && pos.y === sp.baseY;
-    AE.state.inSpring = curInSpring;
+    AE.state.inSpring = false;
     AE.state.onBuilding = !AE.state.inWater && VW.isOnBuildingRoof(pos.x, pos.y, pos.z, stats.wRank);
-    if ((AE.state.inWater || curInSpring) && AE.state.sleepTurnsLeft > 0) AE.state.sleepTurnsLeft = 0;
+    if (AE.state.inWater && AE.state.sleepTurnsLeft > 0) AE.state.sleepTurnsLeft = 0;
 
     const dirs = [
       { name: '北', dx: 0, dz: -1 },
@@ -876,13 +932,6 @@
         notes.push(`${d.name}:海`);
         return;
       }
-      if (VW.isSpringOverlap(stepX, stepZ, stats.wRank) && pos.y <= sp.baseY + 2) {
-        if (curInSpring) notes.push(`${d.name}:湧き水(浅瀬・rest不可)`);
-        else if (pos.y > sp.baseY) notes.push(`${d.name}:湧き水(高所・飛び込み可・drink不可)`);
-        else if (pos.y < sp.baseY - stats.hRank) notes.push(`${d.name}:湧き水(上段・drink不可)`);
-        else notes.push(`${d.name}:湧き水(フチ・drink可)`);
-        return;
-      }
 
       const hasBlockAtFoot = VW.isSolid(tx, pos.y, tz);
       const seaBuoyancy = (AE.state.inWater && (AE.state.diveDepth || 0) === 0 && VW.isLandXZ(tx, tz)) ? 1 : 0;
@@ -890,7 +939,15 @@
 
       if (hasBlockAtFoot) {
         if (VW.isBuilding(tx, pos.y, tz)) {
-          notes.push(`${d.name}:交換所(進入不可)`);
+          notes.push(`${d.name}:${VW.getBuildingNameAt(tx, tz)}(進入不可)`);
+          return;
+        }
+        if (VW.isSpringBlock(tx, pos.y, tz)) {
+          notes.push(`${d.name}:設置湧き水(drink可)`);
+          return;
+        }
+        if (VW.isGem(tx, pos.y, tz)) {
+          notes.push(`${d.name}:💎宝石(dig可)`);
           return;
         }
         const diff = measureWallHeightAbove(tx, pos.y, tz);
@@ -908,7 +965,11 @@
       const loose = countLooseSoilStackAt(tx, floorY, tz);
 
       if (VW.isBuilding(tx, floorY - 1, tz)) {
-        notes.push(`${d.name}:交換所屋根${diff === 0 ? '(平)' : `(${diff})`}`);
+        notes.push(`${d.name}:${VW.getBuildingNameAt(tx, tz)}屋根${diff === 0 ? '(平)' : `(${diff})`}`);
+        return;
+      }
+      if (VW.isSpringBlock(tx, floorY - 1, tz)) {
+        notes.push(`${d.name}:設置湧き水(${diff === 0 ? '平' : diff})`);
         return;
       }
 
@@ -957,16 +1018,26 @@
     }
 
     const soilInBag = AE.state.bag.filter(id => id === 'soil').length;
+    const gemInBag = AE.state.bag.filter(id => id === 'gem').length;
+    const waterInBag = AE.state.bag.filter(id => id === 'water_bottle').length;
+    const onigiriInBag = AE.state.bag.filter(id => id === 'onigiri').length;
+    const springInBag = AE.state.bag.filter(id => id === 'spring_item').length;
     const shoreInfo = AE.state.inWater ? getNearestLandShoreInfo(pos.x, pos.z, stats.wRank) : null;
 
     return {
       inWater: AE.state.inWater,
-      inSpring: curInSpring,
+      inSpring: false,
       onBuilding: AE.state.onBuilding,
       diveDepth: AE.state.diveDepth,
-      sleepTurnsLeft: (AE.state.inWater || curInSpring) ? 0 : (AE.state.sleepTurnsLeft || 0),
+      sleepTurnsLeft: AE.state.inWater ? 0 : (AE.state.sleepTurnsLeft || 0),
       exchangeSoilDeposited: AE.state.exchangeSoilDeposited || 0,
+      storageSoil: AE.state.storage?.soil || 0,
+      storageGem: AE.state.storage?.gem || 0,
       soilInBag,
+      gemInBag,
+      waterInBag,
+      onigiriInBag,
+      springInBag,
       x: pos.x, y: pos.y, z: pos.z,
       absX: pos.x, absZ: pos.z, baseSubY: pos.y,
       bagCount: AE.state.bag.length,
@@ -980,8 +1051,8 @@
     };
   }
 
-  // --- 交換所処理（土5個→リンゴ1個） ---
-  function runExchangeWithSpot(pos, stats) {
+  // --- 交換所処理（土5→ペットボトルの水 / 土5→おにぎり / 宝石1→湧き水） ---
+  function runExchangeWithSpot(pos, stats, targetRaw, lifeObj) {
     const VW = window.VoxelWorld;
     const ex = VW.EXCHANGE_SPOT;
     const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank);
@@ -990,55 +1061,193 @@
     if (AE.state.inWater || dist > 1) {
       return {
         ok: false, motionHint: 'idle',
-        actionLabel: '🍎 交換所が遠くて届かず',
-        physicalResult: `土→リンゴ交換所は${dirLbl}方向へ距離${dist}分割離れている（moveで距離1まで近づく必要あり）`
+        actionLabel: '🏪 交換所が遠くて届かず',
+        physicalResult: `交換所は${dirLbl}方向へ距離${dist}分割離れている（moveで距離1まで近づく必要あり）`
       };
     }
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank);
     }
 
-    const needTotal = ex.needSoil || 5;
+    const tgt = String(targetRaw || '').toLowerCase();
+    const wantSpring = (tgt === 'spring' || tgt === 'spring_item' || tgt === 'gem');
+    const wantWater  = (tgt === 'water' || tgt === 'water_bottle');
+    const wantFood   = (tgt === 'onigiri' || tgt === 'food');
+
+    // A. 宝石1個 → 湧き水（設置用）1個（宝石と土の交換はしない）
+    const gemIdx = AE.state.bag.indexOf('gem');
     const heldSoils = AE.state.bag.filter(id => id === 'soil').length;
-    if (heldSoils <= 0) {
+    const curDeposited = AE.state.exchangeSoilDeposited || 0;
+
+    if (wantSpring || (!wantWater && !wantFood && gemIdx >= 0 && (heldSoils + curDeposited < (ex.needSoil || 5)))) {
+      if (gemIdx < 0) {
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '💎 湧き水と交換する宝石を持っていない',
+          physicalResult: '湧き水(1×1×1)の交換には宝石が1個必要だが持っていなかった（地下2〜5層中央で宝石を掘る必要あり）'
+        };
+      }
+      AE.state.bag.splice(gemIdx, 1);
+      AE.state.bag.push('spring_item'); // 宝石を1個消費しているため必ず持ち物枠に入る
+      checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+      saveState();
       return {
-        ok: false, motionHint: 'idle',
-        actionLabel: `🍎 交換用の土を持っていない(現在${AE.state.exchangeSoilDeposited || 0}/${needTotal})`,
-        physicalResult: `交換所に着いたが土の塊を持っていなかった（現在預け${AE.state.exchangeSoilDeposited || 0}/${needTotal}個。まずdigで掘りpickupで土を拾う必要あり）`
+        ok: true, energyCost: 1, fulfillmentGain: 12, motionHint: 'joy',
+        actionLabel: '⛲ 宝石1個を湧き水(設置用)と交換した！',
+        physicalResult: '交換所で宝石1個を湧き水(設置用・1×1×1)1個と交換して受け取った（好きな場所でplace(target:spring)すると設置できる）'
       };
     }
 
+    // B. 土5個積み上げ → ペットボトルの水 または おにぎり
+    const needTotal = ex.needSoil || 5;
     let removed = 0;
     for (let i = AE.state.bag.length - 1; i >= 0; i--) {
       if (AE.state.bag[i] === 'soil') { AE.state.bag.splice(i, 1); removed++; }
     }
 
-    const totalNow = (AE.state.exchangeSoilDeposited || 0) + removed;
-    const applesEarned = Math.floor(totalNow / needTotal);
-    const remainSoil = totalNow % needTotal;
-    AE.state.exchangeSoilDeposited = remainSoil;
-
-    let droppedCount = 0;
-    for (let a = 0; a < applesEarned; a++) {
-      if (AE.state.bag.length < stats.carryCap) AE.state.bag.push('apple');
-      else { VW.addItem('apple', pos.x, pos.y, pos.z, 1); droppedCount++; }
-    }
-    checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank);
-    saveState();
-
-    if (applesEarned > 0) {
-      const dropNote = droppedCount > 0 ? `（持ちきれず${droppedCount}個は足元へ）` : '（手持ちに入った）';
+    const totalNow = curDeposited + removed;
+    if (removed === 0 && totalNow < needTotal) {
       return {
-        ok: true, energyCost: 1, fulfillmentGain: 10, motionHint: 'joy',
-        actionLabel: `🍎 土${removed}個を交換しリンゴ×${applesEarned}獲得！(残${remainSoil}/${needTotal})`,
-        physicalResult: `交換所へ土を${removed}個預けて累計${needTotal}個達成し、リンゴを${applesEarned}個獲得した${dropNote}（次の交換まで土${remainSoil}/${needTotal}）`
+        ok: false, motionHint: 'idle',
+        actionLabel: `🏪 交換用の土が足りない(現在${totalNow}/${needTotal})`,
+        physicalResult: `交換所に着いたが土を持っていなかった（現在預け土${totalNow}/${needTotal}個。digで掘りpickupで土を拾うか、保管庫から取り出す必要あり）`
       };
     }
-    const moreNeed = needTotal - remainSoil;
+
+    if (totalNow >= needTotal) {
+      let chosenId = 'onigiri';
+      if (wantWater) chosenId = 'water_bottle';
+      else if (wantFood) chosenId = 'onigiri';
+      else {
+        const th = lifeObj ? (lifeObj.thirst ?? 100) : 100;
+        const hu = lifeObj ? (lifeObj.hunger ?? 100) : 100;
+        chosenId = (th <= hu) ? 'water_bottle' : 'onigiri';
+      }
+
+      const itemCount = Math.floor(totalNow / needTotal);
+      const remainSoil = totalNow % needTotal;
+      AE.state.exchangeSoilDeposited = remainSoil;
+
+      let droppedCount = 0;
+      for (let k = 0; k < itemCount; k++) {
+        if (AE.state.bag.length < stats.carryCap) AE.state.bag.push(chosenId);
+        else { VW.addItem(chosenId, pos.x, pos.y, pos.z, 1); droppedCount++; }
+      }
+      checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+      saveState();
+
+      const itemMeta = ITEM_TAGS[chosenId];
+      const icon = chosenId === 'water_bottle' ? '💧' : '🍙';
+      const dropNote = droppedCount > 0 ? `（持ちきれず${droppedCount}個は足元へ）` : '（持ち物枠で受け取った）';
+      const depNote = removed > 0 ? `土${removed}個を預けて累計${needTotal}個達成し、` : `預け土${needTotal}個を使い、`;
+      return {
+        ok: true, energyCost: 1, fulfillmentGain: 8, motionHint: 'joy',
+        actionLabel: `${icon} ${itemMeta.name}×${itemCount}と交換した！(残土${remainSoil}/${needTotal})`,
+        physicalResult: `交換所で${depNote}${itemMeta.name}×${itemCount}を獲得した${dropNote}（次の交換まで預け土${remainSoil}/${needTotal}）`
+      };
+    }
+
+    AE.state.exchangeSoilDeposited = totalNow;
+    checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+    saveState();
+    const moreNeed = needTotal - totalNow;
     return {
       ok: true, energyCost: 1, fulfillmentGain: 3, motionHint: 'carry',
-      actionLabel: `🟫 交換所へ土${removed}個を預けた(${remainSoil}/${needTotal}・あと${moreNeed}個)`,
-      physicalResult: `交換所へ土を${removed}個預けた（現在${remainSoil}/${needTotal}個。あと${moreNeed}個預けるとリンゴ1個と交換できる）`
+      actionLabel: `🟫 交換所へ土${removed}個を預けた(${totalNow}/${needTotal}・あと${moreNeed}個)`,
+      physicalResult: `交換所へ土を${removed}個預けた（現在${totalNow}/${needTotal}個。あと${moreNeed}個で水かおにぎりと交換できる）`
+    };
+  }
+
+  // --- 保管庫処理（土・宝石を無制限に預け入れ store ／ 自由に取り出し take） ---
+  function runStorageAction(action, pos, stats, targetRaw, reqCountRaw) {
+    const VW = window.VoxelWorld;
+    const stSpot = VW.STORAGE_SPOT;
+    const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
+    const dirLbl = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
+
+    if (AE.state.inWater || dist > 1) {
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: '📦 保管庫が遠くて届かず',
+        physicalResult: `保管庫は${dirLbl}方向へ距離${dist}分割離れている（moveで距離1まで近づく必要あり）`
+      };
+    }
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
+    }
+
+    AE.state.storage = AE.state.storage || { soil: 0, gem: 0 };
+    const tgt = String(targetRaw || '').toLowerCase();
+
+    if (action === 'store') {
+      const storeSoil = (tgt !== 'gem');
+      const storeGem  = (tgt !== 'soil');
+      let movedSoil = 0, movedGem = 0;
+      for (let i = AE.state.bag.length - 1; i >= 0; i--) {
+        if (storeSoil && AE.state.bag[i] === 'soil') {
+          AE.state.bag.splice(i, 1); AE.state.storage.soil++; movedSoil++;
+        } else if (storeGem && AE.state.bag[i] === 'gem') {
+          AE.state.bag.splice(i, 1); AE.state.storage.gem++; movedGem++;
+        }
+      }
+      if (movedSoil === 0 && movedGem === 0) {
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '📦 保管庫へ預ける土・宝石を持っていない',
+          physicalResult: `保管庫に着いたが預けられる土や宝石を持っていなかった（現在の保管数：土${AE.state.storage.soil}個・宝石${AE.state.storage.gem}個）`
+        };
+      }
+      checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+      saveState();
+      const parts = [];
+      if (movedSoil > 0) parts.push(`土${movedSoil}個`);
+      if (movedGem > 0) parts.push(`宝石${movedGem}個`);
+      return {
+        ok: true, energyCost: 1, fulfillmentGain: 3, motionHint: 'carry',
+        actionLabel: `📦 保管庫へ${parts.join('・')}を預けた(保管:土${AE.state.storage.soil}/宝石${AE.state.storage.gem})`,
+        physicalResult: `保管庫へ${parts.join('・')}を預けた（保管中：土${AE.state.storage.soil}個・宝石${AE.state.storage.gem}個）`
+      };
+    }
+
+    // take（取り出し）
+    const freeSlots = Math.max(0, stats.carryCap - AE.state.bag.length);
+    if (freeSlots <= 0) {
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: `📦 持ち物が満杯(${AE.state.bag.length}/${stats.carryCap})で取り出せず`,
+        physicalResult: `持ち物上限(${stats.carryCap}個)のため保管庫から取り出せなかった`
+      };
+    }
+
+    let itemKey = 'soil';
+    if (tgt === 'gem') itemKey = 'gem';
+    else if (tgt === 'soil') itemKey = 'soil';
+    else itemKey = (AE.state.storage.soil > 0) ? 'soil' : 'gem';
+
+    const avail = AE.state.storage[itemKey] || 0;
+    if (avail <= 0) {
+      const label = itemKey === 'gem' ? '宝石' : '土';
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: `📦 保管庫に${label}が入っていない`,
+        physicalResult: `保管庫に${label}が入っていなかった（保管中：土${AE.state.storage.soil}個・宝石${AE.state.storage.gem}個）`
+      };
+    }
+
+    const req = (Number.isFinite(reqCountRaw) && reqCountRaw > 0)
+      ? Math.floor(reqCountRaw)
+      : (itemKey === 'gem' ? 1 : freeSlots);
+    const takeCnt = Math.max(1, Math.min(avail, freeSlots, req));
+    AE.state.storage[itemKey] -= takeCnt;
+    for (let k = 0; k < takeCnt; k++) AE.state.bag.push(itemKey);
+    checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+    saveState();
+
+    const itemMeta = ITEM_TAGS[itemKey];
+    return {
+      ok: true, energyCost: 1, fulfillmentGain: 2, motionHint: 'pickup',
+      actionLabel: `📦 保管庫から${itemMeta.name}×${takeCnt}を取り出した(残:土${AE.state.storage.soil}/宝石${AE.state.storage.gem})`,
+      physicalResult: `保管庫から${itemMeta.name}を${takeCnt}個取り出した（手持ち${AE.state.bag.length}/${stats.carryCap}・保管残：土${AE.state.storage.soil}個・宝石${AE.state.storage.gem}個）`
     };
   }
 
@@ -1056,8 +1265,8 @@
     const pos = getRobotPos();
     const dName = (dir && dir.name) ? dir.name.replace('(斜め)', '') : '正面';
 
-    AE.state.inSpring = !AE.state.inWater && VW.isSpringOverlap(pos.x, pos.z, stats.wRank) && pos.y === VW.SPRING_SPOT.baseY;
-    if (action !== 'rest' || AE.state.inWater || AE.state.inSpring) AE.state.sleepTurnsLeft = 0;
+    AE.state.inSpring = false;
+    if (action !== 'rest' || AE.state.inWater) AE.state.sleepTurnsLeft = 0;
 
     const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture'];
     if (directionalActions.includes(action) && dir && Number.isFinite(dir.rot) && typeof ROBOT !== 'undefined' && ROBOT) {
@@ -1069,9 +1278,14 @@
       return { ok: false, energyCost: 2, motionHint: 'struggle', actionLabel: `💫 ${fumbleReason}`, physicalResult: `${action}を試みたが、${fumbleReason}` };
     }
 
-    // 0. exchange / give(交換所フォールバック)
+    // 0-A. exchange / give
     if (action === 'exchange' || action === 'give') {
-      return runExchangeWithSpot(pos, stats);
+      return runExchangeWithSpot(pos, stats, target, lifeObj);
+    }
+
+    // 0-B. store / take（保管庫）
+    if (action === 'store' || action === 'take') {
+      return runStorageAction(action, pos, stats, target, reqCountRaw);
     }
 
     // 1. move
@@ -1085,21 +1299,19 @@
         : Math.min(2, stats.moveStep);
 
       let curX = pos.x, curY = pos.y, curZ = pos.z;
-      let curInSpring = Boolean(AE.state.inSpring);
       let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
       let moved = 0, fallDamageTotal = 0, diveFulfillGain = 0, stopReason = '', lastKind = 'walk';
-      let didSplashDive = false, didEnterSpring = false, didEnterSea = false, landedRoof = false, slidCorner = false;
+      let didSplashDive = false, didEnterSea = false, landedRoof = false, slidCorner = false;
       const stepPath = [];
 
       for (let s = 0; s < reqSteps; s++) {
-        const mOpts = { fromInSpring: curInSpring };
         let stepDx = dx, stepDz = dz;
         let nx = curX + stepDx, nz = curZ + stepDz;
-        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0, mOpts);
+        let ev = evaluateStepTarget(nx, nz, curY, curPosture, stats, 0);
 
         if (!ev.ok && dx !== 0 && dz !== 0) {
-          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0, mOpts);
-          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0, mOpts);
+          const evX = evaluateStepTarget(curX + dx, curZ, curY, curPosture, stats, 0);
+          const evZ = evaluateStepTarget(curX, curZ + dz, curY, curPosture, stats, 0);
           if (evX.ok && evZ.ok) {
             if (Math.abs(evX.diffSub || 0) <= Math.abs(evZ.diffSub || 0)) {
               stepDx = dx; stepDz = 0; nx = curX + dx; nz = curZ; ev = evX;
@@ -1127,7 +1339,7 @@
             ok: true,
             waterfallGameOver: Boolean(arcRes.waterfallGameOver),
             enterWater: Boolean(arcRes.enterWater),
-            enterSpring: Boolean(arcRes.enterSpring),
+            enterSpring: false,
             onBuilding: Boolean(arcRes.onBuilding),
             destY: arcRes.destY,
             nextPosture: arcRes.nextPosture,
@@ -1145,7 +1357,7 @@
             posture: 'fall', inWater: true, inSpring: false, rotY: stepRotY,
             stepKind: 'waterfall_fall', diffSub: ev.diffSub, horizSteps, splash: false
           });
-          AE.state.inSpring = false; AE.state.onBuilding = false;
+          AE.state.onBuilding = false;
           applyPosToRobot(nx, ev.destY, nz, 'fall');
           saveState();
           return {
@@ -1156,15 +1368,11 @@
         }
 
         if (ev.enterWater) {
-          AE.state.inWater = true; AE.state.inSpring = false; AE.state.onBuilding = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
-          curInSpring = false;
+          AE.state.inWater = true; AE.state.onBuilding = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0;
           if (ev.stepKind === 'enter_water') didEnterSea = true;
         } else {
           if (AE.state.inWater) { AE.state.inWater = false; AE.state.diveDepth = 0; AE.state.diveTurns = 0; }
-          curInSpring = Boolean(ev.enterSpring);
-          AE.state.inSpring = curInSpring;
           AE.state.onBuilding = Boolean(ev.onBuilding);
-          if (ev.stepKind === 'enter_spring') didEnterSpring = true;
           if (ev.onBuilding && (ev.diffSub || 0) < 0) landedRoof = true;
         }
 
@@ -1183,17 +1391,17 @@
 
         stepPath.push({
           x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
-          posture: curPosture, inWater: Boolean(AE.state.inWater), inSpring: curInSpring,
+          posture: curPosture, inWater: Boolean(AE.state.inWater), inSpring: false,
           rotY: stepRotY, stepKind: ev.stepKind, diffSub: ev.diffSub, horizSteps, splash: isSplashHere
         });
 
-        if (arcUsed || ['enter_spring', 'enter_water', 'scramble_climb', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)) break;
+        if (arcUsed || ['enter_water', 'scramble_climb', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)) break;
       }
 
       if (moved > 0) {
         if (typeof ROBOT !== 'undefined' && ROBOT && stepPath.length > 0) ROBOT.rotY = stepPath[stepPath.length - 1].rotY;
         applyPosToRobot(curX, curY, curZ, curPosture);
-        const newlyDiscovered = checkAndRecordVitalLocations(curX, curZ, stats.wRank);
+        const newlyDiscovered = checkAndRecordVitalLocations(curX, curZ, stats.wRank, curY);
         saveState();
 
         const dmgText = fallDamageTotal > 0 ? `（水軽減落下ダメージ-${fallDamageTotal}）` : '';
@@ -1204,18 +1412,15 @@
 
         let labelText = `👣 ${dName}へ${moved}分割移動${slideNote}${landDmgText}${discText}`;
         let resultText = `${dName}へ${moved}分割移動した${slideNote}${landDmgText}${stopText}${discText}`;
-        if (didEnterSpring && didSplashDive) {
-          labelText = `💦 高所から湧き水へ飛び込んだ（水しぶき・充実+1）${dmgText}${discText}`;
-          resultText = `高い場所から湧き水へ飛び込み水しぶきが上がった（浅瀬に浸かり充実+1）${dmgText}${discText}`;
-        } else if (didEnterSea && didSplashDive) {
-          labelText = `💦 ${dName}の海へ飛び込んだ（水しぶき・充実+1）${dmgText}`;
-          resultText = `${dName}の海へ高い岸から飛び込み水しぶきが上がった（充実+1）${dmgText}`;
+        if (didEnterSea && didSplashDive) {
+          labelText = `💦 ${dName}の海へ飛び込んだ（水しぶき・充実+1）${dmgText}${discText}`;
+          resultText = `${dName}の海へ高い岸から飛び込み水しぶきが上がった（充実+1）${dmgText}${discText}`;
         } else if (didEnterSea) {
           labelText = `🌊 ${dName}の海へ静かに入った`;
           resultText = `${dName}の海へ平らな岸から静かに入った（水しぶきなし）`;
         } else if (landedRoof) {
-          labelText = `🏠 高所から交換所の屋根へ着地した${landDmgText}${discText}`;
-          resultText = `高所から弧を描いて交換所の屋根の上へ着地した${landDmgText}${discText}`;
+          labelText = `🏠 高所から建物の屋根へ着地した${landDmgText}${discText}`;
+          resultText = `高所から弧を描いて建物の屋根の上へ着地した${landDmgText}${discText}`;
         }
 
         return {
@@ -1241,7 +1446,7 @@
       if (!AE.state.inWater) {
         const nx = pos.x + (dx || 0), nz = pos.z + (dz || 1);
         if (VW.isSeaXZ(nx, nz)) {
-          AE.state.inWater = true; AE.state.inSpring = false; AE.state.onBuilding = false;
+          AE.state.inWater = true; AE.state.onBuilding = false;
           AE.state.diveDepth = (action === 'dive') ? 1 : 0;
           AE.state.diveTurns = (action === 'dive') ? 1 : 0;
           const destY = VW.CONST.SEA_SURFACE_Y - AE.state.diveDepth;
@@ -1265,28 +1470,6 @@
               ? `岸から海へ飛び込み水しぶきが上がった（充実+1）${dmgText}`
               : (action === 'dive' ? '平らな岸から海へ静かに潜った' : '平らな岸から海へ静かに入って泳ぎ始めた')
           };
-        }
-        if (action === 'swim' && VW.isSpringOverlap(nx, nz, stats.wRank)) {
-          const ev = evaluateStepTarget(nx, nz, pos.y, 'stand', stats, 0, { fromInSpring: AE.state.inSpring, forceSpringEnter: true });
-          if (ev.ok && ev.enterSpring) {
-            const isSplash = Boolean(ev.splash);
-            const waterDmg = isSplash ? computeWaterFallDamage(-(ev.diffSub || 0), stats) : 0;
-            const fulfillUp = isSplash ? 1 : 0;
-            const rotY = Math.atan2(nx - pos.x, nz - pos.z);
-            AE.state.inSpring = true; AE.state.onBuilding = false;
-            applyPosToRobot(nx, ev.destY, nz, ev.nextPosture);
-            const newlyDiscovered = checkAndRecordVitalLocations(nx, nz, stats.wRank);
-            saveState();
-            const dmgText = waterDmg > 0 ? `（水軽減落下ダメージ-${waterDmg}）` : '';
-            const discText = newlyDiscovered.length ? `【📍${newlyDiscovered.map(f => f.name).join('・')}を手帳に記録】` : '';
-            return {
-              ok: true, moved: true, newlyDiscovered, fallDamage: waterDmg, fulfillmentGain: fulfillUp,
-              stepPath: [{ x: nx, y: ev.destY, z: nz, absX: nx, absZ: nz, subY: ev.destY, posture: ev.nextPosture, inWater: false, inSpring: true, rotY, stepKind: 'enter_spring', diffSub: ev.diffSub, horizSteps: 1, splash: isSplash }],
-              energyCost: 2, motionHint: 'enter_spring',
-              actionLabel: (isSplash ? `💦 湧き水へ飛び込んだ（水しぶき・充実+1）${dmgText}` : '💧 湧き水（浅瀬）の中へ静かに入った') + discText,
-              physicalResult: (isSplash ? `湧き水へ飛び込んで水しぶきが上がった（充実+1）${dmgText}` : '湧き水（浅瀬）の中へ静かに入って浸かった') + discText
-            };
-          }
         }
         return { ok: false, motionHint: 'idle', actionLabel: '🏊 ここは陸地のため泳げなかった', physicalResult: '陸地のため泳げなかった' };
       }
@@ -1328,7 +1511,7 @@
         return { ok: false, motionHint: 'swim', actionLabel: '🌊 滝の強い流れに押し戻された', physicalResult: '外洋の滝の強い流れに押し戻された' };
       }
       if (VW.isLandXZ(nx, nz)) {
-        const ev = evaluateStepTarget(nx, nz, pos.y, 'swim', stats, 0, { fromInSpring: false });
+        const ev = evaluateStepTarget(nx, nz, pos.y, 'swim', stats, 0);
         if (!ev.ok) {
           const wallDiff = Number.isFinite(ev.wallDiff) ? ev.wallDiff : measureWallHeightAbove(nx, pos.y, nz);
           const hint = (AE.state.diveDepth > 0)
@@ -1336,14 +1519,14 @@
             : (wallDiff > 0 ? `岸が+${wallDiff}段あり高すぎる（左右の低い平地岸へ泳ぐか、正面をdigで削る必要あり）` : ev.reason);
           return { ok: false, motionHint: 'swim', actionLabel: `🧱 岸が高くて上がれなかった（${ev.reason}）`, physicalResult: `海から${dName}へ上陸失敗：${hint}` };
         }
-        AE.state.inWater = false; AE.state.inSpring = Boolean(ev.enterSpring); AE.state.onBuilding = Boolean(ev.onBuilding);
+        AE.state.inWater = false; AE.state.onBuilding = Boolean(ev.onBuilding);
         AE.state.diveDepth = 0; AE.state.diveTurns = 0;
         applyPosToRobot(nx, ev.destY, nz, ev.nextPosture);
-        checkAndRecordVitalLocations(nx, nz, stats.wRank);
+        checkAndRecordVitalLocations(nx, nz, stats.wRank, ev.destY);
         saveState();
         return {
           ok: true, moved: true,
-          stepPath: [{ x: nx, y: ev.destY, z: nz, absX: nx, absZ: nz, subY: ev.destY, posture: ev.nextPosture, inWater: false, inSpring: Boolean(ev.enterSpring), rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destY - pos.y, horizSteps: 1, splash: false }],
+          stepPath: [{ x: nx, y: ev.destY, z: nz, absX: nx, absZ: nz, subY: ev.destY, posture: ev.nextPosture, inWater: false, inSpring: false, rotY: swimRotY, stepKind: 'land_from_water', diffSub: ev.destY - pos.y, horizSteps: 1, splash: false }],
           energyCost: 4, motionHint: 'scramble_climb',
           actionLabel: `🏖️ 海から${dName}の岸へ上がった`,
           physicalResult: `海から${dName}の岸へ上陸した`
@@ -1384,27 +1567,26 @@
         const clear = VW.getCeilingClearance(pos.x, pos.y, pos.z, stats.wRank);
         if (clear <= stats.bodyHeight) return { ok: false, motionHint: 'idle', actionLabel: '🚫 天井がつかえジャンプ不可', physicalResult: '頭上余裕なしでジャンプ不可' };
         if (dx !== 0 || dz !== 0) {
-          const ev = evaluateStepTarget(pos.x + dx, pos.z + dz, pos.y, 'stand', stats, 1, { fromInSpring: AE.state.inSpring, forceSpringEnter: true });
+          const ev = evaluateStepTarget(pos.x + dx, pos.z + dz, pos.y, 'stand', stats, 1);
           if (ev.ok && !ev.waterfallGameOver) {
             AE.state.inWater = Boolean(ev.enterWater);
-            AE.state.inSpring = Boolean(ev.enterSpring);
             AE.state.onBuilding = Boolean(ev.onBuilding);
             const jRot = Math.atan2(dx, dz);
             const jDiff = ev.destY - pos.y;
-            const jKind = ev.enterWater ? 'enter_water' : (ev.enterSpring ? 'enter_spring' : 'jump_step');
-            const jSplash = (ev.enterWater || ev.enterSpring) && (jDiff < 0);
+            const jKind = ev.enterWater ? 'enter_water' : 'jump_step';
+            const jSplash = ev.enterWater && (jDiff < 0);
             const jDmg = jSplash ? computeWaterFallDamage(-jDiff, stats) : 0;
             const jFul = jSplash ? 1 : 0;
             applyPosToRobot(pos.x + dx, ev.destY, pos.z + dz, ev.nextPosture);
-            checkAndRecordVitalLocations(pos.x + dx, pos.z + dz, stats.wRank);
+            checkAndRecordVitalLocations(pos.x + dx, pos.z + dz, stats.wRank, ev.destY);
             saveState();
             const dmgText = jDmg > 0 ? `（水軽減落下ダメージ-${jDmg}）` : '';
             return {
               ok: true, moved: true, fallDamage: jDmg, fulfillmentGain: jFul,
-              stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: Boolean(ev.enterSpring), rotY: jRot, stepKind: jKind, diffSub: jDiff, horizSteps: 1, splash: jSplash }],
+              stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: false, rotY: jRot, stepKind: jKind, diffSub: jDiff, horizSteps: 1, splash: jSplash }],
               energyCost: 5, thirstCost: 1, motionHint: 'jump',
               actionLabel: jSplash ? `💦 ${dName}へジャンプ飛び込み（水しぶき・充実+1）${dmgText}` : `🦘 ${dName}へジャンプした`,
-              physicalResult: jSplash ? `${dName}の水場へ飛び込み水しぶきが上がった（充実+1）${dmgText}` : `${dName}へ1分割ジャンプした`
+              physicalResult: jSplash ? `${dName}の海へ飛び込み水しぶきが上がった（充実+1）${dmgText}` : `${dName}へ1分割ジャンプした`
             };
           }
         }
@@ -1413,7 +1595,7 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した` };
     }
 
-    // 4. dig
+    // 4. dig（宝石発掘＆真下削りによる設置湧き水崩壊チェック込み）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const maxDig = (Number.isFinite(reqCountRaw) && reqCountRaw > 0)
@@ -1426,11 +1608,12 @@
       else if (target === 'down') primaryMode = 'down';
       const modeOrder = (primaryMode === 'front') ? ['front', 'down'] : [primaryMode];
 
-      let hitProtected = false, hitBuilding = false;
+      let hitProtected = false, hitBuilding = false, hitSpring = false;
       let dugCount = 0, overheadDugCount = 0;
       let baggedCount = 0, scatteredCount = 0, droppedBackCount = 0;
+      let gemsBagged = 0, gemsDropped = 0;
       let usedMode = primaryMode;
-      const dugList = [];
+      const dugSoils = [];
 
       const runDigPass = (modeName) => {
         const candidates = buildDigCandidates(modeName, pos.x, pos.y, pos.z, dx, dz, stats);
@@ -1443,6 +1626,7 @@
             const blk = VW.get(c.x, c.y, c.z);
             if (blk === B.AIR) { c.done = true; continue; }
             if (blk === B.BUILDING) { hitBuilding = true; c.done = true; continue; }
+            if (blk === B.SPRING) { hitSpring = true; c.done = true; continue; }
             if (!VW.isDiggable(c.x, c.y, c.z)) { hitProtected = true; c.done = true; continue; }
             if (!VW.isExposed(c.x, c.y, c.z)) continue;
             picked = c;
@@ -1450,9 +1634,22 @@
           }
           if (!picked) break;
           picked.done = true;
+          const prevBlk = VW.get(picked.x, picked.y, picked.z);
           VW.set(picked.x, picked.y, picked.z, B.AIR);
-          dugList.push({ x: picked.x, y: picked.y, z: picked.z, isOverhead: Boolean(picked.isOverhead) });
           if (picked.isOverhead) overheadDugCount++;
+
+          if (prevBlk === B.GEM) {
+            if (AE.state.bag.length < stats.carryCap) {
+              AE.state.bag.push('gem');
+              gemsBagged++;
+            } else {
+              const fy = VW.findFloorBelowCell(picked.x, picked.y + 1, picked.z);
+              VW.addItem('gem', picked.x, fy, picked.z, 1);
+              gemsDropped++;
+            }
+          } else {
+            dugSoils.push({ x: picked.x, y: picked.y, z: picked.z });
+          }
           dugCount++;
           dugInPass++;
         }
@@ -1466,12 +1663,16 @@
       if (dugCount === 0) {
         const modeJa = primaryMode === 'under' ? '真下' : (primaryMode === 'up' ? '真上' : `${dName}の正面`);
         const reason = hitBuilding
-          ? `${modeJa}は交換所があり掘れない`
-          : (hitProtected ? `${modeJa}は保護壁・岩盤で掘れない` : `${modeJa}(リーチ${stats.digReach}分割)に手が届く土がない`);
+          ? `${modeJa}は施設があり掘れない`
+          : (hitSpring ? `${modeJa}は設置湧き水で直接は掘れない（真下の土を削ると崩壊する）`
+            : (hitProtected ? `${modeJa}は保護壁・岩盤で掘れない` : `${modeJa}(リーチ${stats.digReach}分割)に手が届くブロックがない`));
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${modeJa}は掘れなかった`, physicalResult: reason };
       }
 
-      // 真下を掘って足場が抜けた場合は下方向へ自然落下（現在y以下のみ探索＝天井ワープゼロ）
+      // 真下の分割ブロックを1つでも削った場合、上に乗っていた設置湧き水を即座に崩壊消滅させる
+      const collapsedSprings = VW.checkAndCollapseSprings();
+      if (collapsedSprings > 0) pruneCollapsedSpringsFromNotebook();
+
       let digDropSub = 0, underFallDmg = 0;
       const stepPath = [];
       let curY = pos.y;
@@ -1489,19 +1690,18 @@
           if (nextPosture === 'stand' && clear < stats.standH && clear >= stats.crawlH) nextPosture = 'crawl';
 
           AE.state.onBuilding = VW.isOnBuildingRoof(pos.x, newFloorY, pos.z, stats.wRank);
-          AE.state.inSpring = !AE.state.onBuilding && VW.isSpringOverlap(pos.x, pos.z, stats.wRank) && newFloorY === VW.SPRING_SPOT.baseY;
           applyPosToRobot(pos.x, newFloorY, pos.z, nextPosture);
           stepPath.push({
             x: pos.x, y: newFloorY, z: pos.z, absX: pos.x, absZ: pos.z, subY: newFloorY,
-            posture: nextPosture, inWater: false, inSpring: AE.state.inSpring,
+            posture: nextPosture, inWater: false, inSpring: false,
             rotY: (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : 0,
             stepKind: underFallDmg > 0 ? 'high_drop' : 'safe_drop', diffSub: -digDropSub, horizSteps: 0, splash: false
           });
         }
       }
 
-      // 掘った土を周囲へ散らす（単一3Dグリッドへ LOOSE_SOIL を配置）
-      dugList.forEach(t => {
+      // 掘った土を周囲へ散らす
+      dugSoils.forEach(t => {
         const spot = findScatterLandingSpot(t.x, t.z, pos.x, curY, pos.z, stats);
         if (spot) {
           VW.set(spot.x, spot.y, spot.z, B.LOOSE_SOIL);
@@ -1524,10 +1724,13 @@
       saveState();
 
       const modeLabel = usedMode === 'under' ? '真下' : (usedMode === 'up' ? '真上' : dName);
-      const soilNotes = [];
-      if (scatteredCount > 0) soilNotes.push(`周囲へ${scatteredCount}個散らばった`);
-      if (baggedCount > 0) soilNotes.push(`狭い穴のため${baggedCount}個を手持ちへ入れた`);
-      if (droppedBackCount > 0) soilNotes.push(`手持ち満杯で${droppedBackCount}個が足元に残った`);
+      const notes = [];
+      if (gemsBagged > 0) notes.push(`💎宝石×${gemsBagged}を掘り出して手持ちへ入れた`);
+      if (gemsDropped > 0) notes.push(`💎宝石×${gemsDropped}を掘り出した(満杯で足元へ)`);
+      if (scatteredCount > 0) notes.push(`土${scatteredCount}個が周囲へ散らばった`);
+      if (baggedCount > 0) notes.push(`狭い穴のため土${baggedCount}個を手持ちへ入れた`);
+      if (droppedBackCount > 0) notes.push(`手持ち満杯で土${droppedBackCount}個が足元に残った`);
+      if (collapsedSprings > 0) notes.push(`真下の土が削られ設置湧き水×${collapsedSprings}が崩壊して消滅した`);
 
       const eventNotes = [];
       if (digDropSub > 0) {
@@ -1536,23 +1739,30 @@
       if (overheadDmg > 0) eventNotes.push(`真上の土${overheadDugCount}個をかぶった(土かぶりダメージ-${overheadDmg})`);
       const extraText = eventNotes.length ? `・${eventNotes.join('・')}` : '';
 
+      const gemFulfill = (gemsBagged + gemsDropped) * 10;
+      const headIcon = (gemsBagged + gemsDropped) > 0 ? '💎' : '✋';
       return {
-        ok: true, moved: digDropSub > 0, stepPath, fallDamage: totalDigDamage,
+        ok: true, moved: digDropSub > 0, stepPath, fallDamage: totalDigDamage, fulfillmentGain: gemFulfill,
         energyCost: dugCount >= 10 ? 7 : (dugCount >= 4 ? 5 : 4),
         thirstCost: dugCount >= 10 ? 3 : 2,
         hungerCost: dugCount >= 10 ? 3 : 2,
-        motionHint: totalDigDamage > 0 ? 'struggle' : 'dig',
-        actionLabel: `✋ ${modeLabel}の土を${dugCount}分割掘った${extraText}`,
-        physicalResult: `${modeLabel}を素手で${dugCount}分割掘り、${soilNotes.join('・')}${extraText}`
+        motionHint: totalDigDamage > 0 ? 'struggle' : ((gemsBagged + gemsDropped) > 0 ? 'joy' : 'dig'),
+        actionLabel: `${headIcon} ${modeLabel}を${dugCount}分割掘った${(gemsBagged + gemsDropped) > 0 ? `(💎宝石×${gemsBagged + gemsDropped})` : ''}${collapsedSprings > 0 ? '(湧き水崩壊)' : ''}${extraText}`,
+        physicalResult: `${modeLabel}を素手で${dugCount}分割掘り、${notes.join('・')}${extraText}`
       };
     }
 
-    // 5. place（地上も地下も単一3Dグリッドへ直接配置）
+    // 5. place（土を積む・1×1×1湧き水を設置する・その他アイテムを置く）
     if (action === 'place') {
       let placeIdx = -1;
-      if (target && target !== 'none' && target !== 'front' && ITEM_TAGS[target]) {
+      if (target === 'spring' || target === 'spring_item') {
+        placeIdx = AE.state.bag.findIndex(id => id === 'spring_item');
+      } else if (target === 'water' || target === 'water_bottle') {
+        placeIdx = AE.state.bag.findIndex(id => id === 'water_bottle');
+      } else if (target && target !== 'none' && target !== 'front' && ITEM_TAGS[target]) {
         placeIdx = AE.state.bag.findIndex(id => id === target && hasTag(id, '置ける'));
       }
+      if (placeIdx < 0) placeIdx = AE.state.bag.findIndex(id => id === 'spring_item' && (target === 'spring' || target === 'spring_item'));
       if (placeIdx < 0) placeIdx = AE.state.bag.findIndex(id => hasTag(id, '積める'));
       if (placeIdx < 0) placeIdx = AE.state.bag.findIndex(id => hasTag(id, '置ける'));
       if (placeIdx < 0) return { ok: false, motionHint: 'idle', actionLabel: '🟫 置けるものを持っていない', physicalResult: '手元に置ける土やアイテムなし' };
@@ -1564,13 +1774,33 @@
       const tx = pos.x + edge.ox, tz = pos.z + edge.oz;
 
       if (!VW.isLandXZ(tx, tz)) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は海のため置けず`, physicalResult: `${dName}は海の上で置けず` };
-      if (VW.isSpringOverlap(tx, tz, 1)) return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は湧き水のため置けず`, physicalResult: `${dName}は湧き水があり置けず` };
 
       const floorY = VW.findFloorBelowCell(tx, pos.y + stats.digReach + 1, tz);
       if (!VW.inBounds(tx, floorY, tz) || VW.isSolid(tx, floorY, tz)) {
         return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${dName}は塞がっていて置けず`, physicalResult: `${dName}は天井・壁で塞がっていて置けず` };
       }
+
+      // 1×1×1設置型湧き水の設置
+      if (itemId === 'spring_item') {
+        const belowBlk = VW.get(tx, floorY - 1, tz);
+        if (belowBlk === B.AIR || belowBlk === B.SPRING) {
+          return { ok: false, motionHint: 'idle', actionLabel: '⛲ 下にしっかりした足場がなく湧き水を設置できず', physicalResult: '真下に土などの足場がないため湧き水を設置できなかった' };
+        }
+        AE.state.bag.splice(placeIdx, 1);
+        VW.set(tx, floorY, tz, B.SPRING);
+        checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+        saveState();
+        return {
+          ok: true, energyCost: 2, fulfillmentGain: 12, motionHint: 'joy',
+          actionLabel: `⛲ ${dName}(${tx},${floorY},${tz})へ湧き水(1×1×1)を設置した！`,
+          physicalResult: `${dName}の座標(${tx},${floorY},${tz})へ1×1×1湧き水を設置した（何度でも水分+100回復・真下の土を削ると崩壊消滅）`
+        };
+      }
+
       if (itemId === 'soil') {
+        if (VW.isSpringBlock(tx, floorY - 1, tz)) {
+          return { ok: false, motionHint: 'idle', actionLabel: '🟫 湧き水の上には土を積めず', physicalResult: '設置された湧き水の上には土を積めなかった' };
+        }
         const curStack = countLooseSoilStackAt(tx, floorY, tz);
         if (curStack >= stats.maxStackHeight) {
           return { ok: false, motionHint: 'idle', actionLabel: `🟫 積み上限(${stats.maxStackHeight}段)`, physicalResult: `${dName}は積み上限(${stats.maxStackHeight}段)で置けず` };
@@ -1594,7 +1824,6 @@
       if (AE.state.bag.length >= stats.carryCap) {
         return { ok: false, motionHint: 'idle', actionLabel: `🤲 持ち運び上限(${stats.carryCap}個)`, physicalResult: `持ち運び上限(${stats.carryCap}個)で拾えず` };
       }
-      // まず落ちている一般アイテムを拾う
       for (let i = VW.items.length - 1; i >= 0; i--) {
         const it = VW.items[i];
         if (!it || it.count <= 0 || !hasTag(it.id, '持てる')) continue;
@@ -1608,7 +1837,6 @@
           return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 ${meta.name}を拾った(${AE.state.bag.length}/${stats.carryCap})`, physicalResult: `${meta.name}を拾った(${AE.state.bag.length}/${stats.carryCap})` };
         }
       }
-      // 次に周囲の散らばり土（LOOSE_SOIL）を上から1個拾う
       const { minOff, maxOff } = VW.getFootprintBounds(stats.wRank);
       for (let ox = minOff - 1; ox <= maxOff + 1; ox++) {
         for (let oz = minOff - 1; oz <= maxOff + 1; oz++) {
@@ -1619,9 +1847,15 @@
               if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, tx, tz, 1);
               VW.set(tx, y, tz, B.AIR);
               AE.state.bag.push('soil');
+              const collapsed = VW.checkAndCollapseSprings();
+              if (collapsed > 0) pruneCollapsedSpringsFromNotebook();
               settleFloatingWorldItems();
               saveState();
-              return { ok: true, energyCost: 1, motionHint: 'pickup', actionLabel: `🤲 散らばり土を拾った(${AE.state.bag.length}/${stats.carryCap})`, physicalResult: `散らばり土を1個拾った(${AE.state.bag.length}/${stats.carryCap})` };
+              return {
+                ok: true, energyCost: 1, motionHint: 'pickup',
+                actionLabel: `🤲 散らばり土を拾った(${AE.state.bag.length}/${stats.carryCap})${collapsed > 0 ? '(湧き水崩壊)' : ''}`,
+                physicalResult: `散らばり土を1個拾った(${AE.state.bag.length}/${stats.carryCap})${collapsed > 0 ? '・土が消え湧き水が崩壊した' : ''}`
+              };
             }
           }
         }
@@ -1644,9 +1878,9 @@
           if (VW.isLandXZ(tx, tz) && VW.isSolid(tx, pos.y + 1, tz)) break;
           lx = tx; lz = tz;
         }
-        if (VW.isLandXZ(lx, lz) && !VW.isSpringOverlap(lx, lz, 1)) {
+        if (VW.isLandXZ(lx, lz)) {
           const fy = VW.findFloorBelowCell(lx, pos.y + 2, lz);
-          if (VW.inBounds(lx, fy, lz) && !VW.isSolid(lx, fy, lz)) {
+          if (VW.inBounds(lx, fy, lz) && !VW.isSolid(lx, fy, lz) && !VW.isSpringBlock(lx, fy - 1, lz)) {
             if (itemId === 'soil') VW.set(lx, fy, lz, B.LOOSE_SOIL);
             else VW.addItem(itemId, lx, fy, lz, 1);
           }
@@ -1664,23 +1898,25 @@
       if (targetY !== null) {
         const nx = px + dx, nz = pz + dz;
         VW.set(px, targetY, pz, B.AIR);
-        if (VW.isLandXZ(nx, nz) && !VW.isSpringOverlap(nx, nz, 1) && !VW.isSolid(nx, targetY, nz)) {
+        const collapsed = VW.checkAndCollapseSprings();
+        if (collapsed > 0) pruneCollapsedSpringsFromNotebook();
+        if (VW.isLandXZ(nx, nz) && !VW.isSolid(nx, targetY, nz)) {
           const fy = VW.findFloorBelowCell(nx, targetY + 1, nz);
-          if (VW.inBounds(nx, fy, nz) && !VW.isSolid(nx, fy, nz)) {
+          if (VW.inBounds(nx, fy, nz) && !VW.isSolid(nx, fy, nz) && !VW.isSpringBlock(nx, fy - 1, nz)) {
             VW.set(nx, fy, nz, B.LOOSE_SOIL);
             settleFloatingWorldItems();
             saveState();
-            return { ok: true, energyCost: 3, motionHint: 'push', actionLabel: `🦵 ${dName}の土を押した`, physicalResult: `${dName}の土を1分割押し動かした` };
+            return { ok: true, energyCost: 3, motionHint: 'push', actionLabel: `🦵 ${dName}の土を押した${collapsed > 0 ? '(湧き水崩壊)' : ''}`, physicalResult: `${dName}の土を1分割押し動かした${collapsed > 0 ? '・土が動き湧き水が崩壊した' : ''}` };
           }
         }
         settleFloatingWorldItems();
         saveState();
-        return { ok: true, energyCost: 4, motionHint: 'push', actionLabel: `🦵 ${dName}の積み土を蹴り崩した`, physicalResult: `${dName}の積み土を1個蹴り崩し出口を確保した` };
+        return { ok: true, energyCost: 4, motionHint: 'push', actionLabel: `🦵 ${dName}の積み土を蹴り崩した${collapsed > 0 ? '(湧き水崩壊)' : ''}`, physicalResult: `${dName}の積み土を1個蹴り崩し出口を確保した${collapsed > 0 ? '・湧き水が崩壊した' : ''}` };
       }
       return { ok: false, motionHint: 'push', actionLabel: `🦵 ${dName}に押せる物なし`, physicalResult: `${dName}に押せる土なし` };
     }
 
-    // 8. eat
+    // 8. eat（おにぎり：空腹+50回復）
     if (action === 'eat') {
       const eatIdx = AE.state.bag.findIndex(id => hasTag(id, '食べられる'));
       if (eatIdx >= 0) {
@@ -1688,9 +1924,9 @@
         const meta = ITEM_TAGS[itemId] || { name: itemId };
         saveState();
         return {
-          ok: true, energyCost: 0, hungerGain: stats.eatHungerGain, healthGain: stats.eatHealthGain, fulfillmentGain: 6, motionHint: 'eat',
-          actionLabel: `🍎 ${meta.name}を食べた(空腹+${stats.eatHungerGain})`,
-          physicalResult: `${meta.name}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
+          ok: true, energyCost: 0, hungerGain: CONST.ONIGIRI_RECOVERY, healthGain: 0, fulfillmentGain: 6, motionHint: 'eat',
+          actionLabel: `🍙 ${meta.name}を食べた(空腹+${CONST.ONIGIRI_RECOVERY})`,
+          physicalResult: `${meta.name}を食べて空腹+${CONST.ONIGIRI_RECOVERY}回復した`
         };
       }
       for (let i = VW.items.length - 1; i >= 0; i--) {
@@ -1702,67 +1938,88 @@
           VW.removeItemAt(i, 1);
           saveState();
           return {
-            ok: true, energyCost: 0, hungerGain: stats.eatHungerGain, healthGain: stats.eatHealthGain, fulfillmentGain: 6, motionHint: 'eat',
-            actionLabel: `🍎 足元の${meta.name}を食べた(空腹+${stats.eatHungerGain})`,
-            physicalResult: `足元の${meta.name}を食べ空腹+${stats.eatHungerGain}・体力+${stats.eatHealthGain}`
+            ok: true, energyCost: 0, hungerGain: CONST.ONIGIRI_RECOVERY, healthGain: 0, fulfillmentGain: 6, motionHint: 'eat',
+            actionLabel: `🍙 足元の${meta.name}を食べた(空腹+${CONST.ONIGIRI_RECOVERY})`,
+            physicalResult: `足元の${meta.name}を食べて空腹+${CONST.ONIGIRI_RECOVERY}回復した`
           };
         }
       }
       return {
         ok: false, motionHint: 'idle',
         actionLabel: '🍽️ 食べられる物なし',
-        physicalResult: '手元・距離1分割に食べ物なし（digで土を掘りpickupで拾い、交換所で土5個→リンゴ1個に交換できる）'
+        physicalResult: '手元・距離1分割におにぎりなし（土を5個集めて交換所でexchange(target:onigiri)するとおにぎり1個と交換できる）'
       };
     }
 
-    // 9. drink
+    // 9. drink（設置湧き水：水分+100・何度でも可 / ペットボトルの水：水分+50・消費 / 水分100のときは飲めない）
     if (action === 'drink') {
+      if (lifeObj && Number.isFinite(lifeObj.thirst) && Math.round(lifeObj.thirst) >= CONST.DRINK_FULL_THRESHOLD) {
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '💧 水分が満タン(100)のため飲めず',
+          physicalResult: '水分が100（満タン）のため飲めなかった（水分99以下のときに飲める）'
+        };
+      }
+
+      const wantBottle = (target === 'water' || target === 'water_bottle');
+      const nearSpring = !AE.state.inWater ? findReachablePlacedSpring(pos, stats) : null;
+      const bottleIdx = AE.state.bag.indexOf('water_bottle');
+
+      // 設置された湧き水が距離1にあれば優先使用（何度でも使用可能・水分+100）
+      if (nearSpring && !(wantBottle && bottleIdx >= 0)) {
+        if (typeof ROBOT !== 'undefined' && ROBOT) {
+          ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, nearSpring.x, nearSpring.z, 1);
+        }
+        checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
+        return {
+          ok: true, energyCost: 0, thirstGain: CONST.SPRING_RECOVERY, healthGain: 0, fulfillmentGain: 5, motionHint: 'drink',
+          actionLabel: `⛲ 設置湧き水を飲んだ(水分+${CONST.SPRING_RECOVERY})`,
+          physicalResult: `設置した湧き水を飲み水分が全回復(+${CONST.SPRING_RECOVERY})した（何度でも使える）`
+        };
+      }
+
+      // 手持ちのペットボトルの水（水分+50・消費）
+      if (bottleIdx >= 0) {
+        AE.state.bag.splice(bottleIdx, 1);
+        saveState();
+        return {
+          ok: true, energyCost: 0, thirstGain: CONST.WATER_BOTTLE_RECOVERY, healthGain: 0, fulfillmentGain: 4, motionHint: 'drink',
+          actionLabel: `💧 ペットボトルの水を飲んだ(水分+${CONST.WATER_BOTTLE_RECOVERY})`,
+          physicalResult: `ペットボトルの水を1本飲み水分+${CONST.WATER_BOTTLE_RECOVERY}回復した`
+        };
+      }
+
+      // 距離1の足元に落ちているペットボトルの水
+      if (!AE.state.inWater) {
+        for (let i = VW.items.length - 1; i >= 0; i--) {
+          const it = VW.items[i];
+          if (!it || it.count <= 0 || it.id !== 'water_bottle') continue;
+          if (VW.getEdgeDist(pos.x, pos.z, stats.wRank, it.x, it.z, 1) <= 1 && Math.abs(it.y - pos.y) <= stats.hRank + 1) {
+            if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, it.x, it.z, 1);
+            VW.removeItemAt(i, 1);
+            saveState();
+            return {
+              ok: true, energyCost: 0, thirstGain: CONST.WATER_BOTTLE_RECOVERY, healthGain: 0, fulfillmentGain: 4, motionHint: 'drink',
+              actionLabel: `💧 足元のペットボトルの水を飲んだ(水分+${CONST.WATER_BOTTLE_RECOVERY})`,
+              physicalResult: `足元のペットボトルの水を飲み水分+${CONST.WATER_BOTTLE_RECOVERY}回復した`
+            };
+          }
+        }
+      }
+
       if (AE.state.inWater) {
-        return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（陸の湧き水スポットへ移動する必要あり）' };
+        return { ok: false, motionHint: 'swim', actionLabel: '🧂 海水はしょっぱくて飲めず', physicalResult: '海水は飲めない（ペットボトルの水か、陸へ設置した湧き水が必要）' };
       }
-      const sp = VW.SPRING_SPOT;
-      const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, sp.x, sp.z, sp.wRank);
-      const dirLbl = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, sp.x, sp.z, sp.wRank);
-      if (dist > 1) {
-        return {
-          ok: false, motionHint: 'idle',
-          actionLabel: '💧 湧き水が遠くて飲めず',
-          physicalResult: `湧き水は${dirLbl}方向へ距離${dist}分割離れている（moveで距離1まで近づく必要あり）`
-        };
-      }
-      const dy = pos.y - sp.baseY;
-      if (dy > 0) {
-        return { ok: false, motionHint: 'idle', actionLabel: `💧 高所(+${dy}段)のため湧き水に届かず`, physicalResult: `湧き水より${dy}段高い場所にいるため水面に手が届かなかった` };
-      }
-      if (dy < -stats.hRank) {
-        return { ok: false, motionHint: 'idle', actionLabel: `💧 深い穴(${dy}段)のため湧き水に届かず`, physicalResult: `湧き水より${-dy}段低い穴の中にいるため水面に手が届かなかった` };
-      }
-      if (lifeObj && Number.isFinite(lifeObj.thirst) && lifeObj.thirst >= CONST.DRINK_FULL_THRESHOLD) {
-        const curThirst = Math.round(lifeObj.thirst);
-        return {
-          ok: false, motionHint: 'idle',
-          actionLabel: `💧 お腹がタプタプで飲めず(水分${curThirst})`,
-          physicalResult: `水分が十分(${curThirst}/100)でお腹がタプタプのため飲めなかった（水分${CONST.DRINK_FULL_THRESHOLD - 1}以下で飲める）`
-        };
-      }
-      if (typeof ROBOT !== 'undefined' && ROBOT && !AE.state.inSpring) {
-        ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, sp.x, sp.z, sp.wRank);
-      }
-      checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank);
       return {
-        ok: true, energyCost: 0, thirstGain: stats.drinkThirstGain, healthGain: stats.drinkHealthGain, fulfillmentGain: 5, motionHint: 'drink',
-        actionLabel: `💧 湧き水を飲んだ(水分+${stats.drinkThirstGain})`,
-        physicalResult: `湧き水を飲み水分+${stats.drinkThirstGain}・体力+${stats.drinkHealthGain}`
+        ok: false, motionHint: 'idle',
+        actionLabel: '💧 飲める水がない',
+        physicalResult: 'ペットボトルの水も近くの設置湧き水もなかった（交換所で土5個→水、または宝石1個→湧き水と交換できる）'
       };
     }
 
     // 10. rest
     if (action === 'rest') {
       if (AE.state.inWater) return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可' };
-      if (AE.state.inSpring) {
-        AE.state.sleepTurnsLeft = 0; saveState();
-        return { ok: false, motionHint: 'idle', actionLabel: '💧 湧き水の中では眠れず', physicalResult: '湧き水(浅瀬)の中では眠れない（陸へ上がってからrestする必要あり）' };
-      }
       const startingNew = (AE.state.sleepTurnsLeft || 0) <= 0;
       AE.state.sleepTurnsLeft = startingNew ? (CONST.DEFAULT_SLEEP_TURNS - 1) : Math.max(0, AE.state.sleepTurnsLeft - 1);
       saveState();
@@ -1777,9 +2034,6 @@
     }
 
     // 11. play
-    if (AE.state.inSpring) {
-      return { ok: true, energyCost: 3, thirstCost: 0, hungerCost: 1, fulfillmentGain: 10, motionHint: 'play', actionLabel: '💦 湧き水の浅瀬で水遊びした', physicalResult: '湧き水の浅瀬でぱちゃぱちゃ水遊びした(充実+10)' };
-    }
     return { ok: true, energyCost: 4, thirstCost: 1, hungerCost: 1, fulfillmentGain: 10, motionHint: 'play', actionLabel: '🎵 気ままに遊んだ', physicalResult: '気ままに遊んだ(充実+10)' };
   }
 
