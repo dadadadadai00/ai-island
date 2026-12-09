@@ -1,7 +1,8 @@
 // ============================================================================
 // 【新土台 2/5：brain.js】
 // ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
-// ・座標は VoxelWorld と完全共通の分割整数 { x, y, z } 一本のみ
+// ・長期記憶を廃止し、日記帳は人間用の「行動日記」表示へシンプル化
+// ・裏の短期ログ（ROBOT.diaryPages）は直近3ターン分のみ保持
 // ・「🎒 ロボの持ち物」独立ウィンドウ描画＆リアルタイム同期（syncRobotBagUI）
 // ・英語方角コード（N/S/E/W/NW/NE/SW/SE）を ALL_DIRS へ統合
 // ============================================================================
@@ -76,10 +77,10 @@ const WORLD_SAVE_KEY = 'ais_island_voxel_save_v2';
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
-  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   en: 'MORNING',   phaseIdx: 0, skyHex: 0x0f1d36, starOpacity: 0.55 };
-  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   en: 'NOON',      phaseIdx: 1, skyHex: 0x152c52, starOpacity: 0.40 };
-  if (s < 15) return { label: '🌇 夕方', short: '夕方', en: 'EVENING',   phaseIdx: 2, skyHex: 0x1e1638, starOpacity: 0.78 };
-  if (s < 20) return { label: '🌙 夜',   short: '夜',   en: 'NIGHT',     phaseIdx: 3, skyHex: 0x070d19, starOpacity: 0.95 };
+  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   en: 'MORNING',    phaseIdx: 0, skyHex: 0x0f1d36, starOpacity: 0.55 };
+  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   en: 'NOON',       phaseIdx: 1, skyHex: 0x152c52, starOpacity: 0.40 };
+  if (s < 15) return { label: '🌇 夕方', short: '夕方', en: 'EVENING',    phaseIdx: 2, skyHex: 0x1e1638, starOpacity: 0.78 };
+  if (s < 20) return { label: '🌙 夜',   short: '夜',   en: 'NIGHT',      phaseIdx: 3, skyHex: 0x070d19, starOpacity: 0.95 };
   return             { label: '🌌 深夜', short: '深夜', en: 'LATE_NIGHT', phaseIdx: 4, skyHex: 0x030712, starOpacity: 1.00 };
 }
 
@@ -267,8 +268,7 @@ function createZeroRobotState() {
     hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    longTermMemory: { goal: '', personality: '', learnings: '' },
-    diaryPages: []
+    diaryPages: [] // 裏の短期ログ（最大3件・システム自動生成のみ）
   };
 }
 
@@ -338,6 +338,7 @@ function applyLoadedWorldData(d) {
 
   if (d.robot && d.robot.pos) {
     ROBOT = Object.assign(createZeroRobotState(), d.robot);
+    delete ROBOT.longTermMemory;
     ROBOT.rigType = (d.robot.rigType === 'stick') ? 'stick' : 'box';
     ROBOT.sizeLevel = normalizeSizeKey(d.robot.sizeLevel);
     ROBOT.bodyType = normalizeBodyKey(d.robot.bodyType);
@@ -352,8 +353,7 @@ function applyLoadedWorldData(d) {
     ROBOT.hiddenParams = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.hiddenParams || {});
     ROBOT.failStreaks = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failStreaks || {});
     ROBOT.failDebt = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failDebt || {});
-    ROBOT.longTermMemory = Object.assign({ goal: '', personality: '', learnings: '' }, d.robot.longTermMemory || {});
-    ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-5) : [];
+    ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-3) : [];
     syncPostureForCurrentCell();
   }
 
@@ -677,17 +677,21 @@ function closeModal(id) {
 function renderDiaryModal() {
   const st = life.getState();
 
-  const ltm = ROBOT.longTermMemory || {};
-  const ltmEl = document.getElementById('diary-long-memory');
-  if (ltmEl) {
-    if (!ltm.goal && !ltm.personality && !ltm.learnings) {
-      ltmEl.innerHTML = '（まだ白紙です。眠る・休むを選ぶと今日の体験から個性が育ちます）';
+  const logEl = document.getElementById('diary-action-logs');
+  if (logEl) {
+    logEl.innerHTML = '';
+    const logs = Array.isArray(DIARY_LOGS) ? DIARY_LOGS.slice(-30).reverse() : [];
+    if (!logs.length) {
+      const empty = document.createElement('div');
+      empty.style.color = '#64748b';
+      empty.textContent = '（まだ行動記録はありません）';
+      logEl.appendChild(empty);
     } else {
-      ltmEl.innerHTML = [
-        `<b>🎯 今の目標：</b>${ltm.goal || 'なし'}`,
-        `<b>🌱 育った個性：</b>${ltm.personality || 'なし'}`,
-        `<b>📚 体験と学び：</b>${ltm.learnings || 'なし'}`
-      ].join('<br>');
+      logs.forEach(line => {
+        const row = document.createElement('div');
+        row.textContent = `・${line}`;
+        logEl.appendChild(row);
+      });
     }
   }
 
