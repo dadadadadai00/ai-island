@@ -1,17 +1,17 @@
 // ============================================================================
-// 【新土台 3/5：action_engine.js】
+// 【新土台 4/6：action_engine.js】
 // ・VoxelWorld（3Dボクセル単一配列）のみを参照する共通物理エンジン
+// ・初期正面1×1×1看板（BLOCK.SIGN）：read（または隣接look）で確認すると消滅し①〜⑤を解放
+// ・施設の位置情報漏れを完全遮断（未発見の交換所・保管庫の距離／方角は一切出力しない）
+// ・ゾーン機能ON/OFF（isZoneFeatureEnabled）と完全連動（デフォルトOFF）
 // ・満タン時の睡眠禁止（HP>=90 かつ Stamina>=90 では rest 不可）
-// ・交換所・保管庫の実行可否（canDo）と正確な不可理由（距離不足／資材不足／満杯等）の完全一致
-// ・交換所3種（土5→ペットボトルの水 / 土5→おにぎり / 宝石1→1×1×1設置用湧き水）
-// ・保管庫（東端・土/宝石無限 store/take）・1×1×1設置型湧き水＆真下崩壊・地中宝石掘削
-// ・AI送信用：英語・記号・数字データ（視界・周囲・所持品・物理結果・実行可否フラグ）を提供
+// ・交換所3種（土5→水 / 土5→おにぎり / 宝石1→湧き水）・保管庫（store/take）・設置湧き水＆崩壊
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
 
   const CONST = AE.CONST = {
-    STORAGE_KEY: 'ais_island_action_state_v4',
+    STORAGE_KEY: 'ais_island_action_state_v5',
     HEIGHT_RANK: { tiny: 1, small: 2, medium: 3, large: 4, giant: 5 },
     WIDTH_RANK:  { slim1: 1, slim2: 2, normal3: 3, fat4: 4, fat5: 5 },
     STAIR_MAX_BY_H: [0, 0, 1, 1, 2, 2],
@@ -19,7 +19,7 @@
     MAX_DIVE_TURNS: 3,
     DEFAULT_SLEEP_TURNS: 8,
     DRINK_FULL_THRESHOLD: 100,
-    REST_FULL_THRESHOLD: 90, // 体力90以上かつ元気90以上では休めない
+    REST_FULL_THRESHOLD: 90,
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
     SPRING_RECOVERY: 100
@@ -65,6 +65,7 @@
       bag: [],
       storage: { soil: 0, gem: 0 },
       notebookLocations: {},
+      signRead: false,
       inWater: false,
       inSpring: false,
       onBuilding: false,
@@ -92,6 +93,7 @@
       AE.state.storage.gem  = Math.max(0, Math.floor(Number(AE.state.storage.gem) || 0));
       if (!AE.state.notebookLocations || typeof AE.state.notebookLocations !== 'object') AE.state.notebookLocations = {};
       if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
+      AE.state.signRead = Boolean(AE.state.signRead);
       AE.state.inWater = Boolean(AE.state.inWater);
       AE.state.inSpring = false;
       AE.state.onBuilding = Boolean(AE.state.onBuilding);
@@ -330,7 +332,6 @@
     return newlyDiscovered;
   }
 
-  // 発見メモは廃止済み（互換用の空関数）
   function addAiNotebookMemo() { return false; }
 
   function getNotebookSummaryData() {
@@ -388,6 +389,38 @@
       }
     });
     return best;
+  }
+
+  function findReachableSign(pos, stats) {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getSignPos !== 'function' || AE.state.inWater) return null;
+    const sp = VW.getSignPos();
+    if (!sp) return null;
+    const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, sp.x, sp.z, 1);
+    const dy = Math.abs(pos.y - sp.y);
+    if (dist <= 1 && dy <= Math.max(1, stats.hRank)) return sp;
+    return null;
+  }
+
+  // 看板確認＆消滅共通処理
+  function readAndVanishSign(signPos, pos, stats) {
+    const VW = window.VoxelWorld;
+    const B = VW.CONST.BLOCK;
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, signPos.x, signPos.z, 1);
+    }
+    VW.set(signPos.x, signPos.y, signPos.z, B.AIR);
+    AE.state.signRead = true;
+    saveState();
+    return {
+      ok: true,
+      energyCost: 0,
+      fulfillmentGain: 2,
+      motionHint: 'look',
+      actionLabel: '🪧 看板を確認した（看板は消滅した）',
+      physicalResult: '看板を確認し消滅した（①自由にしてよい ②交換所がある ③保管庫がある ④この島に宝石あり ⑤この島に危険あり）',
+      physicalResultEn: 'READ_SIGN_OK(SIGN_VANISHED):1.FREE_TO_ACT 2.EXCHANGE_EXISTS 3.STORAGE_EXISTS 4.GEMS_ON_ISLAND 5.DANGERS_ON_ISLAND'
+    };
   }
 
   function getCameraVisionAndNotebookSummary(opts = {}) {
@@ -492,6 +525,29 @@
 
     const visibleGeneralItems = [], visibleGeneralItemsEn = [];
     const seenGeneral = new Set();
+
+    // 1×1×1看板がまだ存在していれば視界検知
+    const signPos = (typeof VW.getSignPos === 'function') ? VW.getSignPos() : null;
+    if (signPos) {
+      const sDist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, signPos.x, signPos.z, 1);
+      const sDirName = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, signPos.x, signPos.z, 1);
+      const sDirEn = dirJaToEn(sDirName);
+      let sInSight = false, sSecJa = '', sSecEn = '';
+      if (sDist <= 1 && Math.abs(pos.y - signPos.y) <= stats.hRank + 1) {
+        sInSight = true; sSecJa = '目の前'; sSecEn = 'NEAR';
+      } else {
+        const sfov = classifyInCameraFov(pos.x, pos.z, stats.wRank, signPos.x, signPos.z, 1, rotY, isRunning);
+        if (sfov.visible && VW.hasLineOfSight(pos.x, eyeY, pos.z, signPos.x, signPos.y + 0.6, signPos.z, stats.wRank, 1)) {
+          sInSight = true; sSecJa = sfov.sector; sSecEn = sfov.sectorEn;
+        }
+      }
+      if (sInSight) {
+        const canReadTagJa = (sDist <= 1 && !AE.state.inWater) ? '・今read可' : '';
+        const canReadTagEn = (sDist <= 1 && !AE.state.inWater) ? ',CAN_READ' : '';
+        visibleGeneralItems.push(`${sSecJa}(${sDirName}${sDist}):🪧看板${canReadTagJa}`);
+        visibleGeneralItemsEn.push(`${sSecEn}(${sDirEn} d:${sDist}):SIGN(1x1x1${canReadTagEn})`);
+      }
+    }
 
     (VW.items || []).forEach(it => {
       if (!it || it.count <= 0) return;
@@ -622,6 +678,10 @@
         const cx = nextX + ox, cz = nextZ + oz;
         if (!VW.isLandXZ(cx, cz)) continue;
 
+        if (VW.isSignBlock && VW.isSignBlock(cx, curY, cz)) {
+          return { ok: false, reason: '目の前に看板があり進めない（readで確認すると消滅）', reasonEn: 'BLOCKED_BY_SIGN(USE_READ)' };
+        }
+
         let openY = null;
         for (let up = 0; up <= maxClimbUp; up++) {
           const yTest = curY + up;
@@ -651,6 +711,9 @@
         if (openY > curY && VW.isBuilding(cx, openY - 1, cz)) {
           const bName = VW.getBuildingNameAt(cx, cz);
           return { ok: false, reason: `目の前に${bName}があり登れない`, reasonEn: `BLOCKED_BY_${buildingJaToEn(bName)}` };
+        }
+        if (openY > curY && VW.isSignBlock && VW.isSignBlock(cx, openY - 1, cz)) {
+          return { ok: false, reason: '目の前に看板があり登れない（readで確認すると消滅）', reasonEn: 'BLOCKED_BY_SIGN(USE_READ)' };
         }
 
         const cellFloorY = (openY === curY) ? VW.findFloorBelowCell(cx, curY, cz) : openY;
@@ -927,7 +990,7 @@
     });
   }
 
-  // --- 周囲サマリー（日本語＋英語・記号・数字＆実行可否フラグ canDo） ---
+  // --- 周囲サマリー（位置情報漏れゼロ・看板read可否含む） ---
   function getSurroundingsSummary(lifeObjOpt = null) {
     const VW = window.VoxelWorld;
     const stats = getBodyStats();
@@ -973,6 +1036,11 @@
       const effClimbLimit = stats.climbMax + seaBuoyancy;
 
       if (hasBlockAtFoot) {
+        if (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz)) {
+          notes.push(`${d.name}:看板(read可)`);
+          notesEn.push(`${d.en}:SIGN(CAN_READ)`);
+          return;
+        }
         if (VW.isBuilding(tx, pos.y, tz)) {
           const bJa = VW.getBuildingNameAt(tx, tz);
           notes.push(`${d.name}:${bJa}(進入不可)`);
@@ -1080,7 +1148,6 @@
       nearDropsEn.unshift(`loose_soil*${totalReachableSoil}(d:1,${isBagFull ? 'BAG_FULL' : 'PICKUP_OK'})`);
     }
 
-    // 実所持品のみ集計
     const counts = {};
     AE.state.bag.forEach(id => { counts[id] = (counts[id] || 0) + 1; });
     const bagSummaryEn = Object.keys(counts).length
@@ -1093,14 +1160,14 @@
     const onigiriInBag = counts.onigiri || 0;
     const springInBag = counts.spring_item || 0;
 
-    // 施設距離＆実行可否フラグ（理由の矛盾ゼロ）
+    // 施設距離＆実行可否フラグ（未到達時の距離・方角は一切漏らさない）
     const ex = VW.EXCHANGE_SPOT;
     const stSpot = VW.STORAGE_SPOT;
     const exchangeDist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank);
-    const exchangeDirEn = dirJaToEn(VW.getDirNameBetween(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank));
     const storageDist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
-    const storageDirEn = dirJaToEn(VW.getDirNameBetween(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank));
     const nearSpring = !AE.state.inWater ? findReachablePlacedSpring(pos, stats) : null;
+    const nearSign = findReachableSign(pos, stats);
+    const signExists = Boolean(typeof VW.getSignPos === 'function' && VW.getSignPos());
 
     let canDrink = false;
     let drinkReasonEn = 'NO_WATER_OR_SPRING';
@@ -1124,12 +1191,12 @@
     if (AE.state.inWater) {
       exchangeReasonEn = 'IN_SEA';
     } else if (exchangeDist > 1) {
-      exchangeReasonEn = `TOO_FAR(d:${exchangeDist},${exchangeDirEn},need d<=1)`;
+      exchangeReasonEn = 'NOT_AT_EXCHANGE(need d<=1)';
     } else if (soilInBag > 0 || gemInBag > 0 || depNow >= needSoil) {
       canExchange = true;
       exchangeReasonEn = 'OK';
     } else {
-      exchangeReasonEn = `NEED_SOIL_OR_GEM(dep:${depNow}/${needSoil},dig&pickup_first)`;
+      exchangeReasonEn = `NEED_SOIL_OR_GEM(dep:${depNow}/${needSoil})`;
     }
 
     const stSoil = AE.state.storage?.soil || 0;
@@ -1139,7 +1206,7 @@
     if (AE.state.inWater) {
       storeReasonEn = 'IN_SEA';
     } else if (storageDist > 1) {
-      storeReasonEn = `TOO_FAR(d:${storageDist},${storageDirEn},need d<=1)`;
+      storeReasonEn = 'NOT_AT_STORAGE(need d<=1)';
     } else if (soilInBag > 0 || gemInBag > 0) {
       canStore = true;
       storeReasonEn = 'OK';
@@ -1152,7 +1219,7 @@
     if (AE.state.inWater) {
       takeReasonEn = 'IN_SEA';
     } else if (storageDist > 1) {
-      takeReasonEn = `TOO_FAR(d:${storageDist},${storageDirEn},need d<=1)`;
+      takeReasonEn = 'NOT_AT_STORAGE(need d<=1)';
     } else if (isBagFull) {
       takeReasonEn = 'BAG_FULL';
     } else if (stSoil > 0 || stGem > 0) {
@@ -1162,6 +1229,8 @@
       takeReasonEn = 'STORAGE_EMPTY';
     }
 
+    const canRead = Boolean(nearSign);
+    const readReasonEn = canRead ? 'OK(SIGN_IN_FRONT)' : (signExists ? 'NOT_AT_SIGN' : 'NO_SIGN');
     const canPickup = (!AE.state.inWater && !isBagFull && (totalReachableSoil > 0 || hasNearDropItem));
     const canPlace = (!AE.state.inWater && AE.state.bag.some(id => hasTag(id, '置ける')));
 
@@ -1184,6 +1253,8 @@
       onBuilding: AE.state.onBuilding,
       diveDepth: AE.state.diveDepth,
       sleepTurnsLeft: AE.state.inWater ? 0 : (AE.state.sleepTurnsLeft || 0),
+      signRead: Boolean(AE.state.signRead),
+      signExists,
       exchangeSoilDeposited: depNow,
       storageSoil: stSoil,
       storageGem: stGem,
@@ -1203,10 +1274,10 @@
       nearbyItemsEn: nearDropsEn.join(' | ') || 'NONE',
       nearestShoreText: shoreInfo ? `最寄りの島の岸は${shoreInfo.dirName}方向へ${shoreInfo.dist}分割先` : '',
       nearestShoreEn: shoreInfo ? `SHORE:${shoreInfo.dirEn} d:${shoreInfo.dist}` : '',
-      exchangeDist, exchangeDirEn,
-      storageDist, storageDirEn,
       hasNearSpring: Boolean(nearSpring),
       canDo: {
+        read: canRead,
+        readReasonEn,
         drink: canDrink,
         drinkReasonEn,
         eat: canEat,
@@ -1224,20 +1295,18 @@
     };
   }
 
-  // --- 交換所処理（土5→ペットボトルの水 / 土5→おにぎり / 宝石1→湧き水） ---
+  // --- 交換所処理（位置情報漏れなし） ---
   function runExchangeWithSpot(pos, stats, targetRaw, lifeObj) {
     const VW = window.VoxelWorld;
     const ex = VW.EXCHANGE_SPOT;
     const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank);
-    const dirLbl = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank);
-    const dirEn = dirJaToEn(dirLbl);
 
     if (AE.state.inWater || dist > 1) {
       return {
         ok: false, motionHint: 'idle',
-        actionLabel: '🏪 交換所が遠くて届かず',
-        physicalResult: `交換所は${dirLbl}方向へ距離${dist}分割離れている（moveで距離1まで近づく必要あり）`,
-        physicalResultEn: `EXCHANGE_FAIL:TOO_FAR(${dirEn} d:${dist},need d<=1)`
+        actionLabel: '🏪 近くに交換所がない',
+        physicalResult: '周囲(距離1)に交換所がないため交換できなかった',
+        physicalResultEn: 'EXCHANGE_FAIL:NOT_AT_EXCHANGE(need d<=1)'
       };
     }
     if (typeof ROBOT !== 'undefined' && ROBOT) {
@@ -1335,20 +1404,18 @@
     };
   }
 
-  // --- 保管庫処理（store / take） ---
+  // --- 保管庫処理（位置情報漏れなし） ---
   function runStorageAction(action, pos, stats, targetRaw, reqCountRaw) {
     const VW = window.VoxelWorld;
     const stSpot = VW.STORAGE_SPOT;
     const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
-    const dirLbl = VW.getDirNameBetween(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
-    const dirEn = dirJaToEn(dirLbl);
 
     if (AE.state.inWater || dist > 1) {
       return {
         ok: false, motionHint: 'idle',
-        actionLabel: '📦 保管庫が遠くて届かず',
-        physicalResult: `保管庫は${dirLbl}方向へ距離${dist}分割離れている（moveで距離1まで近づく必要あり）`,
-        physicalResultEn: `STORAGE_FAIL:TOO_FAR(${dirEn} d:${dist},need d<=1)`
+        actionLabel: '📦 近くに保管庫がない',
+        physicalResult: '周囲(距離1)に保管庫がないため利用できなかった',
+        physicalResultEn: 'STORAGE_FAIL:NOT_AT_STORAGE(need d<=1)'
       };
     }
     if (typeof ROBOT !== 'undefined' && ROBOT) {
@@ -1452,7 +1519,7 @@
     AE.state.inSpring = false;
     if (action !== 'rest' || AE.state.inWater) AE.state.sleepTurnsLeft = 0;
 
-    const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture'];
+    const directionalActions = ['move', 'swim', 'dig', 'place', 'throw', 'push', 'posture', 'read'];
     if (directionalActions.includes(action) && dir && Number.isFinite(dir.rot) && typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.rotY = dir.rot;
     }
@@ -1465,6 +1532,20 @@
         physicalResult: `${action}を試みたが、${fumble.ja}`,
         physicalResultEn: fumble.en
       };
+    }
+
+    // 0. read（看板を確認して消滅させる）
+    if (action === 'read') {
+      const signPos = findReachableSign(pos, stats);
+      if (!signPos) {
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🪧 近くに確認できる看板がない',
+          physicalResult: '距離1以内に確認できる看板がなかった',
+          physicalResultEn: 'READ_FAIL:NO_SIGN_IN_RANGE'
+        };
+      }
+      return readAndVanishSign(signPos, pos, stats);
     }
 
     // 0-A. exchange / give
@@ -1754,7 +1835,7 @@
       };
     }
 
-    // 3. posture
+    // 3. posture（看板が目の前の look 時はそのまま確認＆消滅）
     if (action === 'posture') {
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🏊 水中では姿勢を変えられなかった', physicalResult: '水中のため姿勢切替不可', physicalResultEn: 'POSTURE_FAIL:IN_SEA' };
@@ -1804,6 +1885,15 @@
         }
         return { ok: true, energyCost: 4, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場でジャンプした', physicalResultEn: 'JUMP_OK:IN_PLACE' };
       }
+
+      // look 実行時、看板が距離1以内にありその方向を向いていれば確認＆消滅
+      const nearSign = findReachableSign(pos, stats);
+      if (nearSign) {
+        const sDirEn = dirJaToEn(VW.getDirNameBetween(pos.x, pos.z, stats.wRank, nearSign.x, nearSign.z, 1));
+        if (sDirEn === dEn || sDirEn === 'HERE') {
+          return readAndVanishSign(nearSign, pos, stats);
+        }
+      }
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dName}を見渡した`, physicalResult: `${dName}を見渡した`, physicalResultEn: `LOOK_OK:${dEn}` };
     }
 
@@ -1820,7 +1910,7 @@
       else if (target === 'down') primaryMode = 'down';
       const modeOrder = (primaryMode === 'front') ? ['front', 'down'] : [primaryMode];
 
-      let hitProtected = false, hitBuilding = false, hitSpring = false;
+      let hitProtected = false, hitBuilding = false, hitSpring = false, hitSign = false;
       let dugCount = 0, overheadDugCount = 0;
       let baggedCount = 0, scatteredCount = 0, droppedBackCount = 0;
       let gemsBagged = 0, gemsDropped = 0;
@@ -1837,6 +1927,7 @@
             if (c.done) continue;
             const blk = VW.get(c.x, c.y, c.z);
             if (blk === B.AIR) { c.done = true; continue; }
+            if (blk === B.SIGN) { hitSign = true; c.done = true; continue; }
             if (blk === B.BUILDING) { hitBuilding = true; c.done = true; continue; }
             if (blk === B.SPRING) { hitSpring = true; c.done = true; continue; }
             if (!VW.isDiggable(c.x, c.y, c.z)) { hitProtected = true; c.done = true; continue; }
@@ -1874,11 +1965,13 @@
 
       if (dugCount === 0) {
         const modeJa = primaryMode === 'under' ? '真下' : (primaryMode === 'up' ? '真上' : `${dName}の正面`);
-        const reason = hitBuilding
-          ? `${modeJa}は施設があり掘れない`
-          : (hitSpring ? `${modeJa}は設置湧き水で直接は掘れない`
-            : (hitProtected ? `${modeJa}は保護壁・岩盤で掘れない` : `${modeJa}(リーチ${stats.digReach}分割)に手が届くブロックがない`));
-        const reasonEn = hitBuilding ? 'BUILDING' : (hitSpring ? 'SPRING' : (hitProtected ? 'PROTECTED' : 'NO_BLOCK_IN_REACH'));
+        const reason = hitSign
+          ? `${modeJa}は看板のため掘れない（readで確認できる）`
+          : (hitBuilding
+            ? `${modeJa}は施設があり掘れない`
+            : (hitSpring ? `${modeJa}は設置湧き水で直接は掘れない`
+              : (hitProtected ? `${modeJa}は保護壁・岩盤で掘れない` : `${modeJa}(リーチ${stats.digReach}分割)に手が届くブロックがない`)));
+        const reasonEn = hitSign ? 'SIGN(USE_READ)' : (hitBuilding ? 'BUILDING' : (hitSpring ? 'SPRING' : (hitProtected ? 'PROTECTED' : 'NO_BLOCK_IN_REACH')));
         return {
           ok: false, motionHint: 'dig',
           actionLabel: `✋ ${modeJa}は掘れなかった`,
@@ -2191,7 +2284,7 @@
       return {
         ok: false, motionHint: 'idle',
         actionLabel: '🍽️ 食べられる物なし',
-        physicalResult: '手元・距離1分割におにぎりなし（交換所で土5個→おにぎり交換が必要）',
+        physicalResult: '手元・距離1分割におにぎりなし',
         physicalResultEn: 'EAT_FAIL:NO_ONIGIRI'
       };
     }
@@ -2304,7 +2397,7 @@
     };
   }
 
-  // --- 6ゲージ＆裏ゲージ更新・ゲームオーバー復帰 ---
+  // --- 6ゲージ＆裏ゲージ更新・ゲームオーバー復帰（ゾーンON/OFF連動） ---
   function updateSixGaugesAndExp(lifeObj, actionRes) {
     if (!lifeObj) return;
     const stats = getBodyStats();
@@ -2341,7 +2434,8 @@
       window.triggerHealthDamageFlash();
     }
 
-    lifeObj.isZone = (lifeObj.fulfillment >= 85);
+    const zoneEnabled = (typeof window.isZoneFeatureEnabled === 'function') ? window.isZoneFeatureEnabled() : false;
+    lifeObj.isZone = Boolean(zoneEnabled && lifeObj.fulfillment >= 85);
     lifeObj.expToday += (actionRes.ok ? 2 : 1) + (lifeObj.isZone ? 1 : 0);
 
     if (lifeObj.health <= 0 && !actionRes.gameOver) {
