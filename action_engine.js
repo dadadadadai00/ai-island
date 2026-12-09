@@ -1,9 +1,10 @@
 // ============================================================================
 // 【新土台 3/5：action_engine.js】
 // ・VoxelWorld（3Dボクセル単一配列）のみを参照する共通物理エンジン
-// ・交換所3種：土5→ペットボトルの水(水分+50) / 土5→おにぎり(空腹+50) / 宝石1→湧き水(設置用)
-// ・保管庫（東端）：土・宝石を個数無制限で預け入れ(store)／取り出し(take)
-// ・1×1×1設置型湧き水：何度でも飲める(水分+100・水分100時は不可)・真下ブロック削りで崩壊消滅
+// ・満タン時の睡眠禁止（HP>=90 かつ Stamina>=90 では rest 不可）
+// ・交換所・保管庫の実行可否（canDo）と正確な不可理由（距離不足／資材不足／満杯等）の完全一致
+// ・交換所3種（土5→ペットボトルの水 / 土5→おにぎり / 宝石1→1×1×1設置用湧き水）
+// ・保管庫（東端・土/宝石無限 store/take）・1×1×1設置型湧き水＆真下崩壊・地中宝石掘削
 // ・AI送信用：英語・記号・数字データ（視界・周囲・所持品・物理結果・実行可否フラグ）を提供
 // ============================================================================
 (function initActionEngine() {
@@ -18,10 +19,10 @@
     MAX_DIVE_TURNS: 3,
     DEFAULT_SLEEP_TURNS: 8,
     DRINK_FULL_THRESHOLD: 100,
+    REST_FULL_THRESHOLD: 90, // 体力90以上かつ元気90以上では休めない
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
-    SPRING_RECOVERY: 100,
-    MAX_AI_NOTEBOOK_MEMOS: 6
+    SPRING_RECOVERY: 100
   };
 
   const ITEM_TAGS = AE.ITEM_TAGS = {
@@ -64,7 +65,6 @@
       bag: [],
       storage: { soil: 0, gem: 0 },
       notebookLocations: {},
-      aiNotebookMemos: [],
       inWater: false,
       inSpring: false,
       onBuilding: false,
@@ -85,12 +85,12 @@
     const base = createDefaultActionState();
     if (saved && typeof saved === 'object') {
       AE.state = Object.assign(base, JSON.parse(JSON.stringify(saved)));
+      delete AE.state.aiNotebookMemos;
       if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
       if (!AE.state.storage || typeof AE.state.storage !== 'object') AE.state.storage = { soil: 0, gem: 0 };
       AE.state.storage.soil = Math.max(0, Math.floor(Number(AE.state.storage.soil) || 0));
       AE.state.storage.gem  = Math.max(0, Math.floor(Number(AE.state.storage.gem) || 0));
       if (!AE.state.notebookLocations || typeof AE.state.notebookLocations !== 'object') AE.state.notebookLocations = {};
-      if (!Array.isArray(AE.state.aiNotebookMemos)) AE.state.aiNotebookMemos = [];
       if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
       AE.state.inWater = Boolean(AE.state.inWater);
       AE.state.inSpring = false;
@@ -280,7 +280,7 @@
     return null;
   }
 
-  // --- 手帳（到着時自動記録＋崩壊湧き水掃除＋AI発見専用メモ） ---
+  // --- 到着済み施設マップ（自動記録・崩壊湧き水掃除） ---
   function pruneCollapsedSpringsFromNotebook() {
     const VW = window.VoxelWorld;
     if (!VW || !AE.state.notebookLocations) return;
@@ -330,52 +330,15 @@
     return newlyDiscovered;
   }
 
-  function computeBigramSimilarity(a, b) {
-    const s1 = String(a || '').replace(/[\s。、,.!！?？・()（）「」]/g, '');
-    const s2 = String(b || '').replace(/[\s。、,.!！?？・()（）「」]/g, '');
-    if (!s1 || !s2) return 0;
-    if (s1 === s2) return 1;
-    if (s1.length < 2 || s2.length < 2) return 0;
-    const set1 = new Set();
-    for (let i = 0; i < s1.length - 1; i++) set1.add(s1.slice(i, i + 2));
-    let hit = 0;
-    const total2 = s2.length - 1;
-    for (let i = 0; i < total2; i++) {
-      if (set1.has(s2.slice(i, i + 2))) hit++;
-    }
-    return (2 * hit) / (set1.size + total2);
-  }
-
-  function addAiNotebookMemo(text, turnNo = 0) {
-    const clean = String(text || '').trim().replace(/\s+/g, ' ').slice(0, 60);
-    if (!clean || clean.length < 4) return false;
-    if (/^(なし|特になし|不要|空|none|null|-)$/i.test(clean)) return false;
-
-    const hasDiscoveryKeyword = /(宝石|湧き水|交換所|保管庫|おにぎり|ペットボトル|水|宝箱|パステル花|丸い石|流木|オイル|草ブロック|洞窟|穴|地下|秘密|発見|見つけ|見えた|落ち|置い|ある場所|座標|\(-?\d+,\s*-?\d+\)|gem|spring|exchange|storage)/i.test(clean);
-    const isRoutineActionLog = /(予定|目指す|試みる|試みた|再挑戦|再度|もう一度|上陸成功|上陸でき|上れず|登れず|向かう|移動し|歩いた|泳いだ|泳いで|掘った|拾った|食べた|飲んだ|眠った|休んだ|押して)/.test(clean);
-    if (isRoutineActionLog && !hasDiscoveryKeyword) return false;
-
-    if (!Array.isArray(AE.state.aiNotebookMemos)) AE.state.aiNotebookMemos = [];
-    for (let i = 0; i < AE.state.aiNotebookMemos.length; i++) {
-      const m = AE.state.aiNotebookMemos[i];
-      if (!m || !m.text) continue;
-      if (m.text === clean || computeBigramSimilarity(m.text, clean) >= 0.60) return false;
-    }
-
-    const dayNow = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
-    AE.state.aiNotebookMemos.push({ day: dayNow, turn: turnNo || 0, text: clean });
-    while (AE.state.aiNotebookMemos.length > CONST.MAX_AI_NOTEBOOK_MEMOS) AE.state.aiNotebookMemos.shift();
-    saveState();
-    return true;
-  }
+  // 発見メモは廃止済み（互換用の空関数）
+  function addAiNotebookMemo() { return false; }
 
   function getNotebookSummaryData() {
     pruneCollapsedSpringsFromNotebook();
     const locs = [];
     const mapObj = AE.state.notebookLocations || {};
     Object.keys(mapObj).forEach(k => { if (mapObj[k]) locs.push(mapObj[k]); });
-    const memos = Array.isArray(AE.state.aiNotebookMemos) ? AE.state.aiNotebookMemos.slice() : [];
-    return { locations: locs, memos };
+    return { locations: locs, memos: [] };
   }
 
   // --- カメラ視界検知（体格差の広角視野連動・壁裏は見えない） ---
@@ -431,8 +394,8 @@
     const VW = window.VoxelWorld;
     if (!VW) {
       return {
-        visibleVitalsText: 'なし', visibleGeneralText: 'なし', notebookMapText: '未記録', aiMemosText: 'なし',
-        visibleVitalsEn: 'NONE', visibleGeneralEn: 'NONE', notebookMapEn: 'NONE', aiMemosEn: 'NONE'
+        visibleVitalsText: 'なし', visibleGeneralText: 'なし', notebookMapText: '未記録',
+        visibleVitalsEn: 'NONE', visibleGeneralEn: 'NONE', notebookMapEn: 'NONE'
       };
     }
 
@@ -441,6 +404,12 @@
     const rotY = (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI;
     const isRunning = Boolean(opts.isRunning);
     const eyeY = pos.y + Math.max(0.9, stats.bodyHeight * 0.78);
+    const lf = opts.lifeObj || (typeof life !== 'undefined' ? life : null);
+    const hydrationNow = lf && Number.isFinite(lf.thirst) ? Math.round(lf.thirst) : 100;
+
+    const soilInBag = AE.state.bag.filter(id => id === 'soil').length;
+    const gemInBag = AE.state.bag.filter(id => id === 'gem').length;
+    const isBagFull = AE.state.bag.length >= stats.carryCap;
 
     checkAndRecordVitalLocations(pos.x, pos.z, stats.wRank, pos.y);
 
@@ -458,20 +427,37 @@
         enName = 'EXCHANGE';
         const dep = AE.state.exchangeSoilDeposited || 0;
         const need = f.needSoil || 5;
-        statusNote = (dist <= 1 && !AE.state.inWater) ? `今exchange可・預け土${dep}/${need}` : `預け土${dep}/${need}`;
-        statusEn = (dist <= 1 && !AE.state.inWater) ? `CAN_EXCHANGE,depSoil:${dep}/${need}` : `depSoil:${dep}/${need}`;
+        const hasOffer = (soilInBag > 0 || gemInBag > 0 || dep >= need);
+        if (dist <= 1 && !AE.state.inWater) {
+          statusNote = hasOffer ? `今exchange可・預け土${dep}/${need}` : `預け土${dep}/${need}・資材なし`;
+          statusEn = hasOffer ? `CAN_EXCHANGE,depSoil:${dep}/${need}` : `NEED_SOIL_OR_GEM,depSoil:${dep}/${need}`;
+        } else {
+          statusNote = `預け土${dep}/${need}`;
+          statusEn = `depSoil:${dep}/${need}`;
+        }
       } else if (f.id === 'storage') {
         enName = 'STORAGE';
         const stSoil = AE.state.storage?.soil || 0;
         const stGem = AE.state.storage?.gem || 0;
-        statusNote = (dist <= 1 && !AE.state.inWater) ? `今store/take可・保管(土${stSoil}/宝石${stGem})` : `保管(土${stSoil}/宝石${stGem})`;
-        statusEn = (dist <= 1 && !AE.state.inWater) ? `CAN_STORE_TAKE,soil:${stSoil},gem:${stGem}` : `soil:${stSoil},gem:${stGem}`;
+        const canSt = (soilInBag > 0 || gemInBag > 0);
+        const canTk = (!isBagFull && (stSoil > 0 || stGem > 0));
+        if (dist <= 1 && !AE.state.inWater) {
+          const flags = [];
+          if (canSt) flags.push('CAN_STORE');
+          if (canTk) flags.push('CAN_TAKE');
+          statusNote = `保管(土${stSoil}/宝石${stGem})`;
+          statusEn = `${flags.length ? flags.join(',') + ',' : ''}soil:${stSoil},gem:${stGem}`;
+        } else {
+          statusNote = `保管(土${stSoil}/宝石${stGem})`;
+          statusEn = `soil:${stSoil},gem:${stGem}`;
+        }
       } else if (f.isPlacedSpring) {
         enName = 'PLACED_SPRING';
         const dy = Math.abs(pos.y - f.floorY);
         if (!AE.state.inWater && dist <= 1 && dy <= Math.max(1, stats.hRank)) {
-          statusNote = '設置湧き水・今drink可(+100)';
-          statusEn = `y:${f.floorY},CAN_DRINK`;
+          const canDr = hydrationNow < CONST.DRINK_FULL_THRESHOLD;
+          statusNote = canDr ? '設置湧き水・今drink可(+100)' : '設置湧き水(水分100満タン)';
+          statusEn = `y:${f.floorY},${canDr ? 'CAN_DRINK' : 'HYDRATION_100_FULL'}`;
         } else {
           statusNote = `設置湧き水(高さ${f.floorY})`;
           statusEn = `y:${f.floorY}`;
@@ -531,10 +517,12 @@
       let tagJa = '', tagEn = '';
       if (canReach) {
         if (it.id === 'onigiri') { tagJa = '・今eat/pickup可'; tagEn = ',CAN_EAT_OR_PICKUP'; }
-        else if (it.id === 'water_bottle') { tagJa = '・今drink/pickup可'; tagEn = ',CAN_DRINK_OR_PICKUP'; }
-        else {
-          tagJa = AE.state.bag.length < stats.carryCap ? '・今pickup可' : '・満杯';
-          tagEn = AE.state.bag.length < stats.carryCap ? ',CAN_PICKUP' : ',BAG_FULL';
+        else if (it.id === 'water_bottle') {
+          tagJa = hydrationNow < CONST.DRINK_FULL_THRESHOLD ? '・今drink/pickup可' : '・今pickup可';
+          tagEn = hydrationNow < CONST.DRINK_FULL_THRESHOLD ? ',CAN_DRINK_OR_PICKUP' : ',CAN_PICKUP';
+        } else {
+          tagJa = !isBagFull ? '・今pickup可' : '・満杯';
+          tagEn = !isBagFull ? ',CAN_PICKUP' : ',BAG_FULL';
         }
       }
       visibleGeneralItems.push(`${sector}(${dirName}${dist}):${meta.name}${countPart}${tagJa}`);
@@ -563,18 +551,13 @@
       if (visibleGeneralItems.length >= 6) break;
     }
 
-    const memos = Array.isArray(AE.state.aiNotebookMemos) ? AE.state.aiNotebookMemos : [];
-    const memosText = memos.length ? memos.map((m, idx) => `${idx + 1}:${m.text}(D${m.day})`).join(' / ') : 'NONE';
-
     return {
       visibleVitalsText: visibleVitals.join(' / ') || 'なし',
       visibleGeneralText: visibleGeneralItems.slice(0, 6).join(' / ') || 'なし',
       notebookMapText: notebookVitals.join(' / ') || '未記録',
-      aiMemosText: memosText,
       visibleVitalsEn: visibleVitalsEn.join(' | ') || 'NONE',
       visibleGeneralEn: visibleGeneralItemsEn.slice(0, 6).join(' | ') || 'NONE',
-      notebookMapEn: notebookVitalsEn.join(' | ') || 'NONE',
-      aiMemosEn: memosText
+      notebookMapEn: notebookVitalsEn.join(' | ') || 'NONE'
     };
   }
 
@@ -955,6 +938,12 @@
     AE.state.onBuilding = !AE.state.inWater && VW.isOnBuildingRoof(pos.x, pos.y, pos.z, stats.wRank);
     if (AE.state.inWater && AE.state.sleepTurnsLeft > 0) AE.state.sleepTurnsLeft = 0;
 
+    const hpNow = lf && Number.isFinite(lf.health) ? Math.round(lf.health) : 100;
+    const staminaNow = lf && Number.isFinite(lf.energy) ? Math.round(lf.energy) : 100;
+    const hydrationNow = lf && Number.isFinite(lf.thirst) ? Math.round(lf.thirst) : 100;
+    const isRestFull = (hpNow >= CONST.REST_FULL_THRESHOLD && staminaNow >= CONST.REST_FULL_THRESHOLD);
+    if (isRestFull && AE.state.sleepTurnsLeft > 0) AE.state.sleepTurnsLeft = 0;
+
     const dirs = [
       { name: '北', en: 'N', dx: 0, dz: -1 },
       { name: '東', en: 'E', dx: 1, dz: 0 },
@@ -1091,7 +1080,7 @@
       nearDropsEn.unshift(`loose_soil*${totalReachableSoil}(d:1,${isBagFull ? 'BAG_FULL' : 'PICKUP_OK'})`);
     }
 
-    // 所持品集計（実際に持っている物だけを英語でまとめる）
+    // 実所持品のみ集計
     const counts = {};
     AE.state.bag.forEach(id => { counts[id] = (counts[id] || 0) + 1; });
     const bagSummaryEn = Object.keys(counts).length
@@ -1104,7 +1093,7 @@
     const onigiriInBag = counts.onigiri || 0;
     const springInBag = counts.spring_item || 0;
 
-    // 施設距離＆実行可否フラグ
+    // 施設距離＆実行可否フラグ（理由の矛盾ゼロ）
     const ex = VW.EXCHANGE_SPOT;
     const stSpot = VW.STORAGE_SPOT;
     const exchangeDist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, ex.x, ex.z, ex.wRank);
@@ -1112,31 +1101,80 @@
     const storageDist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank);
     const storageDirEn = dirJaToEn(VW.getDirNameBetween(pos.x, pos.z, stats.wRank, stSpot.x, stSpot.z, stSpot.wRank));
     const nearSpring = !AE.state.inWater ? findReachablePlacedSpring(pos, stats) : null;
-    const hydrationNow = lf && Number.isFinite(lf.thirst) ? Math.round(lf.thirst) : 100;
 
     let canDrink = false;
-    let canDrinkReasonEn = 'NO_WATER_OR_SPRING';
+    let drinkReasonEn = 'NO_WATER_OR_SPRING';
     if (hydrationNow >= CONST.DRINK_FULL_THRESHOLD) {
       canDrink = false;
-      canDrinkReasonEn = 'HYDRATION_100_FULL';
+      drinkReasonEn = 'HYDRATION_100_FULL';
     } else if (nearSpring) {
       canDrink = true;
-      canDrinkReasonEn = 'OK(PLACED_SPRING:+100)';
+      drinkReasonEn = 'OK(PLACED_SPRING:+100)';
     } else if (waterInBag > 0 || nearBottle) {
       canDrink = true;
-      canDrinkReasonEn = 'OK(WATER_BOTTLE:+50)';
+      drinkReasonEn = 'OK(WATER_BOTTLE:+50)';
     }
 
     const canEat = (onigiriInBag > 0 || nearOnigiri);
+
     const depNow = AE.state.exchangeSoilDeposited || 0;
-    const canExchange = (!AE.state.inWater && exchangeDist <= 1 && (soilInBag > 0 || gemInBag > 0 || depNow >= (ex.needSoil || 5)));
+    const needSoil = ex.needSoil || 5;
+    let canExchange = false;
+    let exchangeReasonEn = '';
+    if (AE.state.inWater) {
+      exchangeReasonEn = 'IN_SEA';
+    } else if (exchangeDist > 1) {
+      exchangeReasonEn = `TOO_FAR(d:${exchangeDist},${exchangeDirEn},need d<=1)`;
+    } else if (soilInBag > 0 || gemInBag > 0 || depNow >= needSoil) {
+      canExchange = true;
+      exchangeReasonEn = 'OK';
+    } else {
+      exchangeReasonEn = `NEED_SOIL_OR_GEM(dep:${depNow}/${needSoil},dig&pickup_first)`;
+    }
+
     const stSoil = AE.state.storage?.soil || 0;
     const stGem = AE.state.storage?.gem || 0;
-    const canStore = (!AE.state.inWater && storageDist <= 1 && (soilInBag > 0 || gemInBag > 0));
-    const canTake = (!AE.state.inWater && storageDist <= 1 && !isBagFull && (stSoil > 0 || stGem > 0));
+    let canStore = false;
+    let storeReasonEn = '';
+    if (AE.state.inWater) {
+      storeReasonEn = 'IN_SEA';
+    } else if (storageDist > 1) {
+      storeReasonEn = `TOO_FAR(d:${storageDist},${storageDirEn},need d<=1)`;
+    } else if (soilInBag > 0 || gemInBag > 0) {
+      canStore = true;
+      storeReasonEn = 'OK';
+    } else {
+      storeReasonEn = 'NO_SOIL_OR_GEM_IN_BAG';
+    }
+
+    let canTake = false;
+    let takeReasonEn = '';
+    if (AE.state.inWater) {
+      takeReasonEn = 'IN_SEA';
+    } else if (storageDist > 1) {
+      takeReasonEn = `TOO_FAR(d:${storageDist},${storageDirEn},need d<=1)`;
+    } else if (isBagFull) {
+      takeReasonEn = 'BAG_FULL';
+    } else if (stSoil > 0 || stGem > 0) {
+      canTake = true;
+      takeReasonEn = 'OK';
+    } else {
+      takeReasonEn = 'STORAGE_EMPTY';
+    }
+
     const canPickup = (!AE.state.inWater && !isBagFull && (totalReachableSoil > 0 || hasNearDropItem));
     const canPlace = (!AE.state.inWater && AE.state.bag.some(id => hasTag(id, '置ける')));
-    const canRest = !AE.state.inWater;
+
+    let canRest = false;
+    let restReasonEn = '';
+    if (AE.state.inWater) {
+      restReasonEn = 'IN_SEA';
+    } else if (isRestFull) {
+      restReasonEn = `ALREADY_FULL(HP>=${CONST.REST_FULL_THRESHOLD}&Stamina>=${CONST.REST_FULL_THRESHOLD})`;
+    } else {
+      canRest = true;
+      restReasonEn = `OK(8T,Stamina+${stats.sleepEnergyGain}/T,HP+${stats.sleepHealthGain}/T,NO_Mood/Hydration/Satiety)`;
+    }
 
     const shoreInfo = AE.state.inWater ? getNearestLandShoreInfo(pos.x, pos.z, stats.wRank) : null;
 
@@ -1170,14 +1208,18 @@
       hasNearSpring: Boolean(nearSpring),
       canDo: {
         drink: canDrink,
-        drinkReasonEn: canDrinkReasonEn,
+        drinkReasonEn,
         eat: canEat,
         exchange: canExchange,
+        exchangeReasonEn,
         store: canStore,
+        storeReasonEn,
         take: canTake,
+        takeReasonEn,
         pickup: canPickup,
         place: canPlace,
-        rest: canRest
+        rest: canRest,
+        restReasonEn
       }
     };
   }
@@ -1561,7 +1603,7 @@
         const landDmgText = fallDamageTotal > 0 ? `（落下ダメージ-${fallDamageTotal}）` : '';
         const slideNote = slidCorner ? '（角を避けて回り込み）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
-        const discText = newlyDiscovered.length ? `【📍${newlyDiscovered.map(f => f.name).join('・')}を手帳に記録】` : '';
+        const discText = newlyDiscovered.length ? `【📍${newlyDiscovered.map(f => f.name).join('・')}を記録】` : '';
 
         let labelText = `👣 ${dName}へ${moved}分割移動${slideNote}${landDmgText}${discText}`;
         let resultText = `${dName}へ${moved}分割移動した${slideNote}${landDmgText}${stopText}${discText}`;
@@ -2222,10 +2264,22 @@
       };
     }
 
-    // 10. rest
+    // 10. rest（体力90以上かつ元気90以上では不可）
     if (action === 'rest') {
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🏊 海中では眠れず', physicalResult: '水中のため睡眠不可', physicalResultEn: 'REST_FAIL:IN_SEA' };
+      }
+      const hpNow = lifeObj && Number.isFinite(lifeObj.health) ? Math.round(lifeObj.health) : 100;
+      const stNow = lifeObj && Number.isFinite(lifeObj.energy) ? Math.round(lifeObj.energy) : 100;
+      if (hpNow >= CONST.REST_FULL_THRESHOLD && stNow >= CONST.REST_FULL_THRESHOLD) {
+        AE.state.sleepTurnsLeft = 0;
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '⚡ 体力・元気ともに十分なため眠れず',
+          physicalResult: `体力(${hpNow})と元気(${stNow})がどちらも${CONST.REST_FULL_THRESHOLD}以上のため眠れなかった`,
+          physicalResultEn: `REST_FAIL:ALREADY_FULL(HP:${hpNow},Stamina:${stNow})`
+        };
       }
       const startingNew = (AE.state.sleepTurnsLeft || 0) <= 0;
       AE.state.sleepTurnsLeft = startingNew ? (CONST.DEFAULT_SLEEP_TURNS - 1) : Math.max(0, AE.state.sleepTurnsLeft - 1);
