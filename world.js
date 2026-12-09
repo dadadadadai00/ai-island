@@ -1,9 +1,10 @@
 // ============================================================================
-// 【新土台 4/5：world.js】
+// 【新土台 6/7：world.js】
 // ・VoxelWorld（単一3Dボクセル配列）をそのまま描画するクリーン3Dレンダラー
-// ・追従カメラ：分割ブロックの透過を削除（全ブロック不透明表示・階段欠けゼロ）
-// ・地下カメラ：地上〜緑2層目(y >= -2)は透過せず不透明維持、周囲ブロックそのまま＋手前地下側面のみ半透明透視
-// ・キャラ視点カメラとAI視点カメラ（ai_camera.js）の位置・角度・デフォルト画角を完全統一
+// ・キャラ視点カメラ ＝ AI視点カメラ完全統一（最大の引き＝デフォルト1.0・体格差広角バランス対応）
+// ・初期湧き水＆初期リンゴ描画を撤去 → 1×1×1設置型湧き水・保管庫(東端)・新交換所(西端)を描画
+// ・追従カメラ：分割ブロックの透過なし（全ブロック不透明表示）
+// ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
 // ・本番3D骨組みリグ（stickRigGroup）＆20種モーション・定速歩行・放物線落下・水しぶき・純白ベース照明を保持
 // ============================================================================
 const container = document.getElementById('canvas-container');
@@ -16,11 +17,11 @@ const aspect = window.innerWidth / window.innerHeight;
 const outerGroundCam = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
 const outerUnderCam  = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
 const followCam      = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
-const innerRobotCam  = new THREE.PerspectiveCamera(102, aspect, 0.02, 180);
+const innerRobotCam  = new THREE.PerspectiveCamera(108, aspect, 0.02, 180);
 
 let activeCamera = followCam;
 let manualCameraMode = null; // null(追従) | 'ground' | 'underground' | 'robot'
-let fpvYawOffset = 0, fpvPitch = -0.08, fpvZoomFactor = 1.0;
+let fpvYawOffset = 0, fpvPitch = -0.04, fpvZoomFactor = 1.0;
 
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
@@ -33,7 +34,6 @@ let activeStep = null;
 let isWalkingSteps = false;
 let currentWalkPosture = 'stand';
 let currentWalkInWater = false;
-let currentWalkInSpring = false;
 let currentWalkStepKind = 'flat';
 let currentPoseWaterBlend = 0;
 let pendingArrivalMotion = null;
@@ -44,11 +44,6 @@ let lastAnimElapsedTime = null;
 function smooth01(x) {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
-}
-
-function getSpringBottomOffset(scaleY) {
-  const sy = Number.isFinite(scaleY) ? scaleY : 0.20;
-  return Math.max(0, 0.055 - sy * 0.10);
 }
 
 function clearEmotionRevertTimer() {
@@ -64,7 +59,6 @@ function clearWalkAnimationState() {
   activeStep = null;
   isWalkingSteps = false;
   currentWalkStepKind = 'flat';
-  currentWalkInSpring = false;
   pendingArrivalMotion = null;
 }
 
@@ -103,8 +97,6 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
   if (stepKind === 'scramble_climb') return Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
   if (stepKind === 'land_from_water') return Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
   if (stepKind === 'enter_water') return diffSub < 0 ? Math.max(0.56, Math.min(1.25, (0.46 + Math.sqrt(Math.max(1, absDiff)) * 0.11 + Math.max(0, hSteps - 1) * 0.04) * heavyMul)) : Math.max(0.44, 0.44 * heavyMul);
-  if (stepKind === 'enter_spring') return diffSub < 0 ? Math.max(0.56, Math.min(1.20, (0.44 + Math.sqrt(Math.max(1, absDiff)) * 0.12 + Math.max(0, hSteps - 1) * 0.045) * heavyMul)) : Math.max(0.42, 0.42 * heavyMul);
-  if (stepKind === 'spring_walk') return Math.max(0.40, (Math.max(0.16, horizDist) / 0.38) * heavyMul);
   if (stepKind === 'stairs_up') return Math.max(0.38, (0.34 + absDiff * 0.09) * heavyMul);
   if (stepKind === 'safe_drop') return Math.max(0.42, (0.34 + Math.sqrt(Math.max(1, absDiff)) * 0.13) * heavyMul);
   if (stepKind === 'high_drop') return Math.max(0.58, (0.44 + Math.sqrt(Math.max(1, absDiff)) * 0.17) * heavyMul);
@@ -151,7 +143,7 @@ for (let i = 0; i < 2; i++) {
 
 const splashAnim = { active: false, elapsed: 0, duration: 0.72, originY: 0 };
 
-function triggerWaterSplash(wx, wy, wz, hRank = 1, wRank = 1, dropSubY = 1, isSpring = false) {
+function triggerWaterSplash(wx, wy, wz, hRank = 1, wRank = 1, dropSubY = 1) {
   const h = Math.max(1, Math.min(5, Math.round(hRank || 1)));
   const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
   const drop = Math.max(1, Math.min(8, Math.round(dropSubY || 1)));
@@ -169,8 +161,8 @@ function triggerWaterSplash(wx, wy, wz, hRank = 1, wRank = 1, dropSubY = 1, isSp
     const d = splashDrops[i];
     if (i < count) {
       const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-      const spreadSpd = (0.32 + Math.random() * 0.42) * impact * (isSpring ? 0.85 : 1.05);
-      const upSpd = (1.15 + Math.random() * 0.75) * impact * (isSpring ? 0.90 : 1.05);
+      const spreadSpd = (0.32 + Math.random() * 0.42) * impact * 1.05;
+      const upSpd = (1.15 + Math.random() * 0.75) * impact * 1.05;
       d.active = true;
       d.mesh.visible = true;
       d.mesh.position.set(wx + Math.cos(ang) * 0.05, wy + 0.02, wz + Math.sin(ang) * 0.05);
@@ -186,7 +178,7 @@ function triggerWaterSplash(wx, wy, wz, hRank = 1, wRank = 1, dropSubY = 1, isSp
     }
   }
 
-  const ringBaseMax = (1.6 + sizeScore * 0.65 + Math.min(3, drop) * 0.25) * (isSpring ? 0.78 : 1.15);
+  const ringBaseMax = (1.6 + sizeScore * 0.65 + Math.min(3, drop) * 0.25) * 1.15;
   splashRings.forEach((rg, idx) => {
     rg.active = (idx === 0) || (sizeScore >= 2.5 || drop >= 2);
     rg.delay = idx * 0.10;
@@ -244,12 +236,7 @@ function fireStepSplashIfNeeded(st) {
   if (!st || !st.splash || st.splashFired) return;
   st.splashFired = true;
   const dropSubY = Math.max(1, Math.abs(st.diffSub || 1));
-  const isSpring = Boolean(st.inSpring || st.stepKind === 'enter_spring');
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const surfaceY = isSpring
-    ? (st.ey - getSpringBottomOffset(sSpec.scaleY) + 0.15)
-    : (WATER_SURFACE_Y + 0.02);
-  triggerWaterSplash(st.ex, surfaceY, st.ez, st.hRank, st.wRank, dropSubY, isSpring);
+  triggerWaterSplash(st.ex, WATER_SURFACE_Y + 0.02, st.ez, st.hRank, st.wRank, dropSubY);
 }
 
 function startNextQueuedStep() {
@@ -257,7 +244,6 @@ function startNextQueuedStep() {
     activeStep = null;
     isWalkingSteps = false;
     currentWalkStepKind = 'flat';
-    currentWalkInSpring = false;
     const arrival = pendingArrivalMotion;
     pendingArrivalMotion = null;
     if (arrival) {
@@ -285,7 +271,7 @@ function startNextQueuedStep() {
     sx, sy, sz,
     ex: next.x, ey: next.y, ez: next.z,
     rotY: next.rotY, posture: next.posture,
-    inWater: next.inWater, inSpring: Boolean(next.inSpring),
+    inWater: next.inWater,
     stepKind: kind, diffSub, horizSteps,
     splash: Boolean(next.splash), splashFired: false,
     hRank: stats.hRank, wRank: stats.wRank,
@@ -295,7 +281,6 @@ function startNextQueuedStep() {
 
   currentWalkPosture = next.posture;
   currentWalkInWater = next.inWater;
-  currentWalkInSpring = Boolean(next.inSpring);
   currentWalkStepKind = kind;
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   return true;
@@ -306,7 +291,6 @@ window.playRobotTurnMotion = function(opts = {}) {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
   const stats = AE ? AE.getBodyStats() : { wRank: 1 };
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const rawPath = Array.isArray(opts.stepPath) ? opts.stepPath : [];
   const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
   const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
@@ -318,15 +302,12 @@ window.playRobotTurnMotion = function(opts = {}) {
       const gy = Number.isFinite(st.y) ? st.y : st.subY;
       const gz = Number.isFinite(st.z) ? st.z : st.absZ;
       const rect = VW.getFootprintRect(gx, gz, stats.wRank);
-      const inSpring = Boolean(st.inSpring);
-      const wy = st.inWater
-        ? (gy * 0.20 - 0.10)
-        : (inSpring ? (gy * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (gy * 0.20));
+      const wy = st.inWater ? (gy * 0.20 - 0.10) : (gy * 0.20);
       return {
         x: rect.centerWX, y: wy, z: rect.centerWZ,
         rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
         posture: st.posture || 'stand',
-        inWater: Boolean(st.inWater), inSpring,
+        inWater: Boolean(st.inWater),
         stepKind: st.stepKind || 'flat',
         diffSub: Number.isFinite(st.diffSub) ? st.diffSub : null,
         horizSteps: Number.isFinite(st.horizSteps) ? st.horizSteps : null,
@@ -356,7 +337,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
   const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, horizSteps } = st;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
 
-  if (stepKind === 'flat' || stepKind === 'swim' || stepKind === 'spring_walk') {
+  if (stepKind === 'flat' || stepKind === 'swim') {
     const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
     return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend, phaseTag: stepKind, localU: u };
   }
@@ -370,31 +351,6 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
       return { x: sx + dx * p, y: sy + dy * (p * p) + launchArc, z: sz + dz * p, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_fall_high' : 'drop_fall', localU: p };
     }
     return { x: ex, y: ey, z: ez, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_land_high' : 'drop_land', localU: (u - fallEnd) / (1 - fallEnd) };
-  }
-
-  if (stepKind === 'enter_spring') {
-    if (diffSub < 0) {
-      if ((horizSteps || 1) >= 2) {
-        const fallEnd = 0.74;
-        if (u < fallEnd) {
-          const p = u / fallEnd;
-          return { x: sx + dx * p, y: sy + dy * (p * p) + Math.sin(p * Math.PI) * Math.min(0.14, 0.05 + scaleY * 0.06), z: sz + dz * p, waterBlend: 0, phaseTag: 'drop_fall', localU: p };
-        }
-        fireStepSplashIfNeeded(st);
-        return { x: ex, y: ey, z: ez, waterBlend: 0, phaseTag: 'drop_land', localU: (u - fallEnd) / (1 - fallEnd) };
-      }
-      if (u < 0.34) {
-        const p = smooth01(u / 0.34);
-        return { x: sx + dx * (0.68 * p), y: sy + Math.sin(p * Math.PI) * Math.min(0.06, 0.03 + scaleY * 0.03), z: sz + dz * (0.68 * p), waterBlend: 0, phaseTag: 'drop_stepout', localU: p };
-      }
-      if (u < 0.72) {
-        const p = (u - 0.34) / 0.38;
-        return { x: sx + dx * (0.68 + 0.32 * p), y: sy + dy * (p * p), z: sz + dz * (0.68 + 0.32 * p), waterBlend: 0, phaseTag: 'drop_fall', localU: p };
-      }
-      fireStepSplashIfNeeded(st);
-      return { x: ex, y: ey, z: ez, waterBlend: 0, phaseTag: 'drop_land', localU: (u - 0.72) / 0.28 };
-    }
-    return { x: sx + dx * smooth01(u), y: sy + dy * smooth01(u) + Math.sin(u * Math.PI) * Math.min(0.05, 0.03 + scaleY * 0.02), z: sz + dz * smooth01(u), waterBlend: 0, phaseTag: 'spring_walk', localU: u };
   }
 
   if (stepKind === 'stairs_up') {
@@ -484,17 +440,24 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
   return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend: st.inWater ? 1 : 0, phaseTag: 'flat', localU: u };
 }
 
+function getFpvZoomBoundsSafe() {
+  const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+  if (camMod && typeof camMod.getFpvZoomBounds === 'function') return camMod.getFpvZoomBounds();
+  return { min: 0.45, defaultZoom: 1.0, max: 1.0 };
+}
+
 function resetFpvToRobotFront() {
   const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+  const zb = getFpvZoomBoundsSafe();
   if (camMod && typeof camMod.getFaceLookOffsets === 'function') {
     const face = camMod.getFaceLookOffsets();
     fpvYawOffset = face.yawOff || 0;
-    fpvPitch = Number.isFinite(face.pitch) ? face.pitch : -0.08;
+    fpvPitch = Number.isFinite(face.pitch) ? face.pitch : -0.04;
   } else {
     fpvYawOffset = 0;
-    fpvPitch = (ROBOT.posture === 'crawl') ? -0.04 : -0.08;
+    fpvPitch = -0.04;
   }
-  fpvZoomFactor = 1.0;
+  fpvZoomFactor = zb.defaultZoom; // デフォルト＝最大の引き(1.0)
 }
 
 function getCamPhiLimits(mode) {
@@ -580,43 +543,63 @@ scene.add(translucentSubMesh);
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
-const springWaterGroup = new THREE.Group();
-scene.add(springWaterGroup);
-let springRippleMesh = null;
+// --- 設置型1×1×1湧き水（複数対応） ---
+const placedSpringsGroup = new THREE.Group();
+scene.add(placedSpringsGroup);
+let placedSpringRipples = [];
 
-function buildSpringWaterSpot() {
-  while (springWaterGroup.children.length) springWaterGroup.remove(springWaterGroup.children[0]);
+function buildPlacedSprings() {
+  while (placedSpringsGroup.children.length) placedSpringsGroup.remove(placedSpringsGroup.children[0]);
+  placedSpringRipples = [];
   const VW = window.VoxelWorld;
-  if (!VW) return;
-  const sp = VW.SPRING_SPOT;
-  const rect = VW.getFootprintRect(sp.x, sp.z, sp.wRank);
-  const baseY = sp.baseY * VW.CONST.SUB_SIZE;
+  if (!VW || typeof VW.getPlacedSprings !== 'function') return;
 
-  const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 0.14, 16), new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }));
-  rim.position.set(rect.centerWX, baseY + 0.07, rect.centerWZ);
+  const springs = VW.getPlacedSprings();
+  if (!springs.length) return;
 
-  const pool = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.26, 0.26, 0.15, 16),
-    new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.22, transparent: true, opacity: 0.84 })
-  );
-  pool.position.set(rect.centerWX, baseY + 0.075, rect.centerWZ);
+  const rimMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+  const waterMat = new THREE.MeshLambertMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.28,
+    transparent: true,
+    opacity: 0.88
+  });
 
-  springRippleMesh = new THREE.Mesh(
-    new THREE.RingGeometry(0.08, 0.13, 20),
-    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
-  );
-  springRippleMesh.rotation.x = -Math.PI / 2;
-  springRippleMesh.position.set(rect.centerWX, baseY + 0.16, rect.centerWZ);
-  springWaterGroup.add(rim, pool, springRippleMesh);
+  springs.forEach((sp, idx) => {
+    const wx = VW.voxelToWorldX(sp.x);
+    const wy = VW.voxelToWorldY(sp.y);
+    const wz = VW.voxelToWorldZ(sp.z);
+
+    const g = new THREE.Group();
+    g.position.set(wx, wy, wz);
+
+    // 1×1×1（0.20×0.20×0.20）の石枠付き湧き水キューブ
+    const baseRim = new THREE.Mesh(new THREE.BoxGeometry(0.198, 0.16, 0.198), rimMat);
+    baseRim.position.y = 0.08;
+    const waterCube = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.195, 0.165), waterMat);
+    waterCube.position.y = 0.10;
+    const ripple = new THREE.Mesh(
+      new THREE.RingGeometry(0.03, 0.06, 16),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+    );
+    ripple.rotation.x = -Math.PI / 2;
+    ripple.position.y = 0.205;
+
+    g.add(baseRim, waterCube, ripple);
+    placedSpringsGroup.add(g);
+    placedSpringRipples.push({ mesh: ripple, phaseOffset: idx * 0.37 });
+  });
 }
 
+// --- 西端：交換所（土5→水 / 土5→おにぎり / 宝石1→湧き水） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
 function buildExchangeSpot() {
   while (exchangeSpotGroup.children.length) exchangeSpotGroup.remove(exchangeSpotGroup.children[0]);
   const VW = window.VoxelWorld;
-  if (!VW) return;
+  if (!VW || !VW.EXCHANGE_SPOT) return;
   const ex = VW.EXCHANGE_SPOT;
   const rect = VW.getFootprintRect(ex.x, ex.z, ex.wRank);
   const baseY = ex.baseY * VW.CONST.SUB_SIZE;
@@ -635,26 +618,35 @@ function buildExchangeSpot() {
   topBoard.position.y = roofH - boardThickness * 0.5;
   g.add(counter, topBoard);
 
-  const appleBody = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.11, 0.12), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
-  appleBody.position.set(-0.12, roofH + 0.055, -0.12);
-  const appleStem = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.05, 0.035), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
-  appleStem.position.set(-0.12, roofH + 0.13, -0.12);
-  g.add(appleBody, appleStem);
+  // 台上ディスプレイ：ペットボトルの水＋おにぎり
+  const bottleBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.11, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+  bottleBody.position.set(-0.13, roofH + 0.055, -0.10);
+  const bottleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+  bottleCap.position.set(-0.13, roofH + 0.12, -0.10);
+  const oniRice = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.095, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+  oniRice.position.set(-0.02, roofH + 0.048, -0.12);
+  const oniNori = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.045, 0.072), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+  oniNori.position.set(-0.02, roofH + 0.025, -0.12);
+  g.add(bottleBody, bottleCap, oniRice, oniNori);
 
+  // 看板（2段表記）
   const c = document.createElement('canvas');
-  c.width = 192; c.height = 64;
+  c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = 'rgba(255, 251, 235, 0.95)';
-  ctx.strokeStyle = '#d97706'; ctx.lineWidth = 5;
-  ctx.fillRect(4, 4, 184, 56); ctx.strokeRect(4, 4, 184, 56);
-  ctx.fillStyle = '#92400e'; ctx.font = 'bold 24px sans-serif';
+  ctx.fillStyle = 'rgba(255, 251, 235, 0.96)';
+  ctx.strokeStyle = '#d97706'; ctx.lineWidth = 6;
+  ctx.fillRect(4, 4, 248, 80); ctx.strokeRect(4, 4, 248, 80);
+  ctx.fillStyle = '#92400e'; ctx.font = 'bold 22px sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(`土5→🍎 (${deposited}/5)`, 96, 33);
+  ctx.fillText(`🏪 交換所 (土${deposited}/5)`, 128, 30);
+  ctx.fillStyle = '#0369a1'; ctx.font = 'bold 19px sans-serif';
+  ctx.fillText('💧🍙:土5 / ⛲:💎1', 128, 60);
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(0.86, 0.29, 1);
-  sign.position.set(0, roofH + 0.44, 0);
+  sign.scale.set(1.00, 0.34, 1);
+  sign.position.set(0, roofH + 0.46, 0);
   g.add(sign);
 
+  // 預け土の積み上げ表示
   const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
   for (let i = 0; i < Math.min(4, deposited); i++) {
     const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), soilMat);
@@ -662,6 +654,74 @@ function buildExchangeSpot() {
     g.add(sCube);
   }
   exchangeSpotGroup.add(g);
+}
+
+// --- 東端：保管庫（交換所と同サイズ2×2×2・土＆宝石を無制限保管） ---
+const storageSpotGroup = new THREE.Group();
+scene.add(storageSpotGroup);
+
+function buildStorageSpot() {
+  while (storageSpotGroup.children.length) storageSpotGroup.remove(storageSpotGroup.children[0]);
+  const VW = window.VoxelWorld;
+  if (!VW || !VW.STORAGE_SPOT) return;
+  const st = VW.STORAGE_SPOT;
+  const rect = VW.getFootprintRect(st.x, st.z, st.wRank);
+  const baseY = st.baseY * VW.CONST.SUB_SIZE;
+  const roofH = st.roofH * VW.CONST.SUB_SIZE;
+  const stSoil = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
+    ? (window.ActionEngine.state.storage.soil || 0) : 0;
+  const stGem = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
+    ? (window.ActionEngine.state.storage.gem || 0) : 0;
+
+  const g = new THREE.Group();
+  g.position.set(rect.centerWX, baseY, rect.centerWZ);
+
+  const boardThickness = 0.06;
+  const bodyH = Math.max(0.16, roofH - boardThickness);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.40, bodyH, 0.40), new THREE.MeshLambertMaterial({ color: 0x475569 }));
+  body.position.y = bodyH * 0.5;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.415, 0.055, 0.415), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+  band.position.y = bodyH * 0.5;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.44, boardThickness, 0.44), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+  roof.position.y = roofH - boardThickness * 0.5;
+  g.add(body, band, roof);
+
+  // 保管中の土・宝石ミニ表示
+  if (stSoil > 0) {
+    const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
+    for (let i = 0; i < Math.min(3, stSoil); i++) {
+      const sc = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.07, 0.085), soilMat);
+      sc.position.set(-0.11, roofH + 0.035 + i * 0.072, 0.08);
+      g.add(sc);
+    }
+  }
+  if (stGem > 0) {
+    const gemMesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.06, 0),
+      new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
+    );
+    gemMesh.position.set(0.11, roofH + 0.07, -0.08);
+    g.add(gemMesh);
+  }
+
+  // 看板
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 88;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.96)';
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 6;
+  ctx.fillRect(4, 4, 248, 80); ctx.strokeRect(4, 4, 248, 80);
+  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('📦 保管庫（無限）', 128, 30);
+  ctx.fillStyle = '#334155'; ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(`🟫:${stSoil}  💎:${stGem}`, 128, 60);
+  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+  sign.scale.set(0.96, 0.33, 1);
+  sign.position.set(0, roofH + 0.46, 0);
+  g.add(sign);
+
+  storageSpotGroup.add(g);
 }
 
 const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -706,19 +766,40 @@ function rebuildTerrainAndItems() {
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
   translucentSubMesh.visible = false;
 
+  // 地上ドロップアイテム描画
   (VW.items || []).forEach(it => {
     if (!it || it.count <= 0) return;
     const wx = VW.voxelToWorldX(it.x);
     const wy = VW.voxelToWorldY(it.y);
     const wz = VW.voxelToWorldZ(it.z);
     let mesh;
-    if (it.id === 'apple') {
+    if (it.id === 'water_bottle') {
       mesh = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.18), new THREE.MeshLambertMaterial({ color: 0xf87171 }));
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.16, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
       body.position.y = 0.08;
-      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.06, 0.045), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
-      stem.position.y = 0.19;
-      mesh.add(body, stem);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.035, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      cap.position.y = 0.175;
+      mesh.add(body, cap);
+    } else if (it.id === 'onigiri') {
+      mesh = new THREE.Group();
+      const rice = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.16, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      rice.position.y = 0.08;
+      const nori = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.075, 0.11), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+      nori.position.y = 0.04;
+      mesh.add(rice, nori);
+    } else if (it.id === 'gem') {
+      mesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.095, 0),
+        new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
+      );
+      mesh.position.y = 0.10;
+    } else if (it.id === 'spring_item') {
+      mesh = new THREE.Group();
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.16), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+      frame.position.y = 0.07;
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.16, 0.13), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+      core.position.y = 0.08;
+      mesh.add(frame, core);
     } else if (it.id === 'flower') {
       mesh = new THREE.Group();
       const stem = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.04), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
@@ -743,8 +824,9 @@ function rebuildTerrainAndItems() {
     itemGroup.add(mesh);
   });
 
-  buildSpringWaterSpot();
+  buildPlacedSprings();
   buildExchangeSpot();
+  buildStorageSpot();
   cameraDirty = true;
 }
 
@@ -986,19 +1068,15 @@ const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matSt
 function getTargetCharacterWorldPos() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
   const pos = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: ROBOT.pos.x, y: ROBOT.pos.y, z: ROBOT.pos.z };
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
-  const inSpring = !inWater && Boolean(AE && AE.state && AE.state.inSpring);
   const onBuilding = !inWater && Boolean(AE && AE.state && AE.state.onBuilding);
 
   const rect = VW ? VW.getFootprintRect(pos.x, pos.z, bSpec.reqWidth) : { centerWX: 0, centerWZ: 0 };
-  const groundY = inWater
-    ? (pos.y * 0.20 - 0.10)
-    : (inSpring ? (pos.y * 0.20 + getSpringBottomOffset(sSpec.scaleY)) : (pos.y * 0.20));
+  const groundY = inWater ? (pos.y * 0.20 - 0.10) : (pos.y * 0.20);
 
-  return { x: rect.centerWX, y: groundY, z: rect.centerWZ, gridY: pos.y, inWater, inSpring, onBuilding };
+  return { x: rect.centerWX, y: groundY, z: rect.centerWZ, gridY: pos.y, inWater, onBuilding };
 }
 
 function applyRobotPoseGroupBlend(waterBlend, sSpec) {
@@ -1198,25 +1276,24 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  const isWading = (phaseTag === 'spring_walk');
-  const wSin = Math.sin(t * (isWading ? 5.2 : 6.4));
-  const wBounce = Math.abs(wSin) * (isWading ? 0.024 : 0.018);
-  const armSwing = wSin * (isWading ? 0.20 : 0.24);
-  const legSwing = wSin * (isWading ? 0.44 : 0.36);
+  const wSin = Math.sin(t * 6.4);
+  const wBounce = Math.abs(wSin) * 0.018;
+  const armSwing = wSin * 0.24;
+  const legSwing = wSin * 0.36;
 
   if (!isStick) {
     boxRigGroup.position.set(0, wBounce, 0); boxRigGroup.rotation.set(0.05, 0, wSin * 0.035);
     boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
-    boxArmLPivot.rotation.set(-armSwing, 0, isWading ? 0.16 : 0.05); boxArmRPivot.rotation.set(armSwing, 0, isWading ? -0.16 : -0.05);
+    boxArmLPivot.rotation.set(-armSwing, 0, 0.05); boxArmRPivot.rotation.set(armSwing, 0, -0.05);
     boxLegLPivot.rotation.set(legSwing, 0, 0); boxLegRPivot.rotation.set(-legSwing, 0, 0);
     return;
   }
   SB.pelvis.position.set(0, 0.38 + wBounce, 0); SB.pelvis.rotation.set(0, wSin * 0.04, wSin * 0.03);
   SB.chest.rotation.set(0.06, -wSin * 0.05, -wSin * 0.02); SB.neck.rotation.set(-0.02, 0, 0); SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
-  SB.shoulderL.rotation.set(-armSwing, 0, isWading ? 0.18 : 0.06); SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0); SB.wristL.rotation.set(0, 0, 0);
-  SB.shoulderR.rotation.set(armSwing, 0, isWading ? -0.18 : -0.06); SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0); SB.wristR.rotation.set(0, 0, 0);
-  const kL = (isWading ? 0.18 : 0.10) + Math.max(0, -wSin) * (isWading ? 0.48 : 0.34);
-  const kR = (isWading ? 0.18 : 0.10) + Math.max(0, wSin) * (isWading ? 0.48 : 0.34);
+  SB.shoulderL.rotation.set(-armSwing, 0, 0.06); SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+  SB.shoulderR.rotation.set(armSwing, 0, -0.06); SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+  const kL = 0.10 + Math.max(0, -wSin) * 0.34;
+  const kR = 0.10 + Math.max(0, wSin) * 0.34;
   SB.hipL.rotation.set(legSwing - 0.06, 0, 0); SB.kneeL.rotation.set(kL, 0, 0); SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
   SB.hipR.rotation.set(-legSwing - 0.06, 0, 0); SB.kneeR.rotation.set(kR, 0, 0); SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
 }
@@ -1281,7 +1358,6 @@ function updateRobotUnifiedAnimation(t) {
   const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
   const isCrawl = (ROBOT.posture === 'crawl');
   const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
-  const inSpringNow = Boolean(target.inSpring);
 
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
@@ -1296,8 +1372,8 @@ function updateRobotUnifiedAnimation(t) {
 
   if (p.mode === 'breath') {
     const sway1 = Math.sin(t * 1.45), sway2 = Math.sin(t * 0.85), breath = (Math.sin(t * 2.1) + 1) * 0.5;
-    dy = breath * 0.012 + (inSpringNow ? Math.sin(t * 2.4) * 0.008 : 0);
-    bodyRotX = Math.sin(t * 1.1) * 0.025; bodyRotY = sway2 * 0.055; bodyRotZ = sway1 * (inSpringNow ? 0.06 : 0.048);
+    dy = breath * 0.012;
+    bodyRotX = Math.sin(t * 1.1) * 0.025; bodyRotY = sway2 * 0.055; bodyRotZ = sway1 * 0.048;
     headRotX = Math.sin(t * 1.05 + 0.5) * 0.03; headRotY = Math.sin(t * 0.72) * 0.095; headRotZ = -sway1 * 0.042;
     armLDX = sway1 * 0.075; armRDX = -sway1 * 0.075;
   } else if (p.mode === 'jump') {
@@ -1435,8 +1511,8 @@ function updateRobotUnifiedAnimation(t) {
 
 // ============================================================================
 // 【カメラ描画制御】
-// ・追従／地上固定／キャラ視点：分割ブロックの透過なし（すべてそのまま不透明）
-// ・地下カメラ：地上〜緑2層目(y >= -2)は透過せず不透明維持、周囲ブロックそのまま＋手前地下側面のみ半透明
+// ・追従／地上固定／キャラ視点：分割ブロックの透過なし（すべて不透明）
+// ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
@@ -1464,7 +1540,6 @@ function setVoxelRenderMode(sv, nextMode) {
 function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, focusZ) {
   let changed = false;
 
-  // 追従・地上全体・キャラ視点：分割ブロックの透過なし（全ブロックそのまま不透明表示）
   if (modeType !== 'underground_fixed') {
     waterfallMesh.visible = true; seaMesh.visible = true;
     waterfallMat.opacity = 0.92; seaMat.opacity = 0.95;
@@ -1479,9 +1554,6 @@ function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, foc
     return;
   }
 
-  // 外カメラ（地下固定）：
-  // ・地上(y >= 0)および地表から2層目までの緑分割ブロック(y === -1, -2)は透過しない（不透明維持）
-  // ・地下3層目以下(y <= -3)も周囲ブロックはそのまま残し、カメラ手前の外周面だけを半透明にして中を透視
   waterfallMesh.visible = true; seaMesh.visible = true;
   waterfallMat.opacity = 0.22; seaMat.opacity = 0.26;
 
@@ -1520,14 +1592,16 @@ function updateAllCamerasTransform() {
 
   if (manualCameraMode === 'robot') {
     robotGroup.visible = false;
-    fpvZoomFactor = Math.max(0.50, Math.min(1.15, fpvZoomFactor));
+    const zb = getFpvZoomBoundsSafe();
+    fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor));
     const curAspect = window.innerWidth / Math.max(1, window.innerHeight);
     const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
 
+    // キャラ視点カメラとAI視点カメラで完全に同じ基準画角・目線位置を使用
     const baseFov = (camMod && typeof camMod.getUnifiedFpvBaseVFov === 'function')
       ? camMod.getUnifiedFpvBaseVFov(curAspect, ROBOT.posture)
-      : (ROBOT.posture === 'crawl' ? (68 + (curAspect < 0.75 ? 6 : 0)) : (98 + (curAspect < 0.75 ? 10 : 0)));
-    const nextFov = Math.max(45, Math.min(118, baseFov * fpvZoomFactor));
+      : (ROBOT.posture === 'crawl' ? 84 : 112);
+    const nextFov = Math.max(45, Math.min(130, baseFov * fpvZoomFactor));
     if (Math.abs(innerRobotCam.fov - nextFov) > 0.05) {
       innerRobotCam.fov = nextFov;
       innerRobotCam.updateProjectionMatrix();
@@ -1538,12 +1612,12 @@ function updateAllCamerasTransform() {
 
     let eyeX, eyeY, eyeZ;
     if (camMod && typeof camMod.getSafeEyePosition === 'function') {
-      const eye = camMod.getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z, lookYaw);
+      const eye = camMod.getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
       eyeX = eye.eyeX; eyeY = eye.eyeY; eyeZ = eye.eyeZ;
     } else {
       const eyeH = (ROBOT.posture === 'crawl')
-        ? Math.max(0.11, Math.min(0.24, 0.18 * sSpec.scaleY + 0.07))
-        : Math.max(0.16, Math.min(0.86, 0.01 + 0.80 * sSpec.scaleY));
+        ? Math.max(0.11, Math.min(0.26, 0.08 + 0.18 * sSpec.scaleY))
+        : Math.max(0.17, Math.min(0.84, 0.01 + 0.82 * sSpec.scaleY));
       eyeX = robotGroup.position.x; eyeY = robotGroup.position.y + eyeH; eyeZ = robotGroup.position.z;
     }
 
@@ -1693,7 +1767,7 @@ document.getElementById('cam-fpv-btn').onclick = () => {
   activePointers.clear(); isDragging = false;
   if (manualCameraMode === 'robot') {
     resetFpvToRobotFront();
-    showToast('🤖 キャラ視点に切り替えました');
+    showToast('🤖 キャラ視点に切り替えました（AI視点と完全一致）');
   } else {
     camPhi = 0.95;
     showToast('🤖 追従カメラに戻しました');
@@ -1727,8 +1801,12 @@ window.addEventListener('pointermove', e => {
     if (prevPinchDist !== null) {
       const delta = prevPinchDist - dist;
       if (Math.abs(delta) >= 0.4) {
-        if (manualCameraMode === 'robot') fpvZoomFactor = Math.max(0.50, Math.min(1.15, fpvZoomFactor + delta * 0.0025));
-        else camRadius = Math.max(5.5, Math.min(20.0, camRadius + delta * 0.025));
+        if (manualCameraMode === 'robot') {
+          const zb = getFpvZoomBoundsSafe();
+          fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor + delta * 0.0025));
+        } else {
+          camRadius = Math.max(5.5, Math.min(20.0, camRadius + delta * 0.025));
+        }
         cameraDirty = true; prevPinchDist = dist;
       }
     } else prevPinchDist = dist;
@@ -1767,8 +1845,12 @@ window.addEventListener('pointercancel', onPointerUpOrCancel, { passive: true })
 window.addEventListener('blur', () => { activePointers.clear(); isDragging = false; prevPinchDist = null; }, { passive: true });
 
 domElem.addEventListener('wheel', e => {
-  if (manualCameraMode === 'robot') fpvZoomFactor = Math.max(0.50, Math.min(1.15, fpvZoomFactor + e.deltaY * 0.0008));
-  else camRadius = Math.max(5.5, Math.min(20.0, camRadius + e.deltaY * 0.01));
+  if (manualCameraMode === 'robot') {
+    const zb = getFpvZoomBoundsSafe();
+    fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor + e.deltaY * 0.0008));
+  } else {
+    camRadius = Math.max(5.5, Math.min(20.0, camRadius + e.deltaY * 0.01));
+  }
   cameraDirty = true;
 }, { passive: true });
 
@@ -1809,10 +1891,14 @@ function animate() {
   wfTex.offset.y = (t * 0.17) % 1.0;
   const seaPulse = 1 + Math.sin(t * 1.8) * 0.006; seaMesh.scale.set(seaPulse, 1, seaPulse);
   const foamScale = 1 + Math.sin(t * 2.2) * 0.025; foamRingMesh.scale.set(foamScale, foamScale, 1);
-  if (springRippleMesh) {
-    const rScale = 0.8 + ((t * 0.8) % 1.0) * 1.1;
-    springRippleMesh.scale.set(rScale, rScale, 1);
-    springRippleMesh.material.opacity = Math.max(0, 0.9 - ((t * 0.8) % 1.0));
+  if (placedSpringRipples.length > 0) {
+    for (let i = 0; i < placedSpringRipples.length; i++) {
+      const rp = placedSpringRipples[i];
+      const cyc = ((t * 0.8 + rp.phaseOffset) % 1.0);
+      const rScale = 0.75 + cyc * 1.15;
+      rp.mesh.scale.set(rScale, rScale, 1);
+      rp.mesh.material.opacity = Math.max(0, 0.9 - cyc);
+    }
   }
   turtleGroup.position.y = -10.4 + Math.sin(t * 0.7) * 0.18; turtleGroup.rotation.y = Math.sin(t * 0.25) * 0.06;
   skyGroup.rotation.y = t * 0.015;
