@@ -122,14 +122,18 @@
     .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #fff; color: #1e293b; }
     .setting-input.locked-dark { background: #1e293b; color: #64748b; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
     .comm-toggle-card { background: #f5f3ff; border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .zone-toggle-card { background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .comm-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .comm-toggle-title { font-size: 12px; font-weight: 900; color: #4c1d95; }
     .comm-toggle-sub { font-size: 10px; font-weight: 700; color: #6d28d9; }
+    .zone-toggle-card .comm-toggle-title { color: #166534; }
+    .zone-toggle-card .comm-toggle-sub { color: #15803d; }
     .toggle-switch { position: relative; display: inline-block; width: 48px; height: 26px; flex-shrink: 0; }
     .toggle-switch input { opacity: 0; width: 0; height: 0; }
     .toggle-slider { position: absolute; cursor: pointer; inset: 0; background: #94a3b8; transition: 0.25s; border-radius: 26px; }
     .toggle-slider::before { position: absolute; content: ""; height: 20px; width: 20px; left: 3px; bottom: 3px; background: #fff; transition: 0.25s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.25); }
     .toggle-switch input:checked + .toggle-slider { background: #7c3aed; }
+    .zone-toggle-card .toggle-switch input:checked + .toggle-slider { background: #10b981; }
     .toggle-switch input:checked + .toggle-slider::before { transform: translateX(22px); }
     .btn-primary { background: #3b82f6; color: #fff; border: none; padding: 11px; border-radius: 10px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; }
     .btn-accent { background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); color: #fff; border: none; padding: 11px; border-radius: 12px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; box-shadow: 0 3px 10px rgba(109,40,217,0.3); }
@@ -337,7 +341,7 @@
   </div>
 </div>
 
-<!-- ⚙️ システム設定モーダル（2タブ簡潔構成） -->
+<!-- ⚙️ システム設定モーダル（2タブ簡潔構成＋ゾーン機能ON/OFFトグル追加） -->
 <div class="modal-overlay" id="modal-settings" style="display:none;">
   <div class="modal-content">
     <div class="modal-close" onclick="closeModal('modal-settings')">✕</div>
@@ -351,6 +355,17 @@
     <div id="settings-scroll-body" data-allow-inner-scroll="1">
       <div id="settings-tab-panel-chara" class="settings-tab-panel">
         <button type="button" class="btn-accent" onclick="openExpressionModalFromSettings()">🎭 キャラ基本表現（20種モーション・3D骨組み切替）</button>
+
+        <div class="zone-toggle-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="zone-toggle-label">⏸️ ゾーン機能 OFF（デフォルト）</div>
+            <div class="comm-toggle-sub">ONで充実85以上時にゾーン突入・経験ボーナス有効</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-zone-toggle" onchange="if(window.toggleZoneFeature){window.toggleZoneFeature(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
 
         <div class="setting-group">
           <label class="setting-label">📏 1号機の大きさ（高さ5段階：分割1〜5ブロック）</label>
