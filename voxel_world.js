@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 1/7：voxel_world.js】
+// 【新土台 1/6：voxel_world.js】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
-// ・初期リンゴ＆初期湧き水を完全削除
-// ・地中2〜5層目中央に宝石（GEM）を配置（2層:1個 / 3層:2個 / 4層:3個 / 5層:5個）
-// ・西端に交換所(-8,2)、東端に保管庫(9,2)を配置（どちらも2×2×2の豆腐型建物）
+// ・初期キャラ(2,0,2・北向き)の正面(2,0,1)に1×1×1看板（BLOCK.SIGN）を配置
+// ・看板は掘削不可、キャラが確認（read）すると消滅する
+// ・地中2〜5層目中央に宝石（GEM）、西端に交換所(-8,2)、東端に保管庫(9,2)を配置
 // ・1×1×1設置型湧き水（BLOCK.SPRING）：真下の分割土ブロックを削ると崩壊消滅
 // ============================================================================
 (function initVoxelWorld() {
@@ -19,7 +19,7 @@
     SIZE_Z: 25,
     SEA_MIN_X: -18, SEA_MAX_X: 22,
     SEA_MIN_Z: -18, SEA_MAX_Z: 22,
-    SEA_SURFACE_Y: -2,     // ワールドY = -0.40（平地 y=0 より2段下）
+    SEA_SURFACE_Y: -2,
     BLOCK: {
       AIR:        0,
       GRASS_TOP:  1,
@@ -28,24 +28,26 @@
       WET_1:      4,
       WET_2:      5,
       WET_3:      6,
-      BEDROCK:    7, // 最下層＆水面下の保護壁（掘れない）
-      LOOSE_SOIL: 8, // 掘って散らばった／積んだ土（掘れる・拾える・押せる）
-      BUILDING:   9, // 豆腐型建物（交換所・保管庫・掘れない・上面は屋根）
-      GEM:        10, // 地中の宝石ブロック（掘ると宝石アイテムを入手）
-      SPRING:     11  // 設置型1×1×1湧き水（真下ブロックが消えると崩壊消滅）
+      BEDROCK:    7,  // 最下層＆水面下の保護壁（掘れない）
+      LOOSE_SOIL: 8,  // 掘って散らばった／積んだ土
+      BUILDING:   9,  // 豆腐型建物（交換所・保管庫・掘れない）
+      GEM:        10, // 地中の宝石ブロック
+      SPRING:     11, // 設置型1×1×1湧き水
+      SIGN:       12  // 初期案内看板（1×1×1・確認で消滅）
     },
     BLOCK_COLOR: {
-      1:  0xa7f3d0, // 明るい草（地上から1層目）
-      2:  0x86efac, // 草下層（地上から2層目）
-      3:  0xd4a373, // 乾いた土
-      4:  0xb07d56, // 地下浅層
-      5:  0x9c6644, // 地下中層
-      6:  0x7f5539, // 地下深層
-      7:  0x603813, // 保護壁・岩盤
-      8:  0xc28b59, // 散らばり土・積み土
-      9:  0xd97706, // 建物本体
-      10: 0xe879f9, // 宝石（鮮やかなマゼンタピンク）
-      11: 0x38bdf8  // 設置型湧き水
+      1:  0xa7f3d0,
+      2:  0x86efac,
+      3:  0xd4a373,
+      4:  0xb07d56,
+      5:  0x9c6644,
+      6:  0x7f5539,
+      7:  0x603813,
+      8:  0xc28b59,
+      9:  0xd97706,
+      10: 0xe879f9,
+      11: 0x38bdf8,
+      12: 0xf59e0b
     }
   };
 
@@ -53,7 +55,10 @@
   const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z;
   const grid = new Uint8Array(TOTAL_CELLS);
 
-  // 西端：交換所（土5→ペットボトル水 / 土5→おにぎり / 宝石1→湧き水）
+  // 初期看板位置（キャラ初期位置(2,0,2)・北向きの正面1マス先）
+  const SIGN_SPOT = VW.SIGN_SPOT = { x: 2, y: 0, z: 1 };
+
+  // 西端：交換所
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
     icon: '🏪',
@@ -66,7 +71,7 @@
     needSoil: 5
   };
 
-  // 東端：保管庫（交換所から離れた場所・土と宝石を無限に預け入れ／取り出し可能）
+  // 東端：保管庫
   const STORAGE_SPOT = VW.STORAGE_SPOT = {
     id: 'storage',
     icon: '📦',
@@ -78,7 +83,6 @@
     roofH: 2
   };
 
-  // ワールド上に落ちている一般アイテム（初期は空：リンゴ削除済み）
   VW.items = [];
 
   function inBounds(x, y, z) {
@@ -186,14 +190,28 @@
   function isSolid(x, y, z) { return get(x, y, z) !== B.AIR; }
   function isOpaqueTerrain(x, y, z) {
     const id = get(x, y, z);
-    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING;
+    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN;
   }
   function isLooseSoil(x, y, z) { return get(x, y, z) === B.LOOSE_SOIL; }
   function isBuilding(x, y, z) { return get(x, y, z) === B.BUILDING; }
   function isGem(x, y, z) { return get(x, y, z) === B.GEM; }
   function isSpringBlock(x, y, z) { return get(x, y, z) === B.SPRING; }
+  function isSignBlock(x, y, z) { return get(x, y, z) === B.SIGN; }
 
-  // 建物名判定（交換所／保管庫）
+  function getSignPos() {
+    if (get(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) === B.SIGN) {
+      return { x: SIGN_SPOT.x, y: SIGN_SPOT.y, z: SIGN_SPOT.z };
+    }
+    for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
+      for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
+        for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
+          if (grid[idxOf(x, y, z)] === B.SIGN) return { x, y, z };
+        }
+      }
+    }
+    return null;
+  }
+
   function getBuildingNameAt(x, z) {
     if (getEdgeDist(x, z, 1, EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank) === 0) return EXCHANGE_SPOT.name;
     if (getEdgeDist(x, z, 1, STORAGE_SPOT.x, STORAGE_SPOT.z, STORAGE_SPOT.wRank) === 0) return STORAGE_SPOT.name;
@@ -215,7 +233,7 @@
 
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
-    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING) return false;
+    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN) return false;
     if (isWaterProtected(x, y, z)) return false;
     if (isFacilityBedCell(x, y, z)) return false;
     return true;
@@ -228,15 +246,12 @@
       || !isOpaqueTerrain(x, y, z + 1) || !isOpaqueTerrain(x, y, z - 1);
   }
 
-  // 設置型湧き水（1×1×1）の一覧取得＆真下ブロック削りによる崩壊チェック
   function getPlacedSprings() {
     const list = [];
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-          if (grid[idxOf(x, y, z)] === B.SPRING) {
-            list.push({ x, y, z });
-          }
+          if (grid[idxOf(x, y, z)] === B.SPRING) list.push({ x, y, z });
         }
       }
     }
@@ -250,7 +265,6 @@
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           if (grid[idxOf(x, y, z)] !== B.SPRING) continue;
           const below = get(x, y - 1, z);
-          // 真下の分割ブロックが1つでも削られて空気（または水）になったら崩壊して消滅
           if (below === B.AIR || below === B.SPRING) {
             grid[idxOf(x, y, z)] = B.AIR;
             collapsed++;
@@ -261,9 +275,7 @@
     return collapsed;
   }
 
-  function isSpringOverlap(x, z, wRank = 1) {
-    return false; // 初期固定の浅瀬湧き水は廃止（1×1×1設置型へ統一）
-  }
+  function isSpringOverlap() { return false; }
 
   function findFloorBelowCell(x, startY, z) {
     const ix = Math.round(x), iz = Math.round(z);
@@ -371,7 +383,6 @@
     return true;
   }
 
-  // 生命・生活に関わる施設（交換所・保管庫＋設置された湧き水）
   function getVitalFacilities() {
     const list = [
       {
@@ -424,7 +435,6 @@
   }
 
   function enforceStaticStructures() {
-    // 1. 水面下の外周保護壁＆最下層岩盤
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
         set(x, CONST.MIN_Y, z, B.BEDROCK);
@@ -437,7 +447,6 @@
       }
     }
 
-    // 2. 西端：交換所（直下は緑草ブロック維持）
     const exRect = getFootprintRect(EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank);
     for (let x = exRect.minX; x <= exRect.maxX; x++) {
       for (let z = exRect.minZ; z <= exRect.maxZ; z++) {
@@ -449,7 +458,6 @@
       }
     }
 
-    // 3. 東端：保管庫（交換所と同サイズ2×2×2・直下は緑草ブロック維持）
     const stRect = getFootprintRect(STORAGE_SPOT.x, STORAGE_SPOT.z, STORAGE_SPOT.wRank);
     for (let x = stRect.minX; x <= stRect.maxX; x++) {
       for (let z = stRect.minZ; z <= stRect.maxZ; z++) {
@@ -465,7 +473,6 @@
   function resetToDefault() {
     grid.fill(B.AIR);
 
-    // 基礎地盤（y = -25 〜 -1、平地面は y = 0）
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
         for (let y = CONST.MIN_Y; y <= -1; y++) {
@@ -474,7 +481,7 @@
       }
     }
 
-    // 北側の丘ブロック（x = 0..4, z = -10..-6 は高さ5段、z = -5..-1 は5段スロープ階段）
+    // 北側の丘＆5段スロープ階段
     for (let x = 0; x <= 4; x++) {
       for (let z = -10; z <= -6; z++) {
         for (let y = 0; y <= 4; y++) {
@@ -491,25 +498,24 @@
       }
     }
 
-    // 地中の宝石配置（ブロック単位で2〜5層目の中央・各分割ブロックサイズ）
-    // 2層目 (y=-10..-6)：中央に1個
+    // 地中の宝石配置（2層1・3層2・4層3・5層5個）
     set(2, -8, 2, B.GEM);
-    // 3層目 (y=-15..-11)：中央に2個
     set(2, -13, 2, B.GEM);
     set(3, -13, 2, B.GEM);
-    // 4層目 (y=-20..-16)：中央に3個
     set(1, -18, 2, B.GEM);
     set(2, -18, 2, B.GEM);
     set(3, -18, 2, B.GEM);
-    // 5層目 (y=-24..-21 ※y=-25は岩盤)：中央に5個
     set(2, -23, 2, B.GEM);
     set(1, -23, 2, B.GEM);
     set(3, -23, 2, B.GEM);
     set(2, -23, 1, B.GEM);
     set(2, -23, 3, B.GEM);
 
+    // 初期キャラ正面(2,0,1)に1×1×1看板を配置
+    set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
+
     enforceStaticStructures();
-    VW.items = []; // 初期リンゴなし
+    VW.items = [];
   }
 
   function forEachExposedVoxel(cb) {
@@ -519,7 +525,7 @@
         const wy = y * CONST.SUB_SIZE + 0.10;
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           const id = grid[idxOf(x, y, z)];
-          if (id === B.AIR || id === B.BUILDING || id === B.SPRING) continue;
+          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN) continue;
           const forceGreenBottom = (y === -2);
           if (!forceGreenBottom && !isExposed(x, y, z)) continue;
           cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
@@ -542,7 +548,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 2,
+      v: 3,
       rle,
       items: JSON.parse(JSON.stringify(VW.items || []))
     };
@@ -601,6 +607,8 @@
   VW.isBuilding = isBuilding;
   VW.isGem = isGem;
   VW.isSpringBlock = isSpringBlock;
+  VW.isSignBlock = isSignBlock;
+  VW.getSignPos = getSignPos;
   VW.getBuildingNameAt = getBuildingNameAt;
   VW.isSpringOverlap = isSpringOverlap;
   VW.isWaterProtected = isWaterProtected;
