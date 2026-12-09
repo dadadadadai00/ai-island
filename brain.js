@@ -1,10 +1,11 @@
 // ============================================================================
-// 【新土台 2/5：brain.js】
+// 【新土台 3/6：brain.js】
 // ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
+// ・ゾーン機能ON/OFFトグル管理（デフォルトOFF・LifeCoreのisZoneと即時連動）
+// ・セーブキーv3へ更新（初期看板配置済みワールドへ自動移行）
 // ・長期記憶を廃止し、日記帳は人間用の「行動日記」表示へシンプル化
 // ・裏の短期ログ（ROBOT.diaryPages）は直近3ターン分のみ保持
 // ・「🎒 ロボの持ち物」独立ウィンドウ描画＆リアルタイム同期（syncRobotBagUI）
-// ・英語方角コード（N/S/E/W/NW/NE/SW/SE）を ALL_DIRS へ統合
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -25,7 +26,7 @@ const DEFAULT_EXPRESSIONS = [
   { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24, words: '運ぶ、積む、差し出す、渡す、交換、預ける' },
   { key: 'push',     icon: '🦵', label: '押す・蹴る',     bulb: 0xf87171, words: '押す、蹴る、どかす、突っ張る' },
   { key: 'run',      icon: '🏃', label: '走る・急ぐ',     bulb: 0x38bdf8, words: 'ダッシュ、急ぐ、運動、駆け足、走る' },
-  { key: 'peek',     icon: '🔍', label: 'のぞき込む',     bulb: 0xc084fc, words: '下を見る、観察、キョロキョロ、探す' },
+  { key: 'peek',     icon: '🔍', label: 'のぞき込む',     bulb: 0xc084fc, words: '下を見る、観察、キョロキョロ、探す、看板' },
   { key: 'struggle', icon: '🌀', label: '模索・奮闘する', bulb: 0xf43f5e, words: 'よじ登る、試行錯誤、ジタバタ挑戦、未知' }
 ];
 
@@ -73,7 +74,8 @@ DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; }
 
 let currentDiaryTab = 'base';
 const TURNS_PER_DAY = 25;
-const WORLD_SAVE_KEY = 'ais_island_voxel_save_v2';
+const WORLD_SAVE_KEY = 'ais_island_voxel_save_v3';
+const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
@@ -101,6 +103,37 @@ const safeStorage = {
   getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   removeItem(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+
+// ゾーン機能ON/OFF（デフォルトOFF）
+function isZoneFeatureEnabled() {
+  return safeStorage.getItem(ZONE_FEATURE_STORAGE_KEY) === '1';
+}
+window.isZoneFeatureEnabled = isZoneFeatureEnabled;
+
+function syncZoneFeatureToggleUI() {
+  const on = isZoneFeatureEnabled();
+  const chk = document.getElementById('setting-zone-toggle');
+  if (chk) chk.checked = on;
+  const lbl = document.getElementById('zone-toggle-label');
+  if (lbl) {
+    lbl.innerText = on
+      ? '🔥 ゾーン機能 ON（充実85以上で発動）'
+      : '⏸️ ゾーン機能 OFF（デフォルト）';
+  }
+}
+window.syncZoneFeatureToggleUI = syncZoneFeatureToggleUI;
+
+window.toggleZoneFeature = function(isOn) {
+  const on = Boolean(isOn);
+  safeStorage.setItem(ZONE_FEATURE_STORAGE_KEY, on ? '1' : '0');
+  if (typeof life !== 'undefined' && life && typeof life.clamp === 'function') life.clamp();
+  syncZoneFeatureToggleUI();
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  if (typeof saveWorldState === 'function') saveWorldState();
+  if (typeof showToast === 'function') {
+    showToast(on ? '🔥 ゾーン機能をONにしました' : '⏸️ ゾーン機能をOFFにしました');
+  }
 };
 
 // Groq使用モデルの手動固定管理
@@ -171,7 +204,7 @@ class LifeCore {
     this.fulfillment  = (save && Number.isFinite(Number(save.fulfillment)))  ? Number(save.fulfillment)  : 60;
     this.expConfirmed = (save && Number.isFinite(Number(save.expConfirmed))) ? Number(save.expConfirmed) : 0;
     this.expToday     = (save && Number.isFinite(Number(save.expToday)))     ? Number(save.expToday)     : 0;
-    this.isZone       = Boolean(this.fulfillment >= 85);
+    this.isZone       = Boolean(isZoneFeatureEnabled() && this.fulfillment >= 85);
   }
   clamp() {
     this.health       = Math.max(0, Math.min(100, Math.round(this.health)));
@@ -181,7 +214,7 @@ class LifeCore {
     this.fulfillment  = Math.max(0, Math.min(100, Math.round(this.fulfillment)));
     this.expConfirmed = Math.max(0, Math.round(this.expConfirmed));
     this.expToday     = Math.max(0, Math.round(this.expToday));
-    this.isZone       = (this.fulfillment >= 85);
+    this.isZone       = Boolean(isZoneFeatureEnabled() && this.fulfillment >= 85);
   }
   getTotalExp() {
     this.clamp();
@@ -250,7 +283,7 @@ function getDirEnFromRot(rotY) {
 }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
-let DIARY_LOGS = ['🌱 1日目：特徴0・裏ゲージ0からスタート！'];
+let DIARY_LOGS = ['🌱 1日目：特徴0・裏ゲージ0からスタート！正面に看板が立っている。'];
 
 function createZeroRobotState() {
   return {
@@ -399,15 +432,18 @@ function saveWorldState() {
 function resetGameDirectly() {
   [
     WORLD_SAVE_KEY,
+    'ais_island_voxel_save_v2',
     'ais_island_voxel_save_v1',
     'ais_island_v30_core',
     'ais_island_action_state_v1',
     'ais_island_action_state_v2',
     'ais_island_action_state_v3',
     'ais_island_action_state_v4',
+    'ais_island_action_state_v5',
     'ais_island_timemachine_v1',
     'ais_island_timemachine_v2',
     'ais_island_timemachine_v3',
+    'ais_island_timemachine_v4',
     'island_spacecore_v15',
     'rules_dig_state_v7_0_clean',
     'island_sky_time_v19'
@@ -649,6 +685,7 @@ function openModal(id) {
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
+    syncZoneFeatureToggleUI();
     const sizeSel = document.getElementById('setting-size-level');
     if (sizeSel) sizeSel.value = ROBOT.sizeLevel;
     const bodySel = document.getElementById('setting-body-type');
@@ -731,6 +768,12 @@ function saveSettings() {
     safeStorage.setItem(GROQ_MANUAL_MODEL_STORAGE_KEY, modelSel.value);
     syncGroqModelSelectUI();
   }
+  const zoneChk = document.getElementById('setting-zone-toggle');
+  if (zoneChk) {
+    safeStorage.setItem(ZONE_FEATURE_STORAGE_KEY, zoneChk.checked ? '1' : '0');
+    life.clamp();
+    syncZoneFeatureToggleUI();
+  }
   ROBOT.sizeLevel = normalizeSizeKey(document.getElementById('setting-size-level').value);
   ROBOT.bodyType = normalizeBodyKey(document.getElementById('setting-body-type').value);
   syncPostureForCurrentCell();
@@ -754,3 +797,5 @@ function showToast(msg) {
   t.style.opacity = '1';
   setTimeout(() => { t.style.opacity = '0'; }, 2400);
 }
+
+syncZoneFeatureToggleUI();
