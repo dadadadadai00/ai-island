@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 3/7：brain.js】
+// 【新土台 2/5：brain.js】
 // ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
-// ・座標は VoxelWorld と完全共通の分割整数 { x, y, z } 一本のみ（二重座標・天井ワープ根絶）
-// ・新アイテム（ペットボトルの水／おにぎり／宝石／設置用湧き水／土）対応
-// ・新保存キー（ais_island_voxel_save_v2）で地中宝石・保管庫・初期物削除をクリーン反映
+// ・座標は VoxelWorld と完全共通の分割整数 { x, y, z } 一本のみ
+// ・「🎒 ロボの持ち物」独立ウィンドウ描画＆リアルタイム同期（syncRobotBagUI）
+// ・英語方角コード（N/S/E/W/NW/NE/SW/SE）を ALL_DIRS へ統合
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -76,11 +76,11 @@ const WORLD_SAVE_KEY = 'ais_island_voxel_save_v2';
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
-  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   phaseIdx: 0, skyHex: 0x0f1d36, starOpacity: 0.55 };
-  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   phaseIdx: 1, skyHex: 0x152c52, starOpacity: 0.40 };
-  if (s < 15) return { label: '🌇 夕方', short: '夕方', phaseIdx: 2, skyHex: 0x1e1638, starOpacity: 0.78 };
-  if (s < 20) return { label: '🌙 夜',   short: '夜',   phaseIdx: 3, skyHex: 0x070d19, starOpacity: 0.95 };
-  return             { label: '🌌 深夜', short: '深夜', phaseIdx: 4, skyHex: 0x030712, starOpacity: 1.00 };
+  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   en: 'MORNING',   phaseIdx: 0, skyHex: 0x0f1d36, starOpacity: 0.55 };
+  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   en: 'NOON',      phaseIdx: 1, skyHex: 0x152c52, starOpacity: 0.40 };
+  if (s < 15) return { label: '🌇 夕方', short: '夕方', en: 'EVENING',   phaseIdx: 2, skyHex: 0x1e1638, starOpacity: 0.78 };
+  if (s < 20) return { label: '🌙 夜',   short: '夜',   en: 'NIGHT',     phaseIdx: 3, skyHex: 0x070d19, starOpacity: 0.95 };
+  return             { label: '🌌 深夜', short: '深夜', en: 'LATE_NIGHT', phaseIdx: 4, skyHex: 0x030712, starOpacity: 1.00 };
 }
 
 function getExpressionSpec(key) {
@@ -154,11 +154,11 @@ window.isResidentsVisible = function() { return false; };
 // ============================================================================
 function getGaugeStatusInfo(val) {
   const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
-  if (v >= 70) return { level: 5, label: '良好', isLow: false, isLimit: false };
-  if (v >= 40) return { level: 4, label: '普通', isLow: false, isLimit: false };
-  if (v >= 20) return { level: 3, label: '注意', isLow: false, isLimit: false };
-  if (v >= 1)  return { level: 2, label: '危険', isLow: true,  isLimit: false };
-  return              { level: 1, label: '限界', isLow: true,  isLimit: true  };
+  if (v >= 70) return { level: 5, label: '良好', en: 'GOOD',     isLow: false, isLimit: false };
+  if (v >= 40) return { level: 4, label: '普通', en: 'OK',       isLow: false, isLimit: false };
+  if (v >= 20) return { level: 3, label: '注意', en: 'WARN',     isLow: false, isLimit: false };
+  if (v >= 1)  return { level: 2, label: '危険', en: 'DANGER',   isLow: true,  isLimit: false };
+  return              { level: 1, label: '限界', en: 'CRITICAL', isLow: true,  isLimit: true  };
 }
 
 class LifeCore {
@@ -221,23 +221,31 @@ class LifeCore {
 }
 
 const ALL_DIRS = [
-  { name: '北',         dx: 0,  dz: -1, rot: Math.PI,          isDiag: false },
-  { name: '南',         dx: 0,  dz: 1,  rot: 0,                isDiag: false },
-  { name: '東',         dx: 1,  dz: 0,  rot: Math.PI / 2,      isDiag: false },
-  { name: '西',         dx: -1, dz: 0,  rot: -Math.PI / 2,     isDiag: false },
-  { name: '北西(斜め)', dx: -1, dz: -1, rot: -Math.PI * 0.75,  isDiag: true },
-  { name: '北東(斜め)', dx: 1,  dz: -1, rot: Math.PI * 0.75,   isDiag: true },
-  { name: '南西(斜め)', dx: -1, dz: 1,  rot: -Math.PI * 0.25,  isDiag: true },
-  { name: '南東(斜め)', dx: 1,  dz: 1,  rot: Math.PI * 0.25,   isDiag: true }
+  { name: '北',         en: 'N',  dx: 0,  dz: -1, rot: Math.PI,          isDiag: false },
+  { name: '南',         en: 'S',  dx: 0,  dz: 1,  rot: 0,                isDiag: false },
+  { name: '東',         en: 'E',  dx: 1,  dz: 0,  rot: Math.PI / 2,      isDiag: false },
+  { name: '西',         en: 'W',  dx: -1, dz: 0,  rot: -Math.PI / 2,     isDiag: false },
+  { name: '北西(斜め)', en: 'NW', dx: -1, dz: -1, rot: -Math.PI * 0.75,  isDiag: true },
+  { name: '北東(斜め)', en: 'NE', dx: 1,  dz: -1, rot: Math.PI * 0.75,   isDiag: true },
+  { name: '南西(斜め)', en: 'SW', dx: -1, dz: 1,  rot: -Math.PI * 0.25,  isDiag: true },
+  { name: '南東(斜め)', en: 'SE', dx: 1,  dz: 1,  rot: Math.PI * 0.25,   isDiag: true }
 ];
 
-function getDirNameFromRot(rotY) {
+function getDirObjFromRot(rotY) {
   let best = ALL_DIRS[0], minDiff = 999;
   ALL_DIRS.forEach(d => {
     const diff = Math.abs(Math.atan2(Math.sin(rotY - d.rot), Math.cos(rotY - d.rot)));
     if (diff < minDiff) { minDiff = diff; best = d; }
   });
-  return best.name;
+  return best;
+}
+
+function getDirNameFromRot(rotY) {
+  return getDirObjFromRot(rotY).name;
+}
+
+function getDirEnFromRot(rotY) {
+  return getDirObjFromRot(rotY).en;
 }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
@@ -439,25 +447,71 @@ async function executeTurn() {
 }
 
 // ============================================================================
-// 📖 日記帳・キャラの特徴・基本表現モーダル・補助ボタン
+// 🎒 持ち物UI共通描画（日記帳＋ロボの持ち物モーダル・リアルタイム更新対応）
 // ============================================================================
-function setTinySlimPreset() {
-  ROBOT.sizeLevel = 'tiny';
-  ROBOT.bodyType = 'slim1';
-  syncPostureForCurrentCell();
-  ROBOT.emotion = 'joy';
-  const sSel = document.getElementById('setting-size-level');
-  const bSel = document.getElementById('setting-body-type');
-  if (sSel) sSel.value = 'tiny';
-  if (bSel) bSel.value = 'slim1';
-  if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
-  applyRobotBulbColor();
-  if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  saveWorldState();
-  showToast('🧚 極小(高1)×やせっちょ(幅1) に切り替えました');
+const BAG_ICON_MAP = {
+  soil:         { icon: '🟫', label: '土の塊' },
+  water_bottle: { icon: '💧', label: 'ペットボトルの水' },
+  onigiri:      { icon: '🍙', label: 'おにぎり' },
+  gem:          { icon: '💎', label: '宝石' },
+  spring_item:  { icon: '⛲', label: '湧き水(設置用)' },
+  flower:       { icon: '🌸', label: 'パステル花' },
+  stone:        { icon: '🪨', label: '丸い石' },
+  wood:         { icon: '🪵', label: '流木' },
+  oil:          { icon: '🛢️', label: 'オイル' },
+  grass:        { icon: '🌿', label: '草ブロック' }
+};
+
+function renderBagGridInto(gridEl) {
+  if (!gridEl) return;
+  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
+    ? window.ActionEngine.state.bag : [];
+  const cap = (window.ActionEngine && typeof window.ActionEngine.getBodyStats === 'function')
+    ? window.ActionEngine.getBodyStats().carryCap : 3;
+  const totalSlots = Math.max(10, Math.min(30, Math.max(cap, aeBag.length)));
+
+  gridEl.innerHTML = '';
+  for (let i = 0; i < totalSlots; i++) {
+    const slot = document.createElement('div');
+    const item = aeBag[i];
+    const info = item ? (BAG_ICON_MAP[item] || { icon: '📦', label: item }) : null;
+    slot.className = 'bag-slot' + (item ? ' filled' : '');
+    if (i >= cap && !item) slot.style.opacity = '0.38';
+    slot.innerText = info ? info.icon : '';
+    if (info) slot.title = info.label;
+    gridEl.appendChild(slot);
+  }
 }
 
+function renderRobotBagModal() {
+  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
+    ? window.ActionEngine.state.bag : [];
+  const cap = (window.ActionEngine && typeof window.ActionEngine.getBodyStats === 'function')
+    ? window.ActionEngine.getBodyStats().carryCap : 3;
+  const cntEl = document.getElementById('bag-modal-count');
+  if (cntEl) cntEl.innerText = `${aeBag.length} / ${cap}`;
+  renderBagGridInto(document.getElementById('bag-modal-grid'));
+}
+
+function syncRobotBagUI() {
+  renderRobotBagModal();
+  const diaryModal = document.getElementById('modal-diary');
+  if (diaryModal && (diaryModal.classList.contains('active') || diaryModal.style.display === 'flex')) {
+    renderBagGridInto(document.getElementById('bag-grid'));
+  }
+}
+window.syncRobotBagUI = syncRobotBagUI;
+
+function openRobotBagModal() {
+  closeFanMenu();
+  renderRobotBagModal();
+  openModal('modal-bag');
+}
+window.openRobotBagModal = openRobotBagModal;
+
+// ============================================================================
+// 📖 日記帳・キャラの特徴・基本表現モーダル
+// ============================================================================
 function switchDiaryParamTab(tabKey) {
   currentDiaryTab = (tabKey === 'hidden') ? 'hidden' : 'base';
   const tabBase = document.getElementById('tab-diary-base');
@@ -587,60 +641,11 @@ function closeFanMenu() {
   if (fanWrapper) fanWrapper.classList.remove('open');
 }
 
-function quickDropOnigiri() {
-  const VW = window.VoxelWorld;
-  if (!VW || !VW.isLandXZ(ROBOT.pos.x, ROBOT.pos.z)) {
-    showToast('海上にはおにぎりを置けません');
-    closeFanMenu();
-    return;
-  }
-  VW.addItem('onigiri', ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, 1);
-  if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-  if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-  saveWorldState();
-  closeFanMenu();
-  showToast('🍙 足元におにぎりを1個置きました');
-}
-
-function quickStackSubStep() {
-  const VW = window.VoxelWorld;
-  if (!VW || !VW.isLandXZ(ROBOT.pos.x, ROBOT.pos.z)) {
-    showToast('海上には積めません');
-    closeFanMenu();
-    return;
-  }
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const clear = VW.getCeilingClearance(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, bSpec.reqWidth);
-  if (clear <= sSpec.standH || ROBOT.pos.y >= VW.CONST.MAX_Y - 1) {
-    showToast('頭上に余裕がないため積めません');
-    closeFanMenu();
-    return;
-  }
-  const { minOff, maxOff } = VW.getFootprintBounds(bSpec.reqWidth);
-  for (let ox = minOff; ox <= maxOff; ox++) {
-    for (let oz = minOff; oz <= maxOff; oz++) {
-      const tx = ROBOT.pos.x + ox, tz = ROBOT.pos.z + oz;
-      if (VW.isLandXZ(tx, tz) && !VW.isSolid(tx, ROBOT.pos.y, tz)) {
-        VW.set(tx, ROBOT.pos.y, tz, VW.CONST.BLOCK.LOOSE_SOIL);
-      }
-    }
-  }
-  ROBOT.pos.y += 1;
-  syncPostureForCurrentCell();
-  if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
-  if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
-  if (typeof cameraDirty !== 'undefined') cameraDirty = true;
-  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  saveWorldState();
-  closeFanMenu();
-  showToast('🪜 足元に分割1ブロックを積みました');
-}
-
 function openModal(id) {
   if (typeof activePointers !== 'undefined') activePointers.clear();
   if (typeof isDragging !== 'undefined') isDragging = false;
   if (id === 'modal-diary') renderDiaryModal();
+  if (id === 'modal-bag') renderRobotBagModal();
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
@@ -672,6 +677,20 @@ function closeModal(id) {
 function renderDiaryModal() {
   const st = life.getState();
 
+  const ltm = ROBOT.longTermMemory || {};
+  const ltmEl = document.getElementById('diary-long-memory');
+  if (ltmEl) {
+    if (!ltm.goal && !ltm.personality && !ltm.learnings) {
+      ltmEl.innerHTML = '（まだ白紙です。眠る・休むを選ぶと今日の体験から個性が育ちます）';
+    } else {
+      ltmEl.innerHTML = [
+        `<b>🎯 今の目標：</b>${ltm.goal || 'なし'}`,
+        `<b>🌱 育った個性：</b>${ltm.personality || 'なし'}`,
+        `<b>📚 体験と学び：</b>${ltm.learnings || 'なし'}`
+      ].join('<br>');
+    }
+  }
+
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
     const hInf = getGaugeStatusInfo(st.health);
@@ -689,31 +708,7 @@ function renderDiaryModal() {
     ].join('');
   }
 
-  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
-    ? window.ActionEngine.state.bag : [];
-  const iconMap = {
-    soil: '🟫',
-    water_bottle: '💧',
-    onigiri: '🍙',
-    gem: '💎',
-    spring_item: '⛲',
-    flower: '🌸',
-    stone: '🪨',
-    wood: '🪵',
-    oil: '🛢️',
-    grass: '🌿'
-  };
-  const grid = document.getElementById('bag-grid');
-  if (grid) {
-    grid.innerHTML = '';
-    for (let i = 0; i < 10; i++) {
-      const slot = document.createElement('div');
-      const item = aeBag[i];
-      slot.className = 'bag-slot' + (item ? ' filled' : '');
-      slot.innerText = iconMap[item] || '';
-      grid.appendChild(slot);
-    }
-  }
+  renderBagGridInto(document.getElementById('bag-grid'));
 
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
   ['adventure', 'art', 'power', 'kindness', 'wisdom'].forEach(k => {
@@ -723,33 +718,6 @@ function renderDiaryModal() {
     if (vl) vl.innerText = `${t[k] ?? 0} / 100`;
   });
   updateHiddenParamsUI();
-
-  const ltm = ROBOT.longTermMemory || {};
-  const ltmEl = document.getElementById('diary-long-memory');
-  if (ltmEl) {
-    if (!ltm.goal && !ltm.personality && !ltm.learnings) {
-      ltmEl.innerHTML = '（まだ白紙です。眠る・休むを選ぶと今日の体験からAI自身が要約して記憶を育てます）';
-    } else {
-      ltmEl.innerHTML = [
-        `<b>🎯 今の目標：</b>${ltm.goal || 'なし'}`,
-        `<b>🌱 育った個性：</b>${ltm.personality || 'なし'}`,
-        `<b>📚 体験と学び：</b>${ltm.learnings || 'なし'}`
-      ].join('<br>');
-    }
-  }
-
-  const logsEl = document.getElementById('diary-logs');
-  if (logsEl) {
-    const pages = Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages : [];
-    const fivePageHtml = [
-      `<div style="font-weight:900;color:#92400e;margin-bottom:4px;">${pages.length}/5ページ</div>`,
-      pages.length === 0
-        ? `<div style="color:#64748b;margin-bottom:6px;">（まだ白紙です）</div>`
-        : pages.map((p, idx) => `<div style="background:#fefce8;border-left:3px solid #eab308;padding:3px 6px;margin-bottom:3px;border-radius:4px;"><b>${idx + 1}P(${p.time || ''}):</b> ${p.text}</div>`).join(''),
-      `<hr style="border:0;border-top:1px dashed #cbd5e1;margin:5px 0;">`
-    ].join('');
-    logsEl.innerHTML = fivePageHtml + DIARY_LOGS.slice().reverse().map(l => `<div>・${l}</div>`).join('');
-  }
 }
 
 function saveSettings() {
@@ -769,6 +737,7 @@ function saveSettings() {
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  syncRobotBagUI();
   saveWorldState();
   closeModal('modal-settings');
   showToast('⚙️ 設定を保存しました');
