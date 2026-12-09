@@ -1,11 +1,11 @@
 // ============================================================================
 // 【新土台 5/5：ai_monitor_ui.js】
-// ・1ターン答え合わせ2タブモーダル（送信データ・AI要約・実行結果のコピペ確認）
-// ・カメラ視界（歩く＝クリア／将来走る用暗部UI温存）＋到着済み手帳地図＆AI発見メモ表示
-// ・固定ヘッダー／固定フッター化済み📖日記帳のスクロール領域（#diary-scroll-body）へ適合
-// ・①自動タイムマシン（直前5ターン巻き戻し）＆②直前の実AI判断再テスト（API消費ゼロ）UI
-// ・設定画面の「📡 通信・AI」タブ内コントロール配置（自動間隔6段階・巻き戻し操作）
-// ・「本当の輪っか」可視化インジケーター（ゾーン🔥バッジ連動）
+// ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ・右上✕なし）／固定フッター（コピペ＋閉じる）
+// ・ヘッダー直下に「ロボットからの返信」を配置、タイムマシン＆📷キャラの視点3Dを維持
+// ・到着済み地図枠／送信プロンプト枠／生JSON灰枠／物理結果黄枠を画面から削除（コピペは全データ維持）
+// ・日記帳の到着済み地図枠の自動挿入を削除
+// ・「🎒 ロボの持ち物」ウィンドウ（data-keep-auto="1"）表示中も自動思考を停止せず継続
+// ・設定画面の自動思考間隔6段階・巻き戻し操作・輪っかインジケーター・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
@@ -42,58 +42,18 @@
     return hit ? hit.ms : 60000;
   }
 
-  function isAnyModalOpen() {
-    return Array.from(document.querySelectorAll('.modal-overlay')).some(
-      el => el.classList.contains('active') || (el.style.display && el.style.display !== 'none')
-    );
+  // data-keep-auto="1"（ロボの持ち物）は自動思考を止めない
+  function isAnyBlockingModalOpen() {
+    return Array.from(document.querySelectorAll('.modal-overlay')).some(el => {
+      if (el.dataset && el.dataset.keepAuto === '1') return false;
+      return el.classList.contains('active') || (el.style.display && el.style.display !== 'none');
+    });
   }
 
-  // --- 手帳の地図（到着済み生命施設）＆AI発見メモ HTML生成 ---
-  function buildNotebookHtml() {
-    const AE = window.ActionEngine;
-    const data = (AE && typeof AE.getNotebookSummaryData === 'function')
-      ? AE.getNotebookSummaryData()
-      : { locations: [], memos: [] };
-
-    const locHtml = data.locations.length
-      ? data.locations.map(l => {
-          const lx = Number.isFinite(l.x) ? l.x : l.absX;
-          const lz = Number.isFinite(l.z) ? l.z : l.absZ;
-          return `<span style="display:inline-block;background:#e0f2fe;border:1px solid #38bdf8;color:#075985;border-radius:6px;padding:1px 6px;margin:1px 3px 1px 0;font-weight:800;">${API.escapeHtml(l.icon || '📍')}${API.escapeHtml(l.name)}(${lx},${lz})</span>`;
-        }).join('')
-      : '<span style="color:#64748b;">まだ未到着（湧き水・交換所へ到着すると自動記録）</span>';
-
-    const memoHtml = data.memos.length
-      ? data.memos.slice().reverse().map(m =>
-          `<div style="margin-top:2px;color:#334155;">・${API.escapeHtml(m.text)} <span style="color:#64748b;font-size:9px;">(${m.day}日目)</span></div>`
-        ).join('')
-      : '<div style="color:#64748b;">まだ発見メモなし（見つけたリンゴや場所などをAIの個性で記録）</div>';
-
-    return `
-      <div style="font-size:10px;line-height:1.45;">
-        <div><strong>📍 到着済み地図：</strong>${locHtml}</div>
-        <div style="margin-top:3px;"><strong>📝 AIの発見メモ：</strong>${memoHtml}</div>
-      </div>
-    `;
-  }
-
-  // 📖日記帳モーダルのスクロール本体（#diary-scroll-body）上部へ手帳地図＆発見メモを同期表示
+  // 日記帳の到着済み地図枠は廃止（既存要素が残っていれば削除）
   function syncDiaryNotebookPanel() {
-    const diaryModal = document.getElementById('modal-diary');
-    if (!diaryModal) return;
-    const targetBody = document.getElementById('diary-scroll-body') || diaryModal.querySelector('.modal-content');
-    if (!targetBody) return;
-
-    let box = document.getElementById('diary-notebook-summary-box');
-    if (!box) {
-      box = document.createElement('div');
-      box.id = 'diary-notebook-summary-box';
-      box.style.cssText = 'flex-shrink:0;background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:7px 9px;';
-      targetBody.insertBefore(box, targetBody.firstChild);
-    } else if (box.parentNode !== targetBody) {
-      targetBody.insertBefore(box, targetBody.firstChild);
-    }
-    box.innerHTML = buildNotebookHtml();
+    const oldBox = document.getElementById('diary-notebook-summary-box');
+    if (oldBox && oldBox.parentNode) oldBox.parentNode.removeChild(oldBox);
   }
 
   // --- ①自動タイムマシン＆②再テストボタンの表示同期 ---
@@ -128,8 +88,8 @@
     const monHint = document.getElementById('mon-tm-hint');
     if (monHint) {
       monHint.innerText = canReplay
-        ? `タイムマシン控え ${st.historyCount}/${st.maxHistory}件 ／ 🔁押下で画面を閉じて「${st.replayLabel}」をAPI消費なしで物理再実行`
-        : `タイムマシン控え 0/${st.maxHistory}件（1ターン実行するごとに直前状態を自動保存します）`;
+        ? `タイムマシン控え ${st.historyCount}/${st.maxHistory}件 ／ 🔁押下で閉じて「${st.replayLabel}」をAPI消費なしで物理再実行`
+        : `タイムマシン控え 0/${st.maxHistory}件（1ターン実行ごとに直前状態を自動保存）`;
     }
 
     const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
@@ -149,7 +109,7 @@
     const res = CORE.rewindOneTurn();
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
     syncTimeMachineButtonsUI();
-    syncDiaryNotebookPanel();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (fromSettings) {
       if (res && res.ok && typeof closeModal === 'function') closeModal('modal-settings');
     } else {
@@ -163,7 +123,7 @@
     closeVisionMonitor();
     const res = CORE.replayLastDecision();
     syncTimeMachineButtonsUI();
-    syncDiaryNotebookPanel();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
   }
 
@@ -177,7 +137,7 @@
     wrap.style.cssText = 'background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:5px 8px;display:flex;flex-direction:column;gap:4px;transition:all 0.25s;';
     wrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:3px;font-size:10px;font-weight:900;text-align:center;">
-        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 視界・手帳</span>
+        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 視界・状態</span>
         <span style="color:#64748b;">➡</span>
         <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai判断</span>
         <span style="color:#64748b;">➡</span>
@@ -234,7 +194,7 @@
     }
     if (line && detailText) line.innerText = detailText;
     syncTimeMachineButtonsUI();
-    syncDiaryNotebookPanel();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
   }
 
   function updateAutoPlayButtonUI() {
@@ -270,7 +230,7 @@
     autoTimerId = null;
     if (!autoPlayEnabled) return;
     if (!ST.commEnabled) { stopAutoPlay('⏸️ 通信OFFのため自動思考を停止しました'); return; }
-    if (isAnyModalOpen()) { stopAutoPlay('⏹ モニター/設定画面を開いたため自動思考を停止しました'); return; }
+    if (isAnyBlockingModalOpen()) { stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました'); return; }
     if (autoBusy) { scheduleNextAutoTick(500); return; }
 
     const actBtn = document.getElementById('btn-action');
@@ -287,7 +247,7 @@
     autoBusy = false;
 
     if (!autoPlayEnabled) return;
-    if (isAnyModalOpen()) { stopAutoPlay('⏹ モニター/設定画面を開いたため自動思考を停止しました'); return; }
+    if (isAnyBlockingModalOpen()) { stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました'); return; }
     if (ST.lastTurnAudit && ST.lastTurnAudit.error) {
       const is429 = String(ST.lastTurnAudit.error).includes('429');
       stopAutoPlay(is429
@@ -305,7 +265,7 @@
       updateAutoPlayButtonUI();
       return;
     }
-    if (isAnyModalOpen()) {
+    if (isAnyBlockingModalOpen()) {
       if (typeof showToast === 'function') showToast('⚠️ 開いている画面を閉じてから自動思考を押してください');
       updateAutoPlayButtonUI();
       return;
@@ -317,6 +277,7 @@
     scheduleNextAutoTick(250);
   }
 
+  // コピペ中身は全データ維持（送信英語データ・AI生返答JSON・物理結果）
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
     if (!a.hasData) {
@@ -332,7 +293,7 @@
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
       `使用モデル: ${a.modelId} / 向き: ${a.facingBefore} → ${a.facingAfter}`,
       '', '--- [1] AIへ送信した事実データ・視界・手帳・3層記憶 ---', a.promptText || '(なし)',
-      '', '--- [2] AIからの返答（判断・表現・記憶要約） ---'
+      '', '--- [2] ロボットからの返信（判断・表現・記憶要約） ---'
     ];
     if (a.error) {
       lines.push(`エラー: ${a.error}`, `生データ: ${a.rawResponse || '-'}`);
@@ -437,7 +398,10 @@
         if (nowVis) {
           syncTimeMachineButtonsUI();
           syncDiaryNotebookPanel();
-          if (autoPlayEnabled) stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました');
+          // data-keep-auto="1"（ロボの持ち物）は自動思考を止めない
+          if (autoPlayEnabled && !(overlay.dataset && overlay.dataset.keepAuto === '1')) {
+            stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました');
+          }
         }
       }
     }).observe(overlay, { attributes: true, attributeFilter: ['style', 'class'] });
@@ -509,7 +473,6 @@
     }
   }
 
-  // 歩く＝基本クリア、将来走行機能追加時の暗部オーバーレイを温存
   function applyDimOverlayState(isRunningDim) {
     currentDimMoving = Boolean(isRunningDim);
     const lM = document.getElementById('mon-dim-left'), rM = document.getElementById('mon-dim-right');
@@ -534,39 +497,28 @@
     }
 
     syncTimeMachineButtonsUI();
-    const nbBox = document.getElementById('mon-notebook-box');
-    if (nbBox) nbBox.innerHTML = buildNotebookHtml();
 
-    const metaEl = document.getElementById('mon-meta'), imgEl = document.getElementById('mon-img');
-    const pLblEl = document.getElementById('mon-prompt-label'), pEl = document.getElementById('mon-prompt');
-    const rLblEl = document.getElementById('mon-reply-label'), rSumEl = document.getElementById('mon-reply-summary');
-    const rawEl = document.getElementById('mon-raw-json'), resEl = document.getElementById('mon-phys-result');
+    const metaEl = document.getElementById('mon-meta');
+    const imgEl = document.getElementById('mon-img');
+    const rSumEl = document.getElementById('mon-reply-summary');
     const a = ST.lastTurnAudit;
 
-    function fillReply(headerText) {
-      if (rLblEl) rLblEl.innerText = headerText;
+    // ロボットからの返信（ヘッダー直下）
+    if (rSumEl) {
       if (!a.hasData) {
-        if (rSumEl) rSumEl.innerHTML = '<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>';
-        if (rawEl) rawEl.textContent = '-';
-        if (resEl) resEl.innerHTML = '<div style="color:#78350f;">物理結果：未実行</div>';
-        return;
-      }
-      if (a.error) {
-        if (rSumEl) rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
+        rSumEl.innerHTML = '<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>';
+      } else if (a.error) {
+        rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
       } else {
-        const goalLine = a.goalText ? `<div><strong>🧠 目標・記憶状態：</strong>${API.escapeHtml(a.goalText)}</div>` : '';
-        const memoLine = a.diaryMemo ? `<div><strong>📝 発見メモ記録：</strong>${API.escapeHtml(a.diaryMemo)}</div>` : '';
-        if (rSumEl) {
-          rSumEl.innerHTML = [
-            goalLine,
-            `<div><strong>💬 気持ち枠：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
-            memoLine,
-            `<div><strong>🧭 行動 / 方角：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ <strong>${API.escapeHtml(a.dirName)}</strong>　<strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
-          ].filter(Boolean).join('');
-        }
+        const goalLine = a.goalText ? `<div><strong>🧠 目標：</strong>${API.escapeHtml(a.goalText)}</div>` : '';
+        const memoLine = a.diaryMemo ? `<div><strong>📝 発見メモ：</strong>${API.escapeHtml(a.diaryMemo)}</div>` : '';
+        rSumEl.innerHTML = [
+          goalLine,
+          `<div><strong>💬 気持ち：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
+          memoLine,
+          `<div><strong>🧭 行動 / 方角：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ <strong>${API.escapeHtml(a.dirName)}</strong>　<strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
+        ].filter(Boolean).join('');
       }
-      if (rawEl) { rawEl.textContent = a.rawResponse || '-'; rawEl.scrollTop = 0; }
-      if (resEl) resEl.innerHTML = `<div><strong>🧱 結果：</strong>${API.escapeHtml(a.actionLabel)} ／ ${API.escapeHtml(a.physicalResult)}</div>`;
     }
 
     if (isBefore) {
@@ -575,9 +527,6 @@
         if (metaEl) metaEl.innerText = `未実行（通信前） ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
         if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
         applyDimOverlayState(Boolean(live.isMoving));
-        if (pLblEl) pLblEl.innerText = '📤 AIへ送る予定の視界・手帳・事実データ（送信前）';
-        if (pEl) { pEl.textContent = live.promptText || ''; pEl.scrollTop = 0; }
-        fillReply('📥 AIからの返答（判断・表現・記憶要約）');
         return;
       }
       if (metaEl) metaEl.innerText = `第${a.turnNo}ターン(${a.day}日目 ${a.time}) ／ 行動前 ／ 向き:${a.facingBefore}`;
@@ -590,30 +539,24 @@
         }
       }
       applyDimOverlayState(Boolean(a.isMovingBefore));
-      if (pLblEl) pLblEl.innerText = '📤 AIへ送信した視界・手帳・3層記憶';
-      if (pEl) { pEl.textContent = a.promptText || ''; pEl.scrollTop = 0; }
-      fillReply('📥 AIからの返答（判断・表現・記憶要約）');
     } else {
       const live = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
       if (metaEl) metaEl.innerText = `${a.hasData ? `第${a.turnNo}ターン後(${a.day}日目 ${a.time})` : '現在状態（未実行）'} ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
       if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
       applyDimOverlayState(Boolean(live.isMoving));
-      if (pLblEl) pLblEl.innerText = '📤 現在の視界・手帳・状態データ（次に送る情報）';
-      if (pEl) { pEl.textContent = live.promptText || ''; pEl.scrollTop = 0; }
-      fillReply('📥 直前ターンのAI返答');
     }
   }
 
   function openVisionMonitor(initialTab = null) {
-    if (autoPlayEnabled) stopAutoPlay('👁️ モニターを開いたため自動思考を停止しました');
+    if (autoPlayEnabled) stopAutoPlay('📡 通信レポートを開いたため自動思考を停止しました');
     const modal = document.getElementById('modal-ai-vision');
     if (!modal) return;
     resetAllModalZooms();
     renderUnifiedMonitor(initialTab || (ST.lastTurnAudit.hasData ? 'before' : 'after'));
     modal.style.display = 'flex';
     modal.classList.add('active');
-    const mc = modal.querySelector('.modal-content');
-    if (mc) mc.scrollTop = 0;
+    const scrollBody = document.getElementById('mon-scroll-body');
+    if (scrollBody) scrollBody.scrollTop = 0;
   }
 
   function closeVisionMonitor() {
@@ -664,7 +607,7 @@
         <label class="setting-label" style="color:#0369a1;">▶ 自動思考の実行間隔（6段階）</label>
         <select id="setting-auto-interval" class="setting-input">${intervalOptsHtml}</select>
         <button type="button" id="btn-settings-rewind-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">⏪ 1ターン前へ戻す</button>
-        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">👁️ 1ターン答え合わせ・再テストを開く</button>
+        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">📡 通信レポート・再テストを開く</button>
       `;
       if (commCard && commCard.parentNode) commCard.parentNode.insertBefore(group, commCard.nextSibling);
       else commPanel.appendChild(group);
@@ -687,7 +630,7 @@
     if (sideCol && !document.getElementById('ai-vision-btn')) {
       const btn = document.createElement('div');
       btn.id = 'ai-vision-btn'; btn.className = 'side-circle-btn';
-      btn.title = '👁️ 1ターン答え合わせ'; btn.innerText = '👁️';
+      btn.title = '📡 通信レポート'; btn.innerText = '👁️';
       btn.addEventListener('click', () => openVisionMonitor());
       sideCol.appendChild(btn);
     }
@@ -698,51 +641,58 @@
       overlay.className = 'modal-overlay';
       overlay.style.cssText = 'display:none;z-index:2000;padding:12px 10px;box-sizing:border-box;';
       overlay.innerHTML = `
-        <div class="modal-content" style="max-height:88vh;overflow-y:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;padding:14px 12px;">
-          <div style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div class="modal-title" style="font-size:13.5px;margin:0;padding:0;text-align:left;">👁️ 1ターン答え合わせ（視界・手帳・記憶）</div>
-            <button type="button" id="btn-close-vision-mon-x" style="border:none;background:#e2e8f0;color:#334155;width:28px;height:28px;border-radius:999px;font-size:13px;font-weight:900;cursor:pointer;flex-shrink:0;">✕</button>
-          </div>
-          <div style="flex-shrink:0;display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-            <button type="button" id="btn-tab-before" style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏪ 今すぐ考える前</button>
-            <button type="button" id="btn-tab-after"  style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏩ 考えた結果</button>
-          </div>
-          <div id="mon-tm-box" style="flex-shrink:0;background:#fffbeb;border:1.5px solid #f59e0b;border-radius:9px;padding:6px 7px;display:flex;flex-direction:column;gap:5px;">
+        <div class="modal-content" style="max-height:88vh;overflow:hidden;display:flex;flex-direction:column;gap:0;box-sizing:border-box;padding:12px 12px;">
+          <!-- 固定ヘッダー：タイトル＋2タブ（右上✕なし） -->
+          <div id="mon-fixed-header" style="flex-shrink:0;display:flex;flex-direction:column;gap:7px;padding-bottom:8px;border-bottom:1px solid #e2e8f0;background:#ffffff;">
+            <div class="modal-title" style="font-size:14px;margin:0;padding:0;text-align:left;">📡 通信レポート</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-              <button type="button" id="btn-mon-rewind-turn" style="padding:7px 5px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:900;cursor:pointer;">⏪ 1ターン戻す</button>
-              <button type="button" id="btn-mon-replay-turn" style="padding:7px 5px;border:1.5px solid #0284c7;border-radius:8px;background:#e0f2fe;color:#075985;font-size:10.5px;font-weight:900;cursor:pointer;">🔁 再テスト</button>
+              <button type="button" id="btn-tab-before" style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏪ 今すぐ考える前</button>
+              <button type="button" id="btn-tab-after"  style="padding:7px 6px;border:none;border-radius:8px;font-size:11px;font-weight:900;cursor:pointer;">⏩ 考えた結果</button>
             </div>
-            <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.35;"></div>
           </div>
-          <div id="mon-meta" style="flex-shrink:0;font-size:10px;font-weight:800;color:#0369a1;background:#f0f9ff;padding:5px 8px;border-radius:8px;border:1px solid #bae6fd;"></div>
-          <div id="mon-notebook-box" style="flex-shrink:0;background:#f8fafc;border:1.5px solid #94a3b8;border-radius:9px;padding:6px 8px;"></div>
-          <div id="mon-img-wrap" style="flex-shrink:0;background:#0f172a;padding:6px;border-radius:10px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
-              <span style="font-size:11px;color:#f8fafc;font-weight:900;">📷 キャラの視点3D</span>
-              <div style="display:inline-flex;background:#1e293b;border:1px solid #334155;border-radius:999px;padding:2px;gap:2px;">
-                <button type="button" id="btn-dim-clear" style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">クリア(歩行)</button>
-                <button type="button" id="btn-dim-move"  style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">走行視点</button>
+
+          <!-- スクロール本体：ロボットからの返信 → タイムマシン → キャラの視点3D -->
+          <div id="mon-scroll-body" data-allow-inner-scroll="1" style="flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;display:flex;flex-direction:column;gap:8px;padding:9px 2px 10px;">
+            <div style="flex-shrink:0;display:flex;flex-direction:column;gap:4px;">
+              <div style="font-size:11.5px;font-weight:900;color:#166534;">🤖 ロボットからの返信</div>
+              <div id="mon-reply-summary" style="background:#f0fdf4;border:1.5px solid #86efac;color:#14532d;padding:8px 9px;border-radius:9px;font-size:11px;line-height:1.5;word-break:break-word;"></div>
+            </div>
+
+            <div id="mon-meta" style="flex-shrink:0;font-size:10px;font-weight:800;color:#0369a1;background:#f0f9ff;padding:5px 8px;border-radius:8px;border:1px solid #bae6fd;"></div>
+
+            <div id="mon-tm-box" style="flex-shrink:0;background:#fffbeb;border:1.5px solid #f59e0b;border-radius:9px;padding:6px 7px;display:flex;flex-direction:column;gap:5px;">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <button type="button" id="btn-mon-rewind-turn" style="padding:7px 5px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:900;cursor:pointer;">⏪ 1ターン戻す</button>
+                <button type="button" id="btn-mon-replay-turn" style="padding:7px 5px;border:1.5px solid #0284c7;border-radius:8px;background:#e0f2fe;color:#075985;font-size:10.5px;font-weight:900;cursor:pointer;">🔁 再テスト</button>
+              </div>
+              <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.35;"></div>
+            </div>
+
+            <div id="mon-img-wrap" style="flex-shrink:0;background:#0f172a;padding:6px;border-radius:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+                <span style="font-size:11px;color:#f8fafc;font-weight:900;">📷 キャラの視点3D</span>
+                <div style="display:inline-flex;background:#1e293b;border:1px solid #334155;border-radius:999px;padding:2px;gap:2px;">
+                  <button type="button" id="btn-dim-clear" style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">クリア(歩行)</button>
+                  <button type="button" id="btn-dim-move"  style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">走行視点</button>
+                </div>
+              </div>
+              <div style="position:relative;width:100%;overflow:hidden;border-radius:8px;border:1px solid #38bdf8;background:#020617;">
+                <img id="mon-img" style="display:block;width:100%;height:auto;" alt="キャラの視点3D">
+                <div id="mon-dim-left"  style="position:absolute;top:0;left:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
+                <div id="mon-dim-right" style="position:absolute;top:0;right:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
               </div>
             </div>
-            <div style="position:relative;width:100%;overflow:hidden;border-radius:8px;border:1px solid #38bdf8;background:#020617;">
-              <img id="mon-img" style="display:block;width:100%;height:auto;" alt="キャラの視点3D">
-              <div id="mon-dim-left"  style="position:absolute;top:0;left:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
-              <div id="mon-dim-right" style="position:absolute;top:0;right:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
-            </div>
           </div>
-          <div id="mon-prompt-label" style="flex-shrink:0;font-size:11px;font-weight:900;color:#334155;"></div>
-          <pre id="mon-prompt" data-allow-inner-scroll="1" style="flex-shrink:0;background:#0f172a;color:#e2e8f0;padding:8px;border-radius:10px;font-size:10px;line-height:1.38;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:140px;white-space:pre-wrap;word-break:break-word;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
-          <div id="mon-reply-label" style="flex-shrink:0;font-size:11px;font-weight:900;color:#334155;"></div>
-          <div id="mon-reply-summary" style="flex-shrink:0;background:#f0fdf4;border:1.5px solid #86efac;color:#14532d;padding:7px 8px;border-radius:9px;font-size:10.5px;line-height:1.5;word-break:break-word;"></div>
-          <pre id="mon-raw-json" data-allow-inner-scroll="1" style="flex-shrink:0;background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;padding:6px 7px;border-radius:8px;font-size:9.5px;line-height:1.35;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;height:68px;white-space:pre-wrap;word-break:break-word;margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></pre>
-          <div id="mon-phys-result" style="flex-shrink:0;background:#fffbeb;border:1.5px solid #fcd34d;color:#78350f;padding:6px 8px;border-radius:8px;font-size:10.5px;line-height:1.4;word-break:break-word;"></div>
-          <button type="button" id="btn-copy-turn-report" class="btn-primary" style="flex-shrink:0;padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;margin-top:2px;">📋 1ターン答え合わせをコピペ</button>
-          <button type="button" id="btn-close-vision-mon" class="btn-sub" style="flex-shrink:0;font-size:11.5px;">閉じる</button>
+
+          <!-- 固定フッター：コピペ＋閉じる -->
+          <div id="mon-fixed-footer" style="flex-shrink:0;display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid #e2e8f0;background:#ffffff;">
+            <button type="button" id="btn-copy-turn-report" class="btn-primary" style="padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;">📋 1ターン答え合わせをコピペ</button>
+            <button type="button" id="btn-close-vision-mon" class="btn-sub" style="font-size:11.5px;">閉じる</button>
+          </div>
         </div>
       `;
       document.body.appendChild(overlay);
 
-      document.getElementById('btn-close-vision-mon-x').onclick = closeVisionMonitor;
       document.getElementById('btn-close-vision-mon').onclick = closeVisionMonitor;
       document.getElementById('btn-tab-before').onclick = () => renderUnifiedMonitor('before');
       document.getElementById('btn-tab-after').onclick = () => renderUnifiedMonitor('after');
