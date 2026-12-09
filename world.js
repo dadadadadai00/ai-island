@@ -1,960 +1,1976 @@
 // ============================================================================
 // 【新土台 5/6：world.js】
-// ・Three.js 3D空間描画（VoxelWorld単一配列ベース）
-// ・初期正面1×1×1看板（BLOCK.SIGN）の3Dモデル描画＆確認後の消滅連動
-// ・交換所（西端）／保管庫（東端）／1×1×1設置湧き水／地中宝石／ドロップ品描画
-// ・キャラ2形態（boxサイコロ箱型 / stick 3D骨組み）＋5×5体格＋20種モーション＆移動補間
-// ・3カメラ（地上全体・地下全体・キャラ視点FPV）＋体格連動FOV／目線高さ＋タッチ操作
-// ・上部6ゲージUI更新（ゾーン機能ON/OFF連動・危険点滅・ダメージフラッシュ）
+// ・VoxelWorld（単一3Dボクセル配列）をそのまま描画するクリーン3Dレンダラー
+// ・キャラ視点カメラ ＝ AI視点カメラ完全統一（最大の引き＝デフォルト1.0・体格差広角バランス対応）
+// ・1×1×1初期看板（BLOCK.SIGN・確認で消滅）／1×1×1設置型湧き水・保管庫(東端)・新交換所(西端)を描画
+// ・追従カメラ：分割ブロックの透過なし（全ブロック不透明表示）
+// ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
+// ・本番3D骨組みリグ（stickRigGroup）＆20種モーション・定速歩行・放物線落下・水しぶき・純白ベース照明を保持
 // ============================================================================
-let scene, camera, renderer;
-let terrainGroup, itemsGroup, facilityGroup, robotGroup;
-let seaMesh, starsMesh, ambientLight, dirLight;
-let sharedBulbMat = null;
+const container = document.getElementById('canvas-container');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1528);
 
-let cameraMode = 'ground'; // 'ground' | 'ug' | 'fpv'
-let cameraDirty = true;
-let isDragging = false;
-const activePointers = new Map();
+const WATER_SURFACE_Y = (window.VoxelWorld ? window.VoxelWorld.CONST.SEA_SURFACE_Y * window.VoxelWorld.CONST.SUB_SIZE : -0.40);
 
-const orbitState = {
-  ground: { yaw: 0.52, pitch: 0.66, dist: 7.4, targetY: 0.1 },
-  ug:     { yaw: 0.62, pitch: 0.48, dist: 9.2, targetY: -2.4 }
-};
-const fpvLookOffset = { yaw: 0, pitch: -0.14 };
+const aspect = window.innerWidth / window.innerHeight;
+const outerGroundCam = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
+const outerUnderCam  = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
+const followCam      = new THREE.PerspectiveCamera(42, aspect, 0.1, 180);
+const innerRobotCam  = new THREE.PerspectiveCamera(108, aspect, 0.02, 180);
 
-let lastPinchDist = 0;
-let lastSinglePos = { x: 0, y: 0 };
+let activeCamera = followCam;
+let manualCameraMode = null; // null(追従) | 'ground' | 'underground' | 'robot'
+let fpvYawOffset = 0, fpvPitch = -0.04, fpvZoomFactor = 1.0;
 
-// キャラ3Dリグ参照
-let robotBoxRoot = null;
-let robotStickRoot = null;
-let boxParts = {};
-let stickParts = {};
-let splashParticles = [];
+let currentVisualPos = new THREE.Vector3(0, 0, 0);
+let visualPosInitialized = false;
+let healthFlashTimer = null;
 
-// ターンモーション再生状態
-const turnAnim = {
-  active: false,
-  steps: [],
-  stepIdx: 0,
-  stepT: 0,
-  fromPos: { x: 0, y: 0, z: 0 },
-  toPos: { x: 0, y: 0, z: 0 },
-  fromRot: Math.PI,
-  toRot: Math.PI,
-  finalEmotion: 'normal',
-  holdUntil: 0,
-  keepEmotion: false
-};
+// --- 1分割ステップ軌道・体型連動モーション＆5秒自然体復帰コントローラ ---
+const WALK_SPEED_WORLD = 0.46;
+let walkQueue = [];
+let activeStep = null;
+let isWalkingSteps = false;
+let currentWalkPosture = 'stand';
+let currentWalkInWater = false;
+let currentWalkStepKind = 'flat';
+let currentPoseWaterBlend = 0;
+let pendingArrivalMotion = null;
+let emotionRevertTimer = null;
+let scheduledRevertEmotion = null;
+let lastAnimElapsedTime = null;
 
-// 共通ジオメトリ・マテリアルキャッシュ
-const sharedBoxGeo = new THREE.BoxGeometry(0.20, 0.20, 0.20);
-const sharedLooseGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
-const sharedGemGeo = new THREE.OctahedronGeometry(0.095, 0);
-const voxelMaterials = {};
+function smooth01(x) {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
 
-function getVoxelMaterial(blockId) {
-  if (voxelMaterials[blockId]) return voxelMaterials[blockId];
-  const VW = window.VoxelWorld;
-  const B = VW.CONST.BLOCK;
-  const hex = VW.CONST.BLOCK_COLOR[blockId] || 0xd4a373;
-  if (blockId === B.GEM) {
-    voxelMaterials[blockId] = new THREE.MeshStandardMaterial({
-      color: hex,
-      emissive: 0xa21caf,
-      emissiveIntensity: 0.45,
-      roughness: 0.25,
-      metalness: 0.35
-    });
-  } else {
-    voxelMaterials[blockId] = new THREE.MeshLambertMaterial({ color: hex });
+function clearEmotionRevertTimer() {
+  if (emotionRevertTimer) {
+    clearTimeout(emotionRevertTimer);
+    emotionRevertTimer = null;
   }
-  return voxelMaterials[blockId];
+  scheduledRevertEmotion = null;
+}
+
+function clearWalkAnimationState() {
+  walkQueue = [];
+  activeStep = null;
+  isWalkingSteps = false;
+  currentWalkStepKind = 'flat';
+  pendingArrivalMotion = null;
+}
+
+function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
+  clearEmotionRevertTimer();
+  if (keepEmotion || typeof ROBOT === 'undefined' || !ROBOT) return;
+  const emo = ROBOT.emotion || 'normal';
+  if (emo === 'normal' || emo === 'sleep') return;
+
+  const isSleeping = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0);
+  if (isSleeping) return;
+
+  scheduledRevertEmotion = emo;
+  const waitMs = Math.max(500, Number(holdMs) || 5000);
+  emotionRevertTimer = setTimeout(() => {
+    emotionRevertTimer = null;
+    if (isWalkingSteps) return;
+    const stillSleeping = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0);
+    if (stillSleeping || ROBOT.emotion === 'sleep') return;
+    if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) return;
+
+    ROBOT.emotion = 'normal';
+    ROBOT.bulbEmotion = null;
+    scheduledRevertEmotion = null;
+    if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  }, waitMs);
+}
+
+function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, horizSteps = 1) {
+  const heavyMul = 0.88 + wRank * 0.06;
+  const absDiff = Math.abs(diffSub || 0);
+  const hSteps = Math.max(1, Number(horizSteps) || 1);
+
+  if (stepKind === 'arc_fall') return Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
+  if (stepKind === 'scramble_climb') return Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
+  if (stepKind === 'land_from_water') return Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
+  if (stepKind === 'enter_water') return diffSub < 0 ? Math.max(0.56, Math.min(1.25, (0.46 + Math.sqrt(Math.max(1, absDiff)) * 0.11 + Math.max(0, hSteps - 1) * 0.04) * heavyMul)) : Math.max(0.44, 0.44 * heavyMul);
+  if (stepKind === 'stairs_up') return Math.max(0.38, (0.34 + absDiff * 0.09) * heavyMul);
+  if (stepKind === 'safe_drop') return Math.max(0.42, (0.34 + Math.sqrt(Math.max(1, absDiff)) * 0.13) * heavyMul);
+  if (stepKind === 'high_drop') return Math.max(0.58, (0.44 + Math.sqrt(Math.max(1, absDiff)) * 0.17) * heavyMul);
+  if (stepKind === 'jump_step') return Math.max(0.46, (0.40 + absDiff * 0.06) * heavyMul);
+  if (stepKind === 'waterfall_fall') return 0.95;
+  if (stepKind === 'swim') return Math.max(0.42, (Math.max(0.18, horizDist) / 0.40) * heavyMul);
+  return Math.max(0.34, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
 }
 
 // ============================================================================
-// 【テキストボード・木製看板テクスチャ生成】
+// 【軽量水しぶきプール（起動時1セット生成・使い回し方式）】
 // ============================================================================
-function createCanvasSprite(lines, opts = {}) {
-  const canvas = document.createElement('canvas');
-  canvas.width = opts.width || 384;
-  canvas.height = opts.height || 140;
-  const ctx = canvas.getContext('2d');
+const SPLASH_POOL_MAX = 20;
+const splashGroup = new THREE.Group();
+splashGroup.visible = false;
+scene.add(splashGroup);
 
-  ctx.fillStyle = opts.bg || 'rgba(255,255,255,0.94)';
-  ctx.strokeStyle = opts.border || '#f59e0b';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.roundRect(8, 8, canvas.width - 16, canvas.height - 16, 22);
-  ctx.fill();
-  ctx.stroke();
+const splashDropGeo = new THREE.BoxGeometry(0.055, 0.055, 0.055);
+const splashDrops = [];
+for (let i = 0; i < SPLASH_POOL_MAX; i++) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: (i % 3 === 0) ? 0xffffff : 0xbae6fd,
+    transparent: true, opacity: 0.92, depthWrite: false
+  });
+  const mesh = new THREE.Mesh(splashDropGeo, mat);
+  mesh.visible = false;
+  splashGroup.add(mesh);
+  splashDrops.push({ mesh, mat, vx: 0, vy: 0, vz: 0, baseScale: 1, active: false });
+}
 
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const stepY = (canvas.height - 28) / Math.max(1, lines.length);
-  lines.forEach((line, idx) => {
-    ctx.fillStyle = (idx === 0) ? (opts.titleColor || '#92400e') : (opts.subColor || '#1e293b');
-    ctx.font = (idx === 0) ? '900 32px sans-serif' : '800 25px sans-serif';
-    ctx.fillText(line, canvas.width / 2, 18 + stepY * (idx + 0.5));
+const splashRingGeo = new THREE.RingGeometry(0.06, 0.11, 24);
+splashRingGeo.rotateX(-Math.PI / 2);
+const splashRings = [];
+for (let i = 0; i < 2; i++) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: (i === 0) ? 0xffffff : 0x7dd3fc,
+    side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false
+  });
+  const mesh = new THREE.Mesh(splashRingGeo, mat);
+  mesh.visible = false;
+  splashGroup.add(mesh);
+  splashRings.push({ mesh, mat, delay: i * 0.12, maxScale: 3.0, active: false });
+}
+
+const splashAnim = { active: false, elapsed: 0, duration: 0.72, originY: 0 };
+
+function triggerWaterSplash(wx, wy, wz, hRank = 1, wRank = 1, dropSubY = 1) {
+  const h = Math.max(1, Math.min(5, Math.round(hRank || 1)));
+  const w = Math.max(1, Math.min(5, Math.round(wRank || 1)));
+  const drop = Math.max(1, Math.min(8, Math.round(dropSubY || 1)));
+  const sizeScore = (h + w) * 0.5;
+  const impact = Math.min(1.65, 0.72 + (sizeScore - 1) * 0.16 + Math.min(4, drop - 1) * 0.12);
+  const count = Math.max(5, Math.min(SPLASH_POOL_MAX, Math.round(3 + sizeScore * 2.8 + Math.min(3, drop) * 1.0)));
+
+  splashAnim.active = true;
+  splashAnim.elapsed = 0;
+  splashAnim.duration = 0.58 + sizeScore * 0.045;
+  splashAnim.originY = wy;
+  splashGroup.visible = true;
+
+  for (let i = 0; i < SPLASH_POOL_MAX; i++) {
+    const d = splashDrops[i];
+    if (i < count) {
+      const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const spreadSpd = (0.32 + Math.random() * 0.42) * impact * 1.05;
+      const upSpd = (1.15 + Math.random() * 0.75) * impact * 1.05;
+      d.active = true;
+      d.mesh.visible = true;
+      d.mesh.position.set(wx + Math.cos(ang) * 0.05, wy + 0.02, wz + Math.sin(ang) * 0.05);
+      d.vx = Math.cos(ang) * spreadSpd;
+      d.vy = upSpd;
+      d.vz = Math.sin(ang) * spreadSpd;
+      d.baseScale = (0.52 + sizeScore * 0.16) * (0.80 + Math.random() * 0.40);
+      d.mesh.scale.setScalar(d.baseScale);
+      d.mat.opacity = 0.95;
+    } else {
+      d.active = false;
+      d.mesh.visible = false;
+    }
+  }
+
+  const ringBaseMax = (1.6 + sizeScore * 0.65 + Math.min(3, drop) * 0.25) * 1.15;
+  splashRings.forEach((rg, idx) => {
+    rg.active = (idx === 0) || (sizeScore >= 2.5 || drop >= 2);
+    rg.delay = idx * 0.10;
+    rg.maxScale = ringBaseMax * (idx === 0 ? 1.0 : 1.32);
+    rg.mesh.position.set(wx, wy + 0.015 + idx * 0.004, wz);
+    rg.mesh.scale.setScalar(0.5);
+    rg.mesh.visible = false;
+    rg.mat.opacity = 0.88;
+  });
+}
+
+function updateWaterSplash(dt) {
+  if (!splashAnim.active) return;
+  splashAnim.elapsed += dt;
+  const u = splashAnim.elapsed / splashAnim.duration;
+  if (u >= 1) {
+    splashAnim.active = false;
+    splashGroup.visible = false;
+    splashDrops.forEach(d => { d.active = false; d.mesh.visible = false; });
+    splashRings.forEach(r => { r.active = false; r.mesh.visible = false; });
+    return;
+  }
+
+  const gravity = 4.6;
+  for (let i = 0; i < splashDrops.length; i++) {
+    const d = splashDrops[i];
+    if (!d.active) continue;
+    d.vy -= gravity * dt;
+    d.mesh.position.x += d.vx * dt;
+    d.mesh.position.y += d.vy * dt;
+    d.mesh.position.z += d.vz * dt;
+    d.mesh.rotation.x += 5.5 * dt;
+    d.mesh.rotation.z += 4.2 * dt;
+
+    if (d.mesh.position.y < splashAnim.originY - 0.05 && d.vy < 0) {
+      d.active = false; d.mesh.visible = false; continue;
+    }
+    d.mat.opacity = Math.max(0, 1 - u * 1.15) * 0.92;
+    d.mesh.scale.setScalar(Math.max(0.15, d.baseScale * (1 - u * 0.55)));
+  }
+
+  for (let i = 0; i < splashRings.length; i++) {
+    const rg = splashRings[i];
+    if (!rg.active) continue;
+    const localT = splashAnim.elapsed - rg.delay;
+    if (localT < 0) { rg.mesh.visible = false; continue; }
+    const ru = Math.min(1, localT / Math.max(0.25, splashAnim.duration - rg.delay));
+    rg.mesh.visible = ru < 1;
+    rg.mesh.scale.setScalar(0.5 + (rg.maxScale - 0.5) * (1 - Math.pow(1 - ru, 2)));
+    rg.mat.opacity = Math.max(0, (1 - ru) * 0.85);
+  }
+}
+
+function fireStepSplashIfNeeded(st) {
+  if (!st || !st.splash || st.splashFired) return;
+  st.splashFired = true;
+  const dropSubY = Math.max(1, Math.abs(st.diffSub || 1));
+  triggerWaterSplash(st.ex, WATER_SURFACE_Y + 0.02, st.ez, st.hRank, st.wRank, dropSubY);
+}
+
+function startNextQueuedStep() {
+  if (!walkQueue.length) {
+    activeStep = null;
+    isWalkingSteps = false;
+    currentWalkStepKind = 'flat';
+    const arrival = pendingArrivalMotion;
+    pendingArrivalMotion = null;
+    if (arrival) {
+      ROBOT.emotion = arrival.finalEmotion;
+      ROBOT.bulbEmotion = null;
+      if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+      if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
+    }
+    return false;
+  }
+
+  const next = walkQueue.shift();
+  const AE = window.ActionEngine;
+  const stats = AE ? AE.getBodyStats() : { hRank: 1, wRank: 1 };
+  const sx = currentVisualPos.x, sy = currentVisualPos.y, sz = currentVisualPos.z;
+  const horizDist = Math.hypot(next.x - sx, next.z - sz);
+  const diffSub = Number.isFinite(next.diffSub) ? next.diffSub : Math.round((next.y - sy) / 0.20);
+  const horizSteps = Number.isFinite(next.horizSteps) ? next.horizSteps : Math.max(1, Math.round(horizDist / 0.20));
+  let kind = next.stepKind || 'flat';
+  if ((kind === 'stairs_up' || kind === 'scramble_climb') && diffSub <= 0) kind = 'flat';
+  if ((kind === 'safe_drop' || kind === 'high_drop' || kind === 'arc_fall') && diffSub >= 0) kind = 'flat';
+
+  activeStep = {
+    sx, sy, sz,
+    ex: next.x, ey: next.y, ez: next.z,
+    rotY: next.rotY, posture: next.posture,
+    inWater: next.inWater,
+    stepKind: kind, diffSub, horizSteps,
+    splash: Boolean(next.splash), splashFired: false,
+    hRank: stats.hRank, wRank: stats.wRank,
+    elapsed: 0,
+    duration: computeStepDurationSec(kind, diffSub, horizDist, stats.hRank, stats.wRank, horizSteps)
+  };
+
+  currentWalkPosture = next.posture;
+  currentWalkInWater = next.inWater;
+  currentWalkStepKind = kind;
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  return true;
+}
+
+window.playRobotTurnMotion = function(opts = {}) {
+  clearEmotionRevertTimer();
+  const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
+  const stats = AE ? AE.getBodyStats() : { wRank: 1 };
+  const rawPath = Array.isArray(opts.stepPath) ? opts.stepPath : [];
+  const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
+  const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
+  const keepEmotion = Boolean(opts.keepEmotion);
+
+  if (rawPath.length > 0 && VW) {
+    walkQueue = rawPath.map(st => {
+      const gx = Number.isFinite(st.x) ? st.x : st.absX;
+      const gy = Number.isFinite(st.y) ? st.y : st.subY;
+      const gz = Number.isFinite(st.z) ? st.z : st.absZ;
+      const rect = VW.getFootprintRect(gx, gz, stats.wRank);
+      const wy = st.inWater ? (gy * 0.20 - 0.10) : (gy * 0.20);
+      return {
+        x: rect.centerWX, y: wy, z: rect.centerWZ,
+        rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
+        posture: st.posture || 'stand',
+        inWater: Boolean(st.inWater),
+        stepKind: st.stepKind || 'flat',
+        diffSub: Number.isFinite(st.diffSub) ? st.diffSub : null,
+        horizSteps: Number.isFinite(st.horizSteps) ? st.horizSteps : null,
+        splash: Boolean(st.splash)
+      };
+    });
+    isWalkingSteps = true;
+    pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion };
+    ROBOT.emotion = 'normal';
+    ROBOT.bulbEmotion = null;
+    startNextQueuedStep();
+    if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+    if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    return;
+  }
+
+  clearWalkAnimationState();
+  ROBOT.emotion = finalEmotion;
+  ROBOT.bulbEmotion = null;
+  if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
+  if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  scheduleEmotionRevertToNormal(holdMs, keepEmotion);
+};
+
+// 歩種ごとの自然な3D軌道座標
+function evaluateActiveStepTrajectory(st, u, scaleY) {
+  const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, horizSteps } = st;
+  const dx = ex - sx, dy = ey - sy, dz = ez - sz;
+
+  if (stepKind === 'flat' || stepKind === 'swim') {
+    const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
+    return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend, phaseTag: stepKind, localU: u };
+  }
+
+  if (stepKind === 'arc_fall') {
+    const isHigh = Math.abs(diffSub || 0) > (st.hRank || 1);
+    const fallEnd = isHigh ? 0.76 : 0.80;
+    if (u < fallEnd) {
+      const p = u / fallEnd;
+      const launchArc = Math.sin(p * Math.PI) * Math.min(0.14, 0.05 + scaleY * 0.06);
+      return { x: sx + dx * p, y: sy + dy * (p * p) + launchArc, z: sz + dz * p, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_fall_high' : 'drop_fall', localU: p };
+    }
+    return { x: ex, y: ey, z: ez, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_land_high' : 'drop_land', localU: (u - fallEnd) / (1 - fallEnd) };
+  }
+
+  if (stepKind === 'stairs_up') {
+    if (u < 0.48) {
+      const p = smooth01(u / 0.48);
+      return { x: sx + dx * (0.24 * p), y: sy + dy * p + Math.sin(p * Math.PI) * Math.min(0.05, 0.03 + scaleY * 0.03), z: sz + dz * (0.24 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'stairs_lift', localU: p };
+    }
+    const p = smooth01((u - 0.48) / 0.52);
+    return { x: sx + dx * (0.24 + 0.76 * p), y: ey, z: sz + dz * (0.24 + 0.76 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'stairs_step', localU: p };
+  }
+
+  if (stepKind === 'scramble_climb') {
+    if (u < 0.18) { const p = smooth01(u / 0.18); return { x: sx + dx * (0.16 * p), y: sy, z: sz + dz * (0.16 * p), waterBlend: 0, phaseTag: 'climb_approach', localU: p }; }
+    if (u < 0.76) { const p = smooth01((u - 0.18) / 0.58); return { x: sx + dx * (0.16 + 0.08 * p), y: sy + dy * p, z: sz + dz * (0.16 + 0.08 * p), waterBlend: 0, phaseTag: 'climb_pull', localU: p }; }
+    const p = smooth01((u - 0.76) / 0.24);
+    return { x: sx + dx * (0.24 + 0.76 * p), y: ey + Math.sin(p * Math.PI) * 0.025, z: sz + dz * (0.24 + 0.76 * p), waterBlend: st.posture === 'crawl' ? p : 0, phaseTag: 'climb_mantle', localU: p };
+  }
+
+  if (stepKind === 'land_from_water') {
+    if (u < 0.24) { const p = smooth01(u / 0.24); return { x: sx + dx * (0.20 * p), y: sy, z: sz + dz * (0.20 * p), waterBlend: 1 - 0.25 * p, phaseTag: 'land_approach', localU: p }; }
+    if (u < 0.76) { const p = smooth01((u - 0.24) / 0.52); return { x: sx + dx * (0.20 + 0.08 * p), y: sy + dy * p, z: sz + dz * (0.20 + 0.08 * p), waterBlend: Math.max(0, 0.75 * (1 - p)), phaseTag: 'climb_pull', localU: p }; }
+    const p = smooth01((u - 0.76) / 0.24);
+    return { x: sx + dx * (0.28 + 0.72 * p), y: ey + Math.sin(p * Math.PI) * 0.02, z: sz + dz * (0.28 + 0.72 * p), waterBlend: st.posture === 'crawl' ? p : 0, phaseTag: 'climb_mantle', localU: p };
+  }
+
+  if (stepKind === 'safe_drop' || stepKind === 'high_drop') {
+    const isHigh = (stepKind === 'high_drop');
+    const isVerticalOnly = (Math.hypot(dx, dz) < 0.02);
+    const stepOutEnd = isVerticalOnly ? 0.08 : 0.34;
+    const fallEnd = isHigh ? 0.74 : 0.80;
+    if (u < stepOutEnd) {
+      const p = smooth01(u / Math.max(0.01, stepOutEnd));
+      return { x: sx + dx * (0.74 * p), y: sy + (isVerticalOnly ? 0 : Math.sin(p * Math.PI) * Math.min(0.05, 0.025 + scaleY * 0.02)), z: sz + dz * (0.74 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'drop_stepout', localU: p };
+    }
+    if (u < fallEnd) {
+      const p = (u - stepOutEnd) / (fallEnd - stepOutEnd);
+      return { x: sx + dx * (0.74 + 0.26 * p), y: sy + dy * (p * p), z: sz + dz * (0.74 + 0.26 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_fall_high' : 'drop_fall', localU: p };
+    }
+    return { x: ex, y: ey, z: ez, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_land_high' : 'drop_land', localU: (u - fallEnd) / (1 - fallEnd) };
+  }
+
+  if (stepKind === 'enter_water') {
+    if (diffSub < 0) {
+      if ((horizSteps || 1) >= 2) {
+        const fallEnd = 0.76;
+        if (u < fallEnd) {
+          const p = u / fallEnd;
+          return { x: sx + dx * p, y: sy + dy * (p * p) + Math.sin(p * Math.PI) * Math.min(0.14, 0.05 + scaleY * 0.06), z: sz + dz * p, waterBlend: smooth01(p), phaseTag: p < 0.45 ? 'water_dive_out' : 'water_splash', localU: p };
+        }
+        fireStepSplashIfNeeded(st);
+        const p = (u - fallEnd) / (1 - fallEnd);
+        return { x: ex, y: ey - Math.sin(p * Math.PI) * 0.06, z: ez, waterBlend: 1, phaseTag: 'water_settle', localU: p };
+      }
+      if (u < 0.34) {
+        const p = smooth01(u / 0.34);
+        return { x: sx + dx * (0.62 * p), y: sy + Math.sin(p * Math.PI) * Math.min(0.08, 0.04 + scaleY * 0.04), z: sz + dz * (0.62 * p), waterBlend: p * 0.55, phaseTag: 'water_dive_out', localU: p };
+      }
+      if (u < 0.74) {
+        const p = (u - 0.34) / 0.40;
+        return { x: sx + dx * (0.62 + 0.38 * p), y: sy + dy * (p * p), z: sz + dz * (0.62 + 0.38 * p), waterBlend: 0.55 + 0.45 * p, phaseTag: 'water_splash', localU: p };
+      }
+      fireStepSplashIfNeeded(st);
+      const p = (u - 0.74) / 0.26;
+      return { x: ex, y: ey - Math.sin(p * Math.PI) * 0.06, z: ez, waterBlend: 1, phaseTag: 'water_settle', localU: p };
+    }
+    const p = smooth01(u);
+    return { x: sx + dx * p, y: sy + dy * p, z: sz + dz * p, waterBlend: p, phaseTag: p < 0.45 ? 'flat' : 'water_settle', localU: p };
+  }
+
+  if (stepKind === 'jump_step') {
+    const landStart = 0.82;
+    if (u < landStart) {
+      const p = u / landStart;
+      const hT = (diffSub > 0) ? Math.pow(p, 1.35) : p;
+      const apex = Math.max(sy, ey) + Math.max(0.14, 0.10 + scaleY * 0.14);
+      const arc = 4 * p * (1 - p) * Math.max(0.08, apex - Math.max(sy, ey));
+      return { x: sx + dx * hT, y: sy + dy * smooth01(p) + arc, z: sz + dz * hT, waterBlend: st.inWater ? p : 0, phaseTag: 'jump_air', localU: p };
+    }
+    return { x: ex, y: ey, z: ez, waterBlend: st.inWater ? 1 : 0, phaseTag: 'drop_land', localU: (u - landStart) / (1 - landStart) };
+  }
+
+  if (stepKind === 'waterfall_fall') {
+    const hT = Math.min(1, u * 2.2);
+    return { x: sx + dx * hT, y: sy + dy * (u * u), z: sz + dz * hT, waterBlend: 0.4, phaseTag: 'drop_fall_high', localU: u };
+  }
+
+  return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend: st.inWater ? 1 : 0, phaseTag: 'flat', localU: u };
+}
+
+function getFpvZoomBoundsSafe() {
+  const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+  if (camMod && typeof camMod.getFpvZoomBounds === 'function') return camMod.getFpvZoomBounds();
+  return { min: 0.45, defaultZoom: 1.0, max: 1.0 };
+}
+
+function resetFpvToRobotFront() {
+  const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+  const zb = getFpvZoomBoundsSafe();
+  if (camMod && typeof camMod.getFaceLookOffsets === 'function') {
+    const face = camMod.getFaceLookOffsets();
+    fpvYawOffset = face.yawOff || 0;
+    fpvPitch = Number.isFinite(face.pitch) ? face.pitch : -0.04;
+  } else {
+    fpvYawOffset = 0;
+    fpvPitch = -0.04;
+  }
+  fpvZoomFactor = zb.defaultZoom; // デフォルト＝最大の引き(1.0)
+}
+
+function getCamPhiLimits(mode) {
+  if (mode === 'ground') return { min: 0.30, max: 1.38 };
+  if (mode === 'underground') return { min: 1.05, max: 2.05 };
+  return { min: 0.22, max: 1.62 };
+}
+
+function clampCamPhiForCurrentMode() {
+  if (manualCameraMode === 'robot') {
+    fpvPitch = Math.max(-1.35, Math.min(1.48, fpvPitch));
+  } else {
+    const lim = getCamPhiLimits(manualCameraMode);
+    camPhi = Math.max(lim.min, Math.min(lim.max, camPhi));
+  }
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+container.appendChild(renderer.domElement);
+
+// ============================================================================
+// 【照明土台ベース（WORLD_LIGHTING）：素材色を明確にする純白ベース＋演出ライト追加層】
+// ============================================================================
+const baseAmbientLight = new THREE.AmbientLight(0xffffff, 0.82);
+scene.add(baseAmbientLight);
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.24);
+dirLight.position.set(8, 16, 10);
+scene.add(dirLight);
+
+const underLight = new THREE.DirectionalLight(0xffffff, 0.14);
+underLight.position.set(-8, -10, -8);
+scene.add(underLight);
+
+const effectLightGroup = new THREE.Group();
+scene.add(effectLightGroup);
+
+window.WORLD_LIGHTING = {
+  ambientLight: baseAmbientLight,
+  keyLight: dirLight,
+  fillLight: underLight,
+  effectGroup: effectLightGroup,
+  setBaseLights(opts = {}) {
+    if (opts.ambientColor !== undefined) baseAmbientLight.color.set(opts.ambientColor);
+    if (Number.isFinite(opts.ambientIntensity)) baseAmbientLight.intensity = opts.ambientIntensity;
+    if (opts.keyColor !== undefined) dirLight.color.set(opts.keyColor);
+    if (Number.isFinite(opts.keyIntensity)) dirLight.intensity = opts.keyIntensity;
+    if (opts.fillColor !== undefined) underLight.color.set(opts.fillColor);
+    if (Number.isFinite(opts.fillIntensity)) underLight.intensity = opts.fillIntensity;
+  },
+  resetBaseLights() {
+    baseAmbientLight.color.setHex(0xffffff); baseAmbientLight.intensity = 0.82;
+    dirLight.color.setHex(0xffffff); dirLight.intensity = 0.24;
+    underLight.color.setHex(0xffffff); underLight.intensity = 0.14;
+  },
+  addEffectLight(lightObj) { if (lightObj) effectLightGroup.add(lightObj); return lightObj; },
+  clearEffectLights() { while (effectLightGroup.children.length) effectLightGroup.remove(effectLightGroup.children[0]); }
+};
+
+// ============================================================================
+// 【単一ボクセル描画メッシュ（不透明＋地下カメラ手前透視用半透明）】
+// ============================================================================
+const MAX_SUB_INSTANCES = 24000;
+const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
+const opaqueSubMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+const opaqueSubMesh = new THREE.InstancedMesh(subCubeGeo, opaqueSubMat, MAX_SUB_INSTANCES);
+opaqueSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+scene.add(opaqueSubMesh);
+
+const translucentSubMat = new THREE.MeshLambertMaterial({
+  color: 0xffffff,
+  transparent: true,
+  opacity: 0.24,
+  depthWrite: false
+});
+const translucentSubMesh = new THREE.InstancedMesh(subCubeGeo, translucentSubMat, MAX_SUB_INSTANCES);
+translucentSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+translucentSubMesh.visible = false;
+scene.add(translucentSubMesh);
+
+const itemGroup = new THREE.Group();
+scene.add(itemGroup);
+
+// --- 設置型1×1×1湧き水（複数対応） ---
+const placedSpringsGroup = new THREE.Group();
+scene.add(placedSpringsGroup);
+let placedSpringRipples = [];
+
+function buildPlacedSprings() {
+  while (placedSpringsGroup.children.length) placedSpringsGroup.remove(placedSpringsGroup.children[0]);
+  placedSpringRipples = [];
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getPlacedSprings !== 'function') return;
+
+  const springs = VW.getPlacedSprings();
+  if (!springs.length) return;
+
+  const rimMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+  const waterMat = new THREE.MeshLambertMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.28,
+    transparent: true,
+    opacity: 0.88
   });
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
-  const sp = new THREE.Sprite(mat);
-  sp.scale.set(opts.scaleX || 1.35, opts.scaleY || 0.48, 1);
-  return sp;
+  springs.forEach((sp, idx) => {
+    const wx = VW.voxelToWorldX(sp.x);
+    const wy = VW.voxelToWorldY(sp.y);
+    const wz = VW.voxelToWorldZ(sp.z);
+
+    const g = new THREE.Group();
+    g.position.set(wx, wy, wz);
+
+    // 1×1×1（0.20×0.20×0.20）の石枠付き湧き水キューブ
+    const baseRim = new THREE.Mesh(new THREE.BoxGeometry(0.198, 0.16, 0.198), rimMat);
+    baseRim.position.y = 0.08;
+    const waterCube = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.195, 0.165), waterMat);
+    waterCube.position.y = 0.10;
+    const ripple = new THREE.Mesh(
+      new THREE.RingGeometry(0.03, 0.06, 16),
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+    );
+    ripple.rotation.x = -Math.PI / 2;
+    ripple.position.y = 0.205;
+
+    g.add(baseRim, waterCube, ripple);
+    placedSpringsGroup.add(g);
+    placedSpringRipples.push({ mesh: ripple, phaseOffset: idx * 0.37 });
+  });
 }
 
-function createSignFaceTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 96;
-  const ctx = canvas.getContext('2d');
+// --- 西端：交換所（土5→水 / 土5→おにぎり / 宝石1→湧き水） ---
+const exchangeSpotGroup = new THREE.Group();
+scene.add(exchangeSpotGroup);
 
+function buildExchangeSpot() {
+  while (exchangeSpotGroup.children.length) exchangeSpotGroup.remove(exchangeSpotGroup.children[0]);
+  const VW = window.VoxelWorld;
+  if (!VW || !VW.EXCHANGE_SPOT) return;
+  const ex = VW.EXCHANGE_SPOT;
+  const rect = VW.getFootprintRect(ex.x, ex.z, ex.wRank);
+  const baseY = ex.baseY * VW.CONST.SUB_SIZE;
+  const roofH = ex.roofH * VW.CONST.SUB_SIZE;
+  const deposited = (window.ActionEngine && window.ActionEngine.state && Number.isFinite(window.ActionEngine.state.exchangeSoilDeposited))
+    ? window.ActionEngine.state.exchangeSoilDeposited : 0;
+
+  const g = new THREE.Group();
+  g.position.set(rect.centerWX, baseY, rect.centerWZ);
+
+  const boardThickness = 0.06;
+  const bodyH = Math.max(0.16, roofH - boardThickness);
+  const counter = new THREE.Mesh(new THREE.BoxGeometry(0.40, bodyH, 0.40), new THREE.MeshLambertMaterial({ color: 0xd97706 }));
+  counter.position.y = bodyH * 0.5;
+  const topBoard = new THREE.Mesh(new THREE.BoxGeometry(0.44, boardThickness, 0.44), new THREE.MeshLambertMaterial({ color: 0xfef3c7 }));
+  topBoard.position.y = roofH - boardThickness * 0.5;
+  g.add(counter, topBoard);
+
+  // 台上ディスプレイ：ペットボトルの水＋おにぎり
+  const bottleBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.11, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+  bottleBody.position.set(-0.13, roofH + 0.055, -0.10);
+  const bottleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+  bottleCap.position.set(-0.13, roofH + 0.12, -0.10);
+  const oniRice = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.095, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+  oniRice.position.set(-0.02, roofH + 0.048, -0.12);
+  const oniNori = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.045, 0.072), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+  oniNori.position.set(-0.02, roofH + 0.025, -0.12);
+  g.add(bottleBody, bottleCap, oniRice, oniNori);
+
+  // 看板（2段表記）
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 88;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(255, 251, 235, 0.96)';
+  ctx.strokeStyle = '#d97706'; ctx.lineWidth = 6;
+  ctx.fillRect(4, 4, 248, 80); ctx.strokeRect(4, 4, 248, 80);
+  ctx.fillStyle = '#92400e'; ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(`🏪 交換所 (土${deposited}/5)`, 128, 30);
+  ctx.fillStyle = '#0369a1'; ctx.font = 'bold 19px sans-serif';
+  ctx.fillText('💧🍙:土5 / ⛲:💎1', 128, 60);
+  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+  sign.scale.set(1.00, 0.34, 1);
+  sign.position.set(0, roofH + 0.46, 0);
+  g.add(sign);
+
+  // 預け土の積み上げ表示
+  const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
+  for (let i = 0; i < Math.min(4, deposited); i++) {
+    const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), soilMat);
+    sCube.position.set(0.12, roofH + 0.038 + i * 0.08, 0.12);
+    g.add(sCube);
+  }
+  exchangeSpotGroup.add(g);
+}
+
+// --- 東端：保管庫（交換所と同サイズ2×2×2・土＆宝石を無制限保管） ---
+const storageSpotGroup = new THREE.Group();
+scene.add(storageSpotGroup);
+
+function buildStorageSpot() {
+  while (storageSpotGroup.children.length) storageSpotGroup.remove(storageSpotGroup.children[0]);
+  const VW = window.VoxelWorld;
+  if (!VW || !VW.STORAGE_SPOT) return;
+  const st = VW.STORAGE_SPOT;
+  const rect = VW.getFootprintRect(st.x, st.z, st.wRank);
+  const baseY = st.baseY * VW.CONST.SUB_SIZE;
+  const roofH = st.roofH * VW.CONST.SUB_SIZE;
+  const stSoil = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
+    ? (window.ActionEngine.state.storage.soil || 0) : 0;
+  const stGem = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
+    ? (window.ActionEngine.state.storage.gem || 0) : 0;
+
+  const g = new THREE.Group();
+  g.position.set(rect.centerWX, baseY, rect.centerWZ);
+
+  const boardThickness = 0.06;
+  const bodyH = Math.max(0.16, roofH - boardThickness);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.40, bodyH, 0.40), new THREE.MeshLambertMaterial({ color: 0x475569 }));
+  body.position.y = bodyH * 0.5;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.415, 0.055, 0.415), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+  band.position.y = bodyH * 0.5;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.44, boardThickness, 0.44), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+  roof.position.y = roofH - boardThickness * 0.5;
+  g.add(body, band, roof);
+
+  // 保管中の土・宝石ミニ表示
+  if (stSoil > 0) {
+    const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
+    for (let i = 0; i < Math.min(3, stSoil); i++) {
+      const sc = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.07, 0.085), soilMat);
+      sc.position.set(-0.11, roofH + 0.035 + i * 0.072, 0.08);
+      g.add(sc);
+    }
+  }
+  if (stGem > 0) {
+    const gemMesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.06, 0),
+      new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
+    );
+    gemMesh.position.set(0.11, roofH + 0.07, -0.08);
+    g.add(gemMesh);
+  }
+
+  // 看板
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 88;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.96)';
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 6;
+  ctx.fillRect(4, 4, 248, 80); ctx.strokeRect(4, 4, 248, 80);
+  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('📦 保管庫（無限）', 128, 30);
+  ctx.fillStyle = '#334155'; ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(`🟫:${stSoil}  💎:${stGem}`, 128, 60);
+  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+  sign.scale.set(0.96, 0.33, 1);
+  sign.position.set(0, roofH + 0.46, 0);
+  g.add(sign);
+
+  storageSpotGroup.add(g);
+}
+
+// --- 初期正面1×1×1看板（確認すると消滅） ---
+const signBoardGroup = new THREE.Group();
+scene.add(signBoardGroup);
+let cachedSignFaceTex = null;
+
+function getSignFaceTexture() {
+  if (cachedSignFaceTex) return cachedSignFaceTex;
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 96;
+  const ctx = c.getContext('2d');
   ctx.fillStyle = '#fef3c7';
   ctx.fillRect(0, 0, 128, 96);
   ctx.strokeStyle = '#92400e';
   ctx.lineWidth = 8;
   ctx.strokeRect(4, 4, 120, 88);
-
-  // 看板上の「！」と横罫線（文字内容は読んだときに伝わる演出）
   ctx.fillStyle = '#b45309';
-  ctx.font = '900 32px sans-serif';
+  ctx.font = 'bold 34px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('!', 28, 48);
-
   ctx.fillStyle = '#78350f';
   ctx.fillRect(50, 24, 58, 8);
   ctx.fillRect(50, 44, 52, 8);
   ctx.fillRect(50, 64, 44, 8);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
+  cachedSignFaceTex = new THREE.CanvasTexture(c);
+  return cachedSignFaceTex;
 }
 
-let cachedSignFaceTex = null;
+function buildSignBoard() {
+  while (signBoardGroup.children.length) signBoardGroup.remove(signBoardGroup.children[0]);
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getSignPos !== 'function') return;
+  const sp = VW.getSignPos();
+  if (!sp) return;
 
-function buildSignMesh(wx, baseY, wz) {
   const g = new THREE.Group();
-  g.position.set(wx, baseY, wz);
+  g.position.set(
+    VW.voxelToWorldX(sp.x),
+    VW.voxelToWorldY(sp.y),
+    VW.voxelToWorldZ(sp.z)
+  );
 
-  const woodDarkMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
-  const woodBoardMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
-  if (!cachedSignFaceTex) cachedSignFaceTex = createSignFaceTexture();
-  const faceMat = new THREE.MeshBasicMaterial({ map: cachedSignFaceTex });
+  const postMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+  const boardMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
+  const faceMat = new THREE.MeshBasicMaterial({ map: getSignFaceTexture() });
 
-  // 1×1×1（0.20×0.20×0.20）内に収まる立て看板
-  const post = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.11, 0.036), woodDarkMat);
-  post.position.set(0, 0.055, 0);
-  g.add(post);
-
-  const board = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.115, 0.03), woodBoardMat);
-  board.position.set(0, 0.135, 0);
-  g.add(board);
-
-  // 表（南：キャラ側）と裏（北）に文字面を貼る
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.11, 0.036), postMat);
+  post.position.y = 0.055;
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.115, 0.03), boardMat);
+  board.position.y = 0.135;
   const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(0.145, 0.092), faceMat);
   frontFace.position.set(0, 0.135, 0.016);
-  g.add(frontFace);
-
   const backFace = new THREE.Mesh(new THREE.PlaneGeometry(0.145, 0.092), faceMat);
   backFace.position.set(0, 0.135, -0.016);
   backFace.rotation.y = Math.PI;
-  g.add(backFace);
 
-  return g;
+  g.add(post, board, frontFace, backFace);
+  signBoardGroup.add(g);
 }
 
-// ============================================================================
-// 【シーン初期化】
-// ============================================================================
-function initThreeScene() {
-  const container = document.getElementById('canvas-container');
-  scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0f1d36);
-
-  camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.04, 160);
-
-  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  container.innerHTML = '';
-  container.appendChild(renderer.domElement);
-
-  ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
-  scene.add(ambientLight);
-
-  dirLight = new THREE.DirectionalLight(0xfffbeb, 0.78);
-  dirLight.position.set(7, 13, 8);
-  scene.add(dirLight);
-
-  // 星空
-  const starPos = [];
-  for (let i = 0; i < 420; i++) {
-    const r = 42 + Math.random() * 22;
-    const th = Math.random() * Math.PI * 2;
-    const ph = Math.acos(2 * Math.random() - 1);
-    starPos.push(r * Math.sin(ph) * Math.cos(th), r * Math.cos(ph), r * Math.sin(ph) * Math.sin(th));
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
-  starsMesh = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xf8fafc, size: 0.22, transparent: true, opacity: 0.7 }));
-  scene.add(starsMesh);
-
-  // 海面（島の周囲＋外洋）
-  const seaGeo = new THREE.PlaneGeometry(9.4, 9.4);
-  const seaMat = new THREE.MeshLambertMaterial({ color: 0x0284c7, transparent: true, opacity: 0.72, side: THREE.DoubleSide });
-  seaMesh = new THREE.Mesh(seaGeo, seaMat);
-  seaMesh.rotation.x = -Math.PI / 2;
-  seaMesh.position.set(0, -0.40, 0);
-  scene.add(seaMesh);
-
-  terrainGroup = new THREE.Group();
-  facilityGroup = new THREE.Group();
-  itemsGroup = new THREE.Group();
-  robotGroup = new THREE.Group();
-  scene.add(terrainGroup);
-  scene.add(facilityGroup);
-  scene.add(itemsGroup);
-  scene.add(robotGroup);
-
-  buildRobotModels();
-
-  // ActionEngine の状態ロード
-  if (window.ActionEngine && typeof window.ActionEngine.loadState === 'function') {
-    window.ActionEngine.loadState();
-  }
-
-  rebuildTerrainAndItems();
-  syncRobot3DPosition(true);
-  applyRobotBulbColor();
-  updateEnvironmentAndUI();
-  bindUIAndPointerEvents();
-
-  window.addEventListener('resize', () => {
-    if (!camera || !renderer) return;
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    cameraDirty = true;
-  });
-
-  requestAnimationFrame(animateLoop);
-}
-
-// ============================================================================
-// 【ロボット3Dモデル構築（boxサイコロ箱型 / stick 3D骨組み）】
-// ============================================================================
-function buildRobotModels() {
-  sharedBulbMat = new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    emissive: 0xfacc15,
-    emissiveIntensity: 0.45
-  });
-
-  // 1. サイコロ箱型（box）
-  robotBoxRoot = new THREE.Group();
-  const bodyMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8 });
-  const darkMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
-  const limbMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.16), bodyMat);
-  body.position.set(0, 0.11, 0);
-  robotBoxRoot.add(body);
-
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.02), darkMat);
-  visor.position.set(0, 0.13, 0.082);
-  robotBoxRoot.add(visor);
-
-  const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.024, 0.01), eyeMat);
-  eyeL.position.set(-0.036, 0.13, 0.094);
-  robotBoxRoot.add(eyeL);
-
-  const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.024, 0.01), eyeMat);
-  eyeR.position.set(0.036, 0.13, 0.094);
-  robotBoxRoot.add(eyeR);
-
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 12), sharedBulbMat);
-  bulb.position.set(0, 0.21, 0);
-  robotBoxRoot.add(bulb);
-
-  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.09, 0.038), limbMat);
-  armL.position.set(-0.11, 0.10, 0);
-  robotBoxRoot.add(armL);
-
-  const armR = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.09, 0.038), limbMat);
-  armR.position.set(0.11, 0.10, 0);
-  robotBoxRoot.add(armR);
-
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.06), darkMat);
-  legL.position.set(-0.045, 0.025, 0);
-  robotBoxRoot.add(legL);
-
-  const legR = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.06), darkMat);
-  legR.position.set(0.045, 0.025, 0);
-  robotBoxRoot.add(legR);
-
-  boxParts = { body, armL, armR, legL, legR, bulb };
-  robotGroup.add(robotBoxRoot);
-
-  // 2. 3D骨組み（stick：◯関節と線）
-  robotStickRoot = new THREE.Group();
-  const jointMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8 });
-  const boneMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
-  const jGeo = new THREE.SphereGeometry(0.022, 10, 10);
-
-  const pelvis = new THREE.Group();
-  pelvis.position.set(0, 0.09, 0);
-  robotStickRoot.add(pelvis);
-
-  const torso = new THREE.Group();
-  pelvis.add(torso);
-  const spineMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.08, 8), boneMat);
-  spineMesh.position.set(0, 0.04, 0);
-  torso.add(spineMesh);
-
-  const head = new THREE.Group();
-  head.position.set(0, 0.095, 0);
-  torso.add(head);
-  const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 12), jointMat);
-  head.add(headSphere);
-  const stickBulb = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 10), sharedBulbMat);
-  stickBulb.position.set(0, 0.052, 0);
-  head.add(stickBulb);
-
-  const makeArm = (side) => {
-    const sh = new THREE.Group();
-    sh.position.set(side * 0.045, 0.075, 0);
-    torso.add(sh);
-    sh.add(new THREE.Mesh(jGeo, jointMat));
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.05, 8), boneMat);
-    upper.position.set(0, -0.025, 0);
-    sh.add(upper);
-
-    const el = new THREE.Group();
-    el.position.set(0, -0.05, 0);
-    sh.add(el);
-    el.add(new THREE.Mesh(jGeo, jointMat));
-    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.048, 8), boneMat);
-    lower.position.set(0, -0.024, 0);
-    el.add(lower);
-    return { sh, el };
-  };
-
-  const makeLeg = (side) => {
-    const hip = new THREE.Group();
-    hip.position.set(side * 0.028, 0, 0);
-    pelvis.add(hip);
-    hip.add(new THREE.Mesh(jGeo, jointMat));
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.045, 8), boneMat);
-    thigh.position.set(0, -0.0225, 0);
-    hip.add(thigh);
-
-    const knee = new THREE.Group();
-    knee.position.set(0, -0.045, 0);
-    hip.add(knee);
-    knee.add(new THREE.Mesh(jGeo, jointMat));
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.045, 8), boneMat);
-    shin.position.set(0, -0.0225, 0);
-    knee.add(shin);
-    return { hip, knee };
-  };
-
-  const armLStick = makeArm(-1);
-  const armRStick = makeArm(1);
-  const legLStick = makeLeg(-1);
-  const legRStick = makeLeg(1);
-
-  stickParts = {
-    pelvis, torso, head,
-    shL: armLStick.sh, elL: armLStick.el,
-    shR: armRStick.sh, elR: armRStick.el,
-    hipL: legLStick.hip, kneeL: legLStick.knee,
-    hipR: legRStick.hip, kneeR: legRStick.knee
-  };
-  robotGroup.add(robotStickRoot);
-}
-
-// ============================================================================
-// 【地形・施設・看板・湧き水・アイテム再構築】
-// ============================================================================
-function clearGroup(grp) {
-  if (!grp) return;
-  while (grp.children.length > 0) {
-    const ch = grp.children[0];
-    grp.remove(ch);
-  }
-}
+const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+const tempColor = new THREE.Color();
+let subVoxelsMeta = [];
 
 function rebuildTerrainAndItems() {
   const VW = window.VoxelWorld;
-  if (!VW || !terrainGroup || !facilityGroup || !itemsGroup) return;
+  if (!VW) return;
+
+  while (itemGroup.children.length) itemGroup.remove(itemGroup.children[0]);
+  subVoxelsMeta = [];
+
+  const colors = VW.CONST.BLOCK_COLOR;
   const B = VW.CONST.BLOCK;
-  const SUB = VW.CONST.SUB_SIZE;
+  const { MIN_X, MAX_X, MIN_Z, MAX_Z } = VW.CONST;
+  let subIdx = 0;
 
-  clearGroup(terrainGroup);
-  clearGroup(facilityGroup);
-  clearGroup(itemsGroup);
-
-  // 1. 露出ボクセルをブロック種別ごとに InstancedMesh で高速描画
-  const buckets = {};
   VW.forEachExposedVoxel((x, y, z, id, wx, wy, wz) => {
-    if (!buckets[id]) buckets[id] = [];
-    buckets[id].push({ wx, wy, wz });
+    if (subIdx >= MAX_SUB_INSTANCES) return;
+    const hex = colors[id] || 0xd4a373;
+    const shade = (id === B.LOOSE_SOIL) ? (((x + y + z) % 2 === 0) ? 1.0 : 0.94) : 1.0;
+    tempColor.setHex(hex).multiplyScalar(shade);
+    opaqueSubMesh.setColorAt(subIdx, tempColor);
+    translucentSubMesh.setColorAt(subIdx, tempColor);
+
+    const fullMat = new THREE.Matrix4().makeTranslation(wx, wy, wz);
+    opaqueSubMesh.setMatrixAt(subIdx, fullMat);
+    translucentSubMesh.setMatrixAt(subIdx, zeroMatrix);
+
+    const isOuterWall = (x === MIN_X || x === MAX_X || z === MIN_Z || z === MAX_Z);
+    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, isOuterWall, fullMat, mode: 'opaque' });
+    subIdx++;
   });
 
-  const dummy = new THREE.Object3D();
-  Object.keys(buckets).forEach(k => {
-    const id = Number(k);
-    const list = buckets[id];
-    if (!list.length) return;
-    const geo = (id === B.GEM) ? sharedGemGeo : (id === B.LOOSE_SOIL ? sharedLooseGeo : sharedBoxGeo);
-    const mat = getVoxelMaterial(id);
-    const inst = new THREE.InstancedMesh(geo, mat, list.length);
-    for (let i = 0; i < list.length; i++) {
-      dummy.position.set(list[i].wx, list[i].wy, list[i].wz);
-      dummy.rotation.set(0, id === B.GEM ? 0.5 : 0, 0);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    terrainGroup.add(inst);
-  });
+  opaqueSubMesh.count = subIdx;
+  opaqueSubMesh.instanceMatrix.needsUpdate = true;
+  if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
 
-  // 2. 交換所（西端）
-  const ex = VW.EXCHANGE_SPOT;
-  const exRect = VW.getFootprintRect(ex.x, ex.z, ex.wRank);
-  const exW = ex.wRank * SUB;
-  const exH = ex.roofH * SUB;
-  const exMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(exW, exH, exW),
-    new THREE.MeshLambertMaterial({ color: 0xd97706 })
-  );
-  exMesh.position.set(exRect.centerWX, ex.baseY * SUB + exH * 0.5, exRect.centerWZ);
-  facilityGroup.add(exMesh);
+  translucentSubMesh.count = subIdx;
+  translucentSubMesh.instanceMatrix.needsUpdate = true;
+  if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
+  translucentSubMesh.visible = false;
 
-  const exTop = new THREE.Mesh(
-    new THREE.BoxGeometry(exW + 0.04, 0.05, exW + 0.04),
-    new THREE.MeshLambertMaterial({ color: 0xfef3c7 })
-  );
-  exTop.position.set(exRect.centerWX, ex.baseY * SUB + exH + 0.025, exRect.centerWZ);
-  facilityGroup.add(exTop);
-
-  // カウンター上の水ペットボトル＆おにぎり飾り
-  const bottleDeco = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.032, 0.11, 10),
-    new THREE.MeshLambertMaterial({ color: 0x38bdf8 })
-  );
-  bottleDeco.position.set(exRect.centerWX - 0.08, ex.baseY * SUB + exH + 0.10, exRect.centerWZ);
-  facilityGroup.add(bottleDeco);
-
-  const onigiriDeco = new THREE.Mesh(
-    new THREE.ConeGeometry(0.05, 0.09, 3),
-    new THREE.MeshLambertMaterial({ color: 0xf8fafc })
-  );
-  onigiriDeco.position.set(exRect.centerWX + 0.08, ex.baseY * SUB + exH + 0.09, exRect.centerWZ);
-  facilityGroup.add(onigiriDeco);
-
-  const depSoil = (window.ActionEngine && window.ActionEngine.state) ? (window.ActionEngine.state.exchangeSoilDeposited || 0) : 0;
-  const exSprite = createCanvasSprite(
-    [`🏪 交換所 (土${depSoil}/${ex.needSoil})`, '💧🍙:土5 / ⛲:💎1'],
-    { border: '#f59e0b', titleColor: '#b45309' }
-  );
-  exSprite.position.set(exRect.centerWX, ex.baseY * SUB + exH + 0.48, exRect.centerWZ);
-  facilityGroup.add(exSprite);
-
-  // 3. 保管庫（東端）
-  const stSpot = VW.STORAGE_SPOT;
-  const stRect = VW.getFootprintRect(stSpot.x, stSpot.z, stSpot.wRank);
-  const stW = stSpot.wRank * SUB;
-  const stH = stSpot.roofH * SUB;
-  const stMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(stW, stH, stW),
-    new THREE.MeshLambertMaterial({ color: 0x475569 })
-  );
-  stMesh.position.set(stRect.centerWX, stSpot.baseY * SUB + stH * 0.5, stRect.centerWZ);
-  facilityGroup.add(stMesh);
-
-  const stLid = new THREE.Mesh(
-    new THREE.BoxGeometry(stW + 0.04, 0.06, stW + 0.04),
-    new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
-  );
-  stLid.position.set(stRect.centerWX, stSpot.baseY * SUB + stH + 0.03, stRect.centerWZ);
-  facilityGroup.add(stLid);
-
-  const stSoil = (window.ActionEngine && window.ActionEngine.state?.storage) ? (window.ActionEngine.state.storage.soil || 0) : 0;
-  const stGem  = (window.ActionEngine && window.ActionEngine.state?.storage) ? (window.ActionEngine.state.storage.gem || 0) : 0;
-  const stSprite = createCanvasSprite(
-    ['📦 保管庫 (無限)', `🟫:${stSoil}  💎:${stGem}`],
-    { border: '#64748b', titleColor: '#1e293b' }
-  );
-  stSprite.position.set(stRect.centerWX, stSpot.baseY * SUB + stH + 0.48, stRect.centerWZ);
-  facilityGroup.add(stSprite);
-
-  // 4. 初期1×1×1看板（確認すると消滅）
-  const signPos = (typeof VW.getSignPos === 'function') ? VW.getSignPos() : null;
-  if (signPos) {
-    const signMesh = buildSignMesh(
-      VW.voxelToWorldX(signPos.x),
-      signPos.y * SUB,
-      VW.voxelToWorldZ(signPos.z)
-    );
-    facilityGroup.add(signMesh);
-  }
-
-  // 5. 1×1×1設置型湧き水
-  const springMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.82 });
-  const springTopMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
-  VW.getPlacedSprings().forEach(sp => {
-    const wx = VW.voxelToWorldX(sp.x);
-    const wy = sp.y * SUB + 0.10;
-    const wz = VW.voxelToWorldZ(sp.z);
-    const box = new THREE.Mesh(sharedBoxGeo, springMat);
-    box.position.set(wx, wy, wz);
-    facilityGroup.add(box);
-
-    const rim = new THREE.Mesh(new THREE.RingGeometry(0.035, 0.075, 16), springTopMat);
-    rim.rotation.x = -Math.PI / 2;
-    rim.position.set(wx, sp.y * SUB + 0.205, wz);
-    facilityGroup.add(rim);
-  });
-
-  // 6. 地面に置かれたアイテム（ドロップ品）
+  // 地上ドロップアイテム描画
   (VW.items || []).forEach(it => {
     if (!it || it.count <= 0) return;
     const wx = VW.voxelToWorldX(it.x);
-    const wy = it.y * SUB + 0.06;
+    const wy = VW.voxelToWorldY(it.y);
     const wz = VW.voxelToWorldZ(it.z);
     let mesh;
     if (it.id === 'water_bottle') {
-      mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.10, 8), new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }));
+      mesh = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.16, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+      body.position.y = 0.08;
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.035, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      cap.position.y = 0.175;
+      mesh.add(body, cap);
     } else if (it.id === 'onigiri') {
-      mesh = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.09, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      mesh = new THREE.Group();
+      const rice = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.16, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      rice.position.y = 0.08;
+      const nori = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.075, 0.11), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+      nori.position.y = 0.04;
+      mesh.add(rice, nori);
     } else if (it.id === 'gem') {
-      mesh = new THREE.Mesh(sharedGemGeo, getVoxelMaterial(B.GEM));
+      mesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.095, 0),
+        new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
+      );
+      mesh.position.y = 0.10;
     } else if (it.id === 'spring_item') {
-      mesh = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+      mesh = new THREE.Group();
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.16), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+      frame.position.y = 0.07;
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.16, 0.13), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+      core.position.y = 0.08;
+      mesh.add(frame, core);
+    } else if (it.id === 'flower') {
+      mesh = new THREE.Group();
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.04), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      stem.position.y = 0.08;
+      const petal = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.16), new THREE.MeshLambertMaterial({ color: 0xf472b6 }));
+      petal.position.y = 0.18;
+      mesh.add(stem, petal);
+    } else if (it.id === 'stone') {
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.18), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+      mesh.position.y = 0.07;
+    } else if (it.id === 'oil') {
+      mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.18, 10), new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
+      mesh.position.y = 0.09;
+    } else if (it.id === 'grass') {
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.18), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      mesh.position.y = 0.08;
     } else {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.09), new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.10, 0.12), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
+      mesh.position.y = 0.05;
     }
     mesh.position.set(wx, wy, wz);
-    itemsGroup.add(mesh);
+    itemGroup.add(mesh);
   });
+
+  buildPlacedSprings();
+  buildExchangeSpot();
+  buildStorageSpot();
+  buildSignBoard();
+  cameraDirty = true;
 }
 
+// --- 海・滝・泡・亀・星空 ---
+const seaCanvas = document.createElement('canvas');
+seaCanvas.width = 256; seaCanvas.height = 256;
+const sCtx = seaCanvas.getContext('2d');
+const radGrad = sCtx.createRadialGradient(128, 128, 40, 128, 128, 128);
+radGrad.addColorStop(0.0, 'rgba(125,211,252,0.95)');
+radGrad.addColorStop(0.65, 'rgba(56,189,248,0.92)');
+radGrad.addColorStop(0.90, 'rgba(186,230,253,0.96)');
+radGrad.addColorStop(1.0, 'rgba(255,255,255,1.0)');
+sCtx.fillStyle = radGrad; sCtx.fillRect(0, 0, 256, 256);
+sCtx.fillStyle = 'rgba(255,255,255,0.72)';
+for (let i = 0; i < 55; i++) {
+  const ang = (i / 55) * Math.PI * 2 + (i % 3) * 0.4, dist = 76 + (i * 17 % 48);
+  sCtx.beginPath(); sCtx.arc(128 + Math.cos(ang) * dist, 128 + Math.sin(ang) * dist, 2 + (i % 4) * 1.3, 0, Math.PI * 2); sCtx.fill();
+}
+sCtx.clearRect(65, 65, 126, 126);
+sCtx.strokeStyle = '#d4a373'; sCtx.lineWidth = 5;
+sCtx.strokeRect(65, 65, 126, 126);
+
+const seaGeo = new THREE.CircleGeometry(5.1, 48); seaGeo.rotateX(-Math.PI / 2);
+const seaMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(seaCanvas), transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
+const seaMesh = new THREE.Mesh(seaGeo, seaMat);
+seaMesh.position.y = WATER_SURFACE_Y;
+scene.add(seaMesh);
+
+const wfCanvas = document.createElement('canvas');
+wfCanvas.width = 256; wfCanvas.height = 256;
+const wfCtx = wfCanvas.getContext('2d');
+wfCtx.fillStyle = '#58c4f6'; wfCtx.fillRect(0, 0, 256, 256);
+for (let i = 0; i < 36; i++) {
+  const x = (i * 7) % 256, y = (i * 37) % 256, w = 3 + (i % 3) * 2, h = 45 + (i % 4) * 22;
+  wfCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.55)' : 'rgba(224,242,254,0.45)';
+  wfCtx.fillRect(x, y, w, h); if (y + h > 256) wfCtx.fillRect(x, y - 256, w, h);
+}
+wfCtx.fillStyle = 'rgba(255,255,255,0.82)';
+for (let i = 0; i < 28; i++) {
+  wfCtx.beginPath(); wfCtx.ellipse((i * 29 + 11) % 240 + 8, (i * 43 + 7) % 240 + 8, 6 + (i % 4) * 3, 2.5 + (i % 2) * 1.5, 0, 0, Math.PI * 2); wfCtx.fill();
+}
+const wfTex = new THREE.CanvasTexture(wfCanvas);
+wfTex.wrapS = THREE.RepeatWrapping; wfTex.wrapT = THREE.RepeatWrapping; wfTex.repeat.set(3, 1.5);
+const waterfallMat = new THREE.MeshBasicMaterial({ map: wfTex, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false });
+const waterfallMesh = new THREE.Mesh(new THREE.CylinderGeometry(5.1, 5.2, 7.45, 48, 1, true), waterfallMat);
+waterfallMesh.position.y = -4.125;
+scene.add(waterfallMesh);
+
+const foamRingGeo = new THREE.RingGeometry(3.8, 6.3, 48); foamRingGeo.rotateX(-Math.PI / 2);
+const foamRingMesh = new THREE.Mesh(foamRingGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+foamRingMesh.position.y = -7.85; scene.add(foamRingMesh);
+
+const mistGeo = new THREE.CircleGeometry(14, 36); mistGeo.rotateX(-Math.PI / 2);
+const mistMesh = new THREE.Mesh(mistGeo, new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.78, side: THREE.DoubleSide }));
+mistMesh.position.y = -7.95; scene.add(mistMesh);
+
+const turtleGroup = new THREE.Group();
+const sMain = new THREE.MeshLambertMaterial({ color: 0xd6bfa3 }), sDark = new THREE.MeshLambertMaterial({ color: 0xb89f80 }), sAcc = new THREE.MeshLambertMaterial({ color: 0xe7d8c5 });
+turtleGroup.add(new THREE.Mesh(new THREE.BoxGeometry(6.4, 1.4, 7.4), sMain));
+const shMid = new THREE.Mesh(new THREE.BoxGeometry(5.0, 1.1, 5.8), sDark); shMid.position.y = 1.1; turtleGroup.add(shMid);
+const shTop = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.8, 4.0), sAcc); shTop.position.y = 1.9; turtleGroup.add(shTop);
+const tHead = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.3, 2.0), sMain); tHead.position.set(0, 0.2, 4.4); turtleGroup.add(tHead);
+[[3.8,-0.2,2.4,0.3],[-3.8,-0.2,2.4,-0.3],[3.6,-0.2,-2.4,-0.2],[-3.6,-0.2,-2.4,0.2]].forEach(fc => {
+  const fl = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.45, 1.5), sDark); fl.position.set(fc[0], fc[1], fc[2]); fl.rotation.y = fc[3]; turtleGroup.add(fl);
+});
+turtleGroup.position.y = -10.4; scene.add(turtleGroup);
+
+const skyGroup = new THREE.Group(); scene.add(skyGroup);
+const starGeo = new THREE.BufferGeometry(), starPos = [];
+for (let i = 0; i < 420; i++) {
+  const theta = Math.random() * 2 * Math.PI, phi = Math.acos(2 * Math.random() - 1), r = 46;
+  starPos.push(r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+}
+starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
+const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.45, transparent: true, opacity: 0.75 });
+skyGroup.add(new THREE.Points(starGeo, starMat));
+
 // ============================================================================
-// 【ロボット位置・体格同期＆ターンアニメーション】
+// 【キャラ骨格コア（🎲サイコロ箱型 ＆ 🦴本番3D骨組みリグ・完全保持）】
 // ============================================================================
-function getRobotTargetWorldPos(posObj = null) {
+const robotGroup = new THREE.Group();
+const robotPoseGroup = new THREE.Group();
+robotGroup.add(robotPoseGroup);
+scene.add(robotGroup);
+
+const matMainBlue   = new THREE.MeshLambertMaterial({ color: 0x38bdf8 });
+const matLightBlue  = new THREE.MeshLambertMaterial({ color: 0xbae6fd });
+const matDarkLimb   = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+const matStickJoint = new THREE.MeshLambertMaterial({ color: 0xfef08a });
+const matStickBone  = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+const matStickFrame = new THREE.MeshLambertMaterial({ color: 0x7dd3fc });
+const sharedBulbMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+
+// A. 🎲 サイコロ箱型モデル（boxRigGroup）
+const boxRigGroup = new THREE.Group();
+robotPoseGroup.add(boxRigGroup);
+
+const boxBody = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.32), matMainBlue);
+boxBody.position.y = 0.34;
+boxRigGroup.add(boxBody);
+
+const boxHeadPivot = new THREE.Group();
+boxHeadPivot.position.set(0, 0.56, 0);
+boxRigGroup.add(boxHeadPivot);
+
+const boxHead = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.36, 0.36), matLightBlue);
+boxHead.position.y = 0.18;
+boxHeadPivot.add(boxHead);
+
+const boxEyeL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.10, 0.05), matDarkLimb);
+boxEyeL.position.set(-0.09, 0.19, 0.18);
+boxHeadPivot.add(boxEyeL);
+
+const boxEyeR = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.10, 0.05), matDarkLimb);
+boxEyeR.position.set(0.09, 0.19, 0.18);
+boxHeadPivot.add(boxEyeR);
+
+const boxBulb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), sharedBulbMat);
+boxBulb.position.y = 0.42;
+boxHeadPivot.add(boxBulb);
+
+const boxArmLPivot = new THREE.Group();
+boxArmLPivot.position.set(-0.27, 0.50, 0);
+const boxArmL = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.32, 0.12), matDarkLimb);
+boxArmL.position.y = -0.15;
+boxArmLPivot.add(boxArmL);
+boxRigGroup.add(boxArmLPivot);
+
+const boxArmRPivot = new THREE.Group();
+boxArmRPivot.position.set(0.27, 0.50, 0);
+const boxArmR = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.32, 0.12), matDarkLimb);
+boxArmR.position.y = -0.15;
+boxArmRPivot.add(boxArmR);
+boxRigGroup.add(boxArmRPivot);
+
+const boxTool = new THREE.Group();
+const boxToolBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.32, 0.04), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
+boxToolBar.position.set(0, -0.26, 0.12); boxToolBar.rotation.x = Math.PI / 2.5;
+const boxToolHead = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.05, 0.05), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+boxToolHead.position.set(0, -0.26, 0.24);
+boxTool.add(boxToolBar, boxToolHead);
+boxTool.visible = false;
+boxArmRPivot.add(boxTool);
+
+const boxLegLPivot = new THREE.Group();
+boxLegLPivot.position.set(-0.11, 0.15, 0);
+const boxLegL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.15, 0.14), matDarkLimb);
+boxLegL.position.y = -0.07;
+boxLegLPivot.add(boxLegL);
+boxRigGroup.add(boxLegLPivot);
+
+const boxLegRPivot = new THREE.Group();
+boxLegRPivot.position.set(0.11, 0.15, 0);
+const boxLegR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.15, 0.14), matDarkLimb);
+boxLegR.position.y = -0.07;
+boxLegRPivot.add(boxLegR);
+boxRigGroup.add(boxLegRPivot);
+
+// B. 🦴 本番3D骨組みモデル（stickRigGroup）
+const stickRigGroup = new THREE.Group();
+robotPoseGroup.add(stickRigGroup);
+const SB = {};
+
+function makeSphereJoint(r = 0.042) { return new THREE.Mesh(new THREE.SphereGeometry(r, 10, 10), matStickJoint); }
+function makeStickRod(len = 0.16, r = 0.022) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 8), matStickBone);
+  m.position.y = -len / 2;
+  return m;
+}
+
+SB.pelvis = new THREE.Group(); SB.pelvis.position.set(0, 0.38, 0); stickRigGroup.add(SB.pelvis);
+SB.pelvis.add(makeSphereJoint(0.048));
+const pelvisBar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 8), matStickFrame);
+pelvisBar.rotation.z = Math.PI / 2; SB.pelvis.add(pelvisBar);
+
+SB.chest = new THREE.Group(); SB.pelvis.add(SB.chest);
+const spineRod = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.020, 0.26, 8), matStickBone);
+spineRod.position.y = 0.13; SB.chest.add(spineRod);
+const ribCage = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.09, 0.20, 10), matStickFrame);
+ribCage.scale.set(1.0, 1.0, 0.62); ribCage.position.y = 0.15; SB.chest.add(ribCage);
+const chestJoint = makeSphereJoint(0.042); chestJoint.position.y = 0.15; SB.chest.add(chestJoint);
+const clavicleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.38, 8), matStickBone);
+clavicleBar.rotation.z = Math.PI / 2; clavicleBar.position.y = 0.25; SB.chest.add(clavicleBar);
+
+SB.neck = new THREE.Group(); SB.neck.position.set(0, 0.26, 0); SB.chest.add(SB.neck);
+SB.neck.add(makeSphereJoint(0.036));
+const neckRod = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.06, 8), matStickBone);
+neckRod.position.y = 0.03; SB.neck.add(neckRod);
+
+SB.head = new THREE.Group(); SB.head.position.set(0, 0.06, 0); SB.neck.add(SB.head);
+const stickHeadMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), matStickBone);
+stickHeadMesh.scale.set(0.88, 1.12, 0.92); stickHeadMesh.position.y = 0.14; SB.head.add(stickHeadMesh);
+const faceCrossV = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.24, 0.02), matDarkLimb);
+faceCrossV.position.set(0, 0.14, 0.125); SB.head.add(faceCrossV);
+const faceCrossH = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.018, 0.02), matDarkLimb);
+faceCrossH.position.set(0, 0.15, 0.125); SB.head.add(faceCrossH);
+const stickBulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), sharedBulbMat);
+stickBulb.position.y = 0.33; SB.head.add(stickBulb);
+
+SB.shoulderL = new THREE.Group(); SB.shoulderL.position.set(-0.19, 0.25, 0); SB.chest.add(SB.shoulderL);
+SB.shoulderL.add(makeSphereJoint(0.044), makeStickRod(0.16, 0.022));
+SB.elbowL = new THREE.Group(); SB.elbowL.position.set(0, -0.16, 0); SB.shoulderL.add(SB.elbowL);
+SB.elbowL.add(makeSphereJoint(0.038), makeStickRod(0.15, 0.020));
+SB.wristL = new THREE.Group(); SB.wristL.position.set(0, -0.15, 0); SB.elbowL.add(SB.wristL);
+SB.wristL.add(makeSphereJoint(0.034));
+const palmL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.07), matStickFrame); palmL.position.y = -0.04; SB.wristL.add(palmL);
+
+SB.shoulderR = new THREE.Group(); SB.shoulderR.position.set(0.19, 0.25, 0); SB.chest.add(SB.shoulderR);
+SB.shoulderR.add(makeSphereJoint(0.044), makeStickRod(0.16, 0.022));
+SB.elbowR = new THREE.Group(); SB.elbowR.position.set(0, -0.16, 0); SB.shoulderR.add(SB.elbowR);
+SB.elbowR.add(makeSphereJoint(0.038), makeStickRod(0.15, 0.020));
+SB.wristR = new THREE.Group(); SB.wristR.position.set(0, -0.15, 0); SB.elbowR.add(SB.wristR);
+SB.wristR.add(makeSphereJoint(0.034));
+const palmR = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.07), matStickFrame); palmR.position.y = -0.04; SB.wristR.add(palmR);
+
+const stickTool = new THREE.Group();
+const sToolBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.34, 8), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
+sToolBar.position.set(0, -0.04, 0.14); sToolBar.rotation.x = Math.PI / 2.2;
+const sToolHead = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.045, 0.05), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+sToolHead.position.set(0, -0.04, 0.28);
+stickTool.add(sToolBar, sToolHead); stickTool.visible = false; SB.wristR.add(stickTool);
+
+SB.hipL = new THREE.Group(); SB.hipL.position.set(-0.11, -0.02, 0); SB.pelvis.add(SB.hipL);
+SB.hipL.add(makeSphereJoint(0.044), makeStickRod(0.17, 0.025));
+SB.kneeL = new THREE.Group(); SB.kneeL.position.set(0, -0.17, 0); SB.hipL.add(SB.kneeL);
+SB.kneeL.add(makeSphereJoint(0.040), makeStickRod(0.16, 0.022));
+SB.ankleL = new THREE.Group(); SB.ankleL.position.set(0, -0.16, 0); SB.kneeL.add(SB.ankleL);
+SB.ankleL.add(makeSphereJoint(0.034));
+const stickFootL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matStickFrame); stickFootL.position.set(0, -0.02, 0.03); SB.ankleL.add(stickFootL);
+
+SB.hipR = new THREE.Group(); SB.hipR.position.set(0.11, -0.02, 0); SB.pelvis.add(SB.hipR);
+SB.hipR.add(makeSphereJoint(0.044), makeStickRod(0.17, 0.025));
+SB.kneeR = new THREE.Group(); SB.kneeR.position.set(0, -0.17, 0); SB.hipR.add(SB.kneeR);
+SB.kneeR.add(makeSphereJoint(0.040), makeStickRod(0.16, 0.022));
+SB.ankleR = new THREE.Group(); SB.ankleR.position.set(0, -0.16, 0); SB.kneeR.add(SB.ankleR);
+SB.ankleR.add(makeSphereJoint(0.034));
+const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matStickFrame); stickFootR.position.set(0, -0.02, 0.03); SB.ankleR.add(stickFootR);
+
+function getTargetCharacterWorldPos() {
   const VW = window.VoxelWorld;
-  const p = posObj || (ROBOT && ROBOT.pos) || { x: 2, y: 0, z: 2 };
+  const AE = window.ActionEngine;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const rect = VW.getFootprintRect(p.x, p.z, bSpec.reqWidth);
-  const subY = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater && !posObj)
-    ? (VW.CONST.SEA_SURFACE_Y - (window.ActionEngine.state.diveDepth || 0))
-    : p.y;
-  return { x: rect.centerWX, y: subY * VW.CONST.SUB_SIZE, z: rect.centerWZ };
+  const pos = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: ROBOT.pos.x, y: ROBOT.pos.y, z: ROBOT.pos.z };
+  const inWater = Boolean(AE && AE.state && AE.state.inWater);
+  const onBuilding = !inWater && Boolean(AE && AE.state && AE.state.onBuilding);
+
+  const rect = VW ? VW.getFootprintRect(pos.x, pos.z, bSpec.reqWidth) : { centerWX: 0, centerWZ: 0 };
+  const groundY = inWater ? (pos.y * 0.20 - 0.10) : (pos.y * 0.20);
+
+  return { x: rect.centerWX, y: groundY, z: rect.centerWZ, gridY: pos.y, inWater, onBuilding };
 }
 
-function applyRobotBodyScale() {
-  if (!robotGroup || !ROBOT) return;
+function applyRobotPoseGroupBlend(waterBlend, sSpec) {
+  const b = Math.max(0, Math.min(1, Number(waterBlend) || 0));
+  robotPoseGroup.rotation.x = (Math.PI / 2) * b;
+  robotPoseGroup.position.set(0, 0.18 * sSpec.scaleY * b, -0.35 * sSpec.scaleY * b);
+}
+
+function applyRobotPoseGroupTransform(posture, inWater, sSpec) {
+  const isSwimOrCrawl = (posture === 'crawl' || posture === 'swim' || posture === 'dive' || inWater);
+  currentPoseWaterBlend = isSwimOrCrawl ? 1 : 0;
+  applyRobotPoseGroupBlend(currentPoseWaterBlend, sSpec);
+}
+
+function syncRobot3DPosition(instant = false) {
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const isCrawl = (ROBOT.posture === 'crawl');
+  const target = getTargetCharacterWorldPos();
 
-  const sy = (sSpec.subH * (isCrawl ? 0.65 : 1.0));
-  const sx = bSpec.reqWidth * 0.92;
-  const sz = bSpec.reqWidth * 0.92;
-  robotGroup.scale.set(sx, sy, sz);
+  if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) clearEmotionRevertTimer();
 
-  if (robotBoxRoot) robotBoxRoot.visible = (ROBOT.rigType !== 'stick');
-  if (robotStickRoot) robotStickRoot.visible = (ROBOT.rigType === 'stick');
-}
-
-function syncRobot3DPosition(immediate = false) {
-  if (!robotGroup || !ROBOT) return;
-  applyRobotBodyScale();
-  const wp = getRobotTargetWorldPos();
-  if (immediate || !turnAnim.active) {
-    robotGroup.position.set(wp.x, wp.y, wp.z);
-    robotGroup.rotation.y = Number.isFinite(ROBOT.rotY) ? ROBOT.rotY : Math.PI;
+  if (instant || !visualPosInitialized) {
+    clearWalkAnimationState();
+    clearEmotionRevertTimer();
+    currentVisualPos.set(target.x, target.y, target.z);
+    robotGroup.position.copy(currentVisualPos);
+    robotGroup.rotation.y = ROBOT.rotY || 0;
+    visualPosInitialized = true;
   }
-  updateAllCamerasTransform();
-}
 
-function spawnWaterSplash(wx, wy, wz) {
-  const mat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.9 });
-  const geo = new THREE.SphereGeometry(0.035, 6, 6);
-  for (let i = 0; i < 8; i++) {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(wx, wy + 0.04, wz);
-    const ang = (Math.PI * 2 * i) / 8;
-    scene.add(m);
-    splashParticles.push({
-      mesh: m,
-      vx: Math.cos(ang) * 0.018,
-      vy: 0.035 + Math.random() * 0.02,
-      vz: Math.sin(ang) * 0.018,
-      life: 1.0
-    });
-  }
-}
+  const isStick = (ROBOT.rigType === 'stick');
+  stickRigGroup.visible = isStick;
+  boxRigGroup.visible = !isStick;
+  robotPoseGroup.scale.set(bSpec.scaleX, sSpec.scaleY, bSpec.scaleZ);
 
-window.playRobotTurnMotion = function(opts = {}) {
-  const steps = Array.isArray(opts.stepPath) ? opts.stepPath : [];
-  turnAnim.finalEmotion = opts.finalEmotion || 'normal';
-  turnAnim.keepEmotion = Boolean(opts.keepEmotion);
-  turnAnim.holdUntil = performance.now() + (Number(opts.holdMs) || 4500);
-  ROBOT.emotion = turnAnim.finalEmotion;
+  if (!isWalkingSteps) applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
   applyRobotBulbColor();
+}
 
-  if (!steps.length) {
-    turnAnim.active = false;
-    syncRobot3DPosition(true);
+function applyActiveStepRigPose(t, st, traj) {
+  const phaseTag = traj.phaseTag;
+  const lu = traj.localU;
+  const isStick = (ROBOT.rigType === 'stick');
+  const hFactor = Math.max(0.75, 1.35 - (st.hRank || 1) * 0.12);
+
+  boxTool.visible = false;
+  stickTool.visible = false;
+
+  if (phaseTag === 'swim' || phaseTag === 'land_approach' || phaseTag === 'water_settle') {
+    const sw = Math.sin(t * 7.8);
+    if (!isStick) {
+      boxRigGroup.position.set(0, Math.sin(t * 3.5) * 0.025, 0);
+      boxRigGroup.rotation.set(0, sw * 0.15, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 2.6, 0, 0);
+      boxArmLPivot.rotation.set(-2.3 + sw * 0.65, 0, 0.35);
+      boxArmRPivot.rotation.set(-2.3 - sw * 0.65, 0, -0.35);
+      boxLegLPivot.rotation.set(-sw * 0.55, 0, 0);
+      boxLegRPivot.rotation.set(sw * 0.55, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 + Math.sin(t * 3.5) * 0.025, 0);
+    SB.pelvis.rotation.set(0, sw * 0.12, 0); SB.chest.rotation.set(0, sw * 0.18, 0);
+    SB.neck.rotation.set(0, 0, 0); SB.head.rotation.set(-Math.PI / 2.5, 0, 0);
+    SB.shoulderL.rotation.set(-2.45 + sw * 0.72, 0, 0.35); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.45 - sw * 0.72, 0, -0.35); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.2 - sw * 0.55, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.4, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.2 + sw * 0.55, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.4, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
     return;
   }
 
-  turnAnim.active = true;
-  turnAnim.steps = steps;
-  turnAnim.stepIdx = 0;
-  turnAnim.stepT = 0;
-  turnAnim.fromPos = { x: robotGroup.position.x, y: robotGroup.position.y, z: robotGroup.position.z };
-  turnAnim.fromRot = robotGroup.rotation.y;
-  const first = steps[0];
-  turnAnim.toPos = getRobotTargetWorldPos({ x: first.x, y: first.y, z: first.z });
-  turnAnim.toRot = Number.isFinite(first.rotY) ? first.rotY : ROBOT.rotY;
-};
+  if (phaseTag === 'water_dive_out' || phaseTag === 'water_splash') {
+    const reach = phaseTag === 'water_dive_out' ? smooth01(lu) : 1.0;
+    if (!isStick) {
+      boxRigGroup.position.set(0, 0, 0); boxRigGroup.rotation.set(0.18 * reach, 0, 0);
+      boxHeadPivot.rotation.set(-0.45 * reach, 0, 0);
+      boxArmLPivot.rotation.set(-2.6 * reach, 0, 0.22); boxArmRPivot.rotation.set(-2.6 * reach, 0, -0.22);
+      boxLegLPivot.rotation.set(0.35 * reach, 0, 0); boxLegRPivot.rotation.set(0.25 * reach, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38, 0); SB.pelvis.rotation.set(0.15 * reach, 0, 0); SB.chest.rotation.set(0.18 * reach, 0, 0);
+    SB.neck.rotation.set(-0.25 * reach, 0, 0); SB.head.rotation.set(-0.35 * reach, 0, 0);
+    SB.shoulderL.rotation.set(-2.7 * reach, 0, 0.20); SB.elbowL.rotation.set(-0.15, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.7 * reach, 0, -0.20); SB.elbowR.rotation.set(-0.15, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(0.25 * reach, 0, 0); SB.kneeL.rotation.set(0.20 * reach, 0, 0); SB.ankleL.rotation.set(0.20 * reach, 0, 0);
+    SB.hipR.rotation.set(0.18 * reach, 0, 0); SB.kneeR.rotation.set(0.25 * reach, 0, 0); SB.ankleR.rotation.set(0.20 * reach, 0, 0);
+    return;
+  }
 
-// ============================================================================
-// 【カメラ管理（地上全体・地下全体・キャラ視点FPV）】
-// ============================================================================
-function getRobotFpvCameraParams() {
-  const VW = window.VoxelWorld;
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  const hRank = sSpec.subH || 1;
-  const wRank = bSpec.reqWidth || 1;
-  const isCrawl = (ROBOT.posture === 'crawl');
-  const effH = isCrawl ? Math.max(1, sSpec.crawlH) : hRank;
+  if (phaseTag === 'climb_approach' || phaseTag === 'climb_pull' || phaseTag === 'climb_mantle') {
+    const cyc = Math.sin(t * (9.5 + hFactor * 2.5));
+    const isPull = (phaseTag === 'climb_pull');
+    const isMantle = (phaseTag === 'climb_mantle');
+    const mantleEase = isMantle ? (1 - lu) : 1;
 
-  const eyeHeight = (effH * VW.CONST.SUB_SIZE) * 0.85 + 0.04;
-  const fov = 56 + (wRank - 1) * 7.5;
-  const basePitch = -0.06 - (hRank - 1) * 0.055;
-  return { eyeHeight, fov, basePitch, hRank, wRank };
+    if (!isStick) {
+      boxRigGroup.position.set(0, isPull ? Math.abs(cyc) * 0.025 : 0, 0);
+      boxRigGroup.rotation.set(isPull ? 0.22 : (0.28 * mantleEase), 0, isPull ? cyc * 0.08 : 0);
+      boxHeadPivot.rotation.set(isPull ? -0.35 : -0.15 * mantleEase, 0, 0);
+      boxArmLPivot.rotation.set(isPull ? (-1.95 + cyc * 0.55) : (-1.1 * mantleEase), 0, 0.14);
+      boxArmRPivot.rotation.set(isPull ? (-1.95 - cyc * 0.55) : (-1.1 * mantleEase), 0, -0.14);
+      boxLegLPivot.rotation.set(isPull ? (-0.65 - cyc * 0.40) : (-0.35 * mantleEase), 0, 0);
+      boxLegRPivot.rotation.set(isPull ? (-0.65 + cyc * 0.40) : (-0.35 * mantleEase), 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 - (isMantle ? 0.04 * mantleEase : 0.02), 0);
+    SB.pelvis.rotation.set(0.12 * mantleEase, isPull ? cyc * 0.08 : 0, isPull ? cyc * 0.05 : 0);
+    SB.chest.rotation.set(isPull ? 0.24 : (0.30 * mantleEase), isPull ? -cyc * 0.10 : 0, 0);
+    SB.neck.rotation.set(isPull ? -0.18 : 0, 0, 0); SB.head.rotation.set(isPull ? -0.28 : (-0.12 * mantleEase), 0, 0);
+    SB.shoulderL.rotation.set(isPull ? (-1.85 + cyc * 0.58) : (-1.15 * mantleEase), 0, 0.14);
+    SB.elbowL.rotation.set(isPull ? (-0.55 - Math.max(0, cyc) * 0.45) : (-0.45 * mantleEase), 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(isPull ? (-1.85 - cyc * 0.58) : (-1.15 * mantleEase), 0, -0.14);
+    SB.elbowR.rotation.set(isPull ? (-0.55 - Math.max(0, -cyc) * 0.45) : (-0.45 * mantleEase), 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    const legUpL = isPull ? (0.55 + Math.max(0, -cyc) * 0.55 * hFactor) : (0.45 * mantleEase);
+    const legUpR = isPull ? (0.55 + Math.max(0, cyc) * 0.55 * hFactor) : (0.45 * mantleEase);
+    SB.hipL.rotation.set(-legUpL, 0, 0); SB.kneeL.rotation.set(legUpL * 1.15, 0, 0); SB.ankleL.rotation.set(-0.25, 0, 0);
+    SB.hipR.rotation.set(-legUpR, 0, 0); SB.kneeR.rotation.set(legUpR * 1.15, 0, 0); SB.ankleR.rotation.set(-0.25, 0, 0);
+    return;
+  }
+
+  if (phaseTag === 'stairs_lift' || phaseTag === 'stairs_step') {
+    const liftAmt = (phaseTag === 'stairs_lift' ? Math.sin(lu * Math.PI * 0.5) : (1 - lu)) * Math.min(1.0, 0.65 * hFactor);
+    if (!isStick) {
+      boxRigGroup.position.set(0, liftAmt * 0.03, 0); boxRigGroup.rotation.set(0.12, 0, liftAmt * 0.04);
+      boxHeadPivot.rotation.set(-0.08, 0, 0);
+      boxArmLPivot.rotation.set(-0.30 * liftAmt, 0, 0.08); boxArmRPivot.rotation.set(0.28 * liftAmt, 0, -0.08);
+      boxLegLPivot.rotation.set(-0.78 * liftAmt, 0, 0); boxLegRPivot.rotation.set(0.24 * liftAmt, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 - 0.02 * (1 - liftAmt), 0);
+    SB.pelvis.rotation.set(0.06, 0.05 * liftAmt, 0.03 * liftAmt); SB.chest.rotation.set(0.14, -0.05 * liftAmt, 0);
+    SB.neck.rotation.set(-0.06, 0, 0); SB.head.rotation.set(-0.06, 0, 0);
+    SB.shoulderL.rotation.set(-0.28 * liftAmt, 0, 0.08); SB.elbowL.rotation.set(-0.32, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(0.32 * liftAmt, 0, -0.08); SB.elbowR.rotation.set(-0.38, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.92 * liftAmt, 0, 0); SB.kneeL.rotation.set(1.05 * liftAmt, 0, 0); SB.ankleL.rotation.set(-0.18 * liftAmt, 0, 0);
+    SB.hipR.rotation.set(0.22 * liftAmt, 0, 0); SB.kneeR.rotation.set(0.25, 0, 0); SB.ankleR.rotation.set(-0.10, 0, 0);
+    return;
+  }
+
+  if (phaseTag === 'drop_stepout' || phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'drop_land' || phaseTag === 'drop_land_high' || phaseTag === 'jump_air') {
+    const isAir = (phaseTag === 'drop_fall' || phaseTag === 'drop_fall_high' || phaseTag === 'jump_air');
+    const isHigh = (phaseTag === 'drop_fall_high' || phaseTag === 'drop_land_high');
+    const isLand = (phaseTag === 'drop_land' || phaseTag === 'drop_land_high');
+
+    if (isLand) {
+      const squat = Math.sin(lu * Math.PI) * (isHigh ? 1.0 : 0.55);
+      if (!isStick) {
+        boxRigGroup.position.set(0, -0.09 * squat, 0);
+        boxRigGroup.rotation.set(0.26 * squat, 0, isHigh ? Math.sin(lu * Math.PI * 2) * 0.08 : 0);
+        boxHeadPivot.rotation.set(-0.12 * squat, 0, 0);
+        boxArmLPivot.rotation.set(-0.45 * squat, 0, 0.35 * squat); boxArmRPivot.rotation.set(-0.45 * squat, 0, -0.35 * squat);
+        boxLegLPivot.rotation.set(-0.55 * squat, 0, 0); boxLegRPivot.rotation.set(-0.55 * squat, 0, 0);
+        return;
+      }
+      SB.pelvis.position.set(0, 0.38 - 0.11 * squat, 0);
+      SB.pelvis.rotation.set(0.12 * squat, 0, isHigh ? Math.sin(lu * Math.PI * 2) * 0.06 : 0);
+      SB.chest.rotation.set(0.28 * squat, 0, 0); SB.neck.rotation.set(-0.12 * squat, 0, 0); SB.head.rotation.set(-0.14 * squat, 0, 0);
+      SB.shoulderL.rotation.set(-0.40 * squat, 0, 0.25 + 0.35 * squat); SB.elbowL.rotation.set(-0.55 * squat, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+      SB.shoulderR.rotation.set(-0.40 * squat, 0, -0.25 - 0.35 * squat); SB.elbowR.rotation.set(-0.55 * squat, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+      SB.hipL.rotation.set(-0.85 * squat, 0, 0); SB.kneeL.rotation.set(1.45 * squat, 0, 0); SB.ankleL.rotation.set(-0.55 * squat, 0, 0);
+      SB.hipR.rotation.set(-0.85 * squat, 0, 0); SB.kneeR.rotation.set(1.45 * squat, 0, 0); SB.ankleR.rotation.set(-0.55 * squat, 0, 0);
+      return;
+    }
+
+    const spread = isAir ? (isHigh ? 1.05 : 0.72) : (0.35 * lu);
+    const flail = (isHigh && isAir) ? Math.sin(t * 18) * 0.28 : 0;
+    if (!isStick) {
+      boxRigGroup.position.set(0, 0, 0); boxRigGroup.rotation.set(isAir ? -0.06 : 0.10, 0, flail * 0.25);
+      boxHeadPivot.rotation.set(isAir ? 0.14 : 0.06, 0, 0);
+      boxArmLPivot.rotation.set(-0.45 * spread + flail, 0, 0.75 * spread); boxArmRPivot.rotation.set(-0.45 * spread - flail, 0, -0.75 * spread);
+      boxLegLPivot.rotation.set(-0.32 * spread + flail * 0.5, 0, 0); boxLegRPivot.rotation.set(0.24 * spread - flail * 0.5, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38, 0); SB.pelvis.rotation.set(isAir ? -0.05 : 0.08, 0, flail * 0.2);
+    SB.chest.rotation.set(isAir ? 0.06 : 0.14, 0, 0); SB.neck.rotation.set(0.08, 0, 0); SB.head.rotation.set(0.14, 0, 0);
+    SB.shoulderL.rotation.set(-0.45 * spread + flail, 0, 0.85 * spread); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-0.45 * spread - flail, 0, -0.85 * spread); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.45 * spread + flail * 0.4, 0, 0); SB.kneeL.rotation.set(0.55 * spread, 0, 0); SB.ankleL.rotation.set(0.15, 0, 0);
+    SB.hipR.rotation.set(0.18 * spread - flail * 0.4, 0, 0); SB.kneeR.rotation.set(0.35 * spread, 0, 0); SB.ankleR.rotation.set(0.15, 0, 0);
+    return;
+  }
+
+  if (st.posture === 'crawl') {
+    const cw = Math.sin(t * 5.8);
+    if (!isStick) {
+      boxRigGroup.position.set(0, cw * 0.015, 0); boxRigGroup.rotation.set(0, cw * 0.08, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 3, 0, 0);
+      boxArmLPivot.rotation.set(-2.1 + cw * 0.35, 0, 0.15); boxArmRPivot.rotation.set(-2.1 - cw * 0.35, 0, -0.15);
+      boxLegLPivot.rotation.set(-cw * 0.35, 0, 0); boxLegRPivot.rotation.set(cw * 0.35, 0, 0);
+      return;
+    }
+    SB.pelvis.position.set(0, 0.38 + cw * 0.015, 0); SB.pelvis.rotation.set(0, 0, 0); SB.chest.rotation.set(0, cw * 0.10, 0);
+    SB.neck.rotation.set(0, 0, 0); SB.head.rotation.set(-Math.PI / 2.8, 0, 0);
+    SB.shoulderL.rotation.set(-2.1 + cw * 0.36, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.1 - cw * 0.36, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.4 - cw * 0.32, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.4 + cw * 0.32, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    return;
+  }
+
+  const wSin = Math.sin(t * 6.4);
+  const wBounce = Math.abs(wSin) * 0.018;
+  const armSwing = wSin * 0.24;
+  const legSwing = wSin * 0.36;
+
+  if (!isStick) {
+    boxRigGroup.position.set(0, wBounce, 0); boxRigGroup.rotation.set(0.05, 0, wSin * 0.035);
+    boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
+    boxArmLPivot.rotation.set(-armSwing, 0, 0.05); boxArmRPivot.rotation.set(armSwing, 0, -0.05);
+    boxLegLPivot.rotation.set(legSwing, 0, 0); boxLegRPivot.rotation.set(-legSwing, 0, 0);
+    return;
+  }
+  SB.pelvis.position.set(0, 0.38 + wBounce, 0); SB.pelvis.rotation.set(0, wSin * 0.04, wSin * 0.03);
+  SB.chest.rotation.set(0.06, -wSin * 0.05, -wSin * 0.02); SB.neck.rotation.set(-0.02, 0, 0); SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
+  SB.shoulderL.rotation.set(-armSwing, 0, 0.06); SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+  SB.shoulderR.rotation.set(armSwing, 0, -0.06); SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+  const kL = 0.10 + Math.max(0, -wSin) * 0.34;
+  const kR = 0.10 + Math.max(0, wSin) * 0.34;
+  SB.hipL.rotation.set(legSwing - 0.06, 0, 0); SB.kneeL.rotation.set(kL, 0, 0); SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
+  SB.hipR.rotation.set(-legSwing - 0.06, 0, 0); SB.kneeR.rotation.set(kR, 0, 0); SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
 }
-window.getRobotFpvCameraParams = getRobotFpvCameraParams;
+
+function updateRobotUnifiedAnimation(t) {
+  const dt = (lastAnimElapsedTime === null) ? 0.016 : Math.min(0.05, Math.max(0.001, t - lastAnimElapsedTime));
+  lastAnimElapsedTime = t;
+  updateWaterSplash(dt);
+
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const target = getTargetCharacterWorldPos();
+
+  if (!visualPosInitialized) {
+    currentVisualPos.set(target.x, target.y, target.z);
+    visualPosInitialized = true;
+  }
+
+  if (isWalkingSteps) {
+    if (!activeStep) startNextQueuedStep();
+    if (activeStep) {
+      activeStep.elapsed += dt;
+      const u = Math.min(1, activeStep.elapsed / Math.max(0.05, activeStep.duration));
+      const traj = evaluateActiveStepTrajectory(activeStep, u, sSpec.scaleY);
+
+      currentVisualPos.set(traj.x, traj.y, traj.z);
+      robotGroup.position.copy(currentVisualPos);
+      currentPoseWaterBlend = traj.waterBlend;
+      applyRobotPoseGroupBlend(currentPoseWaterBlend, sSpec);
+
+      let diffRot = activeStep.rotY - robotGroup.rotation.y;
+      while (diffRot > Math.PI) diffRot -= Math.PI * 2;
+      while (diffRot < -Math.PI) diffRot += Math.PI * 2;
+      robotGroup.rotation.y += diffRot * 0.25;
+      cameraDirty = true;
+
+      applyActiveStepRigPose(t, activeStep, traj);
+
+      if (u >= 1) {
+        fireStepSplashIfNeeded(activeStep);
+        currentVisualPos.set(activeStep.ex, activeStep.ey, activeStep.ez);
+        activeStep = null;
+        startNextQueuedStep();
+      }
+      return;
+    }
+  }
+
+  const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
+  currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
+  currentVisualPos.y += (target.y - currentVisualPos.y) * 0.16;
+  currentVisualPos.z += (target.z - currentVisualPos.z) * 0.16;
+  if (dist > 0.002) cameraDirty = true;
+
+  robotGroup.position.copy(currentVisualPos);
+  applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
+
+  let diffRot = (ROBOT.rotY || 0) - robotGroup.rotation.y;
+  while (diffRot > Math.PI) diffRot -= Math.PI * 2;
+  while (diffRot < -Math.PI) diffRot += Math.PI * 2;
+  robotGroup.rotation.y += diffRot * 0.22;
+
+  const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
+  const isCrawl = (ROBOT.posture === 'crawl');
+  const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
+
+  const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
+  const p = POSE_TABLE[emoKey];
+  const eSpec = getExpressionSpec(emoKey);
+  const effP = getEffectiveParams();
+  const powFactor = 0.75 + (Math.min(100, effP.power) / 100) * 0.52;
+  const phase = t * p.spd;
+  const wave = Math.sin(phase), cosW = Math.cos(phase), absW = Math.abs(wave);
+
+  let dy = 0, bodyRotX = p.bodyX, bodyRotY = 0, bodyRotZ = 0, headRotX = p.headX, headRotY = 0, headRotZ = 0;
+  let armLDX = 0, armRDX = 0, armRDZ = 0, elRDX = 0, legLDX = 0, legRDX = 0;
+
+  if (p.mode === 'breath') {
+    const sway1 = Math.sin(t * 1.45), sway2 = Math.sin(t * 0.85), breath = (Math.sin(t * 2.1) + 1) * 0.5;
+    dy = breath * 0.012;
+    bodyRotX = Math.sin(t * 1.1) * 0.025; bodyRotY = sway2 * 0.055; bodyRotZ = sway1 * 0.048;
+    headRotX = Math.sin(t * 1.05 + 0.5) * 0.03; headRotY = Math.sin(t * 0.72) * 0.095; headRotZ = -sway1 * 0.042;
+    armLDX = sway1 * 0.075; armRDX = -sway1 * 0.075;
+  } else if (p.mode === 'jump') {
+    dy = absW * p.bounce * powFactor; bodyRotY = Math.sin(phase * 0.5) * 0.18;
+    armLDX = wave * 0.25 * powFactor; armRDX = -wave * 0.25 * powFactor; legLDX = wave * 0.30; legRDX = -wave * 0.30;
+  } else if (p.mode === 'stomp') {
+    dy = absW * p.bounce * powFactor; bodyRotZ = wave * 0.08 * powFactor;
+    armLDX = wave * 0.55 * powFactor; armRDX = -wave * 0.55 * powFactor;
+    legLDX = Math.max(0, wave) * p.hipX * powFactor; legRDX = Math.max(0, -wave) * p.hipX * powFactor;
+  } else if (p.mode === 'dance') {
+    dy = absW * p.bounce; bodyRotZ = wave * 0.14; bodyRotY = Math.sin(phase * 0.5) * 0.25; headRotZ = -wave * 0.18;
+    armLDX = wave * 0.35; armRDX = -wave * 0.35;
+  } else if (p.mode === 'tremor') {
+    dy = p.bounce; bodyRotZ = wave * 0.04; headRotY = wave * 0.12;
+  } else if (p.mode === 'fan') {
+    dy = p.bounce; elRDX = wave * 0.50; armRDX = wave * 0.35;
+  } else if (p.mode === 'think') {
+    headRotZ = wave * 0.22;
+  } else if (p.mode === 'wave') {
+    armRDZ = wave * 0.40; elRDX = wave * 0.30;
+  } else if (p.mode === 'sleep' || p.mode === 'sit') {
+    dy = p.bounce; headRotZ = wave * 0.08;
+  } else if (p.mode === 'swing_v') {
+    bodyRotY = wave * 0.20 * powFactor; armRDX = wave * 1.25 * powFactor; elRDX = Math.max(0, wave) * 0.65;
+  } else if (p.mode === 'swing_h') {
+    bodyRotY = wave * 0.45 * powFactor; armRDZ = wave * 0.75 * powFactor; armLDX = -wave * 0.35;
+  } else if (p.mode === 'pickup') {
+    const r = (wave + 1) * 0.5; dy = p.bounce * r; armLDX = p.shLX * r; armRDX = p.shRX * r;
+  } else if (p.mode === 'carry') {
+    dy = p.bounce + absW * 0.04; legLDX = wave * 0.40; legRDX = -wave * 0.40;
+  } else if (p.mode === 'push') {
+    armLDX = wave * 0.45 * powFactor; armRDX = -wave * 0.45 * powFactor; legLDX = wave * 0.35; legRDX = -wave * 0.35;
+  } else if (p.mode === 'run') {
+    const softRun = Math.sin(t * 9.0);
+    dy = Math.abs(softRun) * 0.03; armLDX = softRun * 0.45; armRDX = -softRun * 0.45; legLDX = -softRun * 0.52; legRDX = softRun * 0.52;
+  } else if (p.mode === 'peek') {
+    headRotY = wave * 0.45; bodyRotY = wave * 0.20;
+  } else if (p.mode === 'struggle') {
+    dy = absW * p.bounce * powFactor; bodyRotY = Math.sin(phase * 0.7) * 0.35; bodyRotZ = cosW * 0.16; headRotZ = wave * 0.28;
+    armLDX = wave * 0.95 * powFactor; armRDX = cosW * 0.95 * powFactor; legLDX = cosW * 0.85; legRDX = -wave * 0.85;
+  }
+
+  if (ROBOT.rigType !== 'stick') {
+    boxTool.visible = Boolean(eSpec.tool);
+    boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
+    if (isSwim) {
+      const sw = Math.sin(t * 4.5);
+      boxRigGroup.position.set(0, Math.sin(t * 2.6) * 0.03, 0); boxRigGroup.rotation.set(0, sw * 0.10, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 2.6, 0, 0);
+      boxArmLPivot.rotation.set(-2.2 + sw * 0.35, 0, 0.35); boxArmRPivot.rotation.set(-2.2 - sw * 0.35, 0, -0.35);
+      boxLegLPivot.rotation.set(-sw * 0.35, 0, 0); boxLegRPivot.rotation.set(sw * 0.35, 0, 0);
+      return;
+    }
+    if (isCrawl) {
+      const cw = Math.sin(t * 1.6) * 0.16;
+      boxRigGroup.position.set(0, cw * 0.015, 0); boxRigGroup.rotation.set(0, cw * 0.06, 0);
+      boxHeadPivot.rotation.set(-Math.PI / 3, Math.sin(t * 0.9) * 0.08, 0);
+      boxArmLPivot.rotation.set(-2.1 + cw * 0.25, 0, 0.15); boxArmRPivot.rotation.set(-2.1 - cw * 0.25, 0, -0.15);
+      boxLegLPivot.rotation.set(-cw * 0.25, 0, 0); boxLegRPivot.rotation.set(cw * 0.25, 0, 0);
+      return;
+    }
+    if (isSitPosture) {
+      boxRigGroup.position.set(0, -0.11 + Math.max(0, dy * 0.35), 0);
+      boxRigGroup.rotation.set(Math.max(0.08, bodyRotX * 0.4), bodyRotY, bodyRotZ);
+      boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
+      boxArmLPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armLDX * 0.5) : (p.shLX + armLDX), 0, p.shLZ);
+      boxArmRPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armRDX * 0.5) : (p.shRX + armRDX), 0, p.shRZ + armRDZ);
+      boxLegLPivot.rotation.set(-1.35, 0, 0); boxLegRPivot.rotation.set(-1.35, 0, 0);
+      return;
+    }
+    boxRigGroup.position.set(0, Math.max(-0.09, dy), 0);
+    boxRigGroup.rotation.set(bodyRotX * 0.5, bodyRotY, bodyRotZ);
+    boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
+    boxArmLPivot.rotation.set(p.shLX + armLDX, 0, p.shLZ);
+    boxArmRPivot.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ);
+    boxLegLPivot.rotation.set(p.mode === 'stomp' ? legLDX : (p.hipX * 0.7 + legLDX), 0, 0);
+    boxLegRPivot.rotation.set(p.mode === 'stomp' ? legRDX : (p.hipX * 0.7 + legRDX), 0, 0);
+    return;
+  }
+
+  stickTool.visible = Boolean(eSpec.tool);
+  if (isSwim) {
+    const sw = Math.sin(t * 4.5);
+    SB.pelvis.position.set(0, 0.38 + Math.sin(t * 2.6) * 0.03, 0);
+    SB.pelvis.rotation.set(0, sw * 0.08, 0); SB.chest.rotation.set(0, sw * 0.12, 0);
+    SB.neck.rotation.set(0, 0, 0); SB.head.rotation.set(-Math.PI / 2.5, 0, 0);
+    SB.shoulderL.rotation.set(-2.35 + sw * 0.42, 0, 0.35); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.35 - sw * 0.42, 0, -0.35); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.2 - sw * 0.35, 0, 0); SB.kneeL.rotation.set(0.35 + Math.max(0, sw) * 0.25, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.2 + sw * 0.35, 0, 0); SB.kneeR.rotation.set(0.35 + Math.max(0, -sw) * 0.25, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    return;
+  }
+  if (isCrawl) {
+    const cw = Math.sin(t * 1.6) * 0.16;
+    SB.pelvis.position.set(0, 0.38 + cw * 0.015, 0); SB.pelvis.rotation.set(0, 0, 0); SB.chest.rotation.set(0, cw * 0.08, 0);
+    SB.neck.rotation.set(0, 0, 0); SB.head.rotation.set(-Math.PI / 2.8, Math.sin(t * 0.8) * 0.10, 0);
+    SB.shoulderL.rotation.set(-2.1 + cw * 0.24, 0, 0.15); SB.elbowL.rotation.set(-0.65, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-2.1 - cw * 0.24, 0, -0.15); SB.elbowR.rotation.set(-0.65, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(-0.4 - cw * 0.22, 0, 0); SB.kneeL.rotation.set(0.75, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.4 + cw * 0.22, 0, 0); SB.kneeR.rotation.set(0.75, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
+    return;
+  }
+  if (isSitPosture) {
+    SB.pelvis.position.set(0, 0.27 + Math.max(0, dy * 0.4), 0);
+    SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
+    SB.chest.rotation.set(Math.max(0.08, bodyRotX), bodyRotY * 0.6, bodyRotZ * 0.5);
+    SB.neck.rotation.set(headRotX * 0.4, 0, 0); SB.head.rotation.set(headRotX * 0.6, headRotY, headRotZ);
+    if (p.mode === 'breath') {
+      SB.shoulderL.rotation.set(-0.35 + armLDX * 0.5, 0, 0.10); SB.elbowL.rotation.set(-0.65, 0, 0);
+      SB.shoulderR.rotation.set(-0.35 + armRDX * 0.5, 0, -0.10); SB.elbowR.rotation.set(-0.65, 0, 0);
+    } else {
+      SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ); SB.elbowL.rotation.set(p.elLX, 0, 0);
+      SB.shoulderR.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ); SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0);
+    }
+    SB.wristL.rotation.set(0, 0, 0); SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
+    SB.hipL.rotation.set(-1.40, 0, 0); SB.kneeL.rotation.set(0.85, 0, 0); SB.ankleL.rotation.set(0.20, 0, 0);
+    SB.hipR.rotation.set(-1.40, 0, 0); SB.kneeR.rotation.set(0.85, 0, 0); SB.ankleR.rotation.set(0.20, 0, 0);
+    return;
+  }
+
+  SB.pelvis.position.set(0, 0.38 + dy, 0);
+  SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
+  SB.chest.rotation.set(bodyRotX, bodyRotY * 0.6, bodyRotZ * 0.5);
+  SB.neck.rotation.set(headRotX * 0.4, 0, 0); SB.head.rotation.set(headRotX * 0.6, headRotY, headRotZ);
+  SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ); SB.elbowL.rotation.set(p.elLX, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+  SB.shoulderR.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ); SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0); SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
+
+  const hL = (p.mode === 'stomp' ? legLDX : (p.hipX + legLDX));
+  const hR = (p.mode === 'stomp' ? legRDX : (p.hipX + legRDX));
+  const kL = (p.mode === 'stomp' ? (-legLDX * 1.4) : (p.kneeX + Math.max(0, -legLDX)));
+  const kR = (p.mode === 'stomp' ? (-legRDX * 1.4) : (p.kneeX + Math.max(0, -legRDX)));
+  SB.hipL.rotation.set(hL, 0, 0); SB.kneeL.rotation.set(kL, 0, 0); SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
+  SB.hipR.rotation.set(hR, 0, 0); SB.kneeR.rotation.set(kR, 0, 0); SB.ankleR.rotation.set(-kR * 0.35, 0, 0);
+}
+
+// ============================================================================
+// 【カメラ描画制御】
+// ・追従／地上固定／キャラ視点：分割ブロックの透過なし（すべて不透明）
+// ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
+// ============================================================================
+let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
+let activePointers = new Map();
+let prevPinchDist = null;
+
+function syncCameraButtonsUI() {
+  document.getElementById('cam-ground-btn').classList.toggle('cam-active', manualCameraMode === 'ground');
+  document.getElementById('cam-ug-btn').classList.toggle('cam-active', manualCameraMode === 'underground');
+  document.getElementById('cam-fpv-btn').classList.toggle('cam-active', manualCameraMode === 'robot');
+}
+
+function setVoxelRenderMode(sv, nextMode) {
+  if (sv.mode === nextMode) return false;
+  sv.mode = nextMode;
+  if (nextMode === 'translucent') {
+    opaqueSubMesh.setMatrixAt(sv.idx, zeroMatrix);
+    translucentSubMesh.setMatrixAt(sv.idx, sv.fullMat);
+  } else {
+    opaqueSubMesh.setMatrixAt(sv.idx, sv.fullMat);
+    translucentSubMesh.setMatrixAt(sv.idx, zeroMatrix);
+  }
+  return true;
+}
+
+function updateTransparencyAndOcclusion(modeType, refCamPos, focusX, focusY, focusZ) {
+  let changed = false;
+
+  if (modeType !== 'underground_fixed') {
+    waterfallMesh.visible = true; seaMesh.visible = true;
+    waterfallMat.opacity = 0.92; seaMat.opacity = 0.95;
+    for (let i = 0; i < subVoxelsMeta.length; i++) {
+      if (setVoxelRenderMode(subVoxelsMeta[i], 'opaque')) changed = true;
+    }
+    translucentSubMesh.visible = false;
+    if (changed) {
+      opaqueSubMesh.instanceMatrix.needsUpdate = true;
+      translucentSubMesh.instanceMatrix.needsUpdate = true;
+    }
+    return;
+  }
+
+  waterfallMesh.visible = true; seaMesh.visible = true;
+  waterfallMat.opacity = 0.22; seaMat.opacity = 0.26;
+
+  const dirX = refCamPos.x - focusX, dirZ = refCamPos.z - focusZ;
+  const lenXZ = Math.hypot(dirX, dirZ) || 1;
+  const nx = dirX / lenXZ, nz = dirZ / lenXZ;
+  let hasTranslucent = false;
+
+  for (let i = 0; i < subVoxelsMeta.length; i++) {
+    const sv = subVoxelsMeta[i];
+    let nextMode = 'opaque';
+    if (sv.y <= -3 && sv.isOuterWall) {
+      const relX = sv.wx - focusX, relZ = sv.wz - focusZ;
+      const dotFront = relX * nx + relZ * nz;
+      if (dotFront > 0.25) {
+        nextMode = 'translucent';
+        hasTranslucent = true;
+      }
+    }
+    if (setVoxelRenderMode(sv, nextMode)) changed = true;
+  }
+
+  translucentSubMesh.visible = hasTranslucent;
+  if (changed) {
+    opaqueSubMesh.instanceMatrix.needsUpdate = true;
+    translucentSubMesh.instanceMatrix.needsUpdate = true;
+  }
+}
 
 function updateAllCamerasTransform() {
-  if (!camera || !robotGroup) return;
+  camRadius = Math.max(5.5, Math.min(20.0, camRadius));
+  clampCamPhiForCurrentMode();
 
-  if (cameraMode === 'fpv') {
-    const p = getRobotFpvCameraParams();
-    if (Math.abs(camera.fov - p.fov) > 0.2) {
-      camera.fov = p.fov;
-      camera.updateProjectionMatrix();
-    }
-    const rotY = robotGroup.rotation.y + fpvLookOffset.yaw;
-    const pitch = Math.max(-1.15, Math.min(0.85, p.basePitch + fpvLookOffset.pitch));
-    const eyeX = robotGroup.position.x;
-    const eyeY = robotGroup.position.y + p.eyeHeight;
-    const eyeZ = robotGroup.position.z;
+  const statusPanel = document.getElementById('status-panel');
+  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
 
-    // キャラ自身の少し後ろ（最大の引き）から視界を一致させる
-    const backDist = 0.06 + (p.hRank - 1) * 0.02;
-    camera.position.set(
-      eyeX - Math.sin(rotY) * backDist,
-      eyeY + 0.03,
-      eyeZ - Math.cos(rotY) * backDist
-    );
-    const lookX = eyeX + Math.sin(rotY) * Math.cos(pitch) * 3.0;
-    const lookY = eyeY + Math.sin(pitch) * 3.0;
-    const lookZ = eyeZ + Math.cos(rotY) * Math.cos(pitch) * 3.0;
-    camera.lookAt(lookX, lookY, lookZ);
+  if (manualCameraMode === 'robot') {
     robotGroup.visible = false;
-  } else {
-    if (Math.abs(camera.fov - 48) > 0.2) {
-      camera.fov = 48;
-      camera.updateProjectionMatrix();
+    const zb = getFpvZoomBoundsSafe();
+    fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor));
+    const curAspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
+
+    // キャラ視点カメラとAI視点カメラで完全に同じ基準画角・目線位置を使用
+    const baseFov = (camMod && typeof camMod.getUnifiedFpvBaseVFov === 'function')
+      ? camMod.getUnifiedFpvBaseVFov(curAspect, ROBOT.posture)
+      : (ROBOT.posture === 'crawl' ? 84 : 112);
+    const nextFov = Math.max(45, Math.min(130, baseFov * fpvZoomFactor));
+    if (Math.abs(innerRobotCam.fov - nextFov) > 0.05) {
+      innerRobotCam.fov = nextFov;
+      innerRobotCam.updateProjectionMatrix();
     }
-    robotGroup.visible = true;
-    const st = (cameraMode === 'ug') ? orbitState.ug : orbitState.ground;
-    const cx = 0;
-    const cy = st.targetY;
-    const cz = 0;
-    const horiz = st.dist * Math.cos(st.pitch);
-    camera.position.set(
-      cx + Math.sin(st.yaw) * horiz,
-      cy + Math.sin(st.pitch) * st.dist,
-      cz + Math.cos(st.yaw) * horiz
+
+    const lookYaw = (ROBOT.rotY || 0) + fpvYawOffset;
+    const lookDirX = Math.sin(lookYaw), lookDirZ = Math.cos(lookYaw);
+
+    let eyeX, eyeY, eyeZ;
+    if (camMod && typeof camMod.getSafeEyePosition === 'function') {
+      const eye = camMod.getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
+      eyeX = eye.eyeX; eyeY = eye.eyeY; eyeZ = eye.eyeZ;
+    } else {
+      const eyeH = (ROBOT.posture === 'crawl')
+        ? Math.max(0.11, Math.min(0.26, 0.08 + 0.18 * sSpec.scaleY))
+        : Math.max(0.17, Math.min(0.84, 0.01 + 0.82 * sSpec.scaleY));
+      eyeX = robotGroup.position.x; eyeY = robotGroup.position.y + eyeH; eyeZ = robotGroup.position.z;
+    }
+
+    innerRobotCam.position.set(eyeX, eyeY, eyeZ);
+    innerRobotCam.lookAt(
+      eyeX + 20 * Math.cos(fpvPitch) * lookDirX,
+      eyeY + 20 * Math.sin(fpvPitch),
+      eyeZ + 20 * Math.cos(fpvPitch) * lookDirZ
     );
-    camera.lookAt(cx, cy, cz);
+    statusPanel.classList.toggle('sky-hidden', fpvPitch > 0.35);
+    activeCamera = innerRobotCam;
+    updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
+
+  } else if (manualCameraMode === 'ground') {
+    robotGroup.visible = true;
+    statusPanel.classList.remove('sky-hidden');
+    const fixedDist = 14.8, centerTargetY = 0.8;
+    outerGroundCam.position.set(
+      fixedDist * Math.sin(camPhi) * Math.sin(camTheta),
+      centerTargetY + fixedDist * Math.cos(camPhi),
+      fixedDist * Math.sin(camPhi) * Math.cos(camTheta)
+    );
+    outerGroundCam.lookAt(0, centerTargetY, 0);
+    activeCamera = outerGroundCam;
+    updateTransparencyAndOcclusion('ground_fixed', outerGroundCam.position, 0, centerTargetY, 0);
+
+  } else if (manualCameraMode === 'underground') {
+    robotGroup.visible = true;
+    statusPanel.classList.remove('sky-hidden');
+    const fixedUGDist = 13.5, ugCenterY = -2.6;
+    const camY = Math.max(-6.2, Math.min(-0.65, ugCenterY + fixedUGDist * Math.cos(camPhi)));
+    outerUnderCam.position.set(
+      fixedUGDist * Math.sin(camPhi) * Math.sin(camTheta),
+      camY,
+      fixedUGDist * Math.sin(camPhi) * Math.cos(camTheta)
+    );
+    outerUnderCam.lookAt(0, -2.7, 0);
+    activeCamera = outerUnderCam;
+    updateTransparencyAndOcclusion('underground_fixed', outerUnderCam.position, 0, -2.7, 0);
+
+  } else {
+    robotGroup.visible = true;
+    statusPanel.classList.remove('sky-hidden');
+    const followDist = Math.max(4.5, Math.min(12.5, camRadius * 0.72));
+    const tx = robotGroup.position.x;
+    const ty = robotGroup.position.y + Math.max(0.15, (ROBOT.posture === 'crawl' ? 0.25 : 0.45) * sSpec.scaleY);
+    const tz = robotGroup.position.z;
+
+    followCam.position.set(
+      tx + followDist * Math.sin(camPhi) * Math.sin(camTheta),
+      ty + followDist * Math.cos(camPhi),
+      tz + followDist * Math.sin(camPhi) * Math.cos(camTheta)
+    );
+    followCam.lookAt(tx, ty, tz);
+    activeCamera = followCam;
+    updateTransparencyAndOcclusion('follow', followCam.position, tx, robotGroup.position.y, tz);
   }
-  cameraDirty = false;
+
+  syncCameraButtonsUI();
 }
 
-function setCameraMode(mode) {
-  cameraMode = (mode === 'ug' || mode === 'fpv') ? mode : 'ground';
-  if (cameraMode === 'fpv') {
-    fpvLookOffset.yaw = 0;
-    fpvLookOffset.pitch = 0;
-  }
-  const mapBtn = {
-    ground: document.getElementById('cam-ground-btn'),
-    ug:     document.getElementById('cam-ug-btn'),
-    fpv:    document.getElementById('cam-fpv-btn')
-  };
-  Object.keys(mapBtn).forEach(k => {
-    if (mapBtn[k]) mapBtn[k].classList.toggle('cam-active', k === cameraMode);
-  });
-  cameraDirty = true;
-  updateAllCamerasTransform();
-}
-
-// ============================================================================
-// 【上部6ゲージUI＆時間帯空色更新（ゾーンON/OFF対応）】
-// ============================================================================
 window.triggerHealthDamageFlash = function() {
   const box = document.getElementById('gauge-box-health');
   if (!box) return;
+  if (healthFlashTimer) { clearTimeout(healthFlashTimer); healthFlashTimer = null; }
   box.classList.remove('health-hit-flash');
   void box.offsetWidth;
   box.classList.add('health-hit-flash');
+  healthFlashTimer = setTimeout(() => { box.classList.remove('health-hit-flash'); healthFlashTimer = null; }, 1350);
 };
 
 function updateEnvironmentAndUI() {
   const st = life.getState();
-  const tp = getTimePeriodInfo(TIME_STEP);
+  const hLevel = getRobotHeightLevel();
 
-  if (scene && scene.background) scene.background.setHex(tp.skyHex);
-  if (starsMesh && starsMesh.material) starsMesh.material.opacity = tp.starOpacity;
-
-  const setGauge = (key, val, isHealth = false, isFulfill = false) => {
-    const v = Math.max(0, Math.min(100, Math.round(val)));
-    const info = getGaugeStatusInfo(v);
-    const valEl = document.getElementById(`val-${key}`);
-    const stgEl = document.getElementById(`stg-${key}`);
-    const barEl = document.getElementById(`bar-${key}`);
-    const boxEl = document.getElementById(`gauge-box-${key}`);
-
-    if (valEl) valEl.innerText = String(v);
-    if (barEl) barEl.style.width = `${v}%`;
-    if (stgEl) {
-      stgEl.innerText = (isFulfill && st.isZone) ? '🔥ゾーン' : info.label;
+  function setSixGauge(key, val) {
+    const vEl = document.getElementById(`val-${key}`);
+    const bEl = document.getElementById(`bar-${key}`);
+    const sEl = document.getElementById(`stg-${key}`);
+    const box = document.getElementById(`gauge-box-${key}`);
+    const info = getGaugeStatusInfo(val);
+    if (vEl) vEl.innerText = val;
+    if (bEl) bEl.style.width = `${Math.max(0, Math.min(100, val))}%`;
+    if (sEl) sEl.innerText = info.label;
+    if (box) {
+      if (key === 'health') {
+        box.classList.toggle('health-danger-blink', Boolean(info.isLow));
+        box.classList.remove('danger-blink');
+      } else {
+        box.classList.toggle('danger-blink', Boolean(info.isLow));
+      }
     }
-    if (boxEl) {
-      boxEl.classList.toggle('zone-active', Boolean(isFulfill && st.isZone));
-      boxEl.classList.toggle('danger-blink', Boolean(!isHealth && !isFulfill && info.isLow));
-      boxEl.classList.toggle('health-danger-blink', Boolean(isHealth && info.isLow));
-    }
-  };
+  }
 
-  setGauge('health', st.health, true, false);
-  setGauge('thirst', st.thirst, false, false);
-  setGauge('hunger', st.hunger, false, false);
-  setGauge('energy', st.energy, false, false);
-  setGauge('fulfillment', st.fulfillment, false, true);
+  setSixGauge('health', st.health);
+  setSixGauge('thirst', st.thirst);
+  setSixGauge('hunger', st.hunger);
+  setSixGauge('energy', st.energy);
+  setSixGauge('fulfillment', st.fulfillment);
+
+  const fulBox = document.getElementById('gauge-box-fulfillment');
+  const fulStg = document.getElementById('stg-fulfillment');
+  if (fulBox) fulBox.classList.toggle('zone-active', Boolean(st.isZone));
+  if (fulStg && st.isZone) fulStg.innerText = '🔥ゾーン';
 
   const expValEl = document.getElementById('val-exp');
-  const expStgEl = document.getElementById('stg-exp');
   const expBarEl = document.getElementById('bar-exp');
-  if (expValEl) expValEl.innerText = String(st.totalExp);
+  const expStgEl = document.getElementById('stg-exp');
+  if (expValEl) expValEl.innerText = st.totalExp;
+  if (expBarEl) expBarEl.style.width = `${Math.min(100, (st.totalExp % 100))}%`;
   if (expStgEl) expStgEl.innerText = `当日+${st.expToday}`;
-  if (expBarEl) expBarEl.style.width = `${Math.min(100, st.totalExp % 100)}%`;
 
-  const dayEl = document.getElementById('ui-days');
+  const daysEl = document.getElementById('ui-days');
+  if (daysEl) daysEl.innerText = `🌱 ${GAME_DAY}日目`;
+
+  const tp = getTimePeriodInfo(TIME_STEP);
+  let starOpacity = tp.starOpacity;
+  if (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') {
+    starOpacity = Math.min(1.0, starOpacity + 0.25);
+  }
+  scene.background.setHex(tp.skyHex);
+  starMat.opacity = starOpacity;
+
   const timeEl = document.getElementById('ui-time');
-  if (dayEl) dayEl.innerText = `🌱 ${GAME_DAY}日目`;
   if (timeEl) timeEl.innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
 }
 
-// ============================================================================
-// 【アニメーションループ】
-// ============================================================================
-function animateLoop(nowMs) {
-  requestAnimationFrame(animateLoop);
-  const tSec = nowMs * 0.001;
+// --- ボタン・カメラ操作 ---
+document.getElementById('cam-ground-btn').onclick = () => {
+  manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
+  camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
+  activePointers.clear(); isDragging = false;
+  showToast(manualCameraMode ? '🌌 外カメラ（地上固定）' : '🤖 追従カメラに戻しました');
+  cameraDirty = true; updateEnvironmentAndUI();
+};
 
-  // 1. ターンステップ補間
-  if (turnAnim.active && turnAnim.steps.length > 0) {
-    const curStep = turnAnim.steps[turnAnim.stepIdx];
-    turnAnim.stepT += 0.075;
-    const u = Math.min(1, turnAnim.stepT);
-    const rx = turnAnim.fromPos.x + (turnAnim.toPos.x - turnAnim.fromPos.x) * u;
-    const rz = turnAnim.fromPos.z + (turnAnim.toPos.z - turnAnim.fromPos.z) * u;
-    const arcLift = (curStep.stepKind === 'jump_step' || curStep.stepKind === 'arc_fall' || curStep.stepKind === 'scramble_climb')
-      ? Math.sin(u * Math.PI) * 0.18
-      : Math.sin(u * Math.PI) * 0.04;
-    const ry = turnAnim.fromPos.y + (turnAnim.toPos.y - turnAnim.fromPos.y) * u + arcLift;
+document.getElementById('cam-ug-btn').onclick = () => {
+  manualCameraMode = (manualCameraMode === 'underground') ? null : 'underground';
+  camPhi = (manualCameraMode === 'underground') ? 1.45 : 0.95;
+  activePointers.clear(); isDragging = false;
+  showToast(manualCameraMode ? '⛏️ 外カメラ（地下固定）' : '🤖 追従カメラに戻しました');
+  cameraDirty = true; updateEnvironmentAndUI();
+};
 
-    robotGroup.position.set(rx, ry, rz);
-    robotGroup.rotation.y = turnAnim.toRot;
-    cameraDirty = true;
+document.getElementById('cam-fpv-btn').onclick = () => {
+  manualCameraMode = (manualCameraMode === 'robot') ? null : 'robot';
+  activePointers.clear(); isDragging = false;
+  if (manualCameraMode === 'robot') {
+    resetFpvToRobotFront();
+    showToast('🤖 キャラ視点に切り替えました（AI視点と完全一致）');
+  } else {
+    camPhi = 0.95;
+    showToast('🤖 追従カメラに戻しました');
+  }
+  cameraDirty = true; updateEnvironmentAndUI();
+};
 
-    if (u >= 1) {
-      if (curStep.splash) spawnWaterSplash(turnAnim.toPos.x, turnAnim.toPos.y, turnAnim.toPos.z);
-      turnAnim.stepIdx++;
-      if (turnAnim.stepIdx >= turnAnim.steps.length) {
-        turnAnim.active = false;
-        syncRobot3DPosition(true);
-      } else {
-        turnAnim.stepT = 0;
-        turnAnim.fromPos = Object.assign({}, turnAnim.toPos);
-        const nxt = turnAnim.steps[turnAnim.stepIdx];
-        turnAnim.toPos = getRobotTargetWorldPos({ x: nxt.x, y: nxt.y, z: nxt.z });
-        turnAnim.toRot = Number.isFinite(nxt.rotY) ? nxt.rotY : ROBOT.rotY;
+const domElem = renderer.domElement;
+
+domElem.addEventListener('pointerdown', e => {
+  if (e.isPrimary && activePointers.size > 0) { activePointers.clear(); prevPinchDist = null; }
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { domElem.setPointerCapture(e.pointerId); } catch (err) {}
+
+  if (activePointers.size === 1) {
+    isDragging = true; prevPointer.x = e.clientX; prevPointer.y = e.clientY; prevPinchDist = null;
+  } else if (activePointers.size >= 2) {
+    isDragging = false;
+    const pts = Array.from(activePointers.values());
+    prevPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+}, { passive: true });
+
+window.addEventListener('pointermove', e => {
+  if (!activePointers.has(e.pointerId)) { if (!isDragging) return; }
+  else activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size >= 2) {
+    const pts = Array.from(activePointers.values());
+    const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    if (prevPinchDist !== null) {
+      const delta = prevPinchDist - dist;
+      if (Math.abs(delta) >= 0.4) {
+        if (manualCameraMode === 'robot') {
+          const zb = getFpvZoomBoundsSafe();
+          fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor + delta * 0.0025));
+        } else {
+          camRadius = Math.max(5.5, Math.min(20.0, camRadius + delta * 0.025));
+        }
+        cameraDirty = true; prevPinchDist = dist;
       }
-    }
-  } else if (turnAnim.holdUntil > 0 && !turnAnim.keepEmotion && nowMs > turnAnim.holdUntil) {
-    turnAnim.holdUntil = 0;
-    ROBOT.emotion = 'normal';
-    applyRobotBulbColor();
+    } else prevPinchDist = dist;
+    return;
   }
 
-  // 2. 20種モーション姿勢アニメ
-  const pose = POSE_TABLE[ROBOT.emotion] || POSE_TABLE.normal;
-  const wave = Math.sin(tSec * (pose.spd || 3.5));
+  if (!isDragging) return;
+  const dx = e.clientX - prevPointer.x, dy = e.clientY - prevPointer.y;
+  if (Math.abs(dx) < 0.35 && Math.abs(dy) < 0.35) return;
+  prevPointer.x = e.clientX; prevPointer.y = e.clientY;
 
-  if (robotBoxRoot && robotBoxRoot.visible) {
-    const bounceY = Math.max(0, wave) * Math.max(0, pose.bounce || 0) * 0.28;
-    robotBoxRoot.position.y = bounceY;
-    if (boxParts.armL) boxParts.armL.rotation.x = (pose.shLX || 0) * 0.35 + wave * 0.22;
-    if (boxParts.armR) boxParts.armR.rotation.x = (pose.shRX || 0) * 0.35 - wave * 0.22;
+  if (manualCameraMode === 'robot') {
+    fpvYawOffset -= dx * 0.0078;
+    fpvPitch = Math.max(-1.35, Math.min(1.48, fpvPitch + dy * 0.0075));
+  } else {
+    camTheta -= dx * 0.0090;
+    const lim = getCamPhiLimits(manualCameraMode);
+    camPhi = Math.max(lim.min, Math.min(lim.max, camPhi + dy * 0.0085));
   }
+  cameraDirty = true;
+}, { passive: true });
 
-  if (robotStickRoot && robotStickRoot.visible && stickParts.torso) {
-    stickParts.pelvis.position.y = 0.09 + Math.max(0, wave) * Math.max(0, pose.bounce || 0) * 0.25;
-    stickParts.torso.rotation.x = pose.bodyX || 0;
-    stickParts.head.rotation.x = pose.headX || 0;
-    stickParts.shL.rotation.x = (pose.shLX || 0) + wave * 0.18;
-    stickParts.shL.rotation.z = pose.shLZ || 0;
-    stickParts.elL.rotation.x = pose.elLX || 0;
-    stickParts.shR.rotation.x = (pose.shRX || 0) - wave * 0.18;
-    stickParts.shR.rotation.z = pose.shRZ || 0;
-    stickParts.elR.rotation.x = pose.elRX || 0;
-    stickParts.hipL.rotation.x = (pose.hipX || 0) + wave * 0.12;
-    stickParts.kneeL.rotation.x = pose.kneeX || 0;
-    stickParts.hipR.rotation.x = (pose.hipX || 0) - wave * 0.12;
-    stickParts.kneeR.rotation.x = pose.kneeX || 0;
+function onPointerUpOrCancel(e) {
+  activePointers.delete(e.pointerId);
+  try { domElem.releasePointerCapture(e.pointerId); } catch (err) {}
+  if (activePointers.size === 1) {
+    const remaining = Array.from(activePointers.values())[0];
+    prevPointer.x = remaining.x; prevPointer.y = remaining.y;
+    isDragging = true; prevPinchDist = null;
+  } else if (activePointers.size === 0) {
+    isDragging = false; prevPinchDist = null;
   }
-
-  // 3. 水しぶきパーティクル更新
-  for (let i = splashParticles.length - 1; i >= 0; i--) {
-    const p = splashParticles[i];
-    p.mesh.position.x += p.vx;
-    p.mesh.position.y += p.vy;
-    p.mesh.position.z += p.vz;
-    p.vy -= 0.0022;
-    p.life -= 0.04;
-    if (p.life <= 0) {
-      scene.remove(p.mesh);
-      splashParticles.splice(i, 1);
-    } else {
-      p.mesh.material.opacity = p.life;
-    }
-  }
-
-  if (cameraDirty || cameraMode === 'fpv') updateAllCamerasTransform();
-  if (renderer && scene && camera) renderer.render(scene, camera);
 }
+window.addEventListener('pointerup', onPointerUpOrCancel, { passive: true });
+window.addEventListener('pointercancel', onPointerUpOrCancel, { passive: true });
+window.addEventListener('blur', () => { activePointers.clear(); isDragging = false; prevPinchDist = null; }, { passive: true });
 
-// ============================================================================
-// 【ボタン＆タッチ／ポインター操作】
-// ============================================================================
-function bindUIAndPointerEvents() {
-  const elSettings = document.getElementById('btn-settings');
-  if (elSettings) elSettings.onclick = () => openModal('modal-settings');
+domElem.addEventListener('wheel', e => {
+  if (manualCameraMode === 'robot') {
+    const zb = getFpvZoomBoundsSafe();
+    fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor + e.deltaY * 0.0008));
+  } else {
+    camRadius = Math.max(5.5, Math.min(20.0, camRadius + e.deltaY * 0.01));
+  }
+  cameraDirty = true;
+}, { passive: true });
 
-  const elDiary = document.getElementById('diary-btn');
-  if (elDiary) elDiary.onclick = () => openModal('modal-diary');
+const fanWrapper = document.getElementById('fan-menu-wrapper');
+document.getElementById('plus-main-btn').onclick = () => { fanWrapper.classList.toggle('open'); };
+document.getElementById('diary-btn').onclick = () => openModal('modal-diary');
+document.getElementById('btn-settings').onclick = () => openModal('modal-settings');
+document.getElementById('btn-action').onclick = () => { if (typeof executeTurn === 'function') executeTurn(); };
 
-  const elGround = document.getElementById('cam-ground-btn');
-  if (elGround) elGround.onclick = () => setCameraMode('ground');
+const sizeSelEl = document.getElementById('setting-size-level');
+if (sizeSelEl) sizeSelEl.value = ROBOT.sizeLevel;
+const bodySelEl = document.getElementById('setting-body-type');
+if (bodySelEl) bodySelEl.value = ROBOT.bodyType;
+const groqKeyEl = document.getElementById('setting-groq-key');
+if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 
-  const elUg = document.getElementById('cam-ug-btn');
-  if (elUg) elUg.onclick = () => setCameraMode('ug');
+if (window.ActionEngine && typeof window.ActionEngine.loadState === 'function') {
+  window.ActionEngine.loadState();
+}
+rebuildTerrainAndItems();
+syncRobot3DPosition(true);
+updateAllCamerasTransform();
+updateEnvironmentAndUI();
 
-  const elFpv = document.getElementById('cam-fpv-btn');
-  if (elFpv) elFpv.onclick = () => setCameraMode('fpv');
+const clock = new THREE.Clock();
 
-  const elPlus = document.getElementById('plus-main-btn');
-  const fanWrap = document.getElementById('fan-menu-wrapper');
-  if (elPlus && fanWrap) {
-    elPlus.onclick = (e) => {
-      e.stopPropagation();
-      fanWrap.classList.toggle('open');
-    };
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+
+  updateRobotUnifiedAnimation(t);
+
+  if (cameraDirty) {
+    updateAllCamerasTransform();
+    cameraDirty = false;
   }
 
-  setCameraMode('ground');
-
-  const dom = renderer.domElement;
-  dom.addEventListener('pointerdown', (e) => {
-    closeFanMenu();
-    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (activePointers.size === 1) {
-      isDragging = true;
-      lastSinglePos = { x: e.clientX, y: e.clientY };
-    } else if (activePointers.size === 2) {
-      isDragging = false;
-      const pts = Array.from(activePointers.values());
-      lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  wfTex.offset.y = (t * 0.17) % 1.0;
+  const seaPulse = 1 + Math.sin(t * 1.8) * 0.006; seaMesh.scale.set(seaPulse, 1, seaPulse);
+  const foamScale = 1 + Math.sin(t * 2.2) * 0.025; foamRingMesh.scale.set(foamScale, foamScale, 1);
+  if (placedSpringRipples.length > 0) {
+    for (let i = 0; i < placedSpringRipples.length; i++) {
+      const rp = placedSpringRipples[i];
+      const cyc = ((t * 0.8 + rp.phaseOffset) % 1.0);
+      const rScale = 0.75 + cyc * 1.15;
+      rp.mesh.scale.set(rScale, rScale, 1);
+      rp.mesh.material.opacity = Math.max(0, 0.9 - cyc);
     }
-  });
+  }
+  turtleGroup.position.y = -10.4 + Math.sin(t * 0.7) * 0.18; turtleGroup.rotation.y = Math.sin(t * 0.25) * 0.06;
+  skyGroup.rotation.y = t * 0.015;
 
-  dom.addEventListener('pointermove', (e) => {
-    if (!activePointers.has(e.pointerId)) return;
-    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-    if (activePointers.size === 1 && isDragging) {
-      const dx = e.clientX - lastSinglePos.x;
-      const dy = e.clientY - lastSinglePos.y;
-      lastSinglePos = { x: e.clientX, y: e.clientY };
-
-      if (cameraMode === 'fpv') {
-        fpvLookOffset.yaw -= dx * 0.006;
-        fpvLookOffset.pitch = Math.max(-0.9, Math.min(0.8, fpvLookOffset.pitch - dy * 0.005));
-      } else {
-        const st = (cameraMode === 'ug') ? orbitState.ug : orbitState.ground;
-        st.yaw -= dx * 0.007;
-        st.pitch = Math.max(-0.25, Math.min(1.42, st.pitch + dy * 0.006));
-      }
-      cameraDirty = true;
-    } else if (activePointers.size === 2 && cameraMode !== 'fpv') {
-      const pts = Array.from(activePointers.values());
-      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      if (lastPinchDist > 0) {
-        const st = (cameraMode === 'ug') ? orbitState.ug : orbitState.ground;
-        st.dist = Math.max(2.6, Math.min(18.0, st.dist * (lastPinchDist / Math.max(1, dist))));
-        cameraDirty = true;
-      }
-      lastPinchDist = dist;
-    }
-  });
-
-  const endPtr = (e) => {
-    activePointers.delete(e.pointerId);
-    if (activePointers.size < 2) lastPinchDist = 0;
-    if (activePointers.size === 0) isDragging = false;
-  };
-  dom.addEventListener('pointerup', endPtr);
-  dom.addEventListener('pointercancel', endPtr);
-  dom.addEventListener('pointerleave', endPtr);
-
-  dom.addEventListener('wheel', (e) => {
-    if (cameraMode === 'fpv') return;
-    const st = (cameraMode === 'ug') ? orbitState.ug : orbitState.ground;
-    st.dist = Math.max(2.6, Math.min(18.0, st.dist + e.deltaY * 0.004));
-    cameraDirty = true;
-  }, { passive: true });
+  renderer.render(scene, activeCamera);
 }
+requestAnimationFrame(animate);
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initThreeScene);
-} else {
-  initThreeScene();
-}
+window.addEventListener('resize', () => {
+  const a = window.innerWidth / window.innerHeight;
+  [outerGroundCam, outerUnderCam, followCam, innerRobotCam].forEach(c => { c.aspect = a; c.updateProjectionMatrix(); });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  cameraDirty = true;
+});
