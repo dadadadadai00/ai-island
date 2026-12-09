@@ -1,11 +1,10 @@
 // ============================================================================
-// 【新土台 7/7：ai_core.js】
-// ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅・Groq実通信必須）
-// ・VoxelWorld（3Dボクセル単一配列）＋ ROBOT.pos.{x, y, z} に完全統一
-// ・交換所3種（水・おにぎり・湧き水）／保管庫（store・take）／地中宝石ヒント／1×1×1設置湧き水対応
-// ・カメラ視界検知（体格差広角連動）＋到着時自動手帳＋発見専用メモ
-// ・自動タイムマシン（直前5ターン分の開始前VoxelWorld＋実AI判断JSON保存＆巻き戻し）
-// ・API消費ゼロの再テスト共通実行パス（修正の答え合わせ用）
+// 【新土台 4/5：ai_core.js】
+// ・AI送信データを英語・記号・数字へ完全統一（6ゲージ/特徴/裏ゲージ/視界/周囲/行動可否/一時記憶）
+// ・方角は N/S/E/W/NW/NE/SW/SE でやり取りし内部で日本語変換（日本語返答もフォールバック吸収）
+// ・AI返信（thought / diary_memo / long_memory）は日本語出力を明示
+// ・「🎒 ロボの持ち物」ウィンドウのリアルタイム更新（syncRobotBagUI）へ連動
+// ・自動タイムマシン（直前5ターン保存＆巻き戻し）＋API消費ゼロ再テスト・実通信必須を維持
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -24,8 +23,8 @@
   const TIMEMACHINE_KEY = 'ais_island_timemachine_v3';
   const MAX_TM_HISTORY = 5;
   const tmState = {
-    history: [],        // [{ turnNo, day, timeStep, savedAt, beforeSnapshot, decision, resMeta, promptText, auditLite }]
-    pendingReplay: null // 巻き戻し済みの直前ターンエントリ（何回でも再テスト可能）
+    history: [],
+    pendingReplay: null
   };
 
   function deepClone(obj) {
@@ -177,6 +176,7 @@
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
     return true;
   }
@@ -248,12 +248,33 @@
     return String(emotionId || 'normal');
   }
 
-  function findDirByShortName(name) {
-    if (typeof ALL_DIRS === 'undefined' || !ALL_DIRS.length) return { name: '北', dx: 0, dz: -1, rot: Math.PI };
+  // 英語方角（N/S/E/W/NW/NE/SW/SE・NORTH等）＋日本語方角（北/南等）の両方を吸収
+  const EN_WORD_TO_CODE = {
+    N: 'N', NORTH: 'N',
+    S: 'S', SOUTH: 'S',
+    E: 'E', EAST: 'E',
+    W: 'W', WEST: 'W',
+    NW: 'NW', NORTHWEST: 'NW', 'NORTH-WEST': 'NW',
+    NE: 'NE', NORTHEAST: 'NE', 'NORTH-EAST': 'NE',
+    SW: 'SW', SOUTHWEST: 'SW', 'SOUTH-WEST': 'SW',
+    SE: 'SE', SOUTHEAST: 'SE', 'SOUTH-EAST': 'SE'
+  };
+
+  function findDirByAnyName(name) {
+    if (typeof ALL_DIRS === 'undefined' || !ALL_DIRS.length) {
+      return { name: '北', en: 'N', dx: 0, dz: -1, rot: Math.PI };
+    }
     const clean = (typeof name === 'string') ? name.trim() : '';
-    if (clean && clean.toLowerCase() !== 'none' && clean.toLowerCase() !== 'null') {
-      const hit = ALL_DIRS.find(d => d.name.replace('(斜め)', '') === clean || d.name === clean);
-      if (hit) return hit;
+    if (clean && !/^(none|null|-|front)$/i.test(clean)) {
+      const upper = clean.toUpperCase();
+      const code = EN_WORD_TO_CODE[upper];
+      if (code) {
+        const hitEn = ALL_DIRS.find(d => d.en === code);
+        if (hitEn) return hitEn;
+      }
+      const cleanJa = clean.replace('(斜め)', '');
+      const hitJa = ALL_DIRS.find(d => d.name.replace('(斜め)', '') === cleanJa || d.name === clean);
+      if (hitJa) return hitJa;
     }
     const rot = (typeof ROBOT !== 'undefined' && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI;
     let best = ALL_DIRS[0], minDiff = 999;
@@ -272,6 +293,7 @@
     return 'wisdom';
   }
 
+  // --- 完全英語・記号・数字での送信データ生成（返信は日本語指定） ---
   function buildPerceptionPayload(targetMode = ST.visionMode, isRunning = false) {
     const effectiveMode = CONST.B_MODE_LOCKED ? 'map' : targetMode;
     const useNarrowRunFov = Boolean(isRunning);
@@ -281,105 +303,113 @@
     const AE = window.ActionEngine;
     const bs = AE
       ? AE.getBodyStats()
-      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReach: 1, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, eatHungerGain: 50, drinkThirstGain: 50 };
+      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReach: 1, carryCap: 3, maxStackHeight: 2, climbMax: 1, safeDropH: 1, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, sleepEnergyGain: 11, sleepHealthGain: 3 };
     const surr = AE
-      ? AE.getSurroundingsSummary()
-      : { inWater: false, onBuilding: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, storageSoil: 0, storageGem: 0, soilInBag: 0, gemInBag: 0, waterInBag: 0, onigiriInBag: 0, springInBag: 0, x: 2, y: 0, z: 2, bagCount: 0, carryCap: 3, isBagFull: false, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし', nearestShoreText: '' };
+      ? AE.getSurroundingsSummary(typeof life !== 'undefined' ? life : null)
+      : {
+          inWater: false, onBuilding: false, diveDepth: 0, sleepTurnsLeft: 0,
+          exchangeSoilDeposited: 0, storageSoil: 0, storageGem: 0,
+          x: 2, y: 0, z: 2, bagCount: 0, carryCap: 3, isBagFull: false,
+          bagSummaryEn: 'EMPTY', surroundingsEn: 'N:FLAT E:FLAT S:FLAT W:FLAT',
+          nearbySoilEn: 'NONE', nearbyItemsEn: 'NONE', nearestShoreEn: '',
+          exchangeDist: 10, exchangeDirEn: 'W', storageDist: 7, storageDirEn: 'E',
+          canDo: { drink: false, drinkReasonEn: 'NO_WATER_OR_SPRING', eat: false, exchange: false, store: false, take: false, pickup: false, place: false, rest: true }
+        };
     const vis = (AE && typeof AE.getCameraVisionAndNotebookSummary === 'function')
       ? AE.getCameraVisionAndNotebookSummary({ isRunning: useNarrowRunFov })
-      : { visibleVitalsText: 'なし', visibleGeneralText: 'なし', notebookMapText: '未記録', aiMemosText: 'なし' };
+      : { visibleVitalsEn: 'NONE', visibleGeneralEn: 'NONE', notebookMapEn: 'NONE', aiMemosEn: 'NONE' };
 
-    const stLbl = (v) => (typeof getGaugeStatusInfo === 'function') ? getGaugeStatusInfo(v).label : '';
-    const condFacts = [];
+    const cd = surr.canDo || {};
+    const stEn = (v) => (typeof getGaugeStatusInfo === 'function') ? getGaugeStatusInfo(v).en : 'OK';
+
+    const alerts = [];
     if (surr.inWater) {
-      const shorePart = surr.nearestShoreText ? `・${surr.nearestShoreText}` : '';
-      condFacts.push(`現在海上（海水はdrink不可${shorePart}・水面から平地岸へswimで上陸可、高い壁は横の低い岸へ泳ぐかdig）`);
+      alerts.push(`IN_SEA(SALTWATER_UNDRINKABLE,${surr.nearestShoreEn || 'SWIM_TO_SHORE'})`);
     }
-    if (surr.isBagFull) condFacts.push(`持ち物満杯(${surr.bagCount}/${surr.carryCap}・pickup不可)`);
-    if (st.thirst <= 0) condFacts.push(`水分が限界(0)で毎T体力-${bs.starveHealthDrain}`);
-    else if (st.thirst < 40) condFacts.push(`水分あと約${Math.max(1, Math.ceil(st.thirst / Math.max(1, bs.baseThirstDrain)))}Tで限界0`);
-    if (st.hunger <= 0) condFacts.push(`空腹が限界(0)で毎T体力-${bs.starveHealthDrain}`);
-    else if (st.hunger < 40) condFacts.push(`空腹あと約${Math.max(1, Math.ceil(st.hunger / Math.max(1, bs.baseHungerDrain)))}Tで限界0`);
-    if (st.energy <= 0) condFacts.push(`元気が限界(0)で毎T体力-${bs.starveHealthDrain}`);
-    else if (st.energy < 20) condFacts.push('元気が危険(重動作ふらつきあり)');
-    if (st.health < 20) condFacts.push('体力が危険(0でゲームオーバー)');
-    const condLine = condFacts.length ? `\n[物理事実] ${condFacts.join(' / ')}` : '';
+    if (surr.isBagFull) alerts.push(`BAG_FULL(${surr.bagCount}/${surr.carryCap},pickup=UNAVAILABLE)`);
+    if (!cd.drink) alerts.push(`drink=UNAVAILABLE(${cd.drinkReasonEn || 'NO_WATER'})`);
+    if (!cd.eat) alerts.push('eat=UNAVAILABLE(NO_ONIGIRI)');
+    if (st.thirst <= 0) alerts.push(`Hydration=0(HP-${bs.starveHealthDrain}/T)`);
+    else if (st.thirst < 40) alerts.push(`Hydration_LOW(~${Math.max(1, Math.ceil(st.thirst / Math.max(1, bs.baseThirstDrain)))}T_LEFT)`);
+    if (st.hunger <= 0) alerts.push(`Satiety=0(HP-${bs.starveHealthDrain}/T)`);
+    else if (st.hunger < 40) alerts.push(`Satiety_LOW(~${Math.max(1, Math.ceil(st.hunger / Math.max(1, bs.baseHungerDrain)))}T_LEFT)`);
+    if (st.energy <= 0) alerts.push(`Stamina=0(HP-${bs.starveHealthDrain}/T)`);
+    else if (st.energy < 20) alerts.push('Stamina_DANGER(HEAVY_ACTION_FUMBLE)');
+    if (st.health < 20) alerts.push('HP_DANGER(0=GAME_OVER)');
 
     const tr = (typeof ROBOT !== 'undefined' && ROBOT.traits) ? ROBOT.traits : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
     const hd = (typeof ROBOT !== 'undefined' && ROBOT.hiddenParams) ? ROBOT.hiddenParams : { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
     const ltm = (typeof ROBOT !== 'undefined' && ROBOT.longTermMemory) ? ROBOT.longTermMemory : { goal: '', personality: '', learnings: '' };
     const pages = (typeof ROBOT !== 'undefined' && Array.isArray(ROBOT.diaryPages)) ? ROBOT.diaryPages : [];
 
-    const sSpec = (typeof SIZE_SPECS !== 'undefined' && SIZE_SPECS[ROBOT.sizeLevel]) ? SIZE_SPECS[ROBOT.sizeLevel] : { label: '極小' };
-    const bSpec = (typeof BODY_SPECS !== 'undefined' && BODY_SPECS[ROBOT.bodyType]) ? BODY_SPECS[ROBOT.bodyType] : { label: 'やせっちょ' };
-    const facing = CAM.rotToShortDirName(ROBOT.rotY || 0);
-    const tp = (typeof getTimePeriodInfo === 'function') ? getTimePeriodInfo(TIME_STEP) : { short: '朝' };
+    const facingEn = (typeof getDirEnFromRot === 'function')
+      ? getDirEnFromRot(ROBOT.rotY || 0)
+      : (AE && typeof AE.dirJaToEn === 'function' ? AE.dirJaToEn(CAM.rotToShortDirName(ROBOT.rotY || 0)) : 'N');
+    const tp = (typeof getTimePeriodInfo === 'function') ? getTimePeriodInfo(TIME_STEP) : { en: 'MORNING' };
     const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 25;
 
     const ltmLines = [];
-    if (ltm.goal) ltmLines.push(`目標:${ltm.goal}`);
-    if (ltm.personality) ltmLines.push(`個性:${ltm.personality}`);
-    if (ltm.learnings) ltmLines.push(`学び:${ltm.learnings}`);
-    const ltmBlock = ltmLines.length ? ltmLines.join('\n') : '白紙';
+    if (ltm.goal) ltmLines.push(`goal:${ltm.goal}`);
+    if (ltm.personality) ltmLines.push(`personality:${ltm.personality}`);
+    if (ltm.learnings) ltmLines.push(`learnings:${ltm.learnings}`);
+    const ltmBlock = ltmLines.length ? ltmLines.join(' | ') : 'EMPTY';
 
     const shortMemText = pages.length
-      ? pages.map((p, i) => `${i + 1}:${String(p.text || '').slice(0, 68)}`).join('\n')
-      : '白紙';
+      ? pages.map((p, i) => `${i + 1}:${String(p.textEn || p.text || '').slice(0, 72)}`).join('\n')
+      : 'EMPTY';
 
-    const sleepNote = surr.sleepTurnsLeft > 0 ? `睡眠中(残${surr.sleepTurnsLeft}T)` : '起床';
+    const sleepState = surr.sleepTurnsLeft > 0 ? `SLEEPING(rem:${surr.sleepTurnsLeft}T)` : 'AWAKE';
     const fpvImageUrl = CAM.captureRobotFirstPersonImage(useNarrowRunFov, true, true);
-    const placeStatus = surr.inWater
-      ? `海中(深${surr.diveDepth}・海水)`
-      : (surr.onBuilding ? `建物屋根上(${ROBOT.posture || 'stand'})` : `陸(${ROBOT.posture || 'stand'})`);
+    const placeEn = surr.inWater
+      ? `SEA(depth:${surr.diveDepth})`
+      : (surr.onBuilding ? `ROOF(${ROBOT.posture || 'stand'})` : `LAND(${ROBOT.posture || 'stand'})`);
 
-    const bagHeader = surr.isBagFull
-      ? `[所持(${surr.bagCount}/${surr.carryCap}・満杯)]`
-      : `[所持(${surr.bagCount}/${surr.carryCap})]`;
+    const exAvailTag = cd.exchange ? 'OK' : `UNAVAILABLE(d:${surr.exchangeDist},${surr.exchangeDirEn},need d<=1)`;
+    const stAvailTag = cd.store ? 'OK' : `UNAVAILABLE(d:${surr.storageDist},${surr.storageDirEn},need d<=1&soil/gem)`;
+    const tkAvailTag = cd.take ? 'OK' : `UNAVAILABLE(d:${surr.storageDist},${surr.storageDirEn},need d<=1&space&stock)`;
+    const pkAvailTag = cd.pickup ? 'OK' : (surr.isBagFull ? 'UNAVAILABLE(BAG_FULL)' : 'UNAVAILABLE(NONE_AT_d<=1)');
+    const plAvailTag = cd.place ? 'OK' : 'UNAVAILABLE(NO_PLACEABLE_ITEM)';
+    const drAvailTag = cd.drink ? cd.drinkReasonEn : `UNAVAILABLE(${cd.drinkReasonEn || 'NO_WATER'})`;
+    const eaAvailTag = cd.eat ? 'OK(onigiri:+50)' : 'UNAVAILABLE(NO_ONIGIRI)';
+    const rsAvailTag = cd.rest ? `OK(8T,Stamina+${bs.sleepEnergyGain}/T,HP+${bs.sleepHealthGain}/T,NO_Mood/Hydration/Satiety)` : 'UNAVAILABLE(IN_SEA)';
 
-    const heldDetail = `土:${surr.soilInBag} 宝石:${surr.gemInBag} 水:${surr.waterInBag} おにぎり:${surr.onigiriInBag} 湧き水:${surr.springInBag}`;
-    const memoSchemaDesc = '新しい物(宝石/湧き水/保管庫/交換所等)や場所の発見時のみ記録(通常の行動・移動・失敗は書かず必ず空文字"")';
-    const jsonSchemaLine = `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/water/onigiri/spring/soil/gem/all/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","diary_memo":"${memoSchemaDesc}","long_memory":{"goal":"","personality":"","learnings":""}}`;
+    const jsonSchemaLine = `{"action":"ID","dir":"N/S/E/W/NW/NE/SW/SE","steps":1,"count":1,"target":"front/down/under/up/water/onigiri/spring/soil/gem/all/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"JP_ONLY(<=50chars)","diary_memo":"JP_ONLY(discovery_only_else_empty)","long_memory":{"goal":"JP_ONLY","personality":"JP_ONLY","learnings":"JP_ONLY"}}`;
 
-    const promptText = `[日時] ${GAME_DAY}日目 ${tp.short}(${TIME_STEP + 1}/${maxTurns}T) ${sleepNote}
-[1号機6ゲージ(70良好/40普通/20注意/1危険/0限界)]
-体:${st.health}(${stLbl(st.health)}) 水:${st.thirst}(${stLbl(st.thirst)}) 食:${st.hunger}(${stLbl(st.hunger)}) 元:${st.energy}(${stLbl(st.energy)}) 充:${st.fulfillment}(${st.isZone ? 'ゾーン' : stLbl(st.fulfillment)}) 経:${st.totalExp}
-(1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} / 水ペットボトル+50・おにぎり+50・設置湧き水+100)${condLine}
-[特徴+裏] ぼうけん:${tr.adventure}+${hd.adventure}/200 げいじゅつ:${tr.art}+${hd.art} ちから:${tr.power}+${hd.power} やさしさ:${tr.kindness}+${hd.kindness} かしこさ:${tr.wisdom}+${hd.wisdom}
-[身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘1~${bs.digQuota}(リーチ${bs.digReach}) 積${bs.maxStackHeight} 座標(${surr.x},${surr.y},${surr.z}) 向:${facing} ${placeStatus}
-${bagHeader} ${surr.bag.length ? surr.bag.join('・') : 'なし'} (${heldDetail})
-[島の施設・地中知識] 交換所(西端・預け土${surr.exchangeSoilDeposited}/5):土5個→水(水分+50)orおにぎり(空腹+50)・宝石1個→湧き水(1×1×1設置用・土と宝石の交換なし) / 保管庫(東端・無限・土${surr.storageSoil}/宝石${surr.storageGem}):土と宝石を自由に出し入れ可 / 地下2〜5層目中央(2層1・3層2・4層3・5層5個)に宝石が埋まっている
-[カメラ視界(${useNarrowRunFov ? '走行・正面集中' : '広角クリア'}・壁裏は見えない)]
-生命施設:${vis.visibleVitalsText}
-見かけた物:${vis.visibleGeneralText}
-[手帳の地図(到着時に自動記録)] ${vis.notebookMapText}
-[手帳の発見メモ(新しい物や場所の発見時のみ記録)] ${vis.aiMemosText}
-[周囲(1分割距離)] 地形:${surr.surroundingsText} / 散らばり土:${surr.nearbySoilText} / 足元の物:${surr.nearbyItemsText}
-[長期記憶]
-${ltmBlock}
-[一時記憶5P]
+    const promptText = `[TIME] D${GAME_DAY} ${tp.en}(${TIME_STEP + 1}/${maxTurns}T) ${sleepState}
+[GAUGES 0-100: >=70 GOOD / >=40 OK / >=20 WARN / >=1 DANGER / 0 CRITICAL]
+HP:${st.health}(${stEn(st.health)}) Hydration:${st.thirst}(${stEn(st.thirst)}) Satiety:${st.hunger}(${stEn(st.hunger)}) Stamina:${st.energy}(${stEn(st.energy)}) Mood:${st.fulfillment}(${st.isZone ? 'ZONE' : stEn(st.fulfillment)}) EXP:${st.totalExp}
+[METABOLISM] -Hydration:${bs.baseThirstDrain}/T -Satiety:${bs.baseHungerDrain}/T -Stamina:${bs.baseEnergyDrain}/T | water_bottle:+50Hydration | onigiri:+50Satiety | placed_spring:+100Hydration(reusable) | play:+10Mood | rest:Stamina&HP_ONLY(NOT_Mood)
+[ALERTS] ${alerts.length ? alerts.join(' | ') : 'NONE'}
+[TRAITS base+hidden] Adventure:${tr.adventure}+${hd.adventure}/200 Art:${tr.art}+${hd.art} Power:${tr.power}+${hd.power} Kindness:${tr.kindness}+${hd.kindness} Wisdom:${tr.wisdom}+${hd.wisdom}
+[BODY] H:${bs.hRank}/5 W:${bs.wRank}/5 step:1..${bs.moveStep} climb:${bs.climbMax} safeDrop:${bs.safeDropH} dig:1..${bs.digQuota}(reach:${bs.digReach}) stackMax:${bs.maxStackHeight} pos:(${surr.x},${surr.y},${surr.z}) dir:${facingEn} loc:${placeEn}
+[BAG ${surr.bagCount}/${surr.carryCap}${surr.isBagFull ? ' FULL' : ''}] ${surr.bagSummaryEn}
+[WORLD_FACTS] EXCHANGE(W_edge,depSoil:${surr.exchangeSoilDeposited}/5):soil*5->water_bottle|onigiri, gem*1->spring_item(1x1x1,no_gem_to_soil) | STORAGE(E_edge,inf,soil:${surr.storageSoil},gem:${surr.storageGem}):store/take_soil&gem | UNDERGROUND_GEMS(center):L2(y:-8)*1 L3(y:-13)*2 L4(y:-18)*3 L5(y:-23)*5
+[FOV ${useNarrowRunFov ? 'NARROW' : 'WIDE'} NO_XRAY]
+FACILITIES:${vis.visibleVitalsEn}
+ITEMS:${vis.visibleGeneralEn}
+[MAP_RECORDED] ${vis.notebookMapEn}
+[DISCOVERY_MEMOS] ${vis.aiMemosEn}
+[ADJACENT d=1] TERRAIN:${surr.surroundingsEn} | LOOSE_SOIL:${surr.nearbySoilEn} | DROPS:${surr.nearbyItemsEn}
+[LONG_MEMORY] ${ltmBlock}
+[RECENT_5T]
 ${shortMemText}
-[1号機動作ID]
-move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳ぐ・水面から平地岸へ上陸 / dive(target:down/up)
-dig(dir,target:front/down/under/up,count 1~${bs.digQuota}):素手掘り(リーチ${bs.digReach}・宝石を掘ると入手・設置湧き水の真下の土を削ると崩壊消滅) / pickup:距離1の土・物を拾う
-place(dir,target:soil/spring/water_bottle/onigiri/gem/none):土を積む・湧き水(1×1×1)を好きな場所へ設置・物を置く
-exchange(target:water/onigiri/spring):交換所(距離1)へ土を積み上げ預け(累計5個で水orおにぎり)or宝石1個で設置用湧き水と交換
-store(target:soil/gem/all):保管庫(距離1)へ土・宝石を無制限に預ける / take(target:soil/gem,count):保管庫(距離1)から土・宝石を取り出す
-throw(dir):投げる / push(dir):土を押す・蹴り崩す / eat:おにぎりを食べる(空腹+50)
-drink(target:spring/water):設置湧き水(距離1・何度でも可・水分+100)orペットボトルの水(水分+50)を飲む(水分100のときは飲めない)
-rest:睡眠8T(陸上のみ・この時long_memory更新) / play:遊ぶ
-[JSON出力(自然文は日本語のみ・英語禁止)]
+[ACTIONS]
+move(dir,steps:1..${bs.moveStep}) | posture(target:stand/crawl/jump/sit/look) | swim(dir) | dive(target:down/up)
+dig(dir,target:front/down/under/up,count:1..${bs.digQuota}):reach=${bs.digReach},gem->bag,dig_under_spring=COLLAPSE
+pickup:[${pkAvailTag}] | place(dir,target:soil/spring/water_bottle/onigiri/gem):[${plAvailTag}]
+exchange(target:water/onigiri/spring):[${exAvailTag}]
+store(target:soil/gem/all):[${stAvailTag}] | take(target:soil/gem,count):[${tkAvailTag}]
+throw(dir) | push(dir) | eat:[${eaAvailTag}] | drink(target:spring/water):[${drAvailTag}]
+rest:[${rsAvailTag}] | play:+10Mood
+[OUTPUT_RULES] Return ONLY 1 JSON object. Choose ONLY available actions (do NOT pick UNAVAILABLE). Use N/S/E/W/NW/NE/SW/SE for dir. Write thought, diary_memo, long_memory strictly in natural Japanese (NO English). Update long_memory only on rest.
 ${jsonSchemaLine}`;
 
     return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving: useNarrowRunFov, actionsCount: 16 };
   }
 
   function showStopMessage(title, detail) {
-    const actEl = document.getElementById('history-action');
     const msgEl = document.getElementById('message-box');
-    const stEl = document.getElementById('ai-status');
-    if (actEl) actEl.innerText = title;
     if (msgEl) msgEl.innerText = detail;
-    if (stEl && typeof getActiveBrainBadgeText === 'function') stEl.innerText = getActiveBrainBadgeText();
     if (typeof showToast === 'function') showToast(title);
   }
 
@@ -400,7 +430,7 @@ ${jsonSchemaLine}`;
     }
 
     const dec = decInput || {};
-    const dir = findDirByShortName(dec.dir);
+    const dir = findDirByAnyName(dec.dir);
     const dirShort = dir.name.replace('(斜め)', '');
     const actionId = String(dec.action || 'rest').trim().toLowerCase();
     const targetStr = String(dec.target || '').trim().toLowerCase();
@@ -411,7 +441,7 @@ ${jsonSchemaLine}`;
     const AE = window.ActionEngine;
     const actionRes = AE
       ? AE.executeAction({ action: actionId, dir, target: targetStr, steps: stepsNum, count: countNum, lifeObj: life })
-      : { ok: true, actionLabel: `🔄 ${actionId}`, physicalResult: `${actionId}を実行した` };
+      : { ok: true, actionLabel: `🔄 ${actionId}`, physicalResult: `${actionId}を実行した`, physicalResultEn: `ACT_OK:${actionId}` };
 
     if (AE) {
       AE.updateSixGaugesAndExp(life, actionRes);
@@ -460,23 +490,28 @@ ${jsonSchemaLine}`;
     const nowTimeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
     if (!Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = [];
     const rawResult = String(actionRes.physicalResult || '');
+    const rawResultEn = String(actionRes.physicalResultEn || rawResult);
     const lastPage = ROBOT.diaryPages[ROBOT.diaryPages.length - 1];
-    const lastBase = lastPage ? String(lastPage.baseText || lastPage.text || '') : '';
+    const lastBaseEn = lastPage ? String(lastPage.baseTextEn || lastPage.textEn || '') : '';
 
-    if (!actionRes.ok && lastPage && lastBase === rawResult) {
+    if (!actionRes.ok && lastPage && lastBaseEn === rawResultEn) {
       const nextCount = (Number(lastPage.repeatCount) || 1) + 1;
       lastPage.turn = ST.turnSequenceNo;
       lastPage.time = nowTimeStr;
       lastPage.baseText = rawResult;
+      lastPage.baseTextEn = rawResultEn;
       lastPage.repeatCount = nextCount;
       lastPage.text = `${rawResult}（×${nextCount}回連続失敗）`;
+      lastPage.textEn = `${rawResultEn} (x${nextCount} FAIL)`;
     } else {
       ROBOT.diaryPages.push({
         turn: ST.turnSequenceNo,
         time: nowTimeStr,
         baseText: rawResult,
+        baseTextEn: rawResultEn,
         repeatCount: 1,
-        text: rawResult
+        text: rawResult,
+        textEn: rawResultEn
       });
     }
     while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) ROBOT.diaryPages.shift();
@@ -484,10 +519,8 @@ ${jsonSchemaLine}`;
     ST.lastTurnWasMoving = Boolean(actionRes.isRunning);
     DIARY_LOGS.push(`${isReplay ? '🔁' : '📖'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
 
-    const actEl = document.getElementById('history-action');
     const msgEl = document.getElementById('message-box');
     const replayPrefix = isReplay ? '🔁[再テスト] ' : '';
-    if (actEl) actEl.innerText = `${replayPrefix}${actionRes.actionLabel || `🔄 ${actionId}`}`;
     if (msgEl) msgEl.innerText = thoughtText;
 
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
@@ -495,8 +528,8 @@ ${jsonSchemaLine}`;
       SYS.ui.setTrueLoopState(
         'step3',
         isReplay
-          ? `🔁 再テスト完了(${resMeta.modelId || '-'})！${zoneNote}一時記憶(${ROBOT.diaryPages.length}/5P)`
-          : `③ 輪っか成功(${resMeta.modelId || '-'})！${zoneNote}一時記憶(${ROBOT.diaryPages.length}/5P)`
+          ? `🔁 再テスト完了(${resMeta.modelId || '-'})！${zoneNote}`
+          : `③ 輪っか成功(${resMeta.modelId || '-'})！${zoneNote}`
       );
     }
 
@@ -511,6 +544,7 @@ ${jsonSchemaLine}`;
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
 
     const afterImageUrl = CAM.captureRobotFirstPersonImage(ST.lastTurnWasMoving, true, true);
@@ -528,7 +562,7 @@ ${jsonSchemaLine}`;
       subVal: '-', targetVal: targetStr || '-', shapeVal: '-', faceVal: '-',
       itemName: '-',
       countVal: ((actionId === 'dig' || actionId === 'take') && countNum > 0) ? String(countNum) : (stepsNum > 0 ? String(stepsNum) : '-'),
-      goalText: ROBOT.longTermMemory?.goal || `一時記憶 ${ROBOT.diaryPages.length}/5P`,
+      goalText: ROBOT.longTermMemory?.goal || '',
       diaryMemo: savedMemoText,
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
       thoughtText,
@@ -573,6 +607,7 @@ ${jsonSchemaLine}`;
         if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
         if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
         if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+        if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
         if (typeof saveWorldState === 'function') saveWorldState();
       }, 2000);
     }
@@ -614,11 +649,9 @@ ${jsonSchemaLine}`;
       ST.lastTurnAudit = Object.assign({}, ST.lastTurnAudit, entry.auditLite, { hasData: true });
     }
 
-    const actEl = document.getElementById('history-action');
     const msgEl = document.getElementById('message-box');
     const actName = (entry.decision && entry.decision.action) ? entry.decision.action : '-';
-    if (actEl) actEl.innerText = `⏪ 第${entry.turnNo}ターン開始前へ戻しました（残${tmState.history.length}件）`;
-    if (msgEl) msgEl.innerText = `直前の判断（${actName}）を実行する前の状態へ巻き戻しました。👁️モニターから「🔁 再テスト」または「⚡ 今すぐ考える」を実行できます。`;
+    if (msgEl) msgEl.innerText = `直前の判断（${actName}）を実行する前の状態へ巻き戻しました。👁️通信レポートから「🔁 再テスト」または「⚡ 今すぐ考える」を実行できます。`;
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
       SYS.ui.setTrueLoopState('idle', `⏪ 第${entry.turnNo}T開始前へ巻き戻し完了（再テスト待機中）`);
     }
@@ -670,13 +703,11 @@ ${jsonSchemaLine}`;
     }
 
     const btn = document.getElementById('btn-action');
-    const stEl = document.getElementById('ai-status');
     if (btn) btn.disabled = true;
-    if (stEl) stEl.innerText = '🟪 Ai通信中...';
 
     try {
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-        SYS.ui.setTrueLoopState('step1', '① カメラ視界・手帳・1号機の6ゲージを整理中…');
+        SYS.ui.setTrueLoopState('step1', '① 視界・6ゲージを英語データへ整理中…');
       }
 
       const beforeSnapshot = captureWorldSnapshot();
@@ -720,7 +751,6 @@ ${jsonSchemaLine}`;
       applyDecisionToWorld(res.data || {}, { modelId: res.modelId || '-', raw: res.raw || '-' }, payload, beforeSnapshot, false);
     } finally {
       setTimeout(() => {
-        if (stEl && typeof getActiveBrainBadgeText === 'function') stEl.innerText = getActiveBrainBadgeText();
         if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
         if (btn) btn.disabled = false;
       }, 220);
@@ -736,7 +766,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '8.1-voxel-gem-storage',
+    version: '8.2-en-send-jp-reply',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
