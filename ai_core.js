@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 4/5：ai_core.js】
-// ・長期記憶／発見メモを廃止し、裏の短期ログ3ターン（RECENT_3T）のみ維持
-// ・AI送信データを英語・記号・数字へ完全統一（6ゲージ/特徴/裏ゲージ/視界/周囲/行動可否/直近3T）
-// ・満タン時の睡眠禁止・交換所／保管庫の正確な不可理由を canDo からそのまま反映
-// ・方角は N/S/E/W/NW/NE/SW/SE でやり取りし内部で日本語変換（日本語返答も吸収）
-// ・AI返信（thought）は日本語出力のみ・JSONを7項目へ軽量化
-// ・自動タイムマシン（直前5ターン巻き戻し）＋API消費ゼロ再テスト・実通信必須を維持
+// 【新土台 6/6：ai_core.js】
+// ・事前位置情報＆地中ヒント（WORLD_FACTS）を全廃止
+// ・正面1×1×1看板（readで確認→消滅）後に、位置情報なしの①〜⑤（SIGN_INFO）のみ送信
+// ・ゾーン機能ON/OFFトグル（デフォルトOFF）と完全連動
+// ・長期記憶／発見メモ廃止・裏の短期ログ3ターン（RECENT_3T）のみ維持
+// ・AI送信データは英語・記号・数字へ統一、返信（thought）は日本語のみ（7項目軽量JSON）
+// ・自動タイムマシン（v4・直前5ターン巻き戻し）＋API消費ゼロ再テスト・実通信必須を維持
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -23,7 +23,7 @@
   const MAX_RECENT_TURNS = 3;
 
   // --- 自動タイムマシン（直前5ターン保存＆実AI判断再テスト） ---
-  const TIMEMACHINE_KEY = 'ais_island_timemachine_v3';
+  const TIMEMACHINE_KEY = 'ais_island_timemachine_v4';
   const MAX_TM_HISTORY = 5;
   const tmState = {
     history: [],
@@ -168,7 +168,7 @@
       life.fulfillment = snap.life.fulfillment;
       life.expConfirmed = snap.life.expConfirmed;
       life.expToday = snap.life.expToday;
-      life.isZone = Boolean(snap.life.isZone);
+      if (typeof life.clamp === 'function') life.clamp();
     }
 
     if (window.ActionEngine && typeof window.ActionEngine.importState === 'function' && snap.actionState) {
@@ -298,7 +298,7 @@
     return 'wisdom';
   }
 
-  // --- 完全英語・記号・数字での送信データ生成（長期記憶・発見メモなし・直近3Tのみ） ---
+  // --- 完全英語・記号・数字での送信データ生成（位置ヒント全廃止・看板①〜⑤のみ） ---
   function buildPerceptionPayload(targetMode = ST.visionMode, isRunning = false) {
     const effectiveMode = CONST.B_MODE_LOCKED ? 'map' : targetMode;
     const useNarrowRunFov = Boolean(isRunning);
@@ -314,17 +314,18 @@
       ? AE.getSurroundingsSummary(lf)
       : {
           inWater: false, onBuilding: false, diveDepth: 0, sleepTurnsLeft: 0,
+          signRead: false, signExists: true,
           exchangeSoilDeposited: 0, storageSoil: 0, storageGem: 0,
           x: 2, y: 0, z: 2, bagCount: 0, carryCap: 3, isBagFull: false,
-          bagSummaryEn: 'EMPTY', surroundingsEn: 'N:FLAT E:FLAT S:FLAT W:FLAT',
+          bagSummaryEn: 'EMPTY', surroundingsEn: 'N:SIGN(CAN_READ) E:FLAT S:FLAT W:FLAT',
           nearbySoilEn: 'NONE', nearbyItemsEn: 'NONE', nearestShoreEn: '',
-          exchangeDist: 10, exchangeDirEn: 'W', storageDist: 7, storageDirEn: 'E',
           canDo: {
+            read: true, readReasonEn: 'OK(SIGN_IN_FRONT)',
             drink: false, drinkReasonEn: 'NO_WATER_OR_SPRING',
             eat: false,
-            exchange: false, exchangeReasonEn: 'TOO_FAR(d:10,W,need d<=1)',
-            store: false, storeReasonEn: 'TOO_FAR(d:7,E,need d<=1)',
-            take: false, takeReasonEn: 'TOO_FAR(d:7,E,need d<=1)',
+            exchange: false, exchangeReasonEn: 'NOT_AT_EXCHANGE(need d<=1)',
+            store: false, storeReasonEn: 'NOT_AT_STORAGE(need d<=1)',
+            take: false, takeReasonEn: 'NOT_AT_STORAGE(need d<=1)',
             pickup: false, place: false,
             rest: false, restReasonEn: 'ALREADY_FULL(HP>=90&Stamina>=90)'
           }
@@ -373,26 +374,46 @@
       ? `SEA(depth:${surr.diveDepth})`
       : (surr.onBuilding ? `ROOF(${ROBOT.posture || 'stand'})` : `LAND(${ROBOT.posture || 'stand'})`);
 
-    const exAvailTag = cd.exchange ? 'OK' : `UNAVAILABLE(${cd.exchangeReasonEn || 'UNAVAILABLE'})`;
-    const stAvailTag = cd.store ? 'OK' : `UNAVAILABLE(${cd.storeReasonEn || 'UNAVAILABLE'})`;
-    const tkAvailTag = cd.take ? 'OK' : `UNAVAILABLE(${cd.takeReasonEn || 'UNAVAILABLE'})`;
+    // 看板情報（確認前は未読状態のみ・確認後に位置情報なしの①〜⑤のみを伝達）
+    let signInfoLine = '';
+    if (surr.signRead) {
+      signInfoLine = '[SIGN_INFO] 1:FREE_TO_ACT | 2:EXCHANGE_EXISTS | 3:STORAGE_EXISTS | 4:GEMS_ON_ISLAND | 5:DANGERS_ON_ISLAND';
+    } else if (cd.read) {
+      signInfoLine = '[SIGN_INFO] UNREAD_SIGN_IN_FRONT(use action "read" to check; vanishes after reading)';
+    } else if (surr.signExists) {
+      signInfoLine = '[SIGN_INFO] UNREAD_SIGN_EXISTS';
+    } else {
+      signInfoLine = '[SIGN_INFO] NONE';
+    }
+
+    // 交換所レートは現地到達時（距離1以内）のみ表示し、事前知識を与えない
+    const atExchange = Boolean(cd.exchange || String(cd.exchangeReasonEn || '').startsWith('NEED_SOIL'));
+    const exRateNote = atExchange ? ' (soil*5->water|onigiri, gem*1->spring)' : '';
+
+    const exAvailTag = cd.exchange ? `OK${exRateNote}` : `UNAVAILABLE(${cd.exchangeReasonEn || 'NOT_AT_EXCHANGE'})${exRateNote}`;
+    const stAvailTag = cd.store ? 'OK' : `UNAVAILABLE(${cd.storeReasonEn || 'NOT_AT_STORAGE'})`;
+    const tkAvailTag = cd.take ? 'OK' : `UNAVAILABLE(${cd.takeReasonEn || 'NOT_AT_STORAGE'})`;
     const pkAvailTag = cd.pickup ? 'OK' : (surr.isBagFull ? 'UNAVAILABLE(BAG_FULL)' : 'UNAVAILABLE(NONE_AT_d<=1)');
     const plAvailTag = cd.place ? 'OK' : 'UNAVAILABLE(NO_PLACEABLE_ITEM)';
     const drAvailTag = cd.drink ? cd.drinkReasonEn : `UNAVAILABLE(${cd.drinkReasonEn || 'NO_WATER'})`;
     const eaAvailTag = cd.eat ? 'OK(onigiri:+50)' : 'UNAVAILABLE(NO_ONIGIRI)';
     const rsAvailTag = cd.rest ? (cd.restReasonEn || 'OK') : `UNAVAILABLE(${cd.restReasonEn || 'ALREADY_FULL'})`;
+    const rdLine = surr.signExists
+      ? `read:[${cd.read ? 'OK(SIGN_IN_FRONT)' : `UNAVAILABLE(${cd.readReasonEn || 'NOT_AT_SIGN'})`}]\n`
+      : '';
 
+    const moodStageEn = st.isZone ? 'ZONE' : stEn(st.fulfillment);
     const jsonSchemaLine = `{"action":"ID","dir":"N/S/E/W/NW/NE/SW/SE","steps":1,"count":1,"target":"front/down/under/up/water/onigiri/spring/soil/gem/all/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"JP_ONLY(<=50chars)"}`;
 
     const promptText = `[TIME] D${GAME_DAY} ${tp.en}(${TIME_STEP + 1}/${maxTurns}T) ${sleepState}
 [GAUGES 0-100: >=70 GOOD / >=40 OK / >=20 WARN / >=1 DANGER / 0 CRITICAL]
-HP:${st.health}(${stEn(st.health)}) Hydration:${st.thirst}(${stEn(st.thirst)}) Satiety:${st.hunger}(${stEn(st.hunger)}) Stamina:${st.energy}(${stEn(st.energy)}) Mood:${st.fulfillment}(${st.isZone ? 'ZONE' : stEn(st.fulfillment)}) EXP:${st.totalExp}
+HP:${st.health}(${stEn(st.health)}) Hydration:${st.thirst}(${stEn(st.thirst)}) Satiety:${st.hunger}(${stEn(st.hunger)}) Stamina:${st.energy}(${stEn(st.energy)}) Mood:${st.fulfillment}(${moodStageEn}) EXP:${st.totalExp}
 [METABOLISM] -Hydration:${bs.baseThirstDrain}/T -Satiety:${bs.baseHungerDrain}/T -Stamina:${bs.baseEnergyDrain}/T | water_bottle:+50Hydration | onigiri:+50Satiety | placed_spring:+100Hydration(reusable) | play:+10Mood | rest:Stamina&HP_ONLY(NOT_Mood)
 [ALERTS] ${alerts.length ? alerts.join(' | ') : 'NONE'}
 [TRAITS base+hidden] Adventure:${tr.adventure}+${hd.adventure}/200 Art:${tr.art}+${hd.art} Power:${tr.power}+${hd.power} Kindness:${tr.kindness}+${hd.kindness} Wisdom:${tr.wisdom}+${hd.wisdom}
 [BODY] H:${bs.hRank}/5 W:${bs.wRank}/5 step:1..${bs.moveStep} climb:${bs.climbMax} safeDrop:${bs.safeDropH} dig:1..${bs.digQuota}(reach:${bs.digReach}) stackMax:${bs.maxStackHeight} pos:(${surr.x},${surr.y},${surr.z}) dir:${facingEn} loc:${placeEn}
 [BAG ${surr.bagCount}/${surr.carryCap}${surr.isBagFull ? ' FULL' : ''}] ${surr.bagSummaryEn}
-[WORLD_FACTS] EXCHANGE(W_edge,depSoil:${surr.exchangeSoilDeposited}/5):soil*5->water_bottle|onigiri, gem*1->spring_item(1x1x1,no_gem_to_soil) | STORAGE(E_edge,inf,soil:${surr.storageSoil},gem:${surr.storageGem}):store/take_soil&gem | UNDERGROUND_GEMS(center):L2(y:-8)*1 L3(y:-13)*2 L4(y:-18)*3 L5(y:-23)*5
+${signInfoLine}
 [FOV ${useNarrowRunFov ? 'NARROW' : 'WIDE'} NO_XRAY]
 FACILITIES:${vis.visibleVitalsEn}
 ITEMS:${vis.visibleGeneralEn}
@@ -401,8 +422,8 @@ ITEMS:${vis.visibleGeneralEn}
 [RECENT_3T]
 ${recentText}
 [ACTIONS]
-move(dir,steps:1..${bs.moveStep}) | posture(target:stand/crawl/jump/sit/look) | swim(dir) | dive(target:down/up)
-dig(dir,target:front/down/under/up,count:1..${bs.digQuota}):reach=${bs.digReach},gem->bag,dig_under_spring=COLLAPSE
+${rdLine}move(dir,steps:1..${bs.moveStep}) | posture(target:stand/crawl/jump/sit/look) | swim(dir) | dive(target:down/up)
+dig(dir,target:front/down/under/up,count:1..${bs.digQuota}):reach=${bs.digReach}
 pickup:[${pkAvailTag}] | place(dir,target:soil/spring/water_bottle/onigiri/gem):[${plAvailTag}]
 exchange(target:water/onigiri/spring):[${exAvailTag}]
 store(target:soil/gem/all):[${stAvailTag}] | take(target:soil/gem,count):[${tkAvailTag}]
@@ -411,7 +432,14 @@ rest:[${rsAvailTag}] | play:+10Mood
 [OUTPUT_RULES] Return ONLY 1 JSON object. Choose ONLY available actions (do NOT pick UNAVAILABLE). Use N/S/E/W/NW/NE/SW/SE for dir. Write thought strictly in natural Japanese (NO English).
 ${jsonSchemaLine}`;
 
-    return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving: useNarrowRunFov, actionsCount: 16 };
+    return {
+      promptText,
+      sendImageUrl: null,
+      fpvImageUrl,
+      mode: effectiveMode,
+      isMoving: useNarrowRunFov,
+      actionsCount: surr.signExists ? 17 : 16
+    };
   }
 
   function showStopMessage(title, detail) {
@@ -752,7 +780,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '8.3-simple-recent3t',
+    version: '8.4-sign-zone-toggle',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
