@@ -1,12 +1,13 @@
 // ============================================================================
-// 【新土台 3/5：brain.js】
+// 【新土台 3/7：brain.js】
 // ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
 // ・座標は VoxelWorld と完全共通の分割整数 { x, y, z } 一本のみ（二重座標・天井ワープ根絶）
-// ・整理済みUI（上部・下部・固定ヘッダー/フッター日記帳）へ完全適合
+// ・新アイテム（ペットボトルの水／おにぎり／宝石／設置用湧き水／土）対応
+// ・新保存キー（ais_island_voxel_save_v2）で地中宝石・保管庫・初期物削除をクリーン反映
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
-  { key: 'joy',      icon: '😆', label: '喜ぶ',           bulb: 0xf472b6, words: 'バンザイ、成功、リンゴ、食べた、嬉しい、ゾーン' },
+  { key: 'joy',      icon: '😆', label: '喜ぶ',           bulb: 0xf472b6, words: 'バンザイ、成功、おにぎり、宝石、食べた、嬉しい、ゾーン' },
   { key: 'anger',    icon: '😡', label: '怒る',           bulb: 0xef4444, words: '地団駄、つかえた、悔しい、プンプン、怒る' },
   { key: 'sad',      icon: '😭', label: '悲しむ',         bulb: 0x38bdf8, words: 'うなだれる、失敗、お腹すいた、しょんぼり、泣く' },
   { key: 'fun',      icon: '🎵', label: '楽しむ',         bulb: 0x34d399, words: 'ダンス、鼻歌、ごきげん、ステップ、踊る、遊ぶ' },
@@ -14,13 +15,13 @@ const DEFAULT_EXPRESSIONS = [
   { key: 'shiver',   icon: '🥶', label: '震える',         bulb: 0x60a5fa, words: '寒い、ガタガタ、武者震い、冷たい、水の中' },
   { key: 'hot',      icon: '🥵', label: '暑がる',         bulb: 0xf97316, words: 'あおぐ、バテる、汗、熱い、疲れた、喉が渇いた' },
   { key: 'think',    icon: '💡', label: '考える',         bulb: 0xfef08a, words: 'ひらめく、悩む、作戦会議、腕組み、思考、迷う' },
-  { key: 'surprise', icon: '😲', label: '驚く',           bulb: 0xf87171, words: 'びっくり、飛び上がる、発見、ハッとする、海' },
+  { key: 'surprise', icon: '😲', label: '驚く',           bulb: 0xf87171, words: 'びっくり、飛び上がる、発見、ハッとする、海、宝石' },
   { key: 'wave',     icon: '👋', label: '挨拶',           bulb: 0x4ade80, words: '手を振る、ヤッホー、呼ぶ、お礼、バイバイ、挨拶' },
   { key: 'sleep',    icon: '💤', label: '居眠り',         bulb: 0x94a3b8, words: '寝る、船をこぐ、休憩、お昼寝、ひとやすみ' },
   { key: 'swing_v',  icon: '✋', label: '縦に振る・掘る', bulb: 0xfb923c, words: '素手掘り、叩く、削る、下に掘る', tool: false },
   { key: 'swing_h',  icon: '🌊', label: '横に払う・泳ぐ', bulb: 0x2dd4bf, words: '泳ぐ、潜る、水をかく、払う', tool: false },
   { key: 'pickup',   icon: '🤲', label: '拾う・置く',     bulb: 0xa3e635, words: 'しゃがむ、拾う、置く、着地ポーズ' },
-  { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24, words: '運ぶ、積む、差し出す、渡す、交換' },
+  { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24, words: '運ぶ、積む、差し出す、渡す、交換、預ける' },
   { key: 'push',     icon: '🦵', label: '押す・蹴る',     bulb: 0xf87171, words: '押す、蹴る、どかす、突っ張る' },
   { key: 'run',      icon: '🏃', label: '走る・急ぐ',     bulb: 0x38bdf8, words: 'ダッシュ、急ぐ、運動、駆け足、走る' },
   { key: 'peek',     icon: '🔍', label: 'のぞき込む',     bulb: 0xc084fc, words: '下を見る、観察、キョロキョロ、探す' },
@@ -71,7 +72,7 @@ DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; }
 
 let currentDiaryTab = 'base';
 const TURNS_PER_DAY = 25;
-const WORLD_SAVE_KEY = 'ais_island_voxel_save_v1';
+const WORLD_SAVE_KEY = 'ais_island_voxel_save_v2';
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
@@ -240,7 +241,7 @@ function getDirNameFromRot(rotY) {
 }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
-let DIARY_LOGS = ['🌱 1日目：3Dボクセル土台・特徴0・裏ゲージ0からスタート！'];
+let DIARY_LOGS = ['🌱 1日目：特徴0・裏ゲージ0からスタート！'];
 
 function createZeroRobotState() {
   return {
@@ -390,12 +391,15 @@ function saveWorldState() {
 function resetGameDirectly() {
   [
     WORLD_SAVE_KEY,
+    'ais_island_voxel_save_v1',
     'ais_island_v30_core',
     'ais_island_action_state_v1',
     'ais_island_action_state_v2',
     'ais_island_action_state_v3',
+    'ais_island_action_state_v4',
     'ais_island_timemachine_v1',
     'ais_island_timemachine_v2',
+    'ais_island_timemachine_v3',
     'island_spacecore_v15',
     'rules_dig_state_v7_0_clean',
     'island_sky_time_v19'
@@ -583,19 +587,19 @@ function closeFanMenu() {
   if (fanWrapper) fanWrapper.classList.remove('open');
 }
 
-function quickDropApple() {
+function quickDropOnigiri() {
   const VW = window.VoxelWorld;
   if (!VW || !VW.isLandXZ(ROBOT.pos.x, ROBOT.pos.z)) {
-    showToast('海上にはリンゴを置けません');
+    showToast('海上にはおにぎりを置けません');
     closeFanMenu();
     return;
   }
-  VW.addItem('apple', ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, 1);
+  VW.addItem('onigiri', ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, 1);
   if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   saveWorldState();
   closeFanMenu();
-  showToast('🍎 足元にリンゴを1個置きました');
+  showToast('🍙 足元におにぎりを1個置きました');
 }
 
 function quickStackSubStep() {
@@ -607,11 +611,6 @@ function quickStackSubStep() {
   }
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
-  if (VW.isSpringOverlap(ROBOT.pos.x, ROBOT.pos.z, bSpec.reqWidth)) {
-    showToast('湧き水の上には積めません');
-    closeFanMenu();
-    return;
-  }
   const clear = VW.getCeilingClearance(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, bSpec.reqWidth);
   if (clear <= sSpec.standH || ROBOT.pos.y >= VW.CONST.MAX_Y - 1) {
     showToast('頭上に余裕がないため積めません');
@@ -692,7 +691,18 @@ function renderDiaryModal() {
 
   const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
     ? window.ActionEngine.state.bag : [];
-  const iconMap = { soil: '🟫', apple: '🍎', flower: '🌸', stone: '🪨', wood: '🪵', oil: '🧴', grass: '🌿' };
+  const iconMap = {
+    soil: '🟫',
+    water_bottle: '💧',
+    onigiri: '🍙',
+    gem: '💎',
+    spring_item: '⛲',
+    flower: '🌸',
+    stone: '🪨',
+    wood: '🪵',
+    oil: '🛢️',
+    grass: '🌿'
+  };
   const grid = document.getElementById('bag-grid');
   if (grid) {
     grid.innerHTML = '';
