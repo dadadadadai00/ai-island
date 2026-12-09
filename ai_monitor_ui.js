@@ -1,11 +1,11 @@
 // ============================================================================
 // 【新土台 5/5：ai_monitor_ui.js】
 // ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ・右上✕なし）／固定フッター（コピペ＋閉じる）
-// ・ヘッダー直下に「ロボットからの返信」を配置、タイムマシン＆📷キャラの視点3Dを維持
-// ・到着済み地図枠／送信プロンプト枠／生JSON灰枠／物理結果黄枠を画面から削除（コピペは全データ維持）
-// ・日記帳の到着済み地図枠の自動挿入を削除
+// ・長期記憶・発見メモ廃止に合わせ、返信欄は「気持ち・行動/方角・動き」へ整理
+// ・輪っかインジケーターを直近3ターン（0/3T）表記へ統一・コピペは全データ維持
+// ・日記帳の到着済み地図枠の自動挿入なし
 // ・「🎒 ロボの持ち物」ウィンドウ（data-keep-auto="1"）表示中も自動思考を停止せず継続
-// ・設定画面の自動思考間隔6段階・巻き戻し操作・輪っかインジケーター・ピンチズームを維持
+// ・設定画面の自動思考間隔6段階・巻き戻し操作・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
@@ -18,6 +18,7 @@
     rotToShortDirName: (rot) => (typeof getDirNameFromRot === 'function' ? getDirNameFromRot(rot).replace('(斜め)', '') : '北')
   };
 
+  const MAX_RECENT_TURNS = 3;
   const AUTO_INTERVAL_KEY = 'ai_auto_interval_ms_v2';
   const AUTO_INTERVAL_OPTIONS = [
     { ms: 2500,  label: '① 2.5秒（高速・有料枠向け）' },
@@ -142,10 +143,10 @@
         <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai判断</span>
         <span style="color:#64748b;">➡</span>
         <span id="loop-node-3" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">③ 物理実行</span>
-        <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">📖 0/5P</span>
+        <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">📝 0/${MAX_RECENT_TURNS}T</span>
       </div>
       <div id="loop-detail-line" style="font-size:10px;font-weight:800;color:#0369a1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        待機中：輪っかが1周すると行動・記憶が更新されます
+        待機中：輪っかが1周すると行動・直近ログが更新されます
       </div>
     `;
     bottomPanel.insertBefore(wrap, msgBox);
@@ -188,9 +189,9 @@
     }
 
     if (pill && typeof ROBOT !== 'undefined') {
-      const cnt = Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.length : 0;
+      const cnt = Math.min(MAX_RECENT_TURNS, Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.length : 0);
       const zoneIcon = (typeof life !== 'undefined' && life && life.isZone) ? '🔥' : '';
-      pill.innerText = `${zoneIcon}📖 ${cnt}/5P`;
+      pill.innerText = `${zoneIcon}📝 ${cnt}/${MAX_RECENT_TURNS}T`;
     }
     if (line && detailText) line.innerText = detailText;
     syncTimeMachineButtonsUI();
@@ -292,15 +293,14 @@
     const lines = [
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
       `使用モデル: ${a.modelId} / 向き: ${a.facingBefore} → ${a.facingAfter}`,
-      '', '--- [1] AIへ送信した事実データ・視界・手帳・3層記憶 ---', a.promptText || '(なし)',
-      '', '--- [2] ロボットからの返信（判断・表現・記憶要約） ---'
+      '', '--- [1] AIへ送信した英語データ・視界・直近3T ---', a.promptText || '(なし)',
+      '', '--- [2] ロボットからの返信 ---'
     ];
     if (a.error) {
       lines.push(`エラー: ${a.error}`, `生データ: ${a.rawResponse || '-'}`);
     } else {
       lines.push(`気持ち枠: ${a.thoughtText}`);
       lines.push(`選んだ行動 / 方角: ${a.actionId} / ${a.dirName} (対象:${a.targetVal})`);
-      if (a.diaryMemo) lines.push(`発見メモ: ${a.diaryMemo}`);
       lines.push(`モーション: ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
     }
     lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`, '================================================');
@@ -503,21 +503,17 @@
     const rSumEl = document.getElementById('mon-reply-summary');
     const a = ST.lastTurnAudit;
 
-    // ロボットからの返信（ヘッダー直下）
+    // ロボットからの返信（ヘッダー直下・気持ち／行動／方角／動きのみ）
     if (rSumEl) {
       if (!a.hasData) {
         rSumEl.innerHTML = '<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>';
       } else if (a.error) {
         rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
       } else {
-        const goalLine = a.goalText ? `<div><strong>🧠 目標：</strong>${API.escapeHtml(a.goalText)}</div>` : '';
-        const memoLine = a.diaryMemo ? `<div><strong>📝 発見メモ：</strong>${API.escapeHtml(a.diaryMemo)}</div>` : '';
         rSumEl.innerHTML = [
-          goalLine,
           `<div><strong>💬 気持ち：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
-          memoLine,
           `<div><strong>🧭 行動 / 方角：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ <strong>${API.escapeHtml(a.dirName)}</strong>　<strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
-        ].filter(Boolean).join('');
+        ].join('');
       }
     }
 
