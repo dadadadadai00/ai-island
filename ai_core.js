@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 7/8：ai_core.js】
+// 【新土台 7/7：ai_core.js】
 // ・非プロンプト方針（データ駆動・AI要約循環・表現の増幅・Groq実通信必須）
 // ・VoxelWorld（3Dボクセル単一配列）＋ ROBOT.pos.{x, y, z} に完全統一
-// ・旧残骸（CHIP_MAP / WORLD_ITEMS / 住人分岐 / EntitiesModule / SkyTimeModule）を全撤去
-// ・カメラ視界検知（歩く＝広角クリア／走る用フック温存）＋到着時自動手帳＋発見専用メモ
+// ・交換所3種（水・おにぎり・湧き水）／保管庫（store・take）／地中宝石ヒント／1×1×1設置湧き水対応
+// ・カメラ視界検知（体格差広角連動）＋到着時自動手帳＋発見専用メモ
 // ・自動タイムマシン（直前5ターン分の開始前VoxelWorld＋実AI判断JSON保存＆巻き戻し）
 // ・API消費ゼロの再テスト共通実行パス（修正の答え合わせ用）
 // ============================================================================
@@ -21,7 +21,7 @@
   };
 
   // --- 自動タイムマシン（直前5ターン保存＆実AI判断再テスト） ---
-  const TIMEMACHINE_KEY = 'ais_island_timemachine_v2';
+  const TIMEMACHINE_KEY = 'ais_island_timemachine_v3';
   const MAX_TM_HISTORY = 5;
   const tmState = {
     history: [],        // [{ turnNo, day, timeStep, savedAt, beforeSnapshot, decision, resMeta, promptText, auditLite }]
@@ -274,17 +274,17 @@
 
   function buildPerceptionPayload(targetMode = ST.visionMode, isRunning = false) {
     const effectiveMode = CONST.B_MODE_LOCKED ? 'map' : targetMode;
-    const useNarrowRunFov = Boolean(isRunning); // 歩くは基本左右クリア、将来走る機能追加時のみtrue
+    const useNarrowRunFov = Boolean(isRunning);
     const st = (typeof life !== 'undefined' && life)
       ? life.getState()
       : { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 60, totalExp: 0, isZone: false };
     const AE = window.ActionEngine;
     const bs = AE
       ? AE.getBodyStats()
-      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReach: 1, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, eatHungerGain: 60, drinkThirstGain: 65 };
+      : { hRank: 1, wRank: 1, moveStep: 5, digQuota: 1, digReach: 1, carryCap: 3, maxStackHeight: 2, baseThirstDrain: 2, baseHungerDrain: 2, baseEnergyDrain: 1, starveHealthDrain: 4, eatHungerGain: 50, drinkThirstGain: 50 };
     const surr = AE
       ? AE.getSurroundingsSummary()
-      : { inWater: false, inSpring: false, onBuilding: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, soilInBag: 0, x: 2, y: 0, z: 2, bagCount: 0, carryCap: 3, isBagFull: false, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし', nearestShoreText: '' };
+      : { inWater: false, onBuilding: false, diveDepth: 0, sleepTurnsLeft: 0, exchangeSoilDeposited: 0, storageSoil: 0, storageGem: 0, soilInBag: 0, gemInBag: 0, waterInBag: 0, onigiriInBag: 0, springInBag: 0, x: 2, y: 0, z: 2, bagCount: 0, carryCap: 3, isBagFull: false, bag: [], surroundingsText: '', nearbySoilText: 'なし', nearbyItemsText: 'なし', nearestShoreText: '' };
     const vis = (AE && typeof AE.getCameraVisionAndNotebookSummary === 'function')
       ? AE.getCameraVisionAndNotebookSummary({ isRunning: useNarrowRunFov })
       : { visibleVitalsText: 'なし', visibleGeneralText: 'なし', notebookMapText: '未記録', aiMemosText: 'なし' };
@@ -293,9 +293,8 @@
     const condFacts = [];
     if (surr.inWater) {
       const shorePart = surr.nearestShoreText ? `・${surr.nearestShoreText}` : '';
-      condFacts.push(`現在海上（外側の水は海水のためdrink不可${shorePart}・水面から平地岸へswimで上陸可、高い壁は横の低い岸へ泳ぐかdig）`);
+      condFacts.push(`現在海上（海水はdrink不可${shorePart}・水面から平地岸へswimで上陸可、高い壁は横の低い岸へ泳ぐかdig）`);
     }
-    if (surr.inSpring) condFacts.push('現在湧き水(浅瀬)の中（ここではrest不可・陸へ上がると休める）');
     if (surr.isBagFull) condFacts.push(`持ち物満杯(${surr.bagCount}/${surr.carryCap}・pickup不可)`);
     if (st.thirst <= 0) condFacts.push(`水分が限界(0)で毎T体力-${bs.starveHealthDrain}`);
     else if (st.thirst < 40) condFacts.push(`水分あと約${Math.max(1, Math.ceil(st.thirst / Math.max(1, bs.baseThirstDrain)))}Tで限界0`);
@@ -331,22 +330,24 @@
     const fpvImageUrl = CAM.captureRobotFirstPersonImage(useNarrowRunFov, true, true);
     const placeStatus = surr.inWater
       ? `海中(深${surr.diveDepth}・海水)`
-      : (surr.inSpring ? `湧き水浅瀬(${ROBOT.posture || 'stand'})` : (surr.onBuilding ? `建物屋根上(${ROBOT.posture || 'stand'})` : `陸(${ROBOT.posture || 'stand'})`));
+      : (surr.onBuilding ? `建物屋根上(${ROBOT.posture || 'stand'})` : `陸(${ROBOT.posture || 'stand'})`);
 
     const bagHeader = surr.isBagFull
       ? `[所持(${surr.bagCount}/${surr.carryCap}・満杯)]`
       : `[所持(${surr.bagCount}/${surr.carryCap})]`;
 
-    const memoSchemaDesc = '新しい物(リンゴ/宝箱等)や場所の発見時のみ記録(通常の行動・移動・失敗は書かず必ず空文字"")';
-    const jsonSchemaLine = `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/soil/apple/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","diary_memo":"${memoSchemaDesc}","long_memory":{"goal":"","personality":"","learnings":""}}`;
+    const heldDetail = `土:${surr.soilInBag} 宝石:${surr.gemInBag} 水:${surr.waterInBag} おにぎり:${surr.onigiriInBag} 湧き水:${surr.springInBag}`;
+    const memoSchemaDesc = '新しい物(宝石/湧き水/保管庫/交換所等)や場所の発見時のみ記録(通常の行動・移動・失敗は書かず必ず空文字"")';
+    const jsonSchemaLine = `{"action":"ID","dir":"北/南/東/西/北西/北東/南西/南東","steps":1,"count":1,"target":"front/down/under/up/water/onigiri/spring/soil/gem/all/stand/crawl/jump/sit/look/none","emotion":"normal/joy/anger/sad/fun/fear/shiver/hot/think/surprise/wave/sleep/swing_v/swing_h/pickup/carry/push/run/peek/struggle","thought":"1号機のやさしい心の声(50字以内)","diary_memo":"${memoSchemaDesc}","long_memory":{"goal":"","personality":"","learnings":""}}`;
 
     const promptText = `[日時] ${GAME_DAY}日目 ${tp.short}(${TIME_STEP + 1}/${maxTurns}T) ${sleepNote}
 [1号機6ゲージ(70良好/40普通/20注意/1危険/0限界)]
 体:${st.health}(${stLbl(st.health)}) 水:${st.thirst}(${stLbl(st.thirst)}) 食:${st.hunger}(${stLbl(st.hunger)}) 元:${st.energy}(${stLbl(st.energy)}) 充:${st.fulfillment}(${st.isZone ? 'ゾーン' : stLbl(st.fulfillment)}) 経:${st.totalExp}
-(1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} 回復 食+${bs.eatHungerGain}/水+${bs.drinkThirstGain})${condLine}
+(1T消費 水-${bs.baseThirstDrain}/食-${bs.baseHungerDrain}/元-${bs.baseEnergyDrain} / 水ペットボトル+50・おにぎり+50・設置湧き水+100)${condLine}
 [特徴+裏] ぼうけん:${tr.adventure}+${hd.adventure}/200 げいじゅつ:${tr.art}+${hd.art} ちから:${tr.power}+${hd.power} やさしさ:${tr.kindness}+${hd.kindness} かしこさ:${tr.wisdom}+${hd.wisdom}
 [身体] ${sSpec.label}(高${bs.hRank})×${bSpec.label}(幅${bs.wRank}) 歩1~${bs.moveStep} 掘1~${bs.digQuota}(リーチ${bs.digReach}) 積${bs.maxStackHeight} 座標(${surr.x},${surr.y},${surr.z}) 向:${facing} ${placeStatus}
-${bagHeader} ${surr.bag.length ? surr.bag.join('・') : 'なし'} (うち土:${surr.soilInBag}個)
+${bagHeader} ${surr.bag.length ? surr.bag.join('・') : 'なし'} (${heldDetail})
+[島の施設・地中知識] 交換所(西端・預け土${surr.exchangeSoilDeposited}/5):土5個→水(水分+50)orおにぎり(空腹+50)・宝石1個→湧き水(1×1×1設置用・土と宝石の交換なし) / 保管庫(東端・無限・土${surr.storageSoil}/宝石${surr.storageGem}):土と宝石を自由に出し入れ可 / 地下2〜5層目中央(2層1・3層2・4層3・5層5個)に宝石が埋まっている
 [カメラ視界(${useNarrowRunFov ? '走行・正面集中' : '広角クリア'}・壁裏は見えない)]
 生命施設:${vis.visibleVitalsText}
 見かけた物:${vis.visibleGeneralText}
@@ -358,14 +359,18 @@ ${ltmBlock}
 [一時記憶5P]
 ${shortMemText}
 [1号機動作ID]
-move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳ぐ・水面から平地岸へ上陸(高壁は横の低い岸へ泳ぐかdig)・浅瀬入 / dive(target:down/up)
-dig(dir,target:front/down/under/up,count 1~${bs.digQuota}):素手掘り(手前からリーチ${bs.digReach}分割・front正面壁/down正面地面/under真下[足場抜けで落下]/up真上[直上土かぶりダメージ]) / place(dir,target:soil/apple/none):積む / pickup:距離1の土・物を拾う
-exchange:交換所(距離1)へ持っている土を預ける(累計5個でリンゴ1個獲得・複数回預け可) / throw(dir):投げる / push(dir):土を押す・蹴り崩す
-eat:食べる(所持or距離1) / drink:湧き水(陸上・距離1・同高度のみ・水分89以下) / rest:睡眠8T(陸上のみ・この時long_memory更新) / play:遊ぶ
+move(dir,steps 1~${bs.moveStep}):歩登降 / posture(target:stand/crawl/jump/sit/look) / swim(dir):泳ぐ・水面から平地岸へ上陸 / dive(target:down/up)
+dig(dir,target:front/down/under/up,count 1~${bs.digQuota}):素手掘り(リーチ${bs.digReach}・宝石を掘ると入手・設置湧き水の真下の土を削ると崩壊消滅) / pickup:距離1の土・物を拾う
+place(dir,target:soil/spring/water_bottle/onigiri/gem/none):土を積む・湧き水(1×1×1)を好きな場所へ設置・物を置く
+exchange(target:water/onigiri/spring):交換所(距離1)へ土を積み上げ預け(累計5個で水orおにぎり)or宝石1個で設置用湧き水と交換
+store(target:soil/gem/all):保管庫(距離1)へ土・宝石を無制限に預ける / take(target:soil/gem,count):保管庫(距離1)から土・宝石を取り出す
+throw(dir):投げる / push(dir):土を押す・蹴り崩す / eat:おにぎりを食べる(空腹+50)
+drink(target:spring/water):設置湧き水(距離1・何度でも可・水分+100)orペットボトルの水(水分+50)を飲む(水分100のときは飲めない)
+rest:睡眠8T(陸上のみ・この時long_memory更新) / play:遊ぶ
 [JSON出力(自然文は日本語のみ・英語禁止)]
 ${jsonSchemaLine}`;
 
-    return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving: useNarrowRunFov, actionsCount: 14 };
+    return { promptText, sendImageUrl: null, fpvImageUrl, mode: effectiveMode, isMoving: useNarrowRunFov, actionsCount: 16 };
   }
 
   function showStopMessage(title, detail) {
@@ -413,7 +418,6 @@ ${jsonSchemaLine}`;
       AE.updateHiddenParamWithStreak(ROBOT, getHiddenFieldForAction(actionId), Boolean(actionRes.ok));
     }
 
-    // 発見専用フィルタを通過したメモのみ日記帳へ保存
     let savedMemoText = '';
     if (diaryMemo && AE && typeof AE.addAiNotebookMemo === 'function') {
       if (AE.addAiNotebookMemo(diaryMemo, ST.turnSequenceNo)) {
@@ -422,7 +426,6 @@ ${jsonSchemaLine}`;
       }
     }
 
-    // 新規到着した生命施設があれば日記帳にも記録
     if (Array.isArray(actionRes.newlyDiscovered) && actionRes.newlyDiscovered.length > 0) {
       const names = actionRes.newlyDiscovered.map(f => `${f.icon || '📍'}${f.name}`).join('・');
       DIARY_LOGS.push(`📍 ${GAME_DAY}日目[地図記録]：${names}へ到着し手帳に記録した`);
@@ -478,7 +481,6 @@ ${jsonSchemaLine}`;
     }
     while (ROBOT.diaryPages.length > CONST.MAX_SHORT_MEMORY) ROBOT.diaryPages.shift();
 
-    // 歩くは視界クリア（将来「走る」動作で actionRes.isRunning=true を返した時のみ暗部視界へ移行）
     ST.lastTurnWasMoving = Boolean(actionRes.isRunning);
     DIARY_LOGS.push(`${isReplay ? '🔁' : '📖'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
 
@@ -525,7 +527,7 @@ ${jsonSchemaLine}`;
       actionId, dirName: dirShort,
       subVal: '-', targetVal: targetStr || '-', shapeVal: '-', faceVal: '-',
       itemName: '-',
-      countVal: (actionId === 'dig' && countNum > 0) ? String(countNum) : (stepsNum > 0 ? String(stepsNum) : '-'),
+      countVal: ((actionId === 'dig' || actionId === 'take') && countNum > 0) ? String(countNum) : (stepsNum > 0 ? String(stepsNum) : '-'),
       goalText: ROBOT.longTermMemory?.goal || `一時記憶 ${ROBOT.diaryPages.length}/5P`,
       diaryMemo: savedMemoText,
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
@@ -734,7 +736,7 @@ ${jsonSchemaLine}`;
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '8.0-voxel-base',
+    version: '8.1-voxel-gem-storage',
     portalTravelDisabled: CONST.PORTAL_TRAVEL_DISABLED,
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
