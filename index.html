@@ -70,12 +70,10 @@
     #fan-menu-wrapper { position: fixed; bottom: 236px; left: 50%; transform: translateX(-50%); width: 50px; height: 50px; z-index: 15; }
     #plus-main-btn { width: 50px; height: 50px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #e2e8f0; box-shadow: 0 4px 14px rgba(0,0,0,0.28); display: flex; justify-content: center; align-items: center; font-size: 28px; font-weight: bold; color: #334155; cursor: pointer; position: relative; z-index: 2; transition: transform 0.22s, background-color 0.22s; }
     #fan-menu-wrapper.open #plus-main-btn { transform: rotate(45deg); background: #f1f5f9; }
-    .fan-item { position: absolute; top: 4px; left: 4px; width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 18px; cursor: pointer; opacity: 0; pointer-events: none; transform: translate(0,0) scale(0.4); transition: transform 0.26s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s; z-index: 1; }
+    .fan-item { position: absolute; top: 4px; left: 4px; width: 42px; height: 42px; border-radius: 50%; background: rgba(255,255,255,0.98); border: 2px solid #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 20px; cursor: pointer; opacity: 0; pointer-events: none; transform: translate(0,0) scale(0.4); transition: transform 0.26s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s; z-index: 1; }
     .fan-label { position: absolute; bottom: -16px; font-size: 9px; font-weight: 900; color: #fff; background: rgba(15,23,42,0.85); padding: 1px 5px; border-radius: 6px; white-space: nowrap; pointer-events: none; }
     #fan-menu-wrapper.open .fan-item { opacity: 1; pointer-events: auto; }
-    #fan-menu-wrapper.open .fan-item:nth-child(1) { transform: translate(-76px, -48px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(2) { transform: translate(0px, -82px) scale(1); }
-    #fan-menu-wrapper.open .fan-item:nth-child(3) { transform: translate(76px, -48px) scale(1); }
+    #fan-menu-wrapper.open .fan-item:nth-child(1) { transform: translate(0px, -74px) scale(1); }
 
     #bottom-panel { position: fixed; bottom: 0; left: 0; width: 100%; background: rgba(255,255,255,0.98); border-top-left-radius: 20px; border-top-right-radius: 20px; box-shadow: 0 -4px 20px rgba(0,0,0,0.2); padding: 10px 14px 12px; z-index: 10; display: flex; flex-direction: column; gap: 7px; }
     #message-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 600; color: #1e293b; height: 62px; overflow-y: auto; line-height: 1.45; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
@@ -90,12 +88,18 @@
     .modal-close { position: absolute; top: 12px; right: 15px; font-size: 20px; font-weight: bold; color: #94a3b8; cursor: pointer; z-index: 10; }
     .modal-title { font-size: 15px; font-weight: 900; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
-    /* 📖 日記帳モーダル：固定ヘッダー＋スクロール本体＋固定フッター */
+    /* 📖 日記帳モーダル：固定ヘッダー（右上✕なし）＋スクロール本体＋固定フッター */
     #modal-diary .modal-content { overflow: hidden; padding: 12px 14px; gap: 0; }
-    #diary-fixed-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
-    #diary-fixed-header .modal-close { position: static; line-height: 1; padding: 2px 4px; }
+    #diary-fixed-header { flex-shrink: 0; display: flex; justify-content: flex-start; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
     #diary-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 12px; }
     #diary-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; }
+
+    /* 🎒 ロボの持ち物モーダル（自動思考を止めない軽量ウィンドウ・右上✕なし・下部閉じる） */
+    #modal-bag { background: rgba(15,23,42,0.36); z-index: 45; }
+    #modal-bag .modal-content { overflow: hidden; padding: 12px 14px; gap: 8px; max-width: 360px; }
+    #bag-modal-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; }
+    #bag-modal-count { font-size: 11px; font-weight: 900; color: #0369a1; background: #e0f2fe; border: 1px solid #bae6fd; padding: 2px 8px; border-radius: 999px; }
+    #bag-modal-footer { flex-shrink: 0; padding-top: 6px; border-top: 1px solid #e2e8f0; }
 
     /* ⚙️ 設定モーダル：固定タブ＋スクロール本体＋固定フッター */
     #modal-settings .modal-content { overflow: hidden; padding-bottom: 12px; }
@@ -207,10 +211,9 @@
   <div class="side-circle-btn" id="cam-fpv-btn" title="内カメラ（キャラ視点）">🤖</div>
 </div>
 
+<!-- ＋メニュー：リュックアイコンのみ表示（将来項目追加予定） -->
 <div id="fan-menu-wrapper">
-  <div class="fan-item" onclick="quickDropOnigiri()">🍙<span class="fan-label">おにぎり</span></div>
-  <div class="fan-item" onclick="quickStackSubStep()">🪜<span class="fan-label">土を積む</span></div>
-  <div class="fan-item" onclick="setTinySlimPreset(); closeFanMenu();">🧚<span class="fan-label">極小×やせ</span></div>
+  <div class="fan-item" onclick="openRobotBagModal()">🎒<span class="fan-label">持ち物</span></div>
   <div id="plus-main-btn" title="補助メニュー">＋</div>
 </div>
 
@@ -221,15 +224,31 @@
 
 <div id="toast">💾 データを保存したよ</div>
 
-<!-- 📖 日記帳モーダル（固定ヘッダー＋スクロール本体＋固定フッター） -->
+<!-- 🎒 ロボの持ち物モーダル（開いていても自動思考は停止しない・右上✕なし） -->
+<div class="modal-overlay" id="modal-bag" data-keep-auto="1" style="display:none;">
+  <div class="modal-content">
+    <div id="bag-modal-header">
+      <div class="modal-title">🎒 ロボの持ち物</div>
+      <span id="bag-modal-count">0 / 3</span>
+    </div>
+    <div class="bag-grid" id="bag-modal-grid"></div>
+    <div id="bag-modal-footer">
+      <button type="button" class="btn-sub" onclick="closeModal('modal-bag')">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<!-- 📖 日記帳モーダル（固定ヘッダー・右上✕なし・長期記憶を最上部・一時記憶＆地図枠削除・固定フッター） -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
   <div class="modal-content">
     <div id="diary-fixed-header">
       <div class="modal-title">📖 日記帳</div>
-      <div class="modal-close" onclick="closeModal('modal-diary')">✕</div>
     </div>
 
     <div id="diary-scroll-body" data-allow-inner-scroll="1">
+      <div style="font-size:11px; font-weight:900; color:#854d0e; flex-shrink:0;">長期記憶</div>
+      <div class="long-mem-box" id="diary-long-memory">（まだ白紙です。眠る・休むを選ぶと今日の体験から個性が育ちます）</div>
+
       <div class="diary-six-grid" id="diary-six-grid">
         <div class="diary-six-cell">❤️ 体力：100<span class="diary-six-sub">良好</span></div>
         <div class="diary-six-cell">💧 水分：100<span class="diary-six-sub">良好</span></div>
@@ -310,12 +329,6 @@
           <span class="eff-val-box" id="eff-val-wisdom">裏0 (計0/200)</span>
         </div>
       </div>
-
-      <div style="font-size:11px; font-weight:900; color:#854d0e; flex-shrink:0;">長期記憶</div>
-      <div class="long-mem-box" id="diary-long-memory">（まだ白紙です。眠る・休むを選ぶと今日の体験から個性が育ちます）</div>
-
-      <div style="font-size:11px; font-weight:bold; color:#475569; flex-shrink:0;">一時記憶</div>
-      <div id="diary-logs" data-allow-inner-scroll="1" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px; font-size:10.5px; color:#334155; min-height:86px; max-height:160px; overflow-y:auto; -webkit-overflow-scrolling:touch; touch-action:pan-y; line-height:1.45; flex-shrink:0;"></div>
     </div>
 
     <div id="diary-fixed-footer">
