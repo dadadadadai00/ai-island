@@ -94,12 +94,22 @@
     #diary-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 12px; }
     #diary-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; }
 
-    /* 🎒 ロボの持ち物モーダル（自動思考を止めない軽量ウィンドウ・右上✕なし・下部閉じる） */
-    #modal-bag { background: rgba(15,23,42,0.36); z-index: 45; }
-    #modal-bag .modal-content { overflow: hidden; padding: 12px 14px; gap: 8px; max-width: 360px; }
-    #bag-modal-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; }
-    #bag-modal-count { font-size: 11px; font-weight: 900; color: #0369a1; background: #e0f2fe; border: 1px solid #bae6fd; padding: 2px 8px; border-radius: 999px; }
-    #bag-modal-footer { flex-shrink: 0; padding-top: 6px; border-top: 1px solid #e2e8f0; }
+    /* 🎒 ロボの持ち物 / 🏪 交換所 / 📦 保管庫（自動思考を止めない軽量ウィンドウ・右上✕なし・下部閉じる） */
+    #modal-bag, #modal-exchange, #modal-storage { background: rgba(15,23,42,0.36); z-index: 45; }
+    #modal-bag .modal-content, #modal-exchange .modal-content, #modal-storage .modal-content { overflow: hidden; padding: 12px 14px; gap: 8px; max-width: 370px; }
+    .mini-modal-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; gap: 8px; }
+    .mini-modal-badge { font-size: 10.5px; font-weight: 900; color: #0369a1; background: #e0f2fe; border: 1px solid #bae6fd; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .mini-modal-badge.amber { color: #92400e; background: #fef3c7; border-color: #fcd34d; }
+    .mini-modal-badge.slate { color: #334155; background: #f1f5f9; border-color: #cbd5e1; }
+    .mini-modal-footer { flex-shrink: 0; padding-top: 6px; border-top: 1px solid #e2e8f0; }
+
+    /* 🏪 交換所 取引リスト */
+    .exchange-trade-list { display: flex; flex-direction: column; gap: 7px; max-height: 52vh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+    .exchange-trade-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fffbeb; border: 1.5px solid #fde68a; border-radius: 10px; padding: 8px 10px; }
+    .exchange-trade-side { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-weight: 900; color: #1e293b; }
+    .exchange-trade-sub { font-size: 10px; font-weight: 700; color: #64748b; }
+    .exchange-trade-arrow { font-size: 15px; font-weight: 900; color: #d97706; flex-shrink: 0; }
+    .exchange-note-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px; font-size: 10.5px; font-weight: 700; color: #475569; line-height: 1.4; }
 
     /* ⚙️ 設定モーダル：固定タブ＋スクロール本体＋固定フッター */
     #modal-settings .modal-content { overflow: hidden; padding-bottom: 12px; }
@@ -114,9 +124,14 @@
     .diary-six-cell { background: #fff; border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px 5px; font-size: 10.5px; font-weight: 900; color: #1e293b; text-align: center; }
     .diary-six-sub { font-size: 9px; font-weight: 700; color: #64748b; display: block; margin-top: 1px; }
 
+    /* 持ち物・保管庫グリッド＆個数バッジ */
     .bag-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; background: #f8fafc; padding: 7px; border-radius: 10px; border: 1px solid #e2e8f0; }
-    .bag-slot { aspect-ratio: 1; background: #fff; border: 1px dashed #cbd5e1; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 17px; }
-    .bag-slot.filled { border: 1px solid #93c5fd; background: #eff6ff; }
+    .storage-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; background: #f1f5f9; padding: 7px; border-radius: 10px; border: 1px solid #cbd5e1; }
+    .bag-slot { position: relative; aspect-ratio: 1; background: #fff; border: 1px dashed #cbd5e1; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 19px; overflow: hidden; }
+    .bag-slot.filled { border: 1.5px solid #93c5fd; background: #eff6ff; }
+    .bag-slot.storage-filled { border: 1.5px solid #64748b; background: #ffffff; }
+    .slot-qty { position: absolute; right: 2px; bottom: 2px; background: rgba(15,23,42,0.88); color: #ffffff; font-size: 9.5px; font-weight: 900; line-height: 1; padding: 2px 4px; border-radius: 5px; pointer-events: none; }
+
     .setting-group { display: flex; flex-direction: column; gap: 4px; }
     .setting-label { font-size: 12px; font-weight: bold; color: #475569; }
     .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #fff; color: #1e293b; }
@@ -169,7 +184,7 @@
 
 <div id="canvas-container"></div>
 
-<!-- 上部パネル：基本6ゲージ＋日数・時刻・設定ボタンのみ -->
+<!-- 上部パネル：基本6ゲージ＋日数・時刻・設定ボタン -->
 <div id="status-panel">
   <div class="gauge-grid-6">
     <div class="gauge-box" id="gauge-box-health">
@@ -215,7 +230,7 @@
   <div class="side-circle-btn" id="cam-fpv-btn" title="内カメラ（キャラ視点）">🤖</div>
 </div>
 
-<!-- ＋メニュー：リュックアイコンのみ表示（将来項目追加予定） -->
+<!-- ＋メニュー：リュックアイコン -->
 <div id="fan-menu-wrapper">
   <div class="fan-item" onclick="openRobotBagModal()">🎒<span class="fan-label">持ち物</span></div>
   <div id="plus-main-btn" title="補助メニュー">＋</div>
@@ -228,21 +243,51 @@
 
 <div id="toast">💾 データを保存したよ</div>
 
-<!-- 🎒 ロボの持ち物モーダル（開いていても自動思考は停止しない・右上✕なし） -->
+<!-- 🎒 ロボの持ち物モーダル（自動思考を止めない・右上✕なし・1枠最大125個） -->
 <div class="modal-overlay" id="modal-bag" data-keep-auto="1" style="display:none;">
   <div class="modal-content">
-    <div id="bag-modal-header">
+    <div class="mini-modal-header">
       <div class="modal-title">🎒 ロボの持ち物</div>
-      <span id="bag-modal-count">0 / 3</span>
+      <span class="mini-modal-badge" id="bag-modal-count">0 / 10枠</span>
     </div>
     <div class="bag-grid" id="bag-modal-grid"></div>
-    <div id="bag-modal-footer">
+    <div class="mini-modal-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-bag')">閉じる</button>
     </div>
   </div>
 </div>
 
-<!-- 📖 日記帳モーダル（長期記憶削除・人間用の行動日記のみシンプル表示・右上✕なし・固定ヘッダー/フッター） -->
+<!-- 🏪 交換所 取引内容ウィンドウ（自動思考を止めない・右上✕なし・下部閉じる） -->
+<div class="modal-overlay" id="modal-exchange" data-keep-auto="1" style="display:none;">
+  <div class="modal-content">
+    <div class="mini-modal-header">
+      <div class="modal-title">🏪 交換所（取引内容）</div>
+      <span class="mini-modal-badge amber" id="exchange-deposit-badge">預け土 0 / 5</span>
+    </div>
+    <div class="exchange-trade-list" id="exchange-trade-list"></div>
+    <div class="exchange-note-box">※交換所の入口正面（東側面）から取引できます。</div>
+    <div class="mini-modal-footer">
+      <button type="button" class="btn-sub" onclick="closeModal('modal-exchange')">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<!-- 📦 保管庫 5×5ウィンドウ（自動思考を止めない・右上✕なし・種別無限保管・下部閉じる） -->
+<div class="modal-overlay" id="modal-storage" data-keep-auto="1" style="display:none;">
+  <div class="modal-content">
+    <div class="mini-modal-header">
+      <div class="modal-title">📦 保管庫（種別・無限）</div>
+      <span class="mini-modal-badge slate" id="storage-modal-summary">0種 / 計0個</span>
+    </div>
+    <div class="storage-grid" id="storage-modal-grid"></div>
+    <div class="exchange-note-box">※保管庫の入口正面（東側面）から全アイテムを預け・取り出しできます。</div>
+    <div class="mini-modal-footer">
+      <button type="button" class="btn-sub" onclick="closeModal('modal-storage')">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<!-- 📖 日記帳モーダル（右上✕なし・固定ヘッダー/フッター） -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
   <div class="modal-content">
     <div id="diary-fixed-header">
@@ -262,7 +307,7 @@
         <div class="diary-six-cell">🎓 経験：0<span class="diary-six-sub">確定0＋当日0</span></div>
       </div>
 
-      <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">持ち物</div>
+      <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">持ち物（1枠最大125個）</div>
       <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
 
       <div class="rig-tab-bar" style="flex-shrink:0;">
@@ -341,7 +386,7 @@
   </div>
 </div>
 
-<!-- ⚙️ システム設定モーダル（2タブ簡潔構成＋ゾーン機能ON/OFFトグル追加） -->
+<!-- ⚙️ システム設定モーダル（2タブ簡潔構成＋ゾーン機能ON/OFFトグル） -->
 <div class="modal-overlay" id="modal-settings" style="display:none;">
   <div class="modal-content">
     <div class="modal-close" onclick="closeModal('modal-settings')">✕</div>
