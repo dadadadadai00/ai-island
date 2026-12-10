@@ -1,10 +1,10 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js】
+// 【新土台 1/7：voxel_world.js】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
-// ・初期キャラ(2,0,2・北向き)の正面(2,0,1)に1×1×1看板（BLOCK.SIGN）を配置
-// ・看板は掘削不可、キャラが確認（read）すると消滅する
-// ・地中2〜5層目中央に宝石（GEM）、西端に交換所(-8,2)、東端に保管庫(9,2)を配置
-// ・1×1×1設置型湧き水（BLOCK.SPRING）：真下の分割土ブロックを削ると崩壊消滅
+// ・チュートリアル看板（BLOCK.SIGN）を北の階段先・地上ブロック上部中央(2,5,-8)へ配置
+// ・交換所(-8,2)の隣へ保管庫(-8,0)を隣接配置し、入口正面をどちらも東側面(frontDir:'E')へ統一
+// ・正面アクセス判定（isAtFacilityFront）を共通ヘルパーとして提供
+// ・地中2〜5層目中央に宝石（GEM）、1×1×1設置型湧き水（BLOCK.SPRING）＆真下崩壊を維持
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -33,7 +33,7 @@
       BUILDING:   9,  // 豆腐型建物（交換所・保管庫・掘れない）
       GEM:        10, // 地中の宝石ブロック
       SPRING:     11, // 設置型1×1×1湧き水
-      SIGN:       12  // 初期案内看板（1×1×1・確認で消滅）
+      SIGN:       12  // チュートリアル看板（1×1×1・確認で消滅）
     },
     BLOCK_COLOR: {
       1:  0xa7f3d0,
@@ -55,10 +55,10 @@
   const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z;
   const grid = new Uint8Array(TOTAL_CELLS);
 
-  // 初期看板位置（キャラ初期位置(2,0,2)・北向きの正面1マス先）
-  const SIGN_SPOT = VW.SIGN_SPOT = { x: 2, y: 0, z: 1 };
+  // チュートリアル看板：北の階段先の地上ブロック上部中央(x:0..4, z:-10..-6, y:0..4 の上面 y=5)
+  const SIGN_SPOT = VW.SIGN_SPOT = { x: 2, y: 5, z: -8 };
 
-  // 西端：交換所
+  // 西端：交換所（占有 x:-8..-7, z:2..3 / 入口正面＝東側面 x=-6）
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
     icon: '🏪',
@@ -68,19 +68,21 @@
     wRank: 2,
     baseY: 0,
     roofH: 2,
+    frontDir: 'E',
     needSoil: 5
   };
 
-  // 東端：保管庫
+  // 西端・交換所の北隣：保管庫（占有 x:-8..-7, z:0..1 / 入口正面＝東側面 x=-6）
   const STORAGE_SPOT = VW.STORAGE_SPOT = {
     id: 'storage',
     icon: '📦',
     name: '保管庫',
-    x: 9,
-    z: 2,
+    x: -8,
+    z: 0,
     wRank: 2,
     baseY: 0,
-    roofH: 2
+    roofH: 2,
+    frontDir: 'E'
   };
 
   VW.items = [];
@@ -169,6 +171,30 @@
       ox: dx > 0 ? (maxOff + 1) : (dx < 0 ? (minOff - 1) : 0),
       oz: dz > 0 ? (maxOff + 1) : (dz < 0 ? (minOff - 1) : 0)
     };
+  }
+
+  // 施設の正面（入口側面＝東側面）に立っているかを判定
+  function isAtFacilityFront(x, y, z, wRank, spot) {
+    if (!spot) return false;
+    const rA = getFootprintRect(x, z, wRank);
+    const rB = getFootprintRect(spot.x, spot.z, spot.wRank);
+    const yOk = Math.abs(Math.round(y) - (spot.baseY || 0)) <= 1;
+    if (!yOk) return false;
+
+    const front = spot.frontDir || 'E';
+    if (front === 'E') {
+      return (rA.minX === rB.maxX + 1) && (rA.maxZ >= rB.minZ && rA.minZ <= rB.maxZ);
+    }
+    if (front === 'W') {
+      return (rA.maxX === rB.minX - 1) && (rA.maxZ >= rB.minZ && rA.minZ <= rB.maxZ);
+    }
+    if (front === 'S') {
+      return (rA.minZ === rB.maxZ + 1) && (rA.maxX >= rB.minX && rA.minX <= rB.maxX);
+    }
+    if (front === 'N') {
+      return (rA.maxZ === rB.minZ - 1) && (rA.maxX >= rB.minX && rA.minX <= rB.maxX);
+    }
+    return false;
   }
 
   function get(x, y, z) {
@@ -392,6 +418,7 @@
         x: EXCHANGE_SPOT.x,
         z: EXCHANGE_SPOT.z,
         wRank: EXCHANGE_SPOT.wRank,
+        frontDir: EXCHANGE_SPOT.frontDir,
         needSoil: EXCHANGE_SPOT.needSoil,
         floorY: EXCHANGE_SPOT.baseY,
         eyeTargetY: EXCHANGE_SPOT.baseY + EXCHANGE_SPOT.roofH + 0.5
@@ -403,6 +430,7 @@
         x: STORAGE_SPOT.x,
         z: STORAGE_SPOT.z,
         wRank: STORAGE_SPOT.wRank,
+        frontDir: STORAGE_SPOT.frontDir,
         floorY: STORAGE_SPOT.baseY,
         eyeTargetY: STORAGE_SPOT.baseY + STORAGE_SPOT.roofH + 0.5
       }
@@ -511,7 +539,7 @@
     set(2, -23, 1, B.GEM);
     set(2, -23, 3, B.GEM);
 
-    // 初期キャラ正面(2,0,1)に1×1×1看板を配置
+    // 階段先の地上ブロック上部中央(2,5,-8)に1×1×1チュートリアル看板を配置
     set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
 
     enforceStaticStructures();
@@ -548,7 +576,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 3,
+      v: 4,
       rle,
       items: JSON.parse(JSON.stringify(VW.items || []))
     };
@@ -599,6 +627,7 @@
   VW.getAngleBetween = getAngleBetween;
   VW.getDirNameBetween = getDirNameBetween;
   VW.getFrontEdgeOffset = getFrontEdgeOffset;
+  VW.isAtFacilityFront = isAtFacilityFront;
   VW.get = get;
   VW.set = set;
   VW.isSolid = isSolid;
