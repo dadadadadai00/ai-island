@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 5/6：world.js】
+// 【新土台 5/7：world.js】
 // ・VoxelWorld（単一3Dボクセル配列）をそのまま描画するクリーン3Dレンダラー
-// ・キャラ視点カメラ ＝ AI視点カメラ完全統一（最大の引き＝デフォルト1.0・体格差広角バランス対応）
-// ・1×1×1初期看板（BLOCK.SIGN・確認で消滅）／1×1×1設置型湧き水・保管庫(東端)・新交換所(西端)を描画
-// ・追従カメラ：分割ブロックの透過なし（全ブロック不透明表示）
-// ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
-// ・本番3D骨組みリグ（stickRigGroup）＆20種モーション・定速歩行・放物線落下・水しぶき・純白ベース照明を保持
+// ・キャラ視点カメラは現行仕様を維持（AI視点180度パノラマとは分離）
+// ・交換所(-8,2)と保管庫(-8,0)を隣接配置＋東側面を入口正面デザインに統一
+// ・3D上の交換所／保管庫タップで取引リスト／保管庫5×5ウィンドウを開く（自動思考は止めない）
+// ・長距離移動（最大25分割）の歩行アニメ自動高速化（約2〜2.5秒以内に収束）
+// ・丘上チュートリアル看板（1×1×1・確認で消滅）／設置型湧き水／亀・滝・3D骨組み・20種モーション保持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -27,9 +27,10 @@ let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let healthFlashTimer = null;
 
-// --- 1分割ステップ軌道・体型連動モーション＆5秒自然体復帰コントローラ ---
+// --- 1分割ステップ軌道・長距離自動高速化・5秒自然体復帰コントローラ ---
 const WALK_SPEED_WORLD = 0.46;
 let walkQueue = [];
+let walkBatchTotalSteps = 1;
 let activeStep = null;
 let isWalkingSteps = false;
 let currentWalkPosture = 'stand';
@@ -56,6 +57,7 @@ function clearEmotionRevertTimer() {
 
 function clearWalkAnimationState() {
   walkQueue = [];
+  walkBatchTotalSteps = 1;
   activeStep = null;
   isWalkingSteps = false;
   currentWalkStepKind = 'flat';
@@ -88,22 +90,36 @@ function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
   }, waitMs);
 }
 
-function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, horizSteps = 1) {
+// 長距離移動（最大25分割）でも1ターン約2〜2.5秒に収まるよう1歩時間を自動圧縮
+function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, horizSteps = 1, batchSteps = 1) {
   const heavyMul = 0.88 + wRank * 0.06;
   const absDiff = Math.abs(diffSub || 0);
   const hSteps = Math.max(1, Number(horizSteps) || 1);
+  const totalN = Math.max(1, Number(batchSteps) || 1);
 
-  if (stepKind === 'arc_fall') return Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
-  if (stepKind === 'scramble_climb') return Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
-  if (stepKind === 'land_from_water') return Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
-  if (stepKind === 'enter_water') return diffSub < 0 ? Math.max(0.56, Math.min(1.25, (0.46 + Math.sqrt(Math.max(1, absDiff)) * 0.11 + Math.max(0, hSteps - 1) * 0.04) * heavyMul)) : Math.max(0.44, 0.44 * heavyMul);
-  if (stepKind === 'stairs_up') return Math.max(0.38, (0.34 + absDiff * 0.09) * heavyMul);
-  if (stepKind === 'safe_drop') return Math.max(0.42, (0.34 + Math.sqrt(Math.max(1, absDiff)) * 0.13) * heavyMul);
-  if (stepKind === 'high_drop') return Math.max(0.58, (0.44 + Math.sqrt(Math.max(1, absDiff)) * 0.17) * heavyMul);
-  if (stepKind === 'jump_step') return Math.max(0.46, (0.40 + absDiff * 0.06) * heavyMul);
-  if (stepKind === 'waterfall_fall') return 0.95;
-  if (stepKind === 'swim') return Math.max(0.42, (Math.max(0.18, horizDist) / 0.40) * heavyMul);
-  return Math.max(0.34, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
+  let baseSec;
+  if (stepKind === 'arc_fall') baseSec = Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
+  else if (stepKind === 'scramble_climb') baseSec = Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
+  else if (stepKind === 'land_from_water') baseSec = Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
+  else if (stepKind === 'enter_water') baseSec = diffSub < 0 ? Math.max(0.56, Math.min(1.25, (0.46 + Math.sqrt(Math.max(1, absDiff)) * 0.11 + Math.max(0, hSteps - 1) * 0.04) * heavyMul)) : Math.max(0.44, 0.44 * heavyMul);
+  else if (stepKind === 'stairs_up') baseSec = Math.max(0.38, (0.34 + absDiff * 0.09) * heavyMul);
+  else if (stepKind === 'safe_drop') baseSec = Math.max(0.42, (0.34 + Math.sqrt(Math.max(1, absDiff)) * 0.13) * heavyMul);
+  else if (stepKind === 'high_drop') baseSec = Math.max(0.58, (0.44 + Math.sqrt(Math.max(1, absDiff)) * 0.17) * heavyMul);
+  else if (stepKind === 'jump_step') baseSec = Math.max(0.46, (0.40 + absDiff * 0.06) * heavyMul);
+  else if (stepKind === 'waterfall_fall') return 0.95;
+  else if (stepKind === 'swim') baseSec = Math.max(0.42, (Math.max(0.18, horizDist) / 0.40) * heavyMul);
+  else baseSec = Math.max(0.34, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
+
+  if (totalN <= 3) return baseSec;
+
+  // 4歩以上は総移動時間が約2.3秒以内に収まるよう滑らかにスピードアップ
+  const maxTurnBudgetSec = Math.min(2.35, 1.10 + totalN * 0.05);
+  const perStepBudget = maxTurnBudgetSec / totalN;
+  const compressKinds = ['flat', 'stairs_up', 'safe_drop', 'swim'];
+  if (compressKinds.includes(stepKind)) {
+    return Math.max(0.075, Math.min(baseSec, perStepBudget));
+  }
+  return Math.max(0.28, baseSec * 0.72);
 }
 
 // ============================================================================
@@ -243,6 +259,7 @@ function startNextQueuedStep() {
   if (!walkQueue.length) {
     activeStep = null;
     isWalkingSteps = false;
+    walkBatchTotalSteps = 1;
     currentWalkStepKind = 'flat';
     const arrival = pendingArrivalMotion;
     pendingArrivalMotion = null;
@@ -275,8 +292,9 @@ function startNextQueuedStep() {
     stepKind: kind, diffSub, horizSteps,
     splash: Boolean(next.splash), splashFired: false,
     hRank: stats.hRank, wRank: stats.wRank,
+    batchSteps: walkBatchTotalSteps,
     elapsed: 0,
-    duration: computeStepDurationSec(kind, diffSub, horizDist, stats.hRank, stats.wRank, horizSteps)
+    duration: computeStepDurationSec(kind, diffSub, horizDist, stats.hRank, stats.wRank, horizSteps, walkBatchTotalSteps)
   };
 
   currentWalkPosture = next.posture;
@@ -314,6 +332,7 @@ window.playRobotTurnMotion = function(opts = {}) {
         splash: Boolean(st.splash)
       };
     });
+    walkBatchTotalSteps = walkQueue.length;
     isWalkingSteps = true;
     pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion };
     ROBOT.emotion = 'normal';
@@ -457,7 +476,7 @@ function resetFpvToRobotFront() {
     fpvYawOffset = 0;
     fpvPitch = -0.04;
   }
-  fpvZoomFactor = zb.defaultZoom; // デフォルト＝最大の引き(1.0)
+  fpvZoomFactor = zb.defaultZoom;
 }
 
 function getCamPhiLimits(mode) {
@@ -543,6 +562,14 @@ scene.add(translucentSubMesh);
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
+// クリック判定用タグ付与ヘルパー
+function tagFacilityClickable(rootObj, facilityType) {
+  rootObj.traverse(obj => {
+    obj.userData = obj.userData || {};
+    obj.userData.facilityClick = facilityType;
+  });
+}
+
 // --- 設置型1×1×1湧き水（複数対応） ---
 const placedSpringsGroup = new THREE.Group();
 scene.add(placedSpringsGroup);
@@ -574,7 +601,6 @@ function buildPlacedSprings() {
     const g = new THREE.Group();
     g.position.set(wx, wy, wz);
 
-    // 1×1×1（0.20×0.20×0.20）の石枠付き湧き水キューブ
     const baseRim = new THREE.Mesh(new THREE.BoxGeometry(0.198, 0.16, 0.198), rimMat);
     baseRim.position.y = 0.08;
     const waterCube = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.195, 0.165), waterMat);
@@ -592,7 +618,7 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 西端：交換所（土5→水 / 土5→おにぎり / 宝石1→湧き水） ---
+// --- 西端：交換所（入口正面＝東側面 +X・タップで取引リスト表示） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
@@ -618,18 +644,28 @@ function buildExchangeSpot() {
   topBoard.position.y = roofH - boardThickness * 0.5;
   g.add(counter, topBoard);
 
+  // 東側面（+X＝入口正面）のカウンター窓口・ひさし・足元マット
+  const frontWindow = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.16, 0.24), new THREE.MeshLambertMaterial({ color: 0x78350f }));
+  frontWindow.position.set(0.205, bodyH * 0.56, 0);
+  const frontAwning = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.035, 0.36), new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
+  frontAwning.position.set(0.24, roofH - 0.04, 0);
+  frontAwning.rotation.z = -0.22;
+  const frontMat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.008, 0.28), new THREE.MeshLambertMaterial({ color: 0xfde68a }));
+  frontMat.position.set(0.29, 0.004, 0);
+  g.add(frontWindow, frontAwning, frontMat);
+
   // 台上ディスプレイ：ペットボトルの水＋おにぎり
   const bottleBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.11, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
-  bottleBody.position.set(-0.13, roofH + 0.055, -0.10);
+  bottleBody.position.set(0.08, roofH + 0.055, -0.09);
   const bottleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-  bottleCap.position.set(-0.13, roofH + 0.12, -0.10);
+  bottleCap.position.set(0.08, roofH + 0.12, -0.09);
   const oniRice = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.095, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-  oniRice.position.set(-0.02, roofH + 0.048, -0.12);
+  oniRice.position.set(0.08, roofH + 0.048, 0.06);
   const oniNori = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.045, 0.072), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
-  oniNori.position.set(-0.02, roofH + 0.025, -0.12);
+  oniNori.position.set(0.08, roofH + 0.025, 0.06);
   g.add(bottleBody, bottleCap, oniRice, oniNori);
 
-  // 看板（2段表記）
+  // 看板（隣接する保管庫と重ならないよう下段側へ配置）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -639,24 +675,26 @@ function buildExchangeSpot() {
   ctx.fillStyle = '#92400e'; ctx.font = 'bold 22px sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(`🏪 交換所 (土${deposited}/5)`, 128, 30);
-  ctx.fillStyle = '#0369a1'; ctx.font = 'bold 19px sans-serif';
-  ctx.fillText('💧🍙:土5 / ⛲:💎1', 128, 60);
+  ctx.fillStyle = '#0369a1'; ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('タップで取引一覧', 128, 60);
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(1.00, 0.34, 1);
-  sign.position.set(0, roofH + 0.46, 0);
+  sign.scale.set(0.84, 0.29, 1);
+  sign.position.set(0, roofH + 0.36, 0.08);
   g.add(sign);
 
   // 預け土の積み上げ表示
   const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
   for (let i = 0; i < Math.min(4, deposited); i++) {
     const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), soilMat);
-    sCube.position.set(0.12, roofH + 0.038 + i * 0.08, 0.12);
+    sCube.position.set(-0.10, roofH + 0.038 + i * 0.08, 0.10);
     g.add(sCube);
   }
+
+  tagFacilityClickable(g, 'exchange');
   exchangeSpotGroup.add(g);
 }
 
-// --- 東端：保管庫（交換所と同サイズ2×2×2・土＆宝石を無制限保管） ---
+// --- 西端・交換所の隣：保管庫（入口正面＝東側面 +X・タップで5×5ウィンドウ表示） ---
 const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
@@ -668,10 +706,13 @@ function buildStorageSpot() {
   const rect = VW.getFootprintRect(st.x, st.z, st.wRank);
   const baseY = st.baseY * VW.CONST.SUB_SIZE;
   const roofH = st.roofH * VW.CONST.SUB_SIZE;
-  const stSoil = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
-    ? (window.ActionEngine.state.storage.soil || 0) : 0;
-  const stGem = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
-    ? (window.ActionEngine.state.storage.gem || 0) : 0;
+
+  const stObj = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
+    ? window.ActionEngine.state.storage : {};
+  const kindKeys = Object.keys(stObj).filter(k => (stObj[k] || 0) > 0);
+  const totalQty = kindKeys.reduce((acc, k) => acc + Math.floor(Number(stObj[k]) || 0), 0);
+  const stSoil = stObj.soil || 0;
+  const stGem  = stObj.gem || 0;
 
   const g = new THREE.Group();
   g.position.set(rect.centerWX, baseY, rect.centerWZ);
@@ -686,12 +727,24 @@ function buildStorageSpot() {
   roof.position.y = roofH - boardThickness * 0.5;
   g.add(body, band, roof);
 
+  // 東側面（+X＝入口正面）の扉・ひさし・足元マット
+  const frontDoor = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.24, 0.22), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
+  frontDoor.position.set(0.205, 0.12, 0);
+  const frontKnob = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.03), new THREE.MeshLambertMaterial({ color: 0xfacc15 }));
+  frontKnob.position.set(0.215, 0.13, 0.06);
+  const frontAwning = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.035, 0.36), new THREE.MeshLambertMaterial({ color: 0x64748b }));
+  frontAwning.position.set(0.24, roofH - 0.04, 0);
+  frontAwning.rotation.z = -0.22;
+  const frontMat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.008, 0.28), new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }));
+  frontMat.position.set(0.29, 0.004, 0);
+  g.add(frontDoor, frontKnob, frontAwning, frontMat);
+
   // 保管中の土・宝石ミニ表示
   if (stSoil > 0) {
     const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
     for (let i = 0; i < Math.min(3, stSoil); i++) {
       const sc = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.07, 0.085), soilMat);
-      sc.position.set(-0.11, roofH + 0.035 + i * 0.072, 0.08);
+      sc.position.set(-0.10, roofH + 0.035 + i * 0.072, 0.08);
       g.add(sc);
     }
   }
@@ -700,11 +753,11 @@ function buildStorageSpot() {
       new THREE.OctahedronGeometry(0.06, 0),
       new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
     );
-    gemMesh.position.set(0.11, roofH + 0.07, -0.08);
+    gemMesh.position.set(0.10, roofH + 0.07, -0.08);
     g.add(gemMesh);
   }
 
-  // 看板
+  // 看板（交換所と段違いにして視認性を確保）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -714,17 +767,18 @@ function buildStorageSpot() {
   ctx.fillStyle = '#0f172a'; ctx.font = 'bold 22px sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('📦 保管庫（無限）', 128, 30);
-  ctx.fillStyle = '#334155'; ctx.font = 'bold 20px sans-serif';
-  ctx.fillText(`🟫:${stSoil}  💎:${stGem}`, 128, 60);
+  ctx.fillStyle = '#334155'; ctx.font = 'bold 19px sans-serif';
+  ctx.fillText(`${kindKeys.length}種 / 計${totalQty}個`, 128, 60);
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(0.96, 0.33, 1);
-  sign.position.set(0, roofH + 0.46, 0);
+  sign.scale.set(0.84, 0.29, 1);
+  sign.position.set(0, roofH + 0.66, -0.08);
   g.add(sign);
 
+  tagFacilityClickable(g, 'storage');
   storageSpotGroup.add(g);
 }
 
-// --- 初期正面1×1×1看板（確認すると消滅） ---
+// --- 丘上チュートリアル看板（1×1×1・確認すると消滅） ---
 const signBoardGroup = new THREE.Group();
 scene.add(signBoardGroup);
 let cachedSignFaceTex = null;
@@ -1337,10 +1391,12 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  const wSin = Math.sin(t * 6.4);
+  // 長距離高速移動時は足運びの周期も軽く速める
+  const fastStride = (st.batchSteps && st.batchSteps >= 6) ? 10.5 : 6.4;
+  const wSin = Math.sin(t * fastStride);
   const wBounce = Math.abs(wSin) * 0.018;
-  const armSwing = wSin * 0.24;
-  const legSwing = wSin * 0.36;
+  const armSwing = wSin * 0.28;
+  const legSwing = wSin * 0.40;
 
   if (!isStick) {
     boxRigGroup.position.set(0, wBounce, 0); boxRigGroup.rotation.set(0.05, 0, wSin * 0.035);
@@ -1376,7 +1432,7 @@ function updateRobotUnifiedAnimation(t) {
     if (!activeStep) startNextQueuedStep();
     if (activeStep) {
       activeStep.elapsed += dt;
-      const u = Math.min(1, activeStep.elapsed / Math.max(0.05, activeStep.duration));
+      const u = Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration));
       const traj = evaluateActiveStepTrajectory(activeStep, u, sSpec.scaleY);
 
       currentVisualPos.set(traj.x, traj.y, traj.z);
@@ -1387,7 +1443,7 @@ function updateRobotUnifiedAnimation(t) {
       let diffRot = activeStep.rotY - robotGroup.rotation.y;
       while (diffRot > Math.PI) diffRot -= Math.PI * 2;
       while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-      robotGroup.rotation.y += diffRot * 0.25;
+      robotGroup.rotation.y += diffRot * 0.30;
       cameraDirty = true;
 
       applyActiveStepRigPose(t, activeStep, traj);
@@ -1572,12 +1628,41 @@ function updateRobotUnifiedAnimation(t) {
 
 // ============================================================================
 // 【カメラ描画制御】
-// ・追従／地上固定／キャラ視点：分割ブロックの透過なし（すべて不透明）
+// ・キャラ視点カメラ（🤖）は現行仕様そのまま維持
 // ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
 let prevPinchDist = null;
+
+// 建物短押しタップ判定（カメラ回転ドラッグと誤爆防止）
+const facilityRaycaster = new THREE.Raycaster();
+const facilityPointerNdc = new THREE.Vector2();
+let tapCandidate = null;
+
+function tryOpenFacilityByTap(clientX, clientY) {
+  if (!activeCamera || !renderer) return false;
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+
+  facilityPointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  facilityPointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  facilityRaycaster.setFromCamera(facilityPointerNdc, activeCamera);
+
+  const hits = facilityRaycaster.intersectObjects([exchangeSpotGroup, storageSpotGroup], true);
+  for (let i = 0; i < hits.length; i++) {
+    const kind = hits[i].object && hits[i].object.userData && hits[i].object.userData.facilityClick;
+    if (kind === 'exchange' && typeof window.openExchangeModal === 'function') {
+      window.openExchangeModal();
+      return true;
+    }
+    if (kind === 'storage' && typeof window.openStorageModal === 'function') {
+      window.openStorageModal();
+      return true;
+    }
+  }
+  return false;
+}
 
 function syncCameraButtonsUI() {
   document.getElementById('cam-ground-btn').classList.toggle('cam-active', manualCameraMode === 'ground');
@@ -1658,7 +1743,6 @@ function updateAllCamerasTransform() {
     const curAspect = window.innerWidth / Math.max(1, window.innerHeight);
     const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
 
-    // キャラ視点カメラとAI視点カメラで完全に同じ基準画角・目線位置を使用
     const baseFov = (camMod && typeof camMod.getUnifiedFpvBaseVFov === 'function')
       ? camMod.getUnifiedFpvBaseVFov(curAspect, ROBOT.posture)
       : (ROBOT.posture === 'crawl' ? 84 : 112);
@@ -1806,11 +1890,11 @@ function updateEnvironmentAndUI() {
   if (timeEl) timeEl.innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
 }
 
-// --- ボタン・カメラ操作 ---
+// --- ボタン・カメラ操作＆建物タップ ---
 document.getElementById('cam-ground-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
   camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
-  activePointers.clear(); isDragging = false;
+  activePointers.clear(); isDragging = false; tapCandidate = null;
   showToast(manualCameraMode ? '🌌 外カメラ（地上固定）' : '🤖 追従カメラに戻しました');
   cameraDirty = true; updateEnvironmentAndUI();
 };
@@ -1818,17 +1902,17 @@ document.getElementById('cam-ground-btn').onclick = () => {
 document.getElementById('cam-ug-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'underground') ? null : 'underground';
   camPhi = (manualCameraMode === 'underground') ? 1.45 : 0.95;
-  activePointers.clear(); isDragging = false;
+  activePointers.clear(); isDragging = false; tapCandidate = null;
   showToast(manualCameraMode ? '⛏️ 外カメラ（地下固定）' : '🤖 追従カメラに戻しました');
   cameraDirty = true; updateEnvironmentAndUI();
 };
 
 document.getElementById('cam-fpv-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'robot') ? null : 'robot';
-  activePointers.clear(); isDragging = false;
+  activePointers.clear(); isDragging = false; tapCandidate = null;
   if (manualCameraMode === 'robot') {
     resetFpvToRobotFront();
-    showToast('🤖 キャラ視点に切り替えました（AI視点と完全一致）');
+    showToast('🤖 キャラ視点に切り替えました');
   } else {
     camPhi = 0.95;
     showToast('🤖 追従カメラに戻しました');
@@ -1844,9 +1928,20 @@ domElem.addEventListener('pointerdown', e => {
   try { domElem.setPointerCapture(e.pointerId); } catch (err) {}
 
   if (activePointers.size === 1) {
-    isDragging = true; prevPointer.x = e.clientX; prevPointer.y = e.clientY; prevPinchDist = null;
+    isDragging = true;
+    prevPointer.x = e.clientX; prevPointer.y = e.clientY;
+    prevPinchDist = null;
+    tapCandidate = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: performance.now(),
+      moved: false,
+      multiTouch: false
+    };
   } else if (activePointers.size >= 2) {
     isDragging = false;
+    if (tapCandidate) tapCandidate.multiTouch = true;
     const pts = Array.from(activePointers.values());
     prevPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
   }
@@ -1856,7 +1951,14 @@ window.addEventListener('pointermove', e => {
   if (!activePointers.has(e.pointerId)) { if (!isDragging) return; }
   else activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+  if (tapCandidate && tapCandidate.pointerId === e.pointerId) {
+    if (Math.hypot(e.clientX - tapCandidate.startX, e.clientY - tapCandidate.startY) > 10) {
+      tapCandidate.moved = true;
+    }
+  }
+
   if (activePointers.size >= 2) {
+    if (tapCandidate) tapCandidate.multiTouch = true;
     const pts = Array.from(activePointers.values());
     const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     if (prevPinchDist !== null) {
@@ -1891,6 +1993,16 @@ window.addEventListener('pointermove', e => {
 }, { passive: true });
 
 function onPointerUpOrCancel(e) {
+  const wasTap = Boolean(
+    e.type === 'pointerup'
+    && tapCandidate
+    && tapCandidate.pointerId === e.pointerId
+    && !tapCandidate.moved
+    && !tapCandidate.multiTouch
+    && (performance.now() - tapCandidate.startTime) < 420
+  );
+  const tapX = e.clientX, tapY = e.clientY;
+
   activePointers.delete(e.pointerId);
   try { domElem.releasePointerCapture(e.pointerId); } catch (err) {}
   if (activePointers.size === 1) {
@@ -1899,11 +2011,16 @@ function onPointerUpOrCancel(e) {
     isDragging = true; prevPinchDist = null;
   } else if (activePointers.size === 0) {
     isDragging = false; prevPinchDist = null;
+    tapCandidate = null;
+  }
+
+  if (wasTap) {
+    tryOpenFacilityByTap(tapX, tapY);
   }
 }
 window.addEventListener('pointerup', onPointerUpOrCancel, { passive: true });
 window.addEventListener('pointercancel', onPointerUpOrCancel, { passive: true });
-window.addEventListener('blur', () => { activePointers.clear(); isDragging = false; prevPinchDist = null; }, { passive: true });
+window.addEventListener('blur', () => { activePointers.clear(); isDragging = false; prevPinchDist = null; tapCandidate = null; }, { passive: true });
 
 domElem.addEventListener('wheel', e => {
   if (manualCameraMode === 'robot') {
