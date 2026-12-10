@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 3/6：brain.js】
-// ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤
+// 【新土台 3/7：brain.js】
+// ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
+// ・スタック制持ち物UI（1枠最大125個・個数バッジ表示）に対応
+// ・交換所ウィンドウ（取引リスト）＆保管庫ウィンドウ（5×5・全種別無限保管）の描画＆リアルタイム同期
 // ・ゾーン機能ON/OFFトグル管理（デフォルトOFF・LifeCoreのisZoneと即時連動）
-// ・セーブキーv3へ更新（初期看板配置済みワールドへ自動移行）
 // ・長期記憶を廃止し、日記帳は人間用の「行動日記」表示へシンプル化
 // ・裏の短期ログ（ROBOT.diaryPages）は直近3ターン分のみ保持
-// ・「🎒 ロボの持ち物」独立ウィンドウ描画＆リアルタイム同期（syncRobotBagUI）
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
@@ -74,7 +74,7 @@ DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; }
 
 let currentDiaryTab = 'base';
 const TURNS_PER_DAY = 25;
-const WORLD_SAVE_KEY = 'ais_island_voxel_save_v3';
+const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
 
 function getTimePeriodInfo(step = TIME_STEP) {
@@ -283,7 +283,7 @@ function getDirEnFromRot(rotY) {
 }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
-let DIARY_LOGS = ['🌱 1日目：特徴0・裏ゲージ0からスタート！正面に看板が立っている。'];
+let DIARY_LOGS = ['🌱 1日目：おにぎり×5・水×5を持って出発！北の階段の上に看板が見える。'];
 
 function createZeroRobotState() {
   return {
@@ -432,6 +432,7 @@ function saveWorldState() {
 function resetGameDirectly() {
   [
     WORLD_SAVE_KEY,
+    'ais_island_voxel_save_v3',
     'ais_island_voxel_save_v2',
     'ais_island_voxel_save_v1',
     'ais_island_v30_core',
@@ -440,10 +441,12 @@ function resetGameDirectly() {
     'ais_island_action_state_v3',
     'ais_island_action_state_v4',
     'ais_island_action_state_v5',
+    'ais_island_action_state_v6',
     'ais_island_timemachine_v1',
     'ais_island_timemachine_v2',
     'ais_island_timemachine_v3',
     'ais_island_timemachine_v4',
+    'ais_island_timemachine_v5',
     'island_spacecore_v15',
     'rules_dig_state_v7_0_clean',
     'island_sky_time_v19'
@@ -483,7 +486,7 @@ async function executeTurn() {
 }
 
 // ============================================================================
-// 🎒 持ち物UI共通描画（日記帳＋ロボの持ち物モーダル・リアルタイム更新対応）
+// 🎒 持ち物・🏪 交換所・📦 保管庫 UI共通描画（スタック個数対応・リアルタイム更新）
 // ============================================================================
 const BAG_ICON_MAP = {
   soil:         { icon: '🟫', label: '土の塊' },
@@ -498,35 +501,128 @@ const BAG_ICON_MAP = {
   grass:        { icon: '🌿', label: '草ブロック' }
 };
 
+function getNormalizedBagSlots() {
+  const raw = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
+    ? window.ActionEngine.state.bag : [];
+  const slots = [];
+  raw.forEach(entry => {
+    if (!entry) return;
+    if (typeof entry === 'string') {
+      const hit = slots.find(s => s.id === entry && s.count < 125);
+      if (hit) hit.count++;
+      else slots.push({ id: entry, count: 1 });
+    } else if (entry.id && Number(entry.count) > 0) {
+      slots.push({ id: String(entry.id), count: Math.floor(Number(entry.count)) });
+    }
+  });
+  return slots;
+}
+
+function getBagSlotCapacity() {
+  if (window.ActionEngine && typeof window.ActionEngine.getBodyStats === 'function') {
+    const bs = window.ActionEngine.getBodyStats();
+    if (Number.isFinite(bs.bagSlots) && bs.bagSlots > 0) return bs.bagSlots;
+  }
+  return 10;
+}
+
 function renderBagGridInto(gridEl) {
   if (!gridEl) return;
-  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
-    ? window.ActionEngine.state.bag : [];
-  const cap = (window.ActionEngine && typeof window.ActionEngine.getBodyStats === 'function')
-    ? window.ActionEngine.getBodyStats().carryCap : 3;
-  const totalSlots = Math.max(10, Math.min(30, Math.max(cap, aeBag.length)));
+  const slots = getNormalizedBagSlots();
+  const cap = getBagSlotCapacity();
+  const totalSlots = Math.max(10, Math.min(25, Math.max(cap, slots.length)));
 
   gridEl.innerHTML = '';
   for (let i = 0; i < totalSlots; i++) {
-    const slot = document.createElement('div');
-    const item = aeBag[i];
-    const info = item ? (BAG_ICON_MAP[item] || { icon: '📦', label: item }) : null;
-    slot.className = 'bag-slot' + (item ? ' filled' : '');
-    if (i >= cap && !item) slot.style.opacity = '0.38';
-    slot.innerText = info ? info.icon : '';
-    if (info) slot.title = info.label;
-    gridEl.appendChild(slot);
+    const slotEl = document.createElement('div');
+    const entry = slots[i];
+    const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
+    slotEl.className = 'bag-slot' + (entry ? ' filled' : '');
+    if (i >= cap && !entry) slotEl.style.opacity = '0.38';
+    if (entry && info) {
+      slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
+      slotEl.title = `${info.label} ×${entry.count}`;
+    }
+    gridEl.appendChild(slotEl);
   }
 }
 
 function renderRobotBagModal() {
-  const aeBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
-    ? window.ActionEngine.state.bag : [];
-  const cap = (window.ActionEngine && typeof window.ActionEngine.getBodyStats === 'function')
-    ? window.ActionEngine.getBodyStats().carryCap : 3;
+  const slots = getNormalizedBagSlots();
+  const cap = getBagSlotCapacity();
   const cntEl = document.getElementById('bag-modal-count');
-  if (cntEl) cntEl.innerText = `${aeBag.length} / ${cap}`;
+  if (cntEl) cntEl.innerText = `${slots.length} / ${cap}枠`;
   renderBagGridInto(document.getElementById('bag-modal-grid'));
+}
+
+function renderExchangeModal() {
+  const listEl = document.getElementById('exchange-trade-list');
+  const badgeEl = document.getElementById('exchange-deposit-badge');
+  const dep = (window.ActionEngine && window.ActionEngine.state && Number.isFinite(window.ActionEngine.state.exchangeSoilDeposited))
+    ? window.ActionEngine.state.exchangeSoilDeposited : 0;
+  const needSoil = (window.VoxelWorld && window.VoxelWorld.EXCHANGE_SPOT) ? (window.VoxelWorld.EXCHANGE_SPOT.needSoil || 5) : 5;
+  if (badgeEl) badgeEl.innerText = `預け土 ${dep} / ${needSoil}`;
+  if (!listEl) return;
+
+  const trades = (window.ActionEngine && Array.isArray(window.ActionEngine.EXCHANGE_TRADES))
+    ? window.ActionEngine.EXCHANGE_TRADES
+    : [
+        { giveIcon: '🟫', giveName: '土の塊', giveQty: needSoil, getIcon: '💧', getName: 'ペットボトルの水', getQty: 1, desc: '水分 +50 回復' },
+        { giveIcon: '🟫', giveName: '土の塊', giveQty: needSoil, getIcon: '🍙', getName: 'おにぎり', getQty: 1, desc: '空腹 +50 回復' },
+        { giveIcon: '💎', giveName: '宝石', giveQty: 1, getIcon: '⛲', getName: '湧き水(設置用)', getQty: 1, desc: '1×1×1設置・水分+100(何度でも可)' }
+      ];
+
+  listEl.innerHTML = trades.map(tr => `
+    <div class="exchange-trade-row">
+      <div class="exchange-trade-side">
+        <span>${tr.giveIcon} ${tr.giveName} ×${tr.giveQty}</span>
+        <span class="exchange-trade-sub">差し出すもの</span>
+      </div>
+      <div class="exchange-trade-arrow">➡</div>
+      <div class="exchange-trade-side" style="text-align:right;">
+        <span>${tr.getIcon} ${tr.getName} ×${tr.getQty}</span>
+        <span class="exchange-trade-sub">${tr.desc || ''}</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderStorageModal() {
+  const gridEl = document.getElementById('storage-modal-grid');
+  const sumEl = document.getElementById('storage-modal-summary');
+  if (!gridEl) return;
+
+  const stObj = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
+    ? window.ActionEngine.state.storage : {};
+
+  // 種別ごとに個数>0のアイテムを抽出（定義順→未定義キー）
+  const knownKeys = Object.keys(BAG_ICON_MAP);
+  const allKeys = Array.from(new Set([...knownKeys, ...Object.keys(stObj)]));
+  const entries = [];
+  let totalQty = 0;
+  allKeys.forEach(id => {
+    const qty = Math.max(0, Math.floor(Number(stObj[id]) || 0));
+    if (qty > 0) {
+      entries.push({ id, count: qty });
+      totalQty += qty;
+    }
+  });
+
+  if (sumEl) sumEl.innerText = `${entries.length}種 / 計${totalQty}個`;
+
+  gridEl.innerHTML = '';
+  const TOTAL_STORAGE_SLOTS = 25; // 5×5枠
+  for (let i = 0; i < TOTAL_STORAGE_SLOTS; i++) {
+    const slotEl = document.createElement('div');
+    const entry = entries[i];
+    const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
+    slotEl.className = 'bag-slot' + (entry ? ' storage-filled' : '');
+    if (entry && info) {
+      slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
+      slotEl.title = `${info.label} ×${entry.count}（上限なし）`;
+    }
+    gridEl.appendChild(slotEl);
+  }
 }
 
 function syncRobotBagUI() {
@@ -534,6 +630,14 @@ function syncRobotBagUI() {
   const diaryModal = document.getElementById('modal-diary');
   if (diaryModal && (diaryModal.classList.contains('active') || diaryModal.style.display === 'flex')) {
     renderBagGridInto(document.getElementById('bag-grid'));
+  }
+  const exModal = document.getElementById('modal-exchange');
+  if (exModal && (exModal.classList.contains('active') || exModal.style.display === 'flex')) {
+    renderExchangeModal();
+  }
+  const stModal = document.getElementById('modal-storage');
+  if (stModal && (stModal.classList.contains('active') || stModal.style.display === 'flex')) {
+    renderStorageModal();
   }
 }
 window.syncRobotBagUI = syncRobotBagUI;
@@ -544,6 +648,20 @@ function openRobotBagModal() {
   openModal('modal-bag');
 }
 window.openRobotBagModal = openRobotBagModal;
+
+function openExchangeModal() {
+  closeFanMenu();
+  renderExchangeModal();
+  openModal('modal-exchange');
+}
+window.openExchangeModal = openExchangeModal;
+
+function openStorageModal() {
+  closeFanMenu();
+  renderStorageModal();
+  openModal('modal-storage');
+}
+window.openStorageModal = openStorageModal;
 
 // ============================================================================
 // 📖 日記帳・キャラの特徴・基本表現モーダル
@@ -682,6 +800,8 @@ function openModal(id) {
   if (typeof isDragging !== 'undefined') isDragging = false;
   if (id === 'modal-diary') renderDiaryModal();
   if (id === 'modal-bag') renderRobotBagModal();
+  if (id === 'modal-exchange') renderExchangeModal();
+  if (id === 'modal-storage') renderStorageModal();
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
