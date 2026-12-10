@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 5/7：ai_camera.js】
-// ・キャラ視点カメラ（world.js）とAI視点カメラ（モニター撮影）の位置・角度・画角の単一情報源
-// ・従来の「最大の引き」をデフォルト(zoom=1.0)に設定
-// ・体格差バランス：太さ(やせっちょ1〜でぶっちょ5)ほど広角、高さ(極小1〜巨大5)ほど高目線＋自然な見下ろし
-// ・後方引き下がりなし：キャラ自身の頭の中心位置にピタッと固定（壁裏はみ出しゼロ）
+// 【新土台 6/7：ai_camera.js】
+// ・キャラ視点カメラ（world.js）とAI視点カメラ（180度パノラマ撮影）を分離
+// ・キャラ視点カメラ：現行の画角・目線高さ・ズーム・見下ろしバランスを完全維持
+// ・AI視点カメラ：左60°・正面60°・右60°の3面を歪みなく合成した前方180度パノラマ画像を生成
+//   （action_engine.js の前方180度視界検知 LEFT/CENTER/RIGHT と完全一致）
 // ============================================================================
 (function initAiCameraModule() {
   const SYS = window.AI_SYS;
@@ -11,6 +11,11 @@
 
   const HEIGHT_RANK_MAP = { tiny: 1, small: 2, medium: 3, large: 4, giant: 5 };
   const WIDTH_RANK_MAP  = { slim1: 1, slim2: 2, normal3: 3, fat4: 4, fat5: 5 };
+
+  // AI視点パノラマ専用カメラ（キャラ視点 innerRobotCam とは独立）
+  const aiPanoramaCam = (typeof THREE !== 'undefined')
+    ? new THREE.PerspectiveCamera(64, 1, 0.02, 180)
+    : null;
 
   function getBodyRanks(sizeKey, bodyKey) {
     const r = (typeof ROBOT !== 'undefined' && ROBOT) ? ROBOT : {};
@@ -24,12 +29,11 @@
     return { hRank, wRank, scaleY, sLabel: sSpec.label || sk, bLabel: bSpec.label || bk };
   }
 
-  // 互換用（初期浅瀬湧き水廃止につき0固定）
   function getSpringBottomOffset() {
     return 0;
   }
 
-  // 体格サイズ（極小:1 〜 巨大:5）に応じた目線高さ（キャラ視点・AI視点共通）
+  // 体格サイズ（極小:1 〜 巨大:5）に応じた目線高さ
   function getSafeRobotEyeHeight(sizeKey, posture) {
     const { scaleY } = getBodyRanks(sizeKey, null);
     const p = posture || ((typeof ROBOT !== 'undefined' && ROBOT) ? ROBOT.posture : 'stand');
@@ -42,7 +46,7 @@
     return Math.max(0.17, Math.min(0.84, 0.01 + 0.82 * scaleY));
   }
 
-  // 本来の目の位置（後ろへ引かず、キャラ自身の頭の中心位置に固定）
+  // 目の位置（キャラ自身の頭の中心位置に固定）
   function getSafeEyePosition(rx, ry, rz) {
     return {
       eyeX: rx,
@@ -51,25 +55,22 @@
     };
   }
 
-  // 正面基準の初期角度（高さが上がるほど自然に少し見下ろす・キャラ視点＆AI視点完全共通）
+  // 正面基準の初期角度（高さが上がるほど自然に少し見下ろす）
   function getFaceLookOffsets(sizeKey, posture) {
     const { hRank } = getBodyRanks(sizeKey, null);
     const p = posture || ((typeof ROBOT !== 'undefined' && ROBOT) ? ROBOT.posture : 'stand');
     let pitch;
     if (p === 'crawl' || p === 'swim' || p === 'dive') {
-      pitch = -0.03 - (hRank - 1) * 0.012; // -0.03(極小) 〜 -0.078(巨大)
+      pitch = -0.03 - (hRank - 1) * 0.012;
     } else if (p === 'sit') {
-      pitch = -0.04 - (hRank - 1) * 0.020; // -0.04(極小) 〜 -0.12(巨大)
+      pitch = -0.04 - (hRank - 1) * 0.020;
     } else {
-      pitch = -0.04 - (hRank - 1) * 0.030; // -0.04(極小) 〜 -0.16(巨大)
+      pitch = -0.04 - (hRank - 1) * 0.030;
     }
     return { yawOff: 0, pitch, tag: '' };
   }
 
-  // デフォルト縦画角（vFov）：
-  // ・従来の「最大の引き」相当をデフォルト基準にする
-  // ・でぶっちょ(幅5)ほど広角、やせっちょ(幅1)ほど引き締まった視野に調整
-  // ・キャラ視点カメラとAI視点カメラで100%同じ値を参照
+  // キャラ視点カメラ用：デフォルト縦画角（現行そのまま維持）
   function getUnifiedFpvBaseVFov(srcAspect, posture, sizeKey, bodyKey) {
     const asp = (Number.isFinite(srcAspect) && srcAspect > 0.1)
       ? srcAspect
@@ -79,9 +80,7 @@
     const isCrawl = (p === 'crawl');
     const portraitBoost = asp < 0.75 ? 6 : 0;
 
-    // 太さ差：1段階ごとに +3.5°（やせっちょ1〜でぶっちょ5で計14°の広角差）
     const widthBoost = (wRank - 1) * 3.5;
-    // 高さ差：極小〜巨大の見え方バランス微補正（+0°〜+2°）
     const heightBalance = (hRank - 1) * 0.5;
 
     if (isCrawl) {
@@ -92,7 +91,6 @@
     return Math.max(102, Math.min(128, v));
   }
 
-  // デフォルト(1.0)＝最大の引き。ピンチインで拡大(0.45まで)可能
   function getFpvZoomBounds() {
     return { min: 0.45, defaultZoom: 1.0, max: 1.0 };
   }
@@ -137,12 +135,11 @@
     return { rx, ry, rz, gridY: (ROBOT && ROBOT.pos && Number.isFinite(ROBOT.pos.y)) ? ROBOT.pos.y : 0 };
   }
 
-  function captureRobotFirstPersonImage(isMoving = SYS.state.lastTurnWasMoving, useLogicalPos = false, alwaysPanorama = true) {
-    if (typeof renderer === 'undefined' || typeof scene === 'undefined' || typeof innerRobotCam === 'undefined') return null;
+  // AI視点カメラ専用：左60°・正面60°・右60°を合成した前方180度パノラマ画像を生成
+  function captureRobotFirstPersonImage(isMoving = false, useLogicalPos = false) {
+    if (typeof renderer === 'undefined' || typeof scene === 'undefined' || !aiPanoramaCam) return null;
     try {
       const prevRobotVisible = (typeof robotGroup !== 'undefined') ? robotGroup.visible : true;
-      const prevFov = innerRobotCam.fov;
-      const prevAspect = innerRobotCam.aspect;
       const face = getFaceLookOffsets();
       const baseRot = (ROBOT.rotY || 0) + face.yawOff;
       const pitch = face.pitch;
@@ -158,38 +155,37 @@
       const srcAspect = srcW / Math.max(1, srcH);
       if (typeof robotGroup !== 'undefined') robotGroup.visible = false;
 
-      const narrowMode = (!alwaysPanorama && isMoving);
-      const outW = narrowMode ? 520 : 660;
-      const outH = narrowMode ? 340 : 360;
-      const headerH = 26;
-      const outAspect = outW / outH;
+      // 3面（左60° / 正面60° / 右60°）を横並び合成 → 計180°（720×260 + ヘッダー28）
+      const panelW = 240;
+      const panelH = 260;
+      const outW = panelW * 3;
+      const outH = panelH;
+      const headerH = 28;
+      const panelAspect = panelW / panelH;
 
       let cropX = 0, cropY = 0, cropW = srcW, cropH = srcH;
-      if (srcAspect > outAspect) {
-        cropW = Math.max(1, Math.round(srcH * outAspect));
+      if (srcAspect > panelAspect) {
+        cropW = Math.max(1, Math.round(srcH * panelAspect));
         cropX = Math.floor((srcW - cropW) / 2);
       } else {
-        cropH = Math.max(1, Math.round(srcW / outAspect));
+        cropH = Math.max(1, Math.round(srcW / panelAspect));
         cropY = Math.floor((srcH - cropH) / 2);
       }
 
-      // キャラ視点カメラのデフォルト表示と完全一致する画角・目線位置・角度で撮影
-      const vFovDeg = getUnifiedFpvBaseVFov(srcAspect, ROBOT.posture);
-      innerRobotCam.fov = vFovDeg;
-      innerRobotCam.aspect = srcAspect;
-      innerRobotCam.updateProjectionMatrix();
+      // renderer本体の縦横比(srcAspect)を維持したまま、切り抜き横幅が厳密に60°になる縦画角を逆算（歪みゼロ）
+      const halfHFovRad = Math.PI / 6; // 30°（左右合わせて60°）
+      const effectiveAspectForCropW = Math.min(srcAspect, panelAspect);
+      const vFovRad = 2 * Math.atan(Math.tan(halfHFovRad) / Math.max(0.1, effectiveAspectForCropW));
+      aiPanoramaCam.fov = (vFovRad * 180) / Math.PI;
+      aiPanoramaCam.aspect = srcAspect;
+      aiPanoramaCam.updateProjectionMatrix();
 
       const eye = getSafeEyePosition(rx, ry, rz);
-      const lx = Math.sin(baseRot), lz = Math.cos(baseRot);
       const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
 
-      innerRobotCam.position.set(eye.eyeX, eye.eyeY, eye.eyeZ);
-      innerRobotCam.lookAt(eye.eyeX + 20 * cosP * lx, eye.eyeY + 20 * sinP, eye.eyeZ + 20 * cosP * lz);
-
       if (typeof updateTransparencyAndOcclusion === 'function') {
-        updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, rx, ry, rz, gridY);
+        updateTransparencyAndOcclusion('robot_fpv', { x: eye.eyeX, y: eye.eyeY, z: eye.eyeZ }, rx, ry, rz, gridY);
       }
-      renderer.render(scene, innerRobotCam);
 
       const outCanvas = document.createElement('canvas');
       outCanvas.width = outW;
@@ -197,14 +193,47 @@
       const ctx = outCanvas.getContext('2d');
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(0, 0, outW, outH + headerH);
-      ctx.drawImage(renderer.domElement, cropX, cropY, cropW, cropH, 0, headerH, outW, outH);
 
+      const panels = [
+        { yaw: baseRot + Math.PI / 3, label: `左60° (${rotToShortDirName(baseRot + Math.PI / 3)})` },
+        { yaw: baseRot,               label: `正面60° (${rotToShortDirName(baseRot)})` },
+        { yaw: baseRot - Math.PI / 3, label: `右60° (${rotToShortDirName(baseRot - Math.PI / 3)})` }
+      ];
+
+      panels.forEach((p, idx) => {
+        const lx = Math.sin(p.yaw);
+        const lz = Math.cos(p.yaw);
+        aiPanoramaCam.position.set(eye.eyeX, eye.eyeY, eye.eyeZ);
+        aiPanoramaCam.lookAt(eye.eyeX + 20 * cosP * lx, eye.eyeY + 20 * sinP, eye.eyeZ + 20 * cosP * lz);
+        renderer.render(scene, aiPanoramaCam);
+        ctx.drawImage(renderer.domElement, cropX, cropY, cropW, cropH, idx * panelW, headerH, panelW, panelH);
+
+        // 下部セクターラベル
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+        ctx.fillRect(idx * panelW + 6, headerH + panelH - 24, panelW - 12, 18);
+        ctx.fillStyle = '#e0f2fe';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(p.label, idx * panelW + panelW * 0.5, headerH + panelH - 15);
+      });
+
+      // パネル境界線（左・正面・右の区切り）
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 2;
+      [panelW, panelW * 2].forEach(bx => {
+        ctx.beginPath();
+        ctx.moveTo(bx, headerH);
+        ctx.lineTo(bx, headerH + panelH);
+        ctx.stroke();
+      });
+
+      // 上部タイトルバー
       const { sLabel, bLabel } = getBodyRanks();
       const leftDir = rotToShortDirName(baseRot + Math.PI / 3);
       const frontDir = rotToShortDirName(baseRot);
       const rightDir = rotToShortDirName(baseRot - Math.PI / 3);
-      const modeTag = narrowMode ? '走行視野' : `${sLabel}×${bLabel}`;
-      const titleText = `左(${leftDir}) ◀ 【${modeTag}】正面(${frontDir}) ▶ 右(${rightDir})`;
+      const titleText = `左(${leftDir}) ◀ 【AI180°パノラマ・${sLabel}×${bLabel}】正面(${frontDir}) ▶ 右(${rightDir})`;
 
       ctx.fillStyle = '#0c4a6e';
       ctx.fillRect(0, 0, outW, headerH);
@@ -215,9 +244,8 @@
       ctx.fillText(titleText, outW / 2, headerH / 2);
 
       const dataUrl = outCanvas.toDataURL('image/jpeg', 0.82);
-      innerRobotCam.fov = prevFov;
-      innerRobotCam.aspect = prevAspect;
-      innerRobotCam.updateProjectionMatrix();
+
+      // ユーザー画面のカメラ表示を即座に復元
       if (typeof robotGroup !== 'undefined') robotGroup.visible = prevRobotVisible;
       if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
       if (typeof activeCamera !== 'undefined') renderer.render(scene, activeCamera);
