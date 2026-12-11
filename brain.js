@@ -1,33 +1,30 @@
 // ============================================================================
-// 【新土台 3/7：brain.js】
+// 【新土台 4/9：brain.js】
 // ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
-// ・スタック制持ち物UI（1枠最大125個・個数バッジ表示）に対応
-// ・交換所ウィンドウ（取引リスト）＆保管庫ウィンドウ（5×5・全種別無限保管）の描画＆リアルタイム同期
-// ・ゾーン機能ON/OFFトグル管理（デフォルトOFF・LifeCoreのisZoneと即時連動）
-// ・長期記憶を廃止し、日記帳は人間用の「行動日記」表示へシンプル化
-// ・裏の短期ログ（ROBOT.diaryPages）は直近3ターン分のみ保持
+// ・死んだ機能(CUSTOM_WORDS_MAP)および初期日記の看板ネタバレを削除
+// ・睡眠ターン(sleepTurnsLeft)・休憩状態(isResting)をROBOT状態へ追加
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
-  { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15, words: '立つ、待つ、見守る、落ち着く、通常、階段' },
-  { key: 'joy',      icon: '😆', label: '喜ぶ',           bulb: 0xf472b6, words: 'バンザイ、成功、おにぎり、宝石、食べた、嬉しい、ゾーン' },
-  { key: 'anger',    icon: '😡', label: '怒る',           bulb: 0xef4444, words: '地団駄、つかえた、悔しい、プンプン、怒る' },
-  { key: 'sad',      icon: '😭', label: '悲しむ',         bulb: 0x38bdf8, words: 'うなだれる、失敗、お腹すいた、しょんぼり、泣く' },
-  { key: 'fun',      icon: '🎵', label: '楽しむ',         bulb: 0x34d399, words: 'ダンス、鼻歌、ごきげん、ステップ、踊る、遊ぶ' },
-  { key: 'fear',     icon: '😰', label: '怖がる',         bulb: 0x8b5cf6, words: '後ずさり、ビクビク、高い崖、滝、怯える' },
-  { key: 'shiver',   icon: '🥶', label: '震える',         bulb: 0x60a5fa, words: '寒い、ガタガタ、武者震い、冷たい、水の中' },
-  { key: 'hot',      icon: '🥵', label: '暑がる',         bulb: 0xf97316, words: 'あおぐ、バテる、汗、熱い、疲れた、喉が渇いた' },
-  { key: 'think',    icon: '💡', label: '考える',         bulb: 0xfef08a, words: 'ひらめく、悩む、作戦会議、腕組み、思考、迷う' },
-  { key: 'surprise', icon: '😲', label: '驚く',           bulb: 0xf87171, words: 'びっくり、飛び上がる、発見、ハッとする、海、宝石' },
-  { key: 'wave',     icon: '👋', label: '挨拶',           bulb: 0x4ade80, words: '手を振る、ヤッホー、呼ぶ、お礼、バイバイ、挨拶' },
-  { key: 'sleep',    icon: '💤', label: '居眠り',         bulb: 0x94a3b8, words: '寝る、船をこぐ、休憩、お昼寝、ひとやすみ' },
-  { key: 'swing_v',  icon: '✋', label: '縦に振る・掘る', bulb: 0xfb923c, words: '素手掘り、叩く、削る、下に掘る', tool: false },
-  { key: 'swing_h',  icon: '🌊', label: '横に払う・泳ぐ', bulb: 0x2dd4bf, words: '泳ぐ、潜る、水をかく、払う', tool: false },
-  { key: 'pickup',   icon: '🤲', label: '拾う・置く',     bulb: 0xa3e635, words: 'しゃがむ、拾う、置く、着地ポーズ' },
-  { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24, words: '運ぶ、積む、差し出す、渡す、交換、預ける' },
-  { key: 'push',     icon: '🦵', label: '押す・蹴る',     bulb: 0xf87171, words: '押す、蹴る、どかす、突っ張る' },
-  { key: 'run',      icon: '🏃', label: '走る・急ぐ',     bulb: 0x38bdf8, words: 'ダッシュ、急ぐ、運動、駆け足、走る' },
-  { key: 'peek',     icon: '🔍', label: 'のぞき込む',     bulb: 0xc084fc, words: '下を見る、観察、キョロキョロ、探す、看板' },
-  { key: 'struggle', icon: '🌀', label: '模索・奮闘する', bulb: 0xf43f5e, words: 'よじ登る、試行錯誤、ジタバタ挑戦、未知' }
+  { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15 },
+  { key: 'joy',      icon: '😆', label: '喜ぶ',           bulb: 0xf472b6 },
+  { key: 'anger',    icon: '😡', label: '怒る',           bulb: 0xef4444 },
+  { key: 'sad',      icon: '😭', label: '悲しむ',         bulb: 0x38bdf8 },
+  { key: 'fun',      icon: '🎵', label: '楽しむ',         bulb: 0x34d399 },
+  { key: 'fear',     icon: '😰', label: '怖がる',         bulb: 0x8b5cf6 },
+  { key: 'shiver',   icon: '🥶', label: '震える',         bulb: 0x60a5fa },
+  { key: 'hot',      icon: '🥵', label: '暑がる',         bulb: 0xf97316 },
+  { key: 'think',    icon: '💡', label: '考える',         bulb: 0xfef08a },
+  { key: 'surprise', icon: '😲', label: '驚く',           bulb: 0xf87171 },
+  { key: 'wave',     icon: '👋', label: '挨拶',           bulb: 0x4ade80 },
+  { key: 'sleep',    icon: '💤', label: '居眠り',         bulb: 0x94a3b8 },
+  { key: 'swing_v',  icon: '✋', label: '縦に振る・掘る', bulb: 0xfb923c, tool: false },
+  { key: 'swing_h',  icon: '🌊', label: '横に払う・泳ぐ', bulb: 0x2dd4bf, tool: false },
+  { key: 'pickup',   icon: '🤲', label: '拾う・置く',     bulb: 0xa3e635 },
+  { key: 'carry',    icon: '🎁', label: '抱える・渡す',   bulb: 0xfbbf24 },
+  { key: 'push',     icon: '🦵', label: '押す・蹴る',     bulb: 0xf87171 },
+  { key: 'run',      icon: '🏃', label: '走る・急ぐ',     bulb: 0x38bdf8 },
+  { key: 'peek',     icon: '🔍', label: 'のぞき込む',     bulb: 0xc084fc },
+  { key: 'struggle', icon: '🌀', label: '模索・奮闘する', bulb: 0xf43f5e }
 ];
 
 const SIZE_SPECS = {
@@ -69,9 +66,6 @@ const POSE_TABLE = {
   struggle: { spd: 15,  bounce: 0.11, bodyX: 0.22, headX: -0.18, shLX: -1.85, shLZ: 0.55, elLX: -0.95, shRX: -1.45, shRZ: -0.65, elRX: -1.15, hipX: -0.95, kneeX: 1.35, mode: 'struggle' }
 };
 
-let CUSTOM_WORDS_MAP = {};
-DEFAULT_EXPRESSIONS.forEach(item => { CUSTOM_WORDS_MAP[item.key] = item.words; });
-
 let currentDiaryTab = 'base';
 const TURNS_PER_DAY = 25;
 const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
@@ -105,7 +99,6 @@ const safeStorage = {
   removeItem(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
 
-// ゾーン機能ON/OFF（デフォルトOFF）
 function isZoneFeatureEnabled() {
   return safeStorage.getItem(ZONE_FEATURE_STORAGE_KEY) === '1';
 }
@@ -136,7 +129,6 @@ window.toggleZoneFeature = function(isOn) {
   }
 };
 
-// Groq使用モデルの手動固定管理
 const GROQ_MANUAL_MODEL_STORAGE_KEY = 'groq_manual_model_v1';
 const FALLBACK_GROQ_MODEL_LABELS = {
   'openai/gpt-oss-120b': 'openai/gpt-oss-120b（主人公向き）',
@@ -183,9 +175,6 @@ window.onGroqModelChange = function(modelId) {
 
 window.isResidentsVisible = function() { return false; };
 
-// ============================================================================
-// 【基本6ゲージ5段階状態判定（70〜100良好 / 40〜69普通 / 20〜39注意 / 1〜19危険 / 0限界）】
-// ============================================================================
 function getGaugeStatusInfo(val) {
   const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
   if (v >= 70) return { level: 5, label: '良好', en: 'GOOD',     isLow: false, isLimit: false };
@@ -274,16 +263,11 @@ function getDirObjFromRot(rotY) {
   return best;
 }
 
-function getDirNameFromRot(rotY) {
-  return getDirObjFromRot(rotY).name;
-}
-
-function getDirEnFromRot(rotY) {
-  return getDirObjFromRot(rotY).en;
-}
+function getDirNameFromRot(rotY) { return getDirObjFromRot(rotY).name; }
+function getDirEnFromRot(rotY) { return getDirObjFromRot(rotY).en; }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
-let DIARY_LOGS = ['🌱 1日目：おにぎり×5・水×5を持って出発！北の階段の上に看板が見える。'];
+let DIARY_LOGS = ['🌱 1日目：新しい朝が始まった。'];
 
 function createZeroRobotState() {
   return {
@@ -297,11 +281,13 @@ function createZeroRobotState() {
     posture: 'stand',
     emotion: 'normal',
     bulbEmotion: null,
+    sleepTurnsLeft: 0,
+    isResting: false,
     traits: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    diaryPages: [] // 裏の短期ログ（最大3件・システム自動生成のみ）
+    diaryPages: []
   };
 }
 
@@ -343,9 +329,6 @@ function syncPostureForCurrentCell() {
   }
 }
 
-// ============================================================================
-// 【統合ローカルセーブ／ロード／初期化】
-// ============================================================================
 window._PENDING_LOADED_WORLD_DATA = null;
 
 function applyLoadedWorldData(d) {
@@ -353,11 +336,6 @@ function applyLoadedWorldData(d) {
   window._PENDING_LOADED_WORLD_DATA = d;
 
   if (d.life) life = new LifeCore(d.life);
-  if (d.customWords && typeof d.customWords === 'object') {
-    DEFAULT_EXPRESSIONS.forEach(item => {
-      if (typeof d.customWords[item.key] === 'string') CUSTOM_WORDS_MAP[item.key] = d.customWords[item.key];
-    });
-  }
   if (d.voxelWorld && window.VoxelWorld && typeof window.VoxelWorld.importState === 'function') {
     window.VoxelWorld.importState(d.voxelWorld);
   }
@@ -377,6 +355,8 @@ function applyLoadedWorldData(d) {
     ROBOT.bodyType = normalizeBodyKey(d.robot.bodyType);
     ROBOT.emotion = POSE_TABLE[d.robot.emotion] ? d.robot.emotion : 'normal';
     ROBOT.bulbEmotion = null;
+    ROBOT.sleepTurnsLeft = Math.max(0, Math.floor(Number(d.robot.sleepTurnsLeft) || 0));
+    ROBOT.isResting = Boolean(d.robot.isResting);
     ROBOT.pos = {
       x: Math.round(Number(d.robot.pos.x) || 2),
       y: Math.round(Number(d.robot.pos.y) || 0),
@@ -415,7 +395,6 @@ function saveWorldState() {
   const payload = {
     life: life.exportSave(),
     robot: ROBOT,
-    customWords: CUSTOM_WORDS_MAP,
     voxelWorld,
     logs: DIARY_LOGS.slice(-50),
     day: GAME_DAY,
@@ -454,9 +433,6 @@ function resetGameDirectly() {
   location.reload();
 }
 
-// ============================================================================
-// 【位置ラベル・UI表示ヘルパー】
-// ============================================================================
 function getRobotHeightLevel() {
   if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater) return -99;
   const VW = window.VoxelWorld;
@@ -486,7 +462,7 @@ async function executeTurn() {
 }
 
 // ============================================================================
-// 🎒 持ち物・🏪 交換所・📦 保管庫 UI共通描画（スタック個数対応・リアルタイム更新）
+// 🎒 持ち物・🏪 交換所・📦 保管庫 UI共通描画
 // ============================================================================
 const BAG_ICON_MAP = {
   soil:         { icon: '🟫', label: '土の塊' },
@@ -595,7 +571,6 @@ function renderStorageModal() {
   const stObj = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
     ? window.ActionEngine.state.storage : {};
 
-  // 種別ごとに個数>0のアイテムを抽出（定義順→未定義キー）
   const knownKeys = Object.keys(BAG_ICON_MAP);
   const allKeys = Array.from(new Set([...knownKeys, ...Object.keys(stObj)]));
   const entries = [];
@@ -611,7 +586,7 @@ function renderStorageModal() {
   if (sumEl) sumEl.innerText = `${entries.length}種 / 計${totalQty}個`;
 
   gridEl.innerHTML = '';
-  const TOTAL_STORAGE_SLOTS = 25; // 5×5枠
+  const TOTAL_STORAGE_SLOTS = 25;
   for (let i = 0; i < TOTAL_STORAGE_SLOTS; i++) {
     const slotEl = document.createElement('div');
     const entry = entries[i];
@@ -758,24 +733,12 @@ function renderExpressionModalList() {
     leftBtn.innerHTML = `<span class="expr-icon">${item.icon}</span><span>${item.label}</span>`;
     leftBtn.onclick = () => selectTempExpressionRow(item.key);
 
-    const rightInput = document.createElement('input');
-    rightInput.type = 'text';
-    rightInput.className = 'expr-right-input';
-    rightInput.id = `expr-words-${item.key}`;
-    rightInput.value = CUSTOM_WORDS_MAP[item.key] || item.words;
-    rightInput.onfocus = () => selectTempExpressionRow(item.key);
-
     row.appendChild(leftBtn);
-    row.appendChild(rightInput);
     listEl.appendChild(row);
   });
 }
 
 function confirmExpressionModal() {
-  DEFAULT_EXPRESSIONS.forEach(item => {
-    const inp = document.getElementById(`expr-words-${item.key}`);
-    if (inp && inp.value.trim()) CUSTOM_WORDS_MAP[item.key] = inp.value.trim();
-  });
   ROBOT.rigType = tempRigType;
   ROBOT.emotion = tempEmotionKey;
   ROBOT.bulbEmotion = null;
