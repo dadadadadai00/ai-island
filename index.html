@@ -88,13 +88,11 @@
     .modal-close { position: absolute; top: 12px; right: 15px; font-size: 20px; font-weight: bold; color: #94a3b8; cursor: pointer; z-index: 10; }
     .modal-title { font-size: 15px; font-weight: 900; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
-    /* 📖 日記帳モーダル：固定ヘッダー（右上✕なし）＋スクロール本体＋固定フッター */
     #modal-diary .modal-content { overflow: hidden; padding: 12px 14px; gap: 0; }
     #diary-fixed-header { flex-shrink: 0; display: flex; justify-content: flex-start; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
     #diary-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 12px; }
     #diary-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; }
 
-    /* 🎒 ロボの持ち物 / 🏪 交換所 / 📦 保管庫 */
     #modal-bag, #modal-exchange, #modal-storage { background: rgba(15,23,42,0.36); z-index: 45; }
     #modal-bag .modal-content, #modal-exchange .modal-content, #modal-storage .modal-content { overflow: hidden; padding: 12px 14px; gap: 8px; max-width: 370px; }
     .mini-modal-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; gap: 8px; }
@@ -103,7 +101,6 @@
     .mini-modal-badge.slate { color: #334155; background: #f1f5f9; border-color: #cbd5e1; }
     .mini-modal-footer { flex-shrink: 0; padding-top: 6px; border-top: 1px solid #e2e8f0; }
 
-    /* 🏪 交換所 取引リスト */
     .exchange-trade-list { display: flex; flex-direction: column; gap: 7px; max-height: 52vh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
     .exchange-trade-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fffbeb; border: 1.5px solid #fde68a; border-radius: 10px; padding: 8px 10px; }
     .exchange-trade-side { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-weight: 900; color: #1e293b; }
@@ -111,7 +108,6 @@
     .exchange-trade-arrow { font-size: 15px; font-weight: 900; color: #d97706; flex-shrink: 0; }
     .exchange-note-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px; font-size: 10.5px; font-weight: 700; color: #475569; line-height: 1.4; }
 
-    /* ⚙️ 設定モーダル：固定タブ＋スクロール本体＋固定フッター */
     #modal-settings .modal-content { overflow: hidden; padding-bottom: 12px; }
     .settings-tab-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; flex-shrink: 0; }
     .settings-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 9px; padding: 7px 6px; font-size: 11.5px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
@@ -124,7 +120,6 @@
     .diary-six-cell { background: #fff; border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px 5px; font-size: 10.5px; font-weight: 900; color: #1e293b; text-align: center; }
     .diary-six-sub { font-size: 9px; font-weight: 700; color: #64748b; display: block; margin-top: 1px; }
 
-    /* 持ち物・保管庫グリッド＆個数バッジ */
     .bag-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; background: #f8fafc; padding: 7px; border-radius: 10px; border: 1px solid #e2e8f0; }
     .storage-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; background: #f1f5f9; padding: 7px; border-radius: 10px; border: 1px solid #cbd5e1; }
     .bag-slot { position: relative; aspect-ratio: 1; background: #fff; border: 1px dashed #cbd5e1; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 19px; overflow: hidden; }
@@ -135,7 +130,7 @@
     .setting-group { display: flex; flex-direction: column; gap: 4px; }
     .setting-label { font-size: 12px; font-weight: bold; color: #475569; }
     .setting-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12px; background: #fff; color: #1e293b; }
-    .setting-input.locked-dark { background: #1e293b; color: #64748b; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
+    .setting-input.locked-dark { background: #1e293b; color: #94a3b8; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
     .comm-toggle-card { background: #f5f3ff; border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .zone-toggle-card { background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .comm-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -264,7 +259,7 @@
       <span class="mini-modal-badge amber" id="exchange-deposit-badge">預け土 0 / 5</span>
     </div>
     <div class="exchange-trade-list" id="exchange-trade-list"></div>
-    <div class="exchange-note-box">※交換所の入口正面（東側面）から取引できます。</div>
+    <div class="exchange-note-box">※ドアのある面から中に入ると取引できます。</div>
     <div class="mini-modal-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-exchange')">閉じる</button>
     </div>
@@ -279,7 +274,7 @@
       <span class="mini-modal-badge slate" id="storage-modal-summary">0種 / 計0個</span>
     </div>
     <div class="storage-grid" id="storage-modal-grid"></div>
-    <div class="exchange-note-box">※保管庫の入口正面（東側面）から全アイテムを預け・取り出しできます。</div>
+    <div class="exchange-note-box">※ドアのある面から中に入ると全アイテムを預け・取り出しできます。</div>
     <div class="mini-modal-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-storage')">閉じる</button>
     </div>
@@ -412,24 +407,16 @@
         </div>
 
         <div class="setting-group">
-          <label class="setting-label">📏 1号機の大きさ（高さ5段階：分割1〜5ブロック）</label>
-          <select id="setting-size-level" class="setting-input">
-            <option value="giant">巨大（分割5ブロック＝1ブロック高）</option>
-            <option value="large">大（分割4ブロック）</option>
-            <option value="medium">標準（分割3ブロック）</option>
-            <option value="small">小（分割2ブロック）</option>
-            <option value="tiny">極小（分割1ブロック）</option>
+          <label class="setting-label">📏 1号機の大きさ（極小1×1×1固定・使用停止中）</label>
+          <select id="setting-size-level" class="setting-input locked-dark" disabled>
+            <option value="tiny" selected>🔒 極小（1×1×1固定・テスト統一）</option>
           </select>
         </div>
 
         <div class="setting-group">
-          <label class="setting-label">🐛 1号機の太さ（横幅5段階：分割1〜5ブロック）</label>
-          <select id="setting-body-type" class="setting-input">
-            <option value="fat5">でぶっちょ（分割5ブロック＝1ブロック幅）</option>
-            <option value="fat4">ちょいでぶ（分割4ブロック）</option>
-            <option value="normal3">標準（分割3ブロック）</option>
-            <option value="slim2">ちょいやせ（分割2ブロック）</option>
-            <option value="slim1">やせっちょ（分割1ブロック）</option>
+          <label class="setting-label">🐛 1号機の太さ（やせっちょ1×1×1固定・使用停止中）</label>
+          <select id="setting-body-type" class="setting-input locked-dark" disabled>
+            <option value="slim1" selected>🔒 やせっちょ（1×1×1固定・テスト統一）</option>
           </select>
         </div>
       </div>
