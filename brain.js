@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 4/9：brain.js】
-// ・20種モーション・5×5体格定義・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
-// ・死んだ機能(CUSTOM_WORDS_MAP)および初期日記の看板ネタバレを削除
-// ・睡眠ターン(sleepTurnsLeft)・休憩状態(isResting)をROBOT状態へ追加
+// 【新土台 3/6：brain.js】
+// ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
+// ・キャラ体格を極小(tiny)×やせっちょ(slim1)の1×1×1へ固定（設定変更は使用停止）
+// ・入室中フラグ(insideBuildingId)および宝箱アイテム「種(seed)」アイコン対応
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15 },
@@ -84,14 +84,9 @@ function getExpressionSpec(key) {
   return DEFAULT_EXPRESSIONS.find(e => e.key === key) || DEFAULT_EXPRESSIONS[0];
 }
 
-function normalizeSizeKey(k) { return SIZE_SPECS[k] ? k : 'tiny'; }
-function normalizeBodyKey(k) {
-  if (BODY_SPECS[k]) return k;
-  if (k === 'fat') return 'fat4';
-  if (k === 'normal') return 'normal3';
-  if (k === 'slim') return 'slim2';
-  return 'slim1';
-}
+// キャラテスト統一：極小(tiny)×やせっちょ(slim1)の1×1×1に固定
+function normalizeSizeKey() { return 'tiny'; }
+function normalizeBodyKey() { return 'slim1'; }
 
 const safeStorage = {
   getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -283,6 +278,7 @@ function createZeroRobotState() {
     bulbEmotion: null,
     sleepTurnsLeft: 0,
     isResting: false,
+    insideBuildingId: null,
     traits: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
@@ -319,8 +315,13 @@ function syncPostureForCurrentCell() {
     return;
   }
   const VW = window.VoxelWorld;
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
+  const bIn = (VW && typeof VW.getBuildingAt === 'function')
+    ? VW.getBuildingAt(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z) : null;
+  ROBOT.insideBuildingId = bIn ? bIn.id : null;
+  if (bIn) return;
+
+  const sSpec = SIZE_SPECS.tiny;
+  const bSpec = BODY_SPECS.slim1;
   if (VW && typeof VW.getCeilingClearance === 'function') {
     const clear = VW.getCeilingClearance(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, bSpec.reqWidth);
     if (ROBOT.posture === 'stand' && clear < sSpec.standH && clear >= sSpec.crawlH) {
@@ -351,12 +352,13 @@ function applyLoadedWorldData(d) {
     ROBOT = Object.assign(createZeroRobotState(), d.robot);
     delete ROBOT.longTermMemory;
     ROBOT.rigType = (d.robot.rigType === 'stick') ? 'stick' : 'box';
-    ROBOT.sizeLevel = normalizeSizeKey(d.robot.sizeLevel);
-    ROBOT.bodyType = normalizeBodyKey(d.robot.bodyType);
+    ROBOT.sizeLevel = 'tiny';
+    ROBOT.bodyType = 'slim1';
     ROBOT.emotion = POSE_TABLE[d.robot.emotion] ? d.robot.emotion : 'normal';
     ROBOT.bulbEmotion = null;
     ROBOT.sleepTurnsLeft = Math.max(0, Math.floor(Number(d.robot.sleepTurnsLeft) || 0));
     ROBOT.isResting = Boolean(d.robot.isResting);
+    ROBOT.insideBuildingId = d.robot.insideBuildingId ? String(d.robot.insideBuildingId) : null;
     ROBOT.pos = {
       x: Math.round(Number(d.robot.pos.x) || 2),
       y: Math.round(Number(d.robot.pos.y) || 0),
@@ -426,6 +428,7 @@ function resetGameDirectly() {
     'ais_island_timemachine_v3',
     'ais_island_timemachine_v4',
     'ais_island_timemachine_v5',
+    'ais_island_timemachine_v6',
     'island_spacecore_v15',
     'rules_dig_state_v7_0_clean',
     'island_sky_time_v19'
@@ -470,6 +473,7 @@ const BAG_ICON_MAP = {
   onigiri:      { icon: '🍙', label: 'おにぎり' },
   gem:          { icon: '💎', label: '宝石' },
   spring_item:  { icon: '⛲', label: '湧き水(設置用)' },
+  seed:         { icon: '🌱', label: '種' },
   flower:       { icon: '🌸', label: 'パステル花' },
   stone:        { icon: '🪨', label: '丸い石' },
   wood:         { icon: '🪵', label: '流木' },
@@ -770,9 +774,9 @@ function openModal(id) {
     syncGroqModelSelectUI();
     syncZoneFeatureToggleUI();
     const sizeSel = document.getElementById('setting-size-level');
-    if (sizeSel) sizeSel.value = ROBOT.sizeLevel;
+    if (sizeSel) { sizeSel.value = 'tiny'; sizeSel.disabled = true; }
     const bodySel = document.getElementById('setting-body-type');
-    if (bodySel) bodySel.value = ROBOT.bodyType;
+    if (bodySel) { bodySel.value = 'slim1'; bodySel.disabled = true; }
     const groqInp = document.getElementById('setting-groq-key');
     if (groqInp) groqInp.value = safeStorage.getItem('api_groq') || '';
   }
@@ -857,8 +861,8 @@ function saveSettings() {
     life.clamp();
     syncZoneFeatureToggleUI();
   }
-  ROBOT.sizeLevel = normalizeSizeKey(document.getElementById('setting-size-level').value);
-  ROBOT.bodyType = normalizeBodyKey(document.getElementById('setting-body-type').value);
+  ROBOT.sizeLevel = 'tiny';
+  ROBOT.bodyType = 'slim1';
   syncPostureForCurrentCell();
   safeStorage.setItem('api_groq', document.getElementById('setting-groq-key').value.trim());
 
