@@ -1,17 +1,15 @@
 // ============================================================================
-// 【新土台 1/9 最終版：ai_input.js】
+// 【新土台 6/6-A：ai_input.js】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
+// ・宝箱アイテム「種(seed)」対応／入室状態の伝達／移動上限n=1..15統一
 // ・ネタバレゼロ（未発見要素・UNAVAILABLE・計算式・東西南北・絶対座標・過去thoughtなし）
-// ・略さない明確な日本語統一（アプリ表示→AI解釈ズレ防止の裏変換をここで完結）
 // ============================================================================
 (function initAiInputModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
 
-  // --- スマホ編集しやすい設定ブロック（表記・コマンド・感情の一元管理） ---
   const INPUT_CONFIG = {
     MAX_RECENT_EVENTS: 3,
 
-    // アプリ表示とAIの解釈ズレを防ぐ裏変換表（1文字省略禁止）
     GAUGE_LABELS: {
       health:      '体力',
       thirst:      '水分(潤い)',
@@ -20,7 +18,6 @@
       fulfillment: '心の充実(気分)'
     },
 
-    // 特徴・裏ゲージ（現在値のみ送信・上限/200は隠す）
     TRAIT_LABELS: {
       adventure: 'ぼうけん',
       art:       'げいじゅつ',
@@ -29,10 +26,8 @@
       wisdom:    'かしこさ'
     },
 
-    // 自分基準の相対方向（東西南北なし）
     REL_DIRS: ['前', '右前', '右', '右後', '後', '左後', '左', '左前', '上', '下', 'なし'],
 
-    // 行動ID一覧（move=水中自動泳ぎ / interact=調べる・使う1本化）
     ACTIONS: [
       'move(移動)',
       'interact(調べる・使う)',
@@ -49,16 +44,15 @@
       'sleep(眠る:nでターン数)'
     ],
 
-    // AIが選ぶ感情5種（既存20種モーションは物理連動側で維持）
     EMOTIONS: ['normal', 'joy', 'anger', 'sad', 'surprise'],
 
-    // 持ち物ID→日本語名（所持中のものだけ変換）
     ITEM_LABELS: {
       onigiri:      'おにぎり',
       water_bottle: '水ボトル',
       soil:         '土',
       gem:          '宝石',
       spring_item:  '湧き水のもと',
+      seed:         '種',
       apple:        'リンゴ',
       flower:       '花',
       stone:        '石',
@@ -68,7 +62,6 @@
     }
   };
 
-  // --- システム指示文（最小限・人格強制なし・ネタバレなし） ---
   function buildSystemPrompt() {
     return [
       '返答はJSONオブジェクト1個のみ出力する。',
@@ -79,7 +72,6 @@
     ].join('\n');
   }
 
-  // --- 時間帯・姿勢の日本語取得（1日25T表記や経験値は含めない） ---
   function getTimeAndPostureLine() {
     const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
     let slotName = '朝';
@@ -100,10 +92,16 @@
       const pMap = { stand: '立ち', crawl: 'しゃがみ', crouch: 'しゃがみ', sit: '座り', swim: '泳ぎ', dive: '潜水' };
       posture = pMap[ROBOT.posture] || '立ち';
     }
-    return `[時間と姿勢] ${day}日目 ${slotName} / 姿勢:${posture}`;
+
+    const insideId = (aeSt && aeSt.insideBuildingId) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
+    let placeSuffix = '';
+    if (insideId) {
+      const bName = insideId === 'exchange' ? '交換所' : (insideId === 'storage' ? '保管庫' : '建物');
+      placeSuffix = ` / 場所:${bName}の中`;
+    }
+    return `[時間と姿勢] ${day}日目 ${slotName} / 姿勢:${posture}${placeSuffix}`;
   }
 
-  // --- 6ゲージ現在値（0〜100数値のみ・裏変換適用・警告や予測なし） ---
   function getGaugesLine() {
     const g = (typeof life !== 'undefined' && life) ? life : {};
     const L = INPUT_CONFIG.GAUGE_LABELS;
@@ -118,7 +116,6 @@
     ].join(' ');
   }
 
-  // --- 特徴・裏ゲージ現在値（上限/200は隠す） ---
   function getTraitsLine() {
     const base = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.traits) ? ROBOT.traits : {};
     const hidden = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.hiddenParams) ? ROBOT.hiddenParams : {};
@@ -130,7 +127,6 @@
     return `[特徴] ${parts.join(' ')}`;
   }
 
-  // --- 持ち物（所持しているアイテム名と個数のみ・空き枠や未所持品なし） ---
   function getBagLine() {
     const rawBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
       ? window.ActionEngine.state.bag : [];
@@ -150,7 +146,6 @@
     return `[持ち物] ${entries.length ? entries.join(', ') : 'なし'}`;
   }
 
-  // --- 360°周囲・視界（相対方向・障害物裏不可視・未確認は見た目のみ） ---
   function getSurroundingsLines() {
     const eng = window.ActionEngine;
     if (eng && typeof eng.getRelativeSurroundings === 'function') {
@@ -170,7 +165,6 @@
     ];
   }
 
-  // --- 直近の体験（最大3ターン・物理結果のみ・過去thoughtは絶対に渡さない） ---
   function getRecentEventsLines() {
     const src = (typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.diaryPages) && ROBOT.diaryPages.length)
       ? ROBOT.diaryPages
@@ -190,11 +184,8 @@
       if (!text) return;
       const rep = Math.max(1, Math.floor(Number(item.repeatCount) || 1));
       const prev = compact[compact.length - 1];
-      if (prev && prev.text === text) {
-        prev.count += rep;
-      } else {
-        compact.push({ text, count: rep });
-      }
+      if (prev && prev.text === text) prev.count += rep;
+      else compact.push({ text, count: rep });
     });
 
     if (!compact.length) {
@@ -207,7 +198,6 @@
     return lines;
   }
 
-  // --- 送信テキスト本体の組み立て ---
   function buildUserPrompt() {
     return [
       getTimeAndPostureLine(),
@@ -219,7 +209,6 @@
     ].join('\n');
   }
 
-  // --- API送信・レポート共通ペイロード生成（土台段階はテキストのみ送信） ---
   function buildPayload(options = {}) {
     const isMoving = Boolean(options.isMoving);
     const capturePreview = options.capturePreview !== false;
@@ -247,7 +236,6 @@
     };
   }
 
-  // --- AI返答JSONの正規化 ---
   function normalizeDir(rawDir) {
     const s = String(rawDir || '').trim();
     if (INPUT_CONFIG.REL_DIRS.includes(s)) return s;
@@ -272,7 +260,7 @@
     const valid = ['move', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
     if (valid.includes(s)) return s;
     if (s === 'swim') return 'move';
-    if (s === 'read' || s === 'exchange' || s === 'store' || s === 'take' || s === 'use' || s === 'check') return 'interact';
+    if (s === 'read' || s === 'exchange' || s === 'store' || s === 'take' || s === 'use' || s === 'check' || s === 'open') return 'interact';
     return 'move';
   }
 
@@ -288,7 +276,7 @@
     const action = normalizeAction(obj.action);
     const dir = normalizeDir(obj.dir);
     const rawN = Number(obj.n ?? obj.steps ?? obj.count ?? 1);
-    const n = Number.isFinite(rawN) ? Math.max(1, Math.min(25, Math.round(rawN))) : 1;
+    const n = Number.isFinite(rawN) ? Math.max(1, Math.min(15, Math.round(rawN))) : 1;
     const target = String(obj.target || 'なし').trim() || 'なし';
     const emotion = normalizeEmotion(obj.emotion);
     const thought = String(obj.thought || '').replace(/\s+/g, ' ').trim().slice(0, 60) || '……';
