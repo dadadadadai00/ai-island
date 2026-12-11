@@ -1,11 +1,10 @@
 // ============================================================================
-// 【新土台 5/5：ai_monitor_ui.js】
-// ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ・右上✕なし）／固定フッター（コピペ＋閉じる）
-// ・長期記憶・発見メモ廃止に合わせ、返信欄は「気持ち・行動/方角・動き」へ整理
-// ・輪っかインジケーターを直近3ターン（0/3T）表記へ統一・コピペは全データ維持
-// ・日記帳の到着済み地図枠の自動挿入なし
-// ・「🎒 ロボの持ち物」ウィンドウ（data-keep-auto="1"）表示中も自動思考を停止せず継続
-// ・設定画面の自動思考間隔6段階・巻き戻し操作・ピンチズームを維持
+// 【新土台 9/9：ai_monitor_ui.js】
+// ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ）／固定フッター（コピペ＋閉じる）
+// ・前方180°＋真上・真下プレビュー表示（不要な走行暗転トグルを削除）
+// ・睡眠スキップ(💤)の輪っか表示・自動思考時の短縮進行に対応
+// ・コピペに system指示文＋日本語送信データ全文＋生返答JSON＋物理結果を出力
+// ・タイムマシン(5T巻き戻し)・再テスト・自動思考間隔6段階・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
@@ -14,9 +13,6 @@
   const ST = SYS.state;
   const API = SYS.api;
   const CORE = SYS.core;
-  const CAM = SYS.camera || {
-    rotToShortDirName: (rot) => (typeof getDirNameFromRot === 'function' ? getDirNameFromRot(rot).replace('(斜め)', '') : '北')
-  };
 
   const MAX_RECENT_TURNS = 3;
   const AUTO_INTERVAL_KEY = 'ai_auto_interval_ms_v2';
@@ -30,7 +26,6 @@
   ];
 
   let currentMonitorTab = 'before';
-  let currentDimMoving = false;
   const modalResetFns = [];
 
   let autoPlayEnabled = false;
@@ -43,7 +38,6 @@
     return hit ? hit.ms : 60000;
   }
 
-  // data-keep-auto="1"（ロボの持ち物）は自動思考を止めない
   function isAnyBlockingModalOpen() {
     return Array.from(document.querySelectorAll('.modal-overlay')).some(el => {
       if (el.dataset && el.dataset.keepAuto === '1') return false;
@@ -51,13 +45,11 @@
     });
   }
 
-  // 日記帳の到着済み地図枠は廃止（既存要素が残っていれば削除）
   function syncDiaryNotebookPanel() {
     const oldBox = document.getElementById('diary-notebook-summary-box');
     if (oldBox && oldBox.parentNode) oldBox.parentNode.removeChild(oldBox);
   }
 
-  // --- ①自動タイムマシン＆②再テストボタンの表示同期 ---
   function syncTimeMachineButtonsUI() {
     const st = (typeof CORE.getTimeMachineStatus === 'function')
       ? CORE.getTimeMachineStatus()
@@ -138,7 +130,7 @@
     wrap.style.cssText = 'background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:5px 8px;display:flex;flex-direction:column;gap:4px;transition:all 0.25s;';
     wrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:3px;font-size:10px;font-weight:900;text-align:center;">
-        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 視界・状態</span>
+        <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 周囲・状態</span>
         <span style="color:#64748b;">➡</span>
         <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai判断</span>
         <span style="color:#64748b;">➡</span>
@@ -165,6 +157,7 @@
     const resetNode = (el) => { el.style.background = '#ffffff'; el.style.borderColor = '#cbd5e1'; el.style.color = '#334155'; };
     const setNodeOk = (el) => { el.style.background = '#dcfce7'; el.style.borderColor = '#22c55e'; el.style.color = '#166534'; };
     const setNodeActive = (el) => { el.style.background = '#dbeafe'; el.style.borderColor = '#3b82f6'; el.style.color = '#1e40af'; };
+    const setNodeSleep = (el) => { el.style.background = '#e0e7ff'; el.style.borderColor = '#6366f1'; el.style.color = '#3730a3'; };
     const setNodeErr = (el) => { el.style.background = '#fee2e2'; el.style.borderColor = '#ef4444'; el.style.color = '#991b1b'; };
 
     resetNode(n1); resetNode(n2); resetNode(n3);
@@ -181,6 +174,11 @@
       wrap.style.borderColor = '#22c55e';
       setNodeOk(n1); setNodeOk(n2); setNodeOk(n3);
       if (line) line.style.color = '#166534';
+    } else if (mode === 'sleep') {
+      wrap.style.background = '#eef2ff';
+      wrap.style.borderColor = '#6366f1';
+      setNodeSleep(n1); resetNode(n2); setNodeSleep(n3);
+      if (line) line.style.color = '#3730a3';
     } else if (mode === 'error') {
       wrap.style.background = '#fef2f2';
       wrap.style.borderColor = '#ef4444';
@@ -190,8 +188,11 @@
 
     if (pill && typeof ROBOT !== 'undefined') {
       const cnt = Math.min(MAX_RECENT_TURNS, Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.length : 0);
-      const zoneIcon = (typeof life !== 'undefined' && life && life.isZone) ? '🔥' : '';
-      pill.innerText = `${zoneIcon}📝 ${cnt}/${MAX_RECENT_TURNS}T`;
+      const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
+      const statusIcon = (aeSt && aeSt.sleepTurnsLeft > 0) ? '💤'
+        : ((aeSt && aeSt.isResting) ? '🍵'
+          : ((typeof life !== 'undefined' && life && life.isZone) ? '🔥' : ''));
+      pill.innerText = `${statusIcon}📝 ${cnt}/${MAX_RECENT_TURNS}T`;
     }
     if (line && detailText) line.innerText = detailText;
     syncTimeMachineButtonsUI();
@@ -256,7 +257,12 @@
         : '❌ 通信エラーのため輪っかと自動思考を停止しました');
       return;
     }
-    scheduleNextAutoTick(getAutoIntervalMs());
+
+    // 睡眠中のAPIスキップターンは通信消費がないため短め間隔で経過させる
+    const nextDelay = (ST.lastTurnAudit && ST.lastTurnAudit.skippedSleep)
+      ? Math.min(getAutoIntervalMs(), 1800)
+      : getAutoIntervalMs();
+    scheduleNextAutoTick(nextDelay);
   }
 
   function setAutoPlay(isOn) {
@@ -278,29 +284,45 @@
     scheduleNextAutoTick(250);
   }
 
-  // コピペ中身は全データ維持（送信英語データ・AI生返答JSON・物理結果）
+  function buildLivePayloadSafe() {
+    if (SYS.input && typeof SYS.input.buildPayload === 'function') {
+      return SYS.input.buildPayload({ isMoving: Boolean(ST.lastTurnWasMoving), capturePreview: true, useLogicalPos: true });
+    }
+    return CORE.buildPerceptionPayload('text', Boolean(ST.lastTurnWasMoving));
+  }
+
+  // コピペ中身：system指示文＋日本語送信データ全文＋生返答JSON＋物理結果
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
     if (!a.hasData) {
-      const p = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
+      const p = buildLivePayloadSafe();
       return [
         '=== 【通信前プレビュー（まだ1ターン未実行）】 ===',
-        `向いている方角: ${CAM.rotToShortDirName(ROBOT.rotY || 0)}`,
-        '', '【送信予定のデータ文】', p.promptText
+        '', '--- [system指示文] ---', p.systemText || '(なし)',
+        '', '--- [送信予定の日本語データ] ---', p.promptText || '(なし)'
       ].join('\n');
     }
 
     const lines = [
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
-      `使用モデル: ${a.modelId} / 向き: ${a.facingBefore} → ${a.facingAfter}`,
-      '', '--- [1] AIへ送信した英語データ・視界・直近3T ---', a.promptText || '(なし)',
-      '', '--- [2] ロボットからの返信 ---'
+      `使用モデル: ${a.modelId}`
     ];
+
+    if (a.skippedSleep) {
+      lines.push('', '--- [1] API通信 ---', '睡眠中のためAPI通信をスキップしました。');
+    } else {
+      lines.push('', '--- [1-A] system指示文 ---', a.systemText || '(なし)');
+      lines.push('', '--- [1-B] AIへ送信した日本語データ ---', a.promptText || '(なし)');
+    }
+
+    lines.push('', '--- [2] ロボットからの返信 ---');
     if (a.error) {
       lines.push(`エラー: ${a.error}`, `生データ: ${a.rawResponse || '-'}`);
+    } else if (a.skippedSleep) {
+      lines.push(`状態: ${a.thoughtText}`);
     } else {
       lines.push(`気持ち枠: ${a.thoughtText}`);
-      lines.push(`選んだ行動 / 方角: ${a.actionId} / ${a.dirName} (対象:${a.targetVal})`);
+      lines.push(`行動 / 相対方向 / 回数・対象: ${a.actionId} / ${a.dirName} / n:${a.nVal ?? 1} / target:${a.targetVal || 'なし'}`);
       lines.push(`モーション: ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
     }
     lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`, '================================================');
@@ -398,7 +420,6 @@
         if (nowVis) {
           syncTimeMachineButtonsUI();
           syncDiaryNotebookPanel();
-          // data-keep-auto="1"（ロボの持ち物）は自動思考を止めない
           if (autoPlayEnabled && !(overlay.dataset && overlay.dataset.keepAuto === '1')) {
             stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました');
           }
@@ -473,20 +494,6 @@
     }
   }
 
-  function applyDimOverlayState(isRunningDim) {
-    currentDimMoving = Boolean(isRunningDim);
-    const lM = document.getElementById('mon-dim-left'), rM = document.getElementById('mon-dim-right');
-    const cBtn = document.getElementById('btn-dim-clear'), mBtn = document.getElementById('btn-dim-move');
-    if (lM) lM.style.opacity = currentDimMoving ? '1' : '0';
-    if (rM) rM.style.opacity = currentDimMoving ? '1' : '0';
-    if (cBtn && mBtn) {
-      cBtn.style.background = !currentDimMoving ? '#38bdf8' : 'transparent';
-      cBtn.style.color = !currentDimMoving ? '#0f172a' : '#94a3b8';
-      mBtn.style.background = currentDimMoving ? '#f59e0b' : 'transparent';
-      mBtn.style.color = currentDimMoving ? '#0f172a' : '#94a3b8';
-    }
-  }
-
   function renderUnifiedMonitor(tab = currentMonitorTab) {
     currentMonitorTab = tab;
     const isBefore = (tab === 'before');
@@ -503,43 +510,46 @@
     const rSumEl = document.getElementById('mon-reply-summary');
     const a = ST.lastTurnAudit;
 
-    // ロボットからの返信（ヘッダー直下・気持ち／行動／方角／動きのみ）
     if (rSumEl) {
       if (!a.hasData) {
         rSumEl.innerHTML = '<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>';
       } else if (a.error) {
         rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
+      } else if (a.skippedSleep) {
+        rSumEl.innerHTML = [
+          `<div style="color:#3730a3;font-weight:900;">💤 睡眠中（API通信スキップ）</div>`,
+          `<div>${API.escapeHtml(a.thoughtText)}</div>`
+        ].join('');
       } else {
+        const extra = (a.targetVal && a.targetVal !== 'なし' && a.targetVal !== '-') ? ` / 対象:${API.escapeHtml(a.targetVal)}` : '';
         rSumEl.innerHTML = [
           `<div><strong>💬 気持ち：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
-          `<div><strong>🧭 行動 / 方角：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ <strong>${API.escapeHtml(a.dirName)}</strong>　<strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
+          `<div><strong>🧭 行動：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ 相対方向:<strong>${API.escapeHtml(a.dirName)}</strong> ／ n:${API.escapeHtml(String(a.nVal ?? 1))}${extra}</div>`,
+          `<div><strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
         ].join('');
       }
     }
 
     if (isBefore) {
       if (!a.hasData) {
-        const live = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
-        if (metaEl) metaEl.innerText = `未実行（通信前） ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
-        if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
-        applyDimOverlayState(Boolean(live.isMoving));
+        const live = buildLivePayloadSafe();
+        if (metaEl) metaEl.innerText = '未実行（通信前プレビュー）';
+        if (imgEl && (live.previewImageUrl || live.fpvImageUrl)) imgEl.src = live.previewImageUrl || live.fpvImageUrl;
         return;
       }
-      if (metaEl) metaEl.innerText = `第${a.turnNo}ターン(${a.day}日目 ${a.time}) ／ 行動前 ／ 向き:${a.facingBefore}`;
+      if (metaEl) metaEl.innerText = `第${a.turnNo}ターン(${a.day}日目 ${a.time}) ／ 行動前`;
       if (imgEl) {
         if (a.beforeImageUrl) {
           imgEl.src = a.beforeImageUrl;
         } else {
-          const fallbackLive = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
-          if (fallbackLive.fpvImageUrl) imgEl.src = fallbackLive.fpvImageUrl;
+          const fallbackLive = buildLivePayloadSafe();
+          if (fallbackLive.previewImageUrl || fallbackLive.fpvImageUrl) imgEl.src = fallbackLive.previewImageUrl || fallbackLive.fpvImageUrl;
         }
       }
-      applyDimOverlayState(Boolean(a.isMovingBefore));
     } else {
-      const live = CORE.buildPerceptionPayload('map', Boolean(ST.lastTurnWasMoving));
-      if (metaEl) metaEl.innerText = `${a.hasData ? `第${a.turnNo}ターン後(${a.day}日目 ${a.time})` : '現在状態（未実行）'} ／ 向き:${CAM.rotToShortDirName(ROBOT.rotY || 0)}`;
-      if (imgEl && live.fpvImageUrl) imgEl.src = live.fpvImageUrl;
-      applyDimOverlayState(Boolean(live.isMoving));
+      const live = buildLivePayloadSafe();
+      if (metaEl) metaEl.innerText = a.hasData ? `第${a.turnNo}ターン後(${a.day}日目 ${a.time})` : '現在状態（未実行）';
+      if (imgEl && (live.previewImageUrl || live.fpvImageUrl)) imgEl.src = live.previewImageUrl || live.fpvImageUrl;
     }
   }
 
@@ -638,7 +648,6 @@
       overlay.style.cssText = 'display:none;z-index:2000;padding:12px 10px;box-sizing:border-box;';
       overlay.innerHTML = `
         <div class="modal-content" style="max-height:88vh;overflow:hidden;display:flex;flex-direction:column;gap:0;box-sizing:border-box;padding:12px 12px;">
-          <!-- 固定ヘッダー：タイトル＋2タブ（右上✕なし） -->
           <div id="mon-fixed-header" style="flex-shrink:0;display:flex;flex-direction:column;gap:7px;padding-bottom:8px;border-bottom:1px solid #e2e8f0;background:#ffffff;">
             <div class="modal-title" style="font-size:14px;margin:0;padding:0;text-align:left;">📡 通信レポート</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
@@ -647,7 +656,6 @@
             </div>
           </div>
 
-          <!-- スクロール本体：ロボットからの返信 → タイムマシン → キャラの視点3D -->
           <div id="mon-scroll-body" data-allow-inner-scroll="1" style="flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;display:flex;flex-direction:column;gap:8px;padding:9px 2px 10px;">
             <div style="flex-shrink:0;display:flex;flex-direction:column;gap:4px;">
               <div style="font-size:11.5px;font-weight:900;color:#166534;">🤖 ロボットからの返信</div>
@@ -666,21 +674,15 @@
 
             <div id="mon-img-wrap" style="flex-shrink:0;background:#0f172a;padding:6px;border-radius:10px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
-                <span style="font-size:11px;color:#f8fafc;font-weight:900;">📷 キャラの視点3D</span>
-                <div style="display:inline-flex;background:#1e293b;border:1px solid #334155;border-radius:999px;padding:2px;gap:2px;">
-                  <button type="button" id="btn-dim-clear" style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">クリア(歩行)</button>
-                  <button type="button" id="btn-dim-move"  style="border:none;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:900;cursor:pointer;">走行視点</button>
-                </div>
+                <span style="font-size:11px;color:#f8fafc;font-weight:900;">📷 AI視点プレビュー（前方180°＋真上・真下）</span>
+                <span style="font-size:9.5px;color:#94a3b8;font-weight:800;">将来用・送信なし</span>
               </div>
               <div style="position:relative;width:100%;overflow:hidden;border-radius:8px;border:1px solid #38bdf8;background:#020617;">
-                <img id="mon-img" style="display:block;width:100%;height:auto;" alt="キャラの視点3D">
-                <div id="mon-dim-left"  style="position:absolute;top:0;left:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
-                <div id="mon-dim-right" style="position:absolute;top:0;right:0;width:33.333%;height:100%;background:rgba(15,23,42,0.55);pointer-events:none;opacity:0;transition:opacity 0.16s ease;"></div>
+                <img id="mon-img" style="display:block;width:100%;height:auto;" alt="AI視点プレビュー">
               </div>
             </div>
           </div>
 
-          <!-- 固定フッター：コピペ＋閉じる -->
           <div id="mon-fixed-footer" style="flex-shrink:0;display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid #e2e8f0;background:#ffffff;">
             <button type="button" id="btn-copy-turn-report" class="btn-primary" style="padding:8px;font-size:11.5px;font-weight:900;background:#0ea5e9;">📋 1ターン答え合わせをコピペ</button>
             <button type="button" id="btn-close-vision-mon" class="btn-sub" style="font-size:11.5px;">閉じる</button>
@@ -692,8 +694,6 @@
       document.getElementById('btn-close-vision-mon').onclick = closeVisionMonitor;
       document.getElementById('btn-tab-before').onclick = () => renderUnifiedMonitor('before');
       document.getElementById('btn-tab-after').onclick = () => renderUnifiedMonitor('after');
-      document.getElementById('btn-dim-clear').onclick = () => applyDimOverlayState(false);
-      document.getElementById('btn-dim-move').onclick = () => applyDimOverlayState(true);
       document.getElementById('btn-mon-rewind-turn').onclick = () => handleRewindClick(false);
       document.getElementById('btn-mon-replay-turn').onclick = () => handleReplayClick();
 
@@ -730,6 +730,5 @@
     syncDiaryNotebookPanel();
   }, 500);
   CORE.setEnabled(ST.commEnabled);
-  CORE.setVisionMode(ST.visionMode);
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
 })();
