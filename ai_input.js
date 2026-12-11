@@ -1,5 +1,5 @@
 // ============================================================================
-// 【新土台 1/9：ai_input.js】
+// 【新土台 1/9 最終版：ai_input.js】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
 // ・ネタバレゼロ（未発見要素・UNAVAILABLE・計算式・東西南北・絶対座標・過去thoughtなし）
 // ・略さない明確な日本語統一（アプリ表示→AI解釈ズレ防止の裏変換をここで完結）
@@ -13,11 +13,11 @@
 
     // アプリ表示とAIの解釈ズレを防ぐ裏変換表（1文字省略禁止）
     GAUGE_LABELS: {
-      hp:        '体力',
-      hydration: '水分(潤い)',
-      satiety:   '満腹度',
-      stamina:   '元気(スタミナ)',
-      mood:      '心の充実(気分)'
+      health:      '体力',
+      thirst:      '水分(潤い)',
+      hunger:      '満腹度',
+      energy:      '元気(スタミナ)',
+      fulfillment: '心の充実(気分)'
     },
 
     // 特徴・裏ゲージ（現在値のみ送信・上限/200は隠す）
@@ -81,33 +81,24 @@
 
   // --- 時間帯・姿勢の日本語取得（1日25T表記や経験値は含めない） ---
   function getTimeAndPostureLine() {
-    const day = (typeof life !== 'undefined' && life && Number.isFinite(life.day)) ? life.day : 1;
+    const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
     let slotName = '朝';
-    if (typeof life !== 'undefined' && life) {
-      if (typeof getTimeSlotLabel === 'function') {
-        slotName = getTimeSlotLabel(life.timeStep || 0);
-      } else {
-        const s = Number(life.timeStep || 0);
-        if (s < 5) slotName = '朝';
-        else if (s < 10) slotName = '昼';
-        else if (s < 15) slotName = '夕';
-        else if (s < 20) slotName = '夜';
-        else slotName = '深夜';
-      }
+    if (typeof getTimePeriodInfo === 'function') {
+      const tp = getTimePeriodInfo(typeof TIME_STEP !== 'undefined' ? TIME_STEP : 0);
+      if (tp && tp.short) slotName = tp.short;
     }
 
+    const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
     let posture = '立ち';
-    if (typeof ROBOT !== 'undefined' && ROBOT) {
-      if (ROBOT.isSleeping || (typeof life !== 'undefined' && life && life.sleepTurnsLeft > 0)) {
-        posture = '睡眠';
-      } else if (ROBOT.isResting) {
-        posture = '休憩';
-      } else if (ROBOT.inWater || ROBOT.isSwimming) {
-        posture = '泳ぎ';
-      } else {
-        const pMap = { stand: '立ち', crawl: 'しゃがみ', crouch: 'しゃがみ', sit: '座り', jump: '立ち', look: '立ち' };
-        posture = pMap[ROBOT.posture] || '立ち';
-      }
+    if ((aeSt && aeSt.sleepTurnsLeft > 0) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.sleepTurnsLeft > 0)) {
+      posture = '睡眠';
+    } else if ((aeSt && aeSt.isResting) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.isResting)) {
+      posture = '休憩';
+    } else if (aeSt && aeSt.inWater) {
+      posture = (aeSt.diveDepth > 0) ? '潜水' : '泳ぎ';
+    } else if (typeof ROBOT !== 'undefined' && ROBOT) {
+      const pMap = { stand: '立ち', crawl: 'しゃがみ', crouch: 'しゃがみ', sit: '座り', swim: '泳ぎ', dive: '潜水' };
+      posture = pMap[ROBOT.posture] || '立ち';
     }
     return `[時間と姿勢] ${day}日目 ${slotName} / 姿勢:${posture}`;
   }
@@ -119,18 +110,18 @@
     const v = (val, defVal) => Math.max(0, Math.min(100, Math.round(Number.isFinite(Number(val)) ? Number(val) : defVal)));
     return [
       '[体の状態]',
-      `${L.hp}:${v(g.hp, 100)}`,
-      `${L.hydration}:${v(g.hydration, 100)}`,
-      `${L.satiety}:${v(g.satiety, 100)}`,
-      `${L.stamina}:${v(g.stamina, 100)}`,
-      `${L.mood}:${v(g.mood, 60)}`
+      `${L.health}:${v(g.health, 100)}`,
+      `${L.thirst}:${v(g.thirst, 100)}`,
+      `${L.hunger}:${v(g.hunger, 100)}`,
+      `${L.energy}:${v(g.energy, 100)}`,
+      `${L.fulfillment}:${v(g.fulfillment, 60)}`
     ].join(' ');
   }
 
   // --- 特徴・裏ゲージ現在値（上限/200は隠す） ---
   function getTraitsLine() {
     const base = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.traits) ? ROBOT.traits : {};
-    const hidden = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.hiddenTraits) ? ROBOT.hiddenTraits : {};
+    const hidden = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.hiddenParams) ? ROBOT.hiddenParams : {};
     const parts = Object.keys(INPUT_CONFIG.TRAIT_LABELS).map(key => {
       const label = INPUT_CONFIG.TRAIT_LABELS[key];
       const total = Math.round((Number(base[key]) || 0) + (Number(hidden[key]) || 0));
@@ -141,22 +132,21 @@
 
   // --- 持ち物（所持しているアイテム名と個数のみ・空き枠や未所持品なし） ---
   function getBagLine() {
-    const bag = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.bag) ? ROBOT.bag : null;
-    const entries = [];
-    if (Array.isArray(bag)) {
-      bag.forEach(slot => {
-        if (!slot || !slot.id || !(slot.count > 0)) return;
-        const name = INPUT_CONFIG.ITEM_LABELS[slot.id] || slot.name || slot.id;
-        entries.push(`${name}×${slot.count}`);
-      });
-    } else if (bag && typeof bag === 'object') {
-      Object.keys(bag).forEach(id => {
-        const cnt = Number(bag[id]) || 0;
-        if (cnt <= 0) return;
-        const name = INPUT_CONFIG.ITEM_LABELS[id] || id;
-        entries.push(`${name}×${cnt}`);
-      });
-    }
+    const rawBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
+      ? window.ActionEngine.state.bag : [];
+    const totals = {};
+    rawBag.forEach(slot => {
+      if (!slot) return;
+      if (typeof slot === 'string') {
+        totals[slot] = (totals[slot] || 0) + 1;
+      } else if (slot.id && Number(slot.count) > 0) {
+        totals[slot.id] = (totals[slot.id] || 0) + Math.floor(Number(slot.count));
+      }
+    });
+    const entries = Object.keys(totals).map(id => {
+      const name = INPUT_CONFIG.ITEM_LABELS[id] || id;
+      return `${name}×${totals[id]}`;
+    });
     return `[持ち物] ${entries.length ? entries.join(', ') : 'なし'}`;
   }
 
@@ -167,45 +157,50 @@
       const s = eng.getRelativeSurroundings();
       const lines = ['[周囲(自分基準)]'];
       lines.push(`見えるもの: ${(s.visible && s.visible.length) ? s.visible.join(' / ') : '特になし'}`);
-      lines.push(`足元と隣: ${s.adjacentText || '前:平ら 右:平ら 左:平ら 後:平ら 上:空き 下:地面'}`);
+      lines.push(`足元と隣: ${s.adjacentText || '前:平ら / 右:平ら / 左:平ら / 後:平ら / 上:空 / 下:地面'}`);
       if (s.drops && s.drops.length) {
         lines.push(`近くの落ち物: ${s.drops.join(' / ')}`);
-      }
-      if (s.readSignMemo) {
-        lines.push(`読んだ内容: ${s.readSignMemo}`);
       }
       return lines;
     }
     return [
       '[周囲(自分基準)]',
       '見えるもの: 特になし',
-      '足元と隣: 前:平ら 右:平ら 左:平ら 後:平ら 上:空き 下:地面'
+      '足元と隣: 前:平ら / 右:平ら / 左:平ら / 後:平ら / 上:空 / 下:地面'
     ];
   }
 
   // --- 直近の体験（最大3ターン・物理結果のみ・過去thoughtは絶対に渡さない） ---
   function getRecentEventsLines() {
-    const mem = (SYS.state && Array.isArray(SYS.state.shortTermMemory)) ? SYS.state.shortTermMemory : [];
-    const sliced = mem.slice(-INPUT_CONFIG.MAX_RECENT_EVENTS);
+    const src = (typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.diaryPages) && ROBOT.diaryPages.length)
+      ? ROBOT.diaryPages
+      : ((SYS.state && Array.isArray(SYS.state.shortTermMemory)) ? SYS.state.shortTermMemory : []);
+    const sliced = src.slice(-INPUT_CONFIG.MAX_RECENT_EVENTS);
     const lines = ['[直近の出来事]'];
     if (!sliced.length) {
       lines.push('まだ何もない');
       return lines;
     }
-    // 同一結果の連続は1行へ集約
+
     const compact = [];
     sliced.forEach(item => {
       const act = String(item.actionText || item.action || '').trim();
-      const res = String(item.resultText || item.result || '').trim();
+      const res = String(item.resultText || item.result || item.text || '').trim();
       const text = act ? `${act} → ${res}` : res;
       if (!text) return;
+      const rep = Math.max(1, Math.floor(Number(item.repeatCount) || 1));
       const prev = compact[compact.length - 1];
       if (prev && prev.text === text) {
-        prev.count += 1;
+        prev.count += rep;
       } else {
-        compact.push({ text, count: 1 });
+        compact.push({ text, count: rep });
       }
     });
+
+    if (!compact.length) {
+      lines.push('まだ何もない');
+      return lines;
+    }
     compact.forEach(c => {
       lines.push(c.count > 1 ? `・${c.text}（${c.count}回連続）` : `・${c.text}`);
     });
@@ -231,7 +226,12 @@
     let previewImageUrl = null;
     if (capturePreview && SYS.camera && typeof SYS.camera.capturePanorama === 'function') {
       try {
-        previewImageUrl = SYS.camera.capturePanorama({ hideHumanLabels: true, includeTopBottom: true });
+        previewImageUrl = SYS.camera.capturePanorama({
+          useLogicalPos: options.useLogicalPos !== false,
+          hideHumanLabels: true,
+          includeTopBottom: true,
+          showLabels: true
+        });
       } catch (e) {
         previewImageUrl = null;
       }
@@ -240,13 +240,14 @@
       mode: 'text',
       systemText: buildSystemPrompt(),
       promptText: buildUserPrompt(),
-      sendImageUrl: null, // 土台ベース段階では画像は送信しない
+      sendImageUrl: null,
       previewImageUrl,
+      fpvImageUrl: previewImageUrl,
       isMoving
     };
   }
 
-  // --- AI返答JSONの正規化（表記揺れ・英語混入を安全に吸収） ---
+  // --- AI返答JSONの正規化 ---
   function normalizeDir(rawDir) {
     const s = String(rawDir || '').trim();
     if (INPUT_CONFIG.REL_DIRS.includes(s)) return s;
@@ -294,7 +295,6 @@
     return { action, dir, n, target, emotion, thought };
   }
 
-  // --- 公開窓口 ---
   SYS.input = {
     CONFIG: INPUT_CONFIG,
     buildSystemPrompt,
