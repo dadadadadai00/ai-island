@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 3/6：brain.js】
+// 【新土台 2/6：brain.js】
 // ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
-// ・キャラ体格を極小(tiny)×やせっちょ(slim1)の1×1×1へ固定（設定変更は使用停止）
-// ・入室中フラグ(insideBuildingId)および宝箱アイテム「種(seed)」アイコン対応
+// ・日記帳3タブ（レポート：記憶10件＋行動日記 / 今の状態 / キャラの特徴：暗転停止）
+// ・記憶レポート構造 ROBOT.memoryReport（recent:5 / important:3 / outcomes:2）を保持
+// ・キャラ体格を極小(tiny)×やせっちょ(slim1)の1×1×1へ固定
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15 },
@@ -66,10 +67,42 @@ const POSE_TABLE = {
   struggle: { spd: 15,  bounce: 0.11, bodyX: 0.22, headX: -0.18, shLX: -1.85, shLZ: 0.55, elLX: -0.95, shRX: -1.45, shRZ: -0.65, elRX: -1.15, hipX: -0.95, kneeX: 1.35, mode: 'struggle' }
 };
 
-let currentDiaryTab = 'base';
+// キャラの特徴・裏ゲージはテスト土台で一時停止
+const TRAITS_SYSTEM_LOCKED = window.TRAITS_SYSTEM_LOCKED = true;
+
+let currentDiaryMainTab = 'report';
 const TURNS_PER_DAY = 25;
 const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
+
+const MEMORY_LIMITS = window.MEMORY_LIMITS = {
+  RECENT: 5,
+  IMPORTANT: 3,
+  OUTCOMES: 2
+};
+
+function createEmptyMemoryReport() {
+  return {
+    recent: [],
+    important: [],
+    outcomes: []
+  };
+}
+
+function normalizeMemoryReport(raw) {
+  const base = createEmptyMemoryReport();
+  if (!raw || typeof raw !== 'object') return base;
+  if (Array.isArray(raw.recent)) {
+    base.recent = raw.recent.filter(Boolean).slice(-MEMORY_LIMITS.RECENT);
+  }
+  if (Array.isArray(raw.important)) {
+    base.important = raw.important.filter(Boolean).slice(-MEMORY_LIMITS.IMPORTANT);
+  }
+  if (Array.isArray(raw.outcomes)) {
+    base.outcomes = raw.outcomes.filter(Boolean).slice(-MEMORY_LIMITS.OUTCOMES);
+  }
+  return base;
+}
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
@@ -283,7 +316,8 @@ function createZeroRobotState() {
     hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    diaryPages: []
+    diaryPages: [],
+    memoryReport: createEmptyMemoryReport()
   };
 }
 
@@ -368,7 +402,11 @@ function applyLoadedWorldData(d) {
     ROBOT.hiddenParams = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.hiddenParams || {});
     ROBOT.failStreaks = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failStreaks || {});
     ROBOT.failDebt = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failDebt || {});
-    ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-3) : [];
+    ROBOT.memoryReport = normalizeMemoryReport(d.robot.memoryReport);
+    ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-MEMORY_LIMITS.RECENT) : [];
+    if (!ROBOT.memoryReport.recent.length && ROBOT.diaryPages.length) {
+      ROBOT.memoryReport.recent = ROBOT.diaryPages.slice(-MEMORY_LIMITS.RECENT);
+    }
     syncPostureForCurrentCell();
   }
 
@@ -608,7 +646,7 @@ function syncRobotBagUI() {
   renderRobotBagModal();
   const diaryModal = document.getElementById('modal-diary');
   if (diaryModal && (diaryModal.classList.contains('active') || diaryModal.style.display === 'flex')) {
-    renderBagGridInto(document.getElementById('bag-grid'));
+    renderDiaryModal();
   }
   const exModal = document.getElementById('modal-exchange');
   if (exModal && (exModal.classList.contains('active') || exModal.style.display === 'flex')) {
@@ -643,30 +681,24 @@ function openStorageModal() {
 window.openStorageModal = openStorageModal;
 
 // ============================================================================
-// 📖 日記帳・キャラの特徴・基本表現モーダル
+// 📖 日記帳（3タブ：レポート / 今の状態 / キャラの特徴）＆基本表現モーダル
 // ============================================================================
-function switchDiaryParamTab(tabKey) {
-  currentDiaryTab = (tabKey === 'hidden') ? 'hidden' : 'base';
-  const tabBase = document.getElementById('tab-diary-base');
-  const tabHidden = document.getElementById('tab-diary-hidden');
-  const panelBase = document.getElementById('diary-panel-base');
-  const panelHidden = document.getElementById('diary-panel-hidden');
-  if (tabBase) tabBase.className = 'rig-tab-btn' + (currentDiaryTab === 'base' ? ' active' : '');
-  if (tabHidden) tabHidden.className = 'rig-tab-btn' + (currentDiaryTab === 'hidden' ? ' active-danger' : '');
-  if (panelBase) panelBase.style.display = (currentDiaryTab === 'base') ? 'flex' : 'none';
-  if (panelHidden) panelHidden.style.display = (currentDiaryTab === 'hidden') ? 'flex' : 'none';
+function switchDiaryMainTab(tabKey) {
+  currentDiaryMainTab = (tabKey === 'status' || tabKey === 'traits') ? tabKey : 'report';
+  ['report', 'status', 'traits'].forEach(k => {
+    const btn = document.getElementById(`tab-diary-${k}`);
+    const panel = document.getElementById(`diary-tab-panel-${k}`);
+    if (btn) btn.classList.toggle('active', k === currentDiaryMainTab);
+    if (panel) panel.style.display = (k === currentDiaryMainTab) ? 'flex' : 'none';
+  });
+  const body = document.getElementById('diary-scroll-body');
+  if (body) body.scrollTop = 0;
   renderDiaryModal();
 }
+window.switchDiaryMainTab = switchDiaryMainTab;
 
-function onTraitSliderInput(traitKey, val) {
-  const num = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
-  if (!ROBOT.traits) ROBOT.traits = { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  ROBOT.traits[traitKey] = num;
-  const valEl = document.getElementById(`val-param-${traitKey}`);
-  if (valEl) valEl.innerText = `${num} / 100`;
-  updateHiddenParamsUI();
-  saveWorldState();
-}
+// キャラの特徴スライダーはテスト土台で停止中（誤操作防止）
+function onTraitSliderInput() { return; }
 
 function updateHiddenParamsUI() {
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
@@ -692,8 +724,39 @@ function updateHiddenParamsUI() {
   const advTotal = Math.max(0, (t.adventure || 0)) + Math.max(0, (h.adventure || 0));
   const advBadge = document.getElementById('adv-total-badge');
   if (advBadge) {
-    advBadge.innerText = advTotal >= 200 ? '🌊 冒険MAX 200/200（滝落下解放）' : `冒険合計 ${advTotal}/200`;
+    advBadge.innerText = `冒険合計 ${advTotal}/200（停止中）`;
   }
+}
+
+function formatMemoryLineForUI(item) {
+  if (!item) return '';
+  if (typeof item === 'string') return item;
+  const act = String(item.actionText || item.action || '').trim();
+  const res = String(item.resultText || item.result || item.text || '').trim();
+  const base = act ? `${act} → ${res}` : res;
+  const rep = Math.max(1, Math.floor(Number(item.repeatCount) || 1));
+  return rep > 1 ? `${base}（${rep}回連続）` : base;
+}
+
+function renderMemoryListInto(listEl, countEl, items, maxCount, emptyText) {
+  const arr = Array.isArray(items) ? items.slice(-maxCount) : [];
+  if (countEl) countEl.innerText = `${arr.length} / ${maxCount}件`;
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  if (!arr.length) {
+    const empty = document.createElement('div');
+    empty.style.color = '#64748b';
+    empty.textContent = emptyText;
+    listEl.appendChild(empty);
+    return;
+  }
+  arr.forEach(entry => {
+    const txt = formatMemoryLineForUI(entry);
+    if (!txt) return;
+    const row = document.createElement('div');
+    row.textContent = `・${txt}`;
+    listEl.appendChild(row);
+  });
 }
 
 let tempRigType = 'box';
@@ -765,7 +828,7 @@ function closeFanMenu() {
 function openModal(id) {
   if (typeof activePointers !== 'undefined') activePointers.clear();
   if (typeof isDragging !== 'undefined') isDragging = false;
-  if (id === 'modal-diary') renderDiaryModal();
+  if (id === 'modal-diary') switchDiaryMainTab(currentDiaryMainTab || 'report');
   if (id === 'modal-bag') renderRobotBagModal();
   if (id === 'modal-exchange') renderExchangeModal();
   if (id === 'modal-storage') renderStorageModal();
@@ -800,6 +863,30 @@ function closeModal(id) {
 
 function renderDiaryModal() {
   const st = life.getState();
+  ROBOT.memoryReport = normalizeMemoryReport(ROBOT.memoryReport);
+
+  // タブ1：レポート（記憶10件＋行動日記）
+  renderMemoryListInto(
+    document.getElementById('diary-mem-recent'),
+    document.getElementById('cnt-mem-recent'),
+    ROBOT.memoryReport.recent,
+    MEMORY_LIMITS.RECENT,
+    '（まだ最近の記憶はありません）'
+  );
+  renderMemoryListInto(
+    document.getElementById('diary-mem-important'),
+    document.getElementById('cnt-mem-important'),
+    ROBOT.memoryReport.important,
+    MEMORY_LIMITS.IMPORTANT,
+    '（まだ重要な記憶はありません）'
+  );
+  renderMemoryListInto(
+    document.getElementById('diary-mem-outcome'),
+    document.getElementById('cnt-mem-outcome'),
+    ROBOT.memoryReport.outcomes,
+    MEMORY_LIMITS.OUTCOMES,
+    '（まだ失敗・成功の経験はありません）'
+  );
 
   const logEl = document.getElementById('diary-action-logs');
   if (logEl) {
@@ -819,6 +906,7 @@ function renderDiaryModal() {
     }
   }
 
+  // タブ2：今の状態（6ゲージ＋持ち物）
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
     const hInf = getGaugeStatusInfo(st.health);
@@ -835,14 +923,14 @@ function renderDiaryModal() {
       `<div class="diary-six-cell">🎓 経験：${st.totalExp}<span class="diary-six-sub">確定${st.expConfirmed}＋当日${st.expToday}</span></div>`
     ].join('');
   }
-
   renderBagGridInto(document.getElementById('bag-grid'));
 
+  // タブ3：キャラの特徴（暗転・停止表示）
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
   ['adventure', 'art', 'power', 'kindness', 'wisdom'].forEach(k => {
     const sl = document.getElementById(`param-${k}`);
     const vl = document.getElementById(`val-param-${k}`);
-    if (sl) sl.value = t[k] ?? 0;
+    if (sl) { sl.value = t[k] ?? 0; sl.disabled = true; }
     if (vl) vl.innerText = `${t[k] ?? 0} / 100`;
   });
   updateHiddenParamsUI();
