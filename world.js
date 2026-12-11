@@ -1,9 +1,10 @@
 // ============================================================================
-// 【新土台 6/9：world.js】
-// ・VoxelWorld（単一3Dボクセル配列）をそのまま描画するクリーン3Dレンダラー
-// ・睡眠(💤)・休憩(🍵)のキャラ頭上吹き出し表示を追加
-// ・AI視点カメラ撮影時のみ人間用3Dラベルを非表示にするフック(setHumanLabelsVisible)を追加
-// ・キャラ視点カメラ・3D骨組み・20種モーション・施設タップ・水しぶきを維持
+// 【新土台 5/6：world.js】
+// ・交換所・保管庫を1×1×1サイズへ統一し、屋根上装飾アイテムを全削除
+// ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
+// ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
+// ・テスト用宝箱(1×1×1)を3D描画：未開封(閉)／開封済(蓋がパカッと開いて残存)
+// ・睡眠(💤)・休憩(🍵)吹き出し／AI撮影時ラベル非表示／3D骨組み＆20種モーション維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -53,6 +54,31 @@ let lastAnimElapsedTime = null;
 function smooth01(x) {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
+}
+
+// キャラが建物内（非表示対象）にいるかを判定
+function isRobotHiddenInsideBuilding(stepObj = null, stepU = 1) {
+  if (stepObj) {
+    if (stepObj.stepKind === 'enter_building') return stepU >= 0.72;
+    if (stepObj.stepKind === 'exit_building') return stepU < 0.25;
+    return false;
+  }
+  if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) return true;
+  if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.insideBuildingId) return true;
+  if (window.VoxelWorld && typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos
+      && !(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater)) {
+    return Boolean(window.VoxelWorld.isInsideBuilding(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z));
+  }
+  return false;
+}
+
+function syncRobotVisibility(stepObj = null, stepU = 1) {
+  if (typeof robotGroup === 'undefined' || !robotGroup) return;
+  if (manualCameraMode === 'robot') {
+    robotGroup.visible = false;
+    return;
+  }
+  robotGroup.visible = !isRobotHiddenInsideBuilding(stepObj, stepU);
 }
 
 function clearEmotionRevertTimer() {
@@ -111,7 +137,8 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
   const totalN = Math.max(1, Number(batchSteps) || 1);
 
   let baseSec;
-  if (stepKind === 'arc_fall') baseSec = Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
+  if (stepKind === 'enter_building' || stepKind === 'exit_building') baseSec = 0.36;
+  else if (stepKind === 'arc_fall') baseSec = Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
   else if (stepKind === 'scramble_climb') baseSec = Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
   else if (stepKind === 'land_from_water') baseSec = Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
   else if (stepKind === 'enter_water') baseSec = diffSub < 0 ? Math.max(0.56, Math.min(1.25, (0.46 + Math.sqrt(Math.max(1, absDiff)) * 0.11 + Math.max(0, hSteps - 1) * 0.04) * heavyMul)) : Math.max(0.44, 0.44 * heavyMul);
@@ -273,6 +300,7 @@ function startNextQueuedStep() {
     isWalkingSteps = false;
     walkBatchTotalSteps = 1;
     currentWalkStepKind = 'flat';
+    syncRobotVisibility(null, 1);
     const arrival = pendingArrivalMotion;
     pendingArrivalMotion = null;
     if (arrival) {
@@ -358,6 +386,7 @@ window.playRobotTurnMotion = function(opts = {}) {
   clearWalkAnimationState();
   ROBOT.emotion = finalEmotion;
   ROBOT.bulbEmotion = null;
+  syncRobotVisibility(null, 1);
   if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
@@ -367,9 +396,9 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
   const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, horizSteps } = st;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
 
-  if (stepKind === 'flat' || stepKind === 'swim') {
+  if (stepKind === 'flat' || stepKind === 'swim' || stepKind === 'enter_building' || stepKind === 'exit_building') {
     const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
-    return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend, phaseTag: stepKind, localU: u };
+    return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend, phaseTag: (stepKind === 'swim' ? 'swim' : 'flat'), localU: u };
   }
 
   if (stepKind === 'arc_fall') {
@@ -580,6 +609,51 @@ function tagFacilityClickable(rootObj, facilityType) {
   });
 }
 
+// --- 統一入口（ドア）デザイン部品（東西南北・天地6面どこにでも装着可能） ---
+function attachUnifiedEntrance(parentGroup, faceKey, awningHex = 0xf59e0b) {
+  const frameMat  = new THREE.MeshLambertMaterial({ color: 0x78350f });
+  const doorMat   = new THREE.MeshLambertMaterial({ color: 0x29170b });
+  const knobMat   = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  const awningMat = new THREE.MeshLambertMaterial({ color: awningHex });
+  const matMeshMt = new THREE.MeshLambertMaterial({ color: 0xfde68a });
+
+  if (faceKey === 'U' || faceKey === 'D') {
+    const hatchGroup = new THREE.Group();
+    const yPos = (faceKey === 'U') ? 0.202 : 0.002;
+    const hFrame = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.012, 0.11), frameMat);
+    hFrame.position.set(0, yPos, 0);
+    const hDoor = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.015, 0.082), doorMat);
+    hDoor.position.set(0, yPos, 0);
+    const hKnob = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.020, 0.016), knobMat);
+    hKnob.position.set(0.024, yPos + (faceKey === 'U' ? 0.004 : -0.004), 0);
+    hatchGroup.add(hFrame, hDoor, hKnob);
+    parentGroup.add(hatchGroup);
+    return;
+  }
+
+  const sideGroup = new THREE.Group();
+  const rotMap = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 };
+  sideGroup.rotation.y = rotMap[faceKey] ?? (Math.PI / 2);
+
+  // 1×1×1（0.20立方）の側面に収まる統一ドア・ひさし・足元マット
+  const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.128, 0.014), frameMat);
+  doorFrame.position.set(0, 0.064, 0.096);
+  const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.114, 0.016), doorMat);
+  doorPanel.position.set(0, 0.058, 0.098);
+  const doorKnob = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.018), knobMat);
+  doorKnob.position.set(0.022, 0.060, 0.102);
+
+  const awning = new THREE.Mesh(new THREE.BoxGeometry(0.124, 0.018, 0.044), awningMat);
+  awning.position.set(0, 0.152, 0.112);
+  awning.rotation.x = 0.24;
+
+  const welcomeMat = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.006, 0.052), matMeshMt);
+  welcomeMat.position.set(0, 0.003, 0.128);
+
+  sideGroup.add(doorFrame, doorPanel, doorKnob, awning, welcomeMat);
+  parentGroup.add(sideGroup);
+}
+
 // --- 設置型1×1×1湧き水 ---
 const placedSpringsGroup = new THREE.Group();
 scene.add(placedSpringsGroup);
@@ -628,7 +702,7 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 西端：交換所（人間用ラベルはAI撮影時のみ非表示対象） ---
+// --- 交換所（1×1×1統一・屋根上アイテム装飾なし・統一ドア自動装着） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
@@ -637,42 +711,26 @@ function buildExchangeSpot() {
   const VW = window.VoxelWorld;
   if (!VW || !VW.EXCHANGE_SPOT) return;
   const ex = VW.EXCHANGE_SPOT;
-  const rect = VW.getFootprintRect(ex.x, ex.z, ex.wRank);
-  const baseY = ex.baseY * VW.CONST.SUB_SIZE;
-  const roofH = ex.roofH * VW.CONST.SUB_SIZE;
+  const wx = VW.voxelToWorldX(ex.x);
+  const wy = VW.voxelToWorldY(Number.isFinite(ex.y) ? ex.y : (ex.baseY || 0));
+  const wz = VW.voxelToWorldZ(ex.z);
   const deposited = (window.ActionEngine && window.ActionEngine.state && Number.isFinite(window.ActionEngine.state.exchangeSoilDeposited))
     ? window.ActionEngine.state.exchangeSoilDeposited : 0;
 
   const g = new THREE.Group();
-  g.position.set(rect.centerWX, baseY, rect.centerWZ);
+  g.position.set(wx, wy, wz);
 
-  const boardThickness = 0.06;
-  const bodyH = Math.max(0.16, roofH - boardThickness);
-  const counter = new THREE.Mesh(new THREE.BoxGeometry(0.40, bodyH, 0.40), new THREE.MeshLambertMaterial({ color: 0xd97706 }));
-  counter.position.y = bodyH * 0.5;
-  const topBoard = new THREE.Mesh(new THREE.BoxGeometry(0.44, boardThickness, 0.44), new THREE.MeshLambertMaterial({ color: 0xfef3c7 }));
-  topBoard.position.y = roofH - boardThickness * 0.5;
-  g.add(counter, topBoard);
+  // 1×1×1（0.20立方）の建物本体＋屋根のみ（装飾アイテムなし）
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.168, 0.194), new THREE.MeshLambertMaterial({ color: 0xd97706 }));
+  body.position.y = 0.084;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.206, 0.032, 0.206), new THREE.MeshLambertMaterial({ color: 0xfef3c7 }));
+  roof.position.y = 0.184;
+  g.add(body, roof);
 
-  const frontWindow = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.16, 0.24), new THREE.MeshLambertMaterial({ color: 0x78350f }));
-  frontWindow.position.set(0.205, bodyH * 0.56, 0);
-  const frontAwning = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.035, 0.36), new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
-  frontAwning.position.set(0.24, roofH - 0.04, 0);
-  frontAwning.rotation.z = -0.22;
-  const frontMat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.008, 0.28), new THREE.MeshLambertMaterial({ color: 0xfde68a }));
-  frontMat.position.set(0.29, 0.004, 0);
-  g.add(frontWindow, frontAwning, frontMat);
+  const faces = Array.isArray(ex.entrances) && ex.entrances.length ? ex.entrances : ['E'];
+  faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0xf59e0b));
 
-  const bottleBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.11, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
-  bottleBody.position.set(0.08, roofH + 0.055, -0.09);
-  const bottleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-  bottleCap.position.set(0.08, roofH + 0.12, -0.09);
-  const oniRice = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.095, 3), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-  oniRice.position.set(0.08, roofH + 0.048, 0.06);
-  const oniNori = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.045, 0.072), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
-  oniNori.position.set(0.08, roofH + 0.025, 0.06);
-  g.add(bottleBody, bottleCap, oniRice, oniNori);
-
+  // 人間用ラベル（AIカメラ撮影時のみ非表示）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -685,24 +743,17 @@ function buildExchangeSpot() {
   ctx.fillStyle = '#0369a1'; ctx.font = 'bold 18px sans-serif';
   ctx.fillText('タップで取引一覧', 128, 60);
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(0.84, 0.29, 1);
-  sign.position.set(0, roofH + 0.36, 0.08);
+  sign.scale.set(0.76, 0.26, 1);
+  sign.position.set(0, 0.42, 0.06);
   sign.visible = humanLabelsVisible;
   humanLabelSprites.push(sign);
   g.add(sign);
-
-  const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
-  for (let i = 0; i < Math.min(4, deposited); i++) {
-    const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), soilMat);
-    sCube.position.set(-0.10, roofH + 0.038 + i * 0.08, 0.10);
-    g.add(sCube);
-  }
 
   tagFacilityClickable(g, 'exchange');
   exchangeSpotGroup.add(g);
 }
 
-// --- 西端・交換所の隣：保管庫（人間用ラベルはAI撮影時のみ非表示対象） ---
+// --- 保管庫（1×1×1統一・屋根上アイテム装飾なし・統一ドア自動装着） ---
 const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
@@ -711,58 +762,31 @@ function buildStorageSpot() {
   const VW = window.VoxelWorld;
   if (!VW || !VW.STORAGE_SPOT) return;
   const st = VW.STORAGE_SPOT;
-  const rect = VW.getFootprintRect(st.x, st.z, st.wRank);
-  const baseY = st.baseY * VW.CONST.SUB_SIZE;
-  const roofH = st.roofH * VW.CONST.SUB_SIZE;
+  const wx = VW.voxelToWorldX(st.x);
+  const wy = VW.voxelToWorldY(Number.isFinite(st.y) ? st.y : (st.baseY || 0));
+  const wz = VW.voxelToWorldZ(st.z);
 
   const stObj = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
     ? window.ActionEngine.state.storage : {};
   const kindKeys = Object.keys(stObj).filter(k => (stObj[k] || 0) > 0);
   const totalQty = kindKeys.reduce((acc, k) => acc + Math.floor(Number(stObj[k]) || 0), 0);
-  const stSoil = stObj.soil || 0;
-  const stGem  = stObj.gem || 0;
 
   const g = new THREE.Group();
-  g.position.set(rect.centerWX, baseY, rect.centerWZ);
+  g.position.set(wx, wy, wz);
 
-  const boardThickness = 0.06;
-  const bodyH = Math.max(0.16, roofH - boardThickness);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.40, bodyH, 0.40), new THREE.MeshLambertMaterial({ color: 0x475569 }));
-  body.position.y = bodyH * 0.5;
-  const band = new THREE.Mesh(new THREE.BoxGeometry(0.415, 0.055, 0.415), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
-  band.position.y = bodyH * 0.5;
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.44, boardThickness, 0.44), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
-  roof.position.y = roofH - boardThickness * 0.5;
+  // 1×1×1（0.20立方）の建物本体＋屋根のみ（装飾アイテムなし）
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.168, 0.194), new THREE.MeshLambertMaterial({ color: 0x475569 }));
+  body.position.y = 0.084;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.200, 0.026, 0.200), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
+  band.position.y = 0.086;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.206, 0.032, 0.206), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+  roof.position.y = 0.184;
   g.add(body, band, roof);
 
-  const frontDoor = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.24, 0.22), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
-  frontDoor.position.set(0.205, 0.12, 0);
-  const frontKnob = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.03), new THREE.MeshLambertMaterial({ color: 0xfacc15 }));
-  frontKnob.position.set(0.215, 0.13, 0.06);
-  const frontAwning = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.035, 0.36), new THREE.MeshLambertMaterial({ color: 0x64748b }));
-  frontAwning.position.set(0.24, roofH - 0.04, 0);
-  frontAwning.rotation.z = -0.22;
-  const frontMat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.008, 0.28), new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }));
-  frontMat.position.set(0.29, 0.004, 0);
-  g.add(frontDoor, frontKnob, frontAwning, frontMat);
+  const faces = Array.isArray(st.entrances) && st.entrances.length ? st.entrances : ['E'];
+  faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0x64748b));
 
-  if (stSoil > 0) {
-    const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
-    for (let i = 0; i < Math.min(3, stSoil); i++) {
-      const sc = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.07, 0.085), soilMat);
-      sc.position.set(-0.10, roofH + 0.035 + i * 0.072, 0.08);
-      g.add(sc);
-    }
-  }
-  if (stGem > 0) {
-    const gemMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.06, 0),
-      new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
-    );
-    gemMesh.position.set(0.10, roofH + 0.07, -0.08);
-    g.add(gemMesh);
-  }
-
+  // 人間用ラベル（AIカメラ撮影時のみ非表示）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -775,14 +799,71 @@ function buildStorageSpot() {
   ctx.fillStyle = '#334155'; ctx.font = 'bold 19px sans-serif';
   ctx.fillText(`${kindKeys.length}種 / 計${totalQty}個`, 128, 60);
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(0.84, 0.29, 1);
-  sign.position.set(0, roofH + 0.66, -0.08);
+  sign.scale.set(0.76, 0.26, 1);
+  sign.position.set(0, 0.72, -0.06);
   sign.visible = humanLabelsVisible;
   humanLabelSprites.push(sign);
   g.add(sign);
 
   tagFacilityClickable(g, 'storage');
   storageSpotGroup.add(g);
+}
+
+// --- 宝箱・木箱グループ（1×1×1統一・開封で蓋がパカッと開いたまま残存） ---
+const chestGroup = new THREE.Group();
+scene.add(chestGroup);
+
+function buildChests() {
+  while (chestGroup.children.length) chestGroup.remove(chestGroup.children[0]);
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getChests !== 'function') return;
+
+  const woodMat   = new THREE.MeshLambertMaterial({ color: 0x92400e });
+  const lidMat    = new THREE.MeshLambertMaterial({ color: 0xb45309 });
+  const goldMat   = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  const insideMat = new THREE.MeshLambertMaterial({ color: 0x1c1917 });
+  const rotMap    = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 };
+
+  VW.getChests().forEach(ch => {
+    if (!ch) return;
+    const g = new THREE.Group();
+    g.position.set(
+      VW.voxelToWorldX(ch.x),
+      VW.voxelToWorldY(ch.y),
+      VW.voxelToWorldZ(ch.z)
+    );
+    g.rotation.y = rotMap[ch.facing || 'W'] ?? (-Math.PI / 2);
+
+    // 宝箱下箱（1×1×1サイズ内）
+    const baseBox = new THREE.Mesh(new THREE.BoxGeometry(0.176, 0.108, 0.144), woodMat);
+    baseBox.position.y = 0.054;
+    const trimL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.112, 0.148), goldMat);
+    trimL.position.set(-0.062, 0.055, 0);
+    const trimR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.112, 0.148), goldMat);
+    trimR.position.set(0.062, 0.055, 0);
+    const hollow = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.010, 0.116), insideMat);
+    hollow.position.y = 0.106;
+    const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.036, 0.016), goldMat);
+    clasp.position.set(0, 0.094, 0.074);
+    g.add(baseBox, trimL, trimR, hollow, clasp);
+
+    // 蓋ピボット（後ろ上端を軸にパカッと開く）
+    const lidPivot = new THREE.Group();
+    lidPivot.position.set(0, 0.108, -0.072);
+    const lidBody = new THREE.Mesh(new THREE.BoxGeometry(0.180, 0.054, 0.148), lidMat);
+    lidBody.position.set(0, 0.027, 0.072);
+    const lidBandL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.058, 0.152), goldMat);
+    lidBandL.position.set(-0.062, 0.028, 0.072);
+    const lidBandR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.058, 0.152), goldMat);
+    lidBandR.position.set(0.062, 0.028, 0.072);
+    lidPivot.add(lidBody, lidBandL, lidBandR);
+
+    if (ch.opened) {
+      lidPivot.rotation.x = -Math.PI * 0.62; // 蓋が開いた状態で残る
+    }
+    g.add(lidPivot);
+    chestGroup.add(g);
+  });
 }
 
 // --- 丘上チュートリアル看板（1×1×1・確認すると消滅） ---
@@ -914,6 +995,15 @@ function rebuildTerrainAndItems() {
         new THREE.MeshLambertMaterial({ color: 0xe879f9, emissive: 0xa21caf, emissiveIntensity: 0.35 })
       );
       mesh.position.y = 0.10;
+    } else if (it.id === 'seed') {
+      mesh = new THREE.Group();
+      const nut = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), new THREE.MeshLambertMaterial({ color: 0x854d0e }));
+      nut.scale.set(1.0, 0.78, 1.2);
+      nut.position.y = 0.045;
+      const sprout = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.06, 0.02), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      sprout.position.set(0, 0.095, 0);
+      sprout.rotation.z = 0.25;
+      mesh.add(nut, sprout);
     } else if (it.id === 'spring_item') {
       mesh = new THREE.Group();
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.16), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
@@ -948,6 +1038,7 @@ function rebuildTerrainAndItems() {
   buildPlacedSprings();
   buildExchangeSpot();
   buildStorageSpot();
+  buildChests();
   buildSignBoard();
   cameraDirty = true;
 }
@@ -1040,7 +1131,6 @@ function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   c.width = 128; c.height = 128;
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, 128, 128);
-  // 吹き出し本体（丸型）
   ctx.fillStyle = bgHex;
   ctx.strokeStyle = borderHex;
   ctx.lineWidth = 7;
@@ -1048,7 +1138,6 @@ function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   ctx.arc(64, 54, 44, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  // しっぽ
   ctx.beginPath();
   ctx.moveTo(52, 95);
   ctx.lineTo(64, 118);
@@ -1056,7 +1145,6 @@ function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  // アイコン文字
   ctx.font = 'bold 52px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1254,7 +1342,7 @@ const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matSt
 function getTargetCharacterWorldPos() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
+  const bSpec = BODY_SPECS.slim1;
   const pos = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: ROBOT.pos.x, y: ROBOT.pos.y, z: ROBOT.pos.z };
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
   const onBuilding = !inWater && Boolean(AE && AE.state && AE.state.onBuilding);
@@ -1278,8 +1366,8 @@ function applyRobotPoseGroupTransform(posture, inWater, sSpec) {
 }
 
 function syncRobot3DPosition(instant = false) {
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS[ROBOT.bodyType] || BODY_SPECS.slim1;
+  const sSpec = SIZE_SPECS.tiny;
+  const bSpec = BODY_SPECS.slim1;
   const target = getTargetCharacterWorldPos();
 
   if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) clearEmotionRevertTimer();
@@ -1298,7 +1386,10 @@ function syncRobot3DPosition(instant = false) {
   boxRigGroup.visible = !isStick;
   robotPoseGroup.scale.set(bSpec.scaleX, sSpec.scaleY, bSpec.scaleZ);
 
-  if (!isWalkingSteps) applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
+  if (!isWalkingSteps) {
+    applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
+    syncRobotVisibility(null, 1);
+  }
   applyRobotBulbColor();
 }
 
@@ -1490,7 +1581,7 @@ function updateRobotUnifiedAnimation(t) {
   lastAnimElapsedTime = t;
   updateWaterSplash(dt);
 
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const sSpec = SIZE_SPECS.tiny;
   const target = getTargetCharacterWorldPos();
   updateRobotStatusBubble(t, sSpec);
 
@@ -1510,6 +1601,7 @@ function updateRobotUnifiedAnimation(t) {
       robotGroup.position.copy(currentVisualPos);
       currentPoseWaterBlend = traj.waterBlend;
       applyRobotPoseGroupBlend(currentPoseWaterBlend, sSpec);
+      syncRobotVisibility(activeStep, u);
 
       let diffRot = activeStep.rotY - robotGroup.rotation.y;
       while (diffRot > Math.PI) diffRot -= Math.PI * 2;
@@ -1528,6 +1620,8 @@ function updateRobotUnifiedAnimation(t) {
       return;
     }
   }
+
+  syncRobotVisibility(null, 1);
 
   const dist = Math.abs(target.x - currentVisualPos.x) + Math.abs(target.y - currentVisualPos.y) + Math.abs(target.z - currentVisualPos.z);
   currentVisualPos.x += (target.x - currentVisualPos.x) * 0.16;
@@ -1802,7 +1896,7 @@ function updateAllCamerasTransform() {
   clampCamPhiForCurrentMode();
 
   const statusPanel = document.getElementById('status-panel');
-  const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
+  const sSpec = SIZE_SPECS.tiny;
 
   if (manualCameraMode === 'robot') {
     robotGroup.visible = false;
@@ -1845,7 +1939,7 @@ function updateAllCamerasTransform() {
     updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
 
   } else if (manualCameraMode === 'ground') {
-    robotGroup.visible = true;
+    syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
     const fixedDist = 14.8, centerTargetY = 0.8;
     outerGroundCam.position.set(
@@ -1858,7 +1952,7 @@ function updateAllCamerasTransform() {
     updateTransparencyAndOcclusion('ground_fixed', outerGroundCam.position, 0, centerTargetY, 0);
 
   } else if (manualCameraMode === 'underground') {
-    robotGroup.visible = true;
+    syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
     const fixedUGDist = 13.5, ugCenterY = -2.6;
     const camY = Math.max(-6.2, Math.min(-0.65, ugCenterY + fixedUGDist * Math.cos(camPhi)));
@@ -1872,7 +1966,7 @@ function updateAllCamerasTransform() {
     updateTransparencyAndOcclusion('underground_fixed', outerUnderCam.position, 0, -2.7, 0);
 
   } else {
-    robotGroup.visible = true;
+    syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
     const followDist = Math.max(4.5, Math.min(12.5, camRadius * 0.72));
     const tx = robotGroup.position.x;
@@ -2107,9 +2201,9 @@ document.getElementById('btn-settings').onclick = () => openModal('modal-setting
 document.getElementById('btn-action').onclick = () => { if (typeof executeTurn === 'function') executeTurn(); };
 
 const sizeSelEl = document.getElementById('setting-size-level');
-if (sizeSelEl) sizeSelEl.value = ROBOT.sizeLevel;
+if (sizeSelEl) { sizeSelEl.value = 'tiny'; sizeSelEl.disabled = true; }
 const bodySelEl = document.getElementById('setting-body-type');
-if (bodySelEl) bodySelEl.value = ROBOT.bodyType;
+if (bodySelEl) { bodySelEl.value = 'slim1'; bodySelEl.disabled = true; }
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 
