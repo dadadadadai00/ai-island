@@ -1,10 +1,9 @@
 // ============================================================================
-// 【新土台 1/7：voxel_world.js】
+// 【新土台 1/6：voxel_world.js】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
-// ・チュートリアル看板（BLOCK.SIGN）を北の階段先・地上ブロック上部中央(2,5,-8)へ配置
-// ・交換所(-8,2)の隣へ保管庫(-8,0)を隣接配置し、入口正面をどちらも東側面(frontDir:'E')へ統一
-// ・正面アクセス判定（isAtFacilityFront）を共通ヘルパーとして提供
-// ・地中2〜5層目中央に宝石（GEM）、1×1×1設置型湧き水（BLOCK.SPRING）＆真下崩壊を維持
+// ・建物(交換所・保管庫)および宝箱・看板・設置湧き水をすべて1×1×1サイズへ統一
+// ・建物の入口は6面(E/W/N/S/U/D)対応の「entrances」配列で一元管理（入室型・キャラ非表示）
+// ・宝箱グループ(VW.chests)を新設：地上テスト用に1個配置(中身:種×1)、6面隣接(斜め禁止)、開封後残存
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -30,10 +29,11 @@
       WET_3:      6,
       BEDROCK:    7,  // 最下層＆水面下の保護壁（掘れない）
       LOOSE_SOIL: 8,  // 掘って散らばった／積んだ土
-      BUILDING:   9,  // 豆腐型建物（交換所・保管庫・掘れない）
+      BUILDING:   9,  // 建物グループ（交換所・保管庫・1×1×1・入室型・掘れない）
       GEM:        10, // 地中の宝石ブロック
       SPRING:     11, // 設置型1×1×1湧き水
-      SIGN:       12  // チュートリアル看板（1×1×1・確認で消滅）
+      SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
+      CHEST:      13  // 宝箱・木箱グループ（1×1×1・6面外接アクセス・斜め禁止・開封後残存）
     },
     BLOCK_COLOR: {
       1:  0xa7f3d0,
@@ -47,45 +47,86 @@
       9:  0xd97706,
       10: 0xe879f9,
       11: 0x38bdf8,
-      12: 0xf59e0b
+      12: 0xf59e0b,
+      13: 0xb45309
     }
+  };
+
+  // 6面（東西南北・天地）の共通ベクトル定義
+  const FACE_VECTORS = VW.FACE_VECTORS = {
+    E: { dx:  1, dy:  0, dz:  0 },
+    W: { dx: -1, dy:  0, dz:  0 },
+    S: { dx:  0, dy:  0, dz:  1 },
+    N: { dx:  0, dy:  0, dz: -1 },
+    U: { dx:  0, dy:  1, dz:  0 },
+    D: { dx:  0, dy: -1, dz:  0 }
   };
 
   const B = CONST.BLOCK;
   const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z;
   const grid = new Uint8Array(TOTAL_CELLS);
 
-  // チュートリアル看板：北の階段先の地上ブロック上部中央(x:0..4, z:-10..-6, y:0..4 の上面 y=5)
+  // チュートリアル看板：北の階段先の地上ブロック上部中央(2,5,-8)
   const SIGN_SPOT = VW.SIGN_SPOT = { x: 2, y: 5, z: -8 };
 
-  // 西端：交換所（占有 x:-8..-7, z:2..3 / 入口正面＝東側面 x=-6）
+  // 建物グループ（入室型・キャラ非表示対象・1×1×1統一・ドア面配列で6面すべて追加可能）
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
+    group: 'building',
+    accessType: 'enter',
     icon: '🏪',
     name: '交換所',
     x: -8,
+    y: 0,
     z: 2,
-    wRank: 2,
+    wRank: 1,
     baseY: 0,
-    roofH: 2,
+    roofH: 1,
+    entrances: ['E'], // ドアを取り付ける面（E/W/N/S/U/D いずれも追加可能）
     frontDir: 'E',
     needSoil: 5
   };
 
-  // 西端・交換所の北隣：保管庫（占有 x:-8..-7, z:0..1 / 入口正面＝東側面 x=-6）
   const STORAGE_SPOT = VW.STORAGE_SPOT = {
     id: 'storage',
+    group: 'building',
+    accessType: 'enter',
     icon: '📦',
     name: '保管庫',
     x: -8,
+    y: 0,
     z: 0,
-    wRank: 2,
+    wRank: 1,
     baseY: 0,
-    roofH: 2,
+    roofH: 1,
+    entrances: ['E'], // ドアを取り付ける面
     frontDir: 'E'
   };
 
+  const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT];
+
+  // 宝箱・木箱グループ（外接6面アクセス型・斜め禁止・1×1×1統一・開封後残存）
+  function createDefaultChests() {
+    return [
+      {
+        id: 'chest_ground_1',
+        kind: 'chest',
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: '🧰',
+        name: '宝箱',
+        x: 4,
+        y: 0,
+        z: 2,
+        facing: 'W', // 初期位置(2,0,2)側を向く正面デザイン
+        opened: false,
+        loot: [{ id: 'seed', count: 1 }]
+      }
+    ];
+  }
+
   VW.items = [];
+  VW.chests = createDefaultChests();
 
   function inBounds(x, y, z) {
     return x >= CONST.MIN_X && x <= CONST.MAX_X
@@ -173,28 +214,79 @@
     };
   }
 
-  // 施設の正面（入口側面＝東側面）に立っているかを判定
-  function isAtFacilityFront(x, y, z, wRank, spot) {
-    if (!spot) return false;
-    const rA = getFootprintRect(x, z, wRank);
-    const rB = getFootprintRect(spot.x, spot.z, spot.wRank);
-    const yOk = Math.abs(Math.round(y) - (spot.baseY || 0)) <= 1;
-    if (!yOk) return false;
+  // --- 6面隣接判定（東西南北・上下のみ許可、斜め禁止） ---
+  function isFaceAdjacent6(ax, ay, az, bx, by, bz) {
+    const d = Math.abs(Math.round(ax) - Math.round(bx))
+      + Math.abs(Math.round(ay) - Math.round(by))
+      + Math.abs(Math.round(az) - Math.round(bz));
+    return d === 1;
+  }
 
-    const front = spot.frontDir || 'E';
-    if (front === 'E') {
-      return (rA.minX === rB.maxX + 1) && (rA.maxZ >= rB.minZ && rA.minZ <= rB.maxZ);
+  // --- 建物（入室型）の座標・ドア面判定ヘルパー ---
+  function getBuildingAt(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    for (let i = 0; i < BUILDINGS.length; i++) {
+      const b = BUILDINGS[i];
+      const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
+      if (ix === b.x && iy === by && iz === b.z) return b;
     }
-    if (front === 'W') {
-      return (rA.maxX === rB.minX - 1) && (rA.maxZ >= rB.minZ && rA.minZ <= rB.maxZ);
-    }
-    if (front === 'S') {
-      return (rA.minZ === rB.maxZ + 1) && (rA.maxX >= rB.minX && rA.minX <= rB.maxX);
-    }
-    if (front === 'N') {
-      return (rA.maxZ === rB.minZ - 1) && (rA.maxX >= rB.minX && rA.minX <= rB.maxX);
+    return null;
+  }
+
+  function isInsideBuilding(x, y, z, spot = null) {
+    const b = getBuildingAt(x, y, z);
+    if (!b) return false;
+    return spot ? (b.id === spot.id) : true;
+  }
+
+  // 建物のいずれかの「ドアがある面」の外側1マス（斜め禁止）にいるかを判定
+  function isAtBuildingEntrance(x, y, z, spot) {
+    if (!spot) return false;
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const by = Number.isFinite(spot.y) ? spot.y : (spot.baseY || 0);
+    const faces = Array.isArray(spot.entrances) && spot.entrances.length ? spot.entrances : [spot.frontDir || 'E'];
+    for (let i = 0; i < faces.length; i++) {
+      const v = FACE_VECTORS[faces[i]];
+      if (!v) continue;
+      if (ix === spot.x + v.dx && iy === by + v.dy && iz === spot.z + v.dz) {
+        return true;
+      }
     }
     return false;
+  }
+
+  // 互換ヘルパー：ドア面の前に立っているか（1×1×1基準・6面対応）
+  function isAtFacilityFront(x, y, z, wRank, spot) {
+    return isAtBuildingEntrance(x, y, z, spot);
+  }
+
+  // ドアのある面から建物座標へ入室できるか（斜め進入は不可）
+  function canEnterBuildingFrom(fromX, fromY, fromZ, toX, toY, toZ) {
+    const b = getBuildingAt(toX, toY, toZ);
+    if (!b || b.accessType !== 'enter') return null;
+    if (isAtBuildingEntrance(fromX, fromY, fromZ, b)) return b;
+    return null;
+  }
+
+  // 入室中の建物からドアのある面へ退室できるか（斜め退室は不可）
+  function canExitBuildingTo(fromX, fromY, fromZ, toX, toY, toZ) {
+    const b = getBuildingAt(fromX, fromY, fromZ);
+    if (!b || b.accessType !== 'enter') return true;
+    return isAtBuildingEntrance(toX, toY, toZ, b);
+  }
+
+  // --- 宝箱・木箱グループ（外接6面アクセス・斜め禁止）ヘルパー ---
+  function getChests() {
+    return Array.isArray(VW.chests) ? VW.chests : [];
+  }
+
+  function getChestAt(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    return getChests().find(c => c && c.x === ix && c.y === iy && c.z === iz) || null;
+  }
+
+  function findAdjacentChests6(x, y, z) {
+    return getChests().filter(c => c && isFaceAdjacent6(x, y, z, c.x, c.y, c.z));
   }
 
   function get(x, y, z) {
@@ -216,13 +308,14 @@
   function isSolid(x, y, z) { return get(x, y, z) !== B.AIR; }
   function isOpaqueTerrain(x, y, z) {
     const id = get(x, y, z);
-    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN;
+    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN && id !== B.CHEST;
   }
   function isLooseSoil(x, y, z) { return get(x, y, z) === B.LOOSE_SOIL; }
   function isBuilding(x, y, z) { return get(x, y, z) === B.BUILDING; }
   function isGem(x, y, z) { return get(x, y, z) === B.GEM; }
   function isSpringBlock(x, y, z) { return get(x, y, z) === B.SPRING; }
   function isSignBlock(x, y, z) { return get(x, y, z) === B.SIGN; }
+  function isChestBlock(x, y, z) { return get(x, y, z) === B.CHEST; }
 
   function getSignPos() {
     if (get(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) === B.SIGN) {
@@ -238,16 +331,16 @@
     return null;
   }
 
-  function getBuildingNameAt(x, z) {
-    if (getEdgeDist(x, z, 1, EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank) === 0) return EXCHANGE_SPOT.name;
-    if (getEdgeDist(x, z, 1, STORAGE_SPOT.x, STORAGE_SPOT.z, STORAGE_SPOT.wRank) === 0) return STORAGE_SPOT.name;
-    return '建物';
+  function getBuildingNameAt(x, z, y = 0) {
+    const b = getBuildingAt(x, y, z) || BUILDINGS.find(sp => sp.x === Math.round(x) && sp.z === Math.round(z));
+    return b ? b.name : '建物';
   }
 
   function isFacilityBedCell(x, y, z) {
     if (y > -1) return false;
-    if (getEdgeDist(x, z, 1, EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank) === 0) return true;
-    if (getEdgeDist(x, z, 1, STORAGE_SPOT.x, STORAGE_SPOT.z, STORAGE_SPOT.wRank) === 0) return true;
+    const ix = Math.round(x), iz = Math.round(z);
+    if (BUILDINGS.some(b => b.x === ix && b.z === iz)) return true;
+    if (getChests().some(c => c && c.x === ix && c.z === iz && y === c.y - 1)) return true;
     return false;
   }
 
@@ -259,7 +352,7 @@
 
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
-    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN) return false;
+    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST) return false;
     if (isWaterProtected(x, y, z)) return false;
     if (isFacilityBedCell(x, y, z)) return false;
     return true;
@@ -410,31 +503,22 @@
   }
 
   function getVitalFacilities() {
-    const list = [
-      {
-        id: EXCHANGE_SPOT.id,
-        icon: EXCHANGE_SPOT.icon,
-        name: EXCHANGE_SPOT.name,
-        x: EXCHANGE_SPOT.x,
-        z: EXCHANGE_SPOT.z,
-        wRank: EXCHANGE_SPOT.wRank,
-        frontDir: EXCHANGE_SPOT.frontDir,
-        needSoil: EXCHANGE_SPOT.needSoil,
-        floorY: EXCHANGE_SPOT.baseY,
-        eyeTargetY: EXCHANGE_SPOT.baseY + EXCHANGE_SPOT.roofH + 0.5
-      },
-      {
-        id: STORAGE_SPOT.id,
-        icon: STORAGE_SPOT.icon,
-        name: STORAGE_SPOT.name,
-        x: STORAGE_SPOT.x,
-        z: STORAGE_SPOT.z,
-        wRank: STORAGE_SPOT.wRank,
-        frontDir: STORAGE_SPOT.frontDir,
-        floorY: STORAGE_SPOT.baseY,
-        eyeTargetY: STORAGE_SPOT.baseY + STORAGE_SPOT.roofH + 0.5
-      }
-    ];
+    const list = BUILDINGS.map(b => ({
+      id: b.id,
+      group: b.group,
+      accessType: b.accessType,
+      icon: b.icon,
+      name: b.name,
+      x: b.x,
+      y: b.y,
+      z: b.z,
+      wRank: b.wRank,
+      entrances: b.entrances,
+      frontDir: b.frontDir,
+      needSoil: b.needSoil,
+      floorY: b.baseY,
+      eyeTargetY: b.baseY + 0.6
+    }));
     getPlacedSprings().forEach((sp) => {
       list.push({
         id: `spring_${sp.x}_${sp.y}_${sp.z}`,
@@ -463,6 +547,7 @@
   }
 
   function enforceStaticStructures() {
+    // 外周・最下層の保護
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
         set(x, CONST.MIN_Y, z, B.BEDROCK);
@@ -475,27 +560,36 @@
       }
     }
 
-    const exRect = getFootprintRect(EXCHANGE_SPOT.x, EXCHANGE_SPOT.z, EXCHANGE_SPOT.wRank);
-    for (let x = exRect.minX; x <= exRect.maxX; x++) {
-      for (let z = exRect.minZ; z <= exRect.maxZ; z++) {
-        set(x, -1, z, B.GRASS_TOP);
-        if (!isSolid(x, -2, z)) set(x, -2, z, B.GRASS_MID);
-        for (let y = EXCHANGE_SPOT.baseY; y < EXCHANGE_SPOT.baseY + EXCHANGE_SPOT.roofH; y++) {
-          set(x, y, z, B.BUILDING);
+    // 旧2×2建物の残骸ブロックがあれば掃除
+    for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
+      for (let y = 0; y <= CONST.MAX_Y; y++) {
+        for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
+          if (grid[idxOf(x, y, z)] === B.BUILDING && !getBuildingAt(x, y, z)) {
+            grid[idxOf(x, y, z)] = B.AIR;
+          }
         }
       }
     }
 
-    const stRect = getFootprintRect(STORAGE_SPOT.x, STORAGE_SPOT.z, STORAGE_SPOT.wRank);
-    for (let x = stRect.minX; x <= stRect.maxX; x++) {
-      for (let z = stRect.minZ; z <= stRect.maxZ; z++) {
-        set(x, -1, z, B.GRASS_TOP);
-        if (!isSolid(x, -2, z)) set(x, -2, z, B.GRASS_MID);
-        for (let y = STORAGE_SPOT.baseY; y < STORAGE_SPOT.baseY + STORAGE_SPOT.roofH; y++) {
-          set(x, y, z, B.BUILDING);
-        }
-      }
+    // 1×1×1建物グループ配置
+    BUILDINGS.forEach(b => {
+      set(b.x, -1, b.z, B.GRASS_TOP);
+      if (!isSolid(b.x, -2, b.z)) set(b.x, -2, b.z, B.GRASS_MID);
+      set(b.x, b.y, b.z, B.BUILDING);
+    });
+
+    // 1×1×1宝箱・木箱グループ配置
+    if (!Array.isArray(VW.chests) || !VW.chests.length) {
+      VW.chests = createDefaultChests();
     }
+    VW.chests.forEach(c => {
+      if (!c) return;
+      if (c.y === 0) {
+        set(c.x, -1, c.z, B.GRASS_TOP);
+        if (!isSolid(c.x, -2, c.z)) set(c.x, -2, c.z, B.GRASS_MID);
+      }
+      set(c.x, c.y, c.z, B.CHEST);
+    });
   }
 
   function resetToDefault() {
@@ -542,6 +636,7 @@
     // 階段先の地上ブロック上部中央(2,5,-8)に1×1×1チュートリアル看板を配置
     set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
 
+    VW.chests = createDefaultChests();
     enforceStaticStructures();
     VW.items = [];
   }
@@ -553,7 +648,7 @@
         const wy = y * CONST.SUB_SIZE + 0.10;
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           const id = grid[idxOf(x, y, z)];
-          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN) continue;
+          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST) continue;
           const forceGreenBottom = (y === -2);
           if (!forceGreenBottom && !isExposed(x, y, z)) continue;
           cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
@@ -576,9 +671,10 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 4,
+      v: 5,
       rle,
-      items: JSON.parse(JSON.stringify(VW.items || []))
+      items: JSON.parse(JSON.stringify(VW.items || [])),
+      chests: JSON.parse(JSON.stringify(VW.chests || []))
     };
   }
 
@@ -606,6 +702,26 @@
         count: Math.max(1, Math.round(Number(it.count) || 1))
       }))
       : [];
+    if (Array.isArray(saved.chests) && saved.chests.length) {
+      VW.chests = saved.chests.map(c => ({
+        id: String(c.id || 'chest_ground_1'),
+        kind: String(c.kind || 'chest'),
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: String(c.icon || '🧰'),
+        name: String(c.name || '宝箱'),
+        x: Math.round(Number(c.x) || 4),
+        y: Math.round(Number(c.y) || 0),
+        z: Math.round(Number(c.z) || 2),
+        facing: String(c.facing || 'W'),
+        opened: Boolean(c.opened),
+        loot: Array.isArray(c.loot)
+          ? c.loot.filter(l => l && l.id && Number(l.count) > 0).map(l => ({ id: String(l.id), count: Math.floor(Number(l.count)) }))
+          : []
+      }));
+    } else {
+      VW.chests = createDefaultChests();
+    }
     enforceStaticStructures();
     checkAndCollapseSprings();
     return true;
@@ -627,7 +743,16 @@
   VW.getAngleBetween = getAngleBetween;
   VW.getDirNameBetween = getDirNameBetween;
   VW.getFrontEdgeOffset = getFrontEdgeOffset;
+  VW.isFaceAdjacent6 = isFaceAdjacent6;
+  VW.getBuildingAt = getBuildingAt;
+  VW.isInsideBuilding = isInsideBuilding;
+  VW.isAtBuildingEntrance = isAtBuildingEntrance;
   VW.isAtFacilityFront = isAtFacilityFront;
+  VW.canEnterBuildingFrom = canEnterBuildingFrom;
+  VW.canExitBuildingTo = canExitBuildingTo;
+  VW.getChests = getChests;
+  VW.getChestAt = getChestAt;
+  VW.findAdjacentChests6 = findAdjacentChests6;
   VW.get = get;
   VW.set = set;
   VW.isSolid = isSolid;
@@ -637,6 +762,7 @@
   VW.isGem = isGem;
   VW.isSpringBlock = isSpringBlock;
   VW.isSignBlock = isSignBlock;
+  VW.isChestBlock = isChestBlock;
   VW.getSignPos = getSignPos;
   VW.getBuildingNameAt = getBuildingNameAt;
   VW.isSpringOverlap = isSpringOverlap;
