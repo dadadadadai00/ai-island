@@ -1,9 +1,8 @@
 // ============================================================================
-// 【分割AI通信モジュール 1/4：ai_api.js】
+// 【新土台 2/9：ai_api.js】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復・自動モデル切替なし）
-// ・モデル定義と出力上限（max_tokens / reasoning_effort）を MODEL_CONFIGS へ一元化
-// ・gpt-oss系は1800（medium推論）、qwen3.8-27bは500（OTPM 1000上限内）で429を回避
-// ・通信フォーマット仕様としてJSON内の自然文を必ず日本語のみへ固定
+// ・システム指示文は ai_input.js から受け取り、通信とJSON解析のみを担当
+// ・MODEL_CONFIGS で3モデルの上限・推論設定・temperature(0.80)を一元管理
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -14,63 +13,48 @@
       label: 'openai/gpt-oss-120b（主人公向き）',
       maxTokens: 1800,
       reasoningEffort: 'medium',
-      temperature: 0.55
+      temperature: 0.80
     },
     'openai/gpt-oss-20b': {
       id: 'openai/gpt-oss-20b',
       label: 'openai/gpt-oss-20b（シンプルキャラ・敵向き）',
       maxTokens: 1800,
       reasoningEffort: 'medium',
-      temperature: 0.55
+      temperature: 0.80
     },
     'qwen/qwen3.8-27b': {
       id: 'qwen/qwen3.8-27b',
       label: 'qwen/qwen3.8-27b（会話・住人・店員向き）',
       maxTokens: 500,
       reasoningEffort: null,
-      temperature: 0.55
+      temperature: 0.80
     }
   };
 
   const CONST = SYS.CONST = {
-    GROQ_CHAT_URL:          'https://api.groq.com/openai/v1/chat/completions',
-    GROQ_MODELS_URL:        'https://api.groq.com/openai/v1/models',
-    FIXED_MODEL_ID:         'openai/gpt-oss-120b',
-    TIMEOUT_MS:             28000,
-    MANUAL_MODEL_KEY:       'groq_manual_model_v1',
-    VISION_MODE_KEY:        'ai_vision_mode_v1',
-    MAX_SHORT_MEMORY:       5,
-    B_MODE_LOCKED:          true,
-    PORTAL_TRAVEL_DISABLED: true,
+    GROQ_CHAT_URL:    'https://api.groq.com/openai/v1/chat/completions',
+    FIXED_MODEL_ID:   'openai/gpt-oss-120b',
+    TIMEOUT_MS:       28000,
+    MANUAL_MODEL_KEY: 'groq_manual_model_v1',
     MODEL_CONFIGS
   };
 
-  // 旧バージョンの自動キャッシュ残骸を消去
-  if (typeof safeStorage !== 'undefined') {
-    ['groq_text_model_cache_v6', 'groq_text_model_cache_v7', 'groq_vision_model_cache_v6', 'groq_vision_model_cache_v7']
-      .forEach(k => safeStorage.removeItem(k));
-  }
-
   const initComm = (typeof safeStorage !== 'undefined') && (safeStorage.getItem('ai_comm_enabled') === '1');
-  const initVision = CONST.B_MODE_LOCKED
-    ? 'map'
-    : ((typeof safeStorage !== 'undefined' && safeStorage.getItem(CONST.VISION_MODE_KEY) === 'image') ? 'image' : 'map');
 
   SYS.state = {
     commEnabled: initComm,
-    visionMode: initVision,
+    visionMode: 'text',
     lastTurnWasMoving: false,
     shortTermMemory: [],
-    currentGoal: '',
     turnSequenceNo: 0,
     lastTurnAudit: {
-      hasData: false, turnNo: 0, time: '未実行', day: 1, mode: 'map',
+      hasData: false, turnNo: 0, time: '未実行', day: 1, mode: 'text',
+      skippedSleep: false,
       isMovingBefore: false, isMovingAfter: false, modelId: '-',
       facingBefore: '-', facingAfter: '-',
       beforeImageUrl: null, afterImageUrl: null,
-      promptText: '', rawResponse: '', parsedJson: null,
-      actionId: '-', dirName: '-', subVal: '-', targetVal: '-', shapeVal: '-', faceVal: '-',
-      itemName: '-', countVal: '-', goalText: '',
+      systemText: '', promptText: '', rawResponse: '', parsedJson: null,
+      actionId: '-', dirName: '-', nVal: 1, targetVal: '-',
       emotionId: '-', motionLabel: '-', thoughtText: '',
       actionLabel: '-', physicalResult: '-', error: ''
     }
@@ -105,14 +89,6 @@
     return getManualModelOverride() || CONST.FIXED_MODEL_ID;
   }
 
-  function clearModelCache() {
-    // モデル手動固定一本化のためキャッシュ不使用（互換用空関数）
-  }
-
-  async function fetchAvailableModels() {
-    return Object.keys(MODEL_CONFIGS);
-  }
-
   function extractJsonFromText(raw) {
     if (!raw || typeof raw !== 'string') return null;
     const cleaned = raw
@@ -126,7 +102,7 @@
     try { return JSON.parse(match[0]); } catch (e) { return null; }
   }
 
-  async function callGroqApi(key, cfg, promptText, sendImageUrl, useJsonFormat, allowReasoning) {
+  async function callGroqApi(key, cfg, systemText, promptText, sendImageUrl, useJsonFormat, allowReasoning) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CONST.TIMEOUT_MS);
     try {
@@ -134,14 +110,18 @@
         ? [{ type: 'text', text: promptText }, { type: 'image_url', image_url: { url: sendImageUrl } }]
         : promptText;
 
-      const formatSpecMsg = {
-        role: 'system',
-        content: 'JSON1個のみ出力。thought・talk_line・long_memory・residents内のsayは必ず自然な日本語のみ(英語禁止)。'
-      };
+      const sysContent = String(
+        systemText ||
+        (SYS.input && typeof SYS.input.buildSystemPrompt === 'function' ? SYS.input.buildSystemPrompt() : '') ||
+        '返答はJSONオブジェクト1個のみ出力する。thoughtは自然な日本語のみ。'
+      ).trim();
 
       const body = {
         model: cfg.id,
-        messages: [formatSpecMsg, { role: 'user', content: userContent }],
+        messages: [
+          { role: 'system', content: sysContent },
+          { role: 'user', content: userContent }
+        ],
         max_tokens: cfg.maxTokens,
         temperature: cfg.temperature
       };
@@ -188,12 +168,15 @@
     const key = (typeof safeStorage !== 'undefined') ? (safeStorage.getItem('api_groq') || '').trim() : '';
     if (!key) return { ok: false, reason: 'Groq APIキー未設定' };
 
-    const wantVision = (payload.mode === 'image');
+    const wantVision = Boolean(payload && payload.mode === 'image' && payload.sendImageUrl);
     const cfg = getModelConfig(getTargetModelId());
+    const sysText = payload ? payload.systemText : '';
+    const usrText = payload ? payload.promptText : '';
+    const imgUrl = wantVision ? payload.sendImageUrl : null;
 
-    let res = await callGroqApi(key, cfg, payload.promptText, payload.sendImageUrl, !wantVision, true);
+    let res = await callGroqApi(key, cfg, sysText, usrText, imgUrl, !wantVision, true);
     if (!res.ok && res.status === 400 && !wantVision) {
-      res = await callGroqApi(key, cfg, payload.promptText, null, false, false);
+      res = await callGroqApi(key, cfg, sysText, usrText, null, false, false);
     }
     if (res.ok) return res;
 
@@ -211,8 +194,6 @@
     getModelConfig,
     getManualModelOverride,
     getTargetModelId,
-    clearModelCache,
-    fetchAvailableModels,
     extractJsonFromText,
     requestDecision
   };
@@ -220,5 +201,4 @@
   if (typeof window.syncGroqModelSelectUI === 'function') {
     window.syncGroqModelSelectUI();
   }
-  if (window.DebugGuard) window.DebugGuard.markLoaded('ai_api.js');
 })();
