@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 4/6：ai_input.js】
+// 【新土台 2/2：ai_input.js（20b空振り対策・統一版）】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
-// ・日記帳レポート10件（最近の記憶5 / 重要な記憶3 / 失敗・成功の経験2）をAIへ送信
-// ・キャラの特徴・裏ゲージ停止中(TRAITS_SYSTEM_LOCKED)は[特徴]行の送信をカット
-// ・宝箱アイテム「種(seed)」対応／入室状態の伝達／移動上限n=1..15統一
+// ・周囲情報を「手が届く(隣・足元・室内)」と「遠くに見える(移動が必要)」の2段へ分離
+// ・全行動を「行動(効果 / 使える条件)」の統一書式で提示し、20bの空振りを防止
+// ・日記帳レポート10件（最近5 / 重要3 / 失敗・成功2）を送信・特徴停止フラグ対応
 // ・ネタバレゼロ（未発見要素・UNAVAILABLE・計算式・東西南北・絶対座標・過去thoughtなし）
 // ============================================================================
 (function initAiInputModule() {
@@ -32,20 +32,21 @@
 
     REL_DIRS: ['前', '右前', '右', '右後', '後', '左後', '左', '左前', '上', '下', 'なし'],
 
+    // 全行動を「行動ID(効果 / 使える条件)」で統一
     ACTIONS: [
-      'move(移動)',
-      'interact(調べる・使う)',
-      'dig(掘る)',
-      'place(置く)',
-      'pickup(拾う)',
-      'eat(食べる)',
-      'drink(飲む)',
-      'posture(姿勢:立ち/しゃがみ/座り/ジャンプ)',
-      'throw(投げる)',
-      'push(押す)',
-      'play(遊ぶ)',
-      'rest(休憩)',
-      'sleep(眠る:nでターン数)'
+      'move(移動・ドア入室 / dir方向へ最大n=15歩)',
+      'interact(調べる・使う / 手が届く対象のみ・離れた物には届かない)',
+      'dig(掘る / 隣1マスの土や光る石のみ)',
+      'place(置く・積む / 持ち物を隣1マスの空き地へ・保管庫内は預け入れ)',
+      'pickup(拾う / 足元・隣1マスの落ち物のみ)',
+      'eat(食べる / 持ち物か足元に食べ物がある時)',
+      'drink(飲む / 水分100未満かつ水ボトルか隣の湧き水がある時)',
+      'posture(姿勢変更 / targetに立ち・しゃがみ・座り・ジャンプのいずれか)',
+      'throw(投げる / 持ち物をdir方向へ投げる)',
+      'push(押す / 隣1マスの積まれた土のみ)',
+      'play(遊ぶ / いつでも可・気分回復)',
+      'rest(休憩 / 元気80未満・陸地のみ)',
+      'sleep(眠る / 元気50未満・陸地のみ・nでターン数)'
     ],
 
     EMOTIONS: ['normal', 'joy', 'anger', 'sad', 'surprise'],
@@ -68,7 +69,8 @@
 
   function buildSystemPrompt() {
     return [
-      '今の状態・周囲の状況・記憶レポート(最近の記憶/重要な記憶/失敗・成功の経験)をもとに次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+      '今の状態・周囲の状況・記憶レポートをもとに次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+      '物理ルール: 「遠くに見える」対象にはinteractやpickupが届かないため先にmoveで近づく。建物はドア前でmoveすると中に入れる。同じ失敗を繰り返さない。',
       '方角はすべて自分から見た相対方向（前/右前/右/右後/後/左後/左/左前/上/下/なし）で選ぶ。',
       '使えるaction: ' + INPUT_CONFIG.ACTIONS.join(' / '),
       'emotionは5種から選ぶ: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)',
@@ -155,17 +157,22 @@
     const eng = window.ActionEngine;
     if (eng && typeof eng.getRelativeSurroundings === 'function') {
       const s = eng.getRelativeSurroundings();
-      const lines = ['[周囲(自分基準)]'];
-      lines.push(`見えるもの: ${(s.visible && s.visible.length) ? s.visible.join(' / ') : '特になし'}`);
-      lines.push(`足元と隣: ${s.adjacentText || '前:平ら / 右:平ら / 左:平ら / 後:平ら / 上:空 / 下:地面'}`);
-      if (s.drops && s.drops.length) {
-        lines.push(`近くの落ち物: ${s.drops.join(' / ')}`);
-      }
-      return lines;
+      const reachableList = Array.isArray(s.reachable) ? s.reachable : [];
+      const distantList = Array.isArray(s.distant)
+        ? s.distant
+        : (Array.isArray(s.visible) ? s.visible : []);
+
+      return [
+        '[周囲(自分基準)]',
+        `手が届く(隣・足元・室内): ${reachableList.length ? reachableList.join(' / ') : 'なし'}`,
+        `遠くに見える(移動が必要): ${distantList.length ? distantList.join(' / ') : '特になし'}`,
+        `足元と隣: ${s.adjacentText || '前:平ら / 右:平ら / 左:平ら / 後:平ら / 上:空 / 下:地面'}`
+      ];
     }
     return [
       '[周囲(自分基準)]',
-      '見えるもの: 特になし',
+      '手が届く(隣・足元・室内): なし',
+      '遠くに見える(移動が必要): 特になし',
       '足元と隣: 前:平ら / 右:平ら / 左:平ら / 後:平ら / 上:空 / 下:地面'
     ];
   }
