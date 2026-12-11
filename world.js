@@ -1,11 +1,9 @@
 // ============================================================================
-// 【新土台 5/7：world.js】
+// 【新土台 6/9：world.js】
 // ・VoxelWorld（単一3Dボクセル配列）をそのまま描画するクリーン3Dレンダラー
-// ・キャラ視点カメラは現行仕様を維持（AI視点180度パノラマとは分離）
-// ・交換所(-8,2)と保管庫(-8,0)を隣接配置＋東側面を入口正面デザインに統一
-// ・3D上の交換所／保管庫タップで取引リスト／保管庫5×5ウィンドウを開く（自動思考は止めない）
-// ・長距離移動（最大25分割）の歩行アニメ自動高速化（約2〜2.5秒以内に収束）
-// ・丘上チュートリアル看板（1×1×1・確認で消滅）／設置型湧き水／亀・滝・3D骨組み・20種モーション保持
+// ・睡眠(💤)・休憩(🍵)のキャラ頭上吹き出し表示を追加
+// ・AI視点カメラ撮影時のみ人間用3Dラベルを非表示にするフック(setHumanLabelsVisible)を追加
+// ・キャラ視点カメラ・3D骨組み・20種モーション・施設タップ・水しぶきを維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -26,6 +24,16 @@ let fpvYawOffset = 0, fpvPitch = -0.04, fpvZoomFactor = 1.0;
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let healthFlashTimer = null;
+
+// 人間用3Dラベル管理（AIカメラ撮影時のみ非表示にする）
+let humanLabelSprites = [];
+let humanLabelsVisible = true;
+window.setHumanLabelsVisible = function(isVisible) {
+  humanLabelsVisible = Boolean(isVisible);
+  for (let i = 0; i < humanLabelSprites.length; i++) {
+    if (humanLabelSprites[i]) humanLabelSprites[i].visible = humanLabelsVisible;
+  }
+};
 
 // --- 1分割ステップ軌道・長距離自動高速化・5秒自然体復帰コントローラ ---
 const WALK_SPEED_WORLD = 0.46;
@@ -70,7 +78,10 @@ function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
   const emo = ROBOT.emotion || 'normal';
   if (emo === 'normal' || emo === 'sleep') return;
 
-  const isSleeping = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0);
+  const isSleeping = Boolean(
+    ROBOT.sleepTurnsLeft > 0 ||
+    (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0)
+  );
   if (isSleeping) return;
 
   scheduledRevertEmotion = emo;
@@ -78,7 +89,10 @@ function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
   emotionRevertTimer = setTimeout(() => {
     emotionRevertTimer = null;
     if (isWalkingSteps) return;
-    const stillSleeping = Boolean(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0);
+    const stillSleeping = Boolean(
+      ROBOT.sleepTurnsLeft > 0 ||
+      (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0)
+    );
     if (stillSleeping || ROBOT.emotion === 'sleep') return;
     if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) return;
 
@@ -90,7 +104,6 @@ function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
   }, waitMs);
 }
 
-// 長距離移動（最大25分割）でも1ターン約2〜2.5秒に収まるよう1歩時間を自動圧縮
 function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, horizSteps = 1, batchSteps = 1) {
   const heavyMul = 0.88 + wRank * 0.06;
   const absDiff = Math.abs(diffSub || 0);
@@ -112,7 +125,6 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
 
   if (totalN <= 3) return baseSec;
 
-  // 4歩以上は総移動時間が約2.3秒以内に収まるよう滑らかにスピードアップ
   const maxTurnBudgetSec = Math.min(2.35, 1.10 + totalN * 0.05);
   const perStepBudget = maxTurnBudgetSec / totalN;
   const compressKinds = ['flat', 'stairs_up', 'safe_drop', 'swim'];
@@ -123,7 +135,7 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
 }
 
 // ============================================================================
-// 【軽量水しぶきプール（起動時1セット生成・使い回し方式）】
+// 【軽量水しぶきプール】
 // ============================================================================
 const SPLASH_POOL_MAX = 20;
 const splashGroup = new THREE.Group();
@@ -351,7 +363,6 @@ window.playRobotTurnMotion = function(opts = {}) {
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
 };
 
-// 歩種ごとの自然な3D軌道座標
 function evaluateActiveStepTrajectory(st, u, scaleY) {
   const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, horizSteps } = st;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
@@ -500,7 +511,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 container.appendChild(renderer.domElement);
 
 // ============================================================================
-// 【照明土台ベース（WORLD_LIGHTING）：素材色を明確にする純白ベース＋演出ライト追加層】
+// 【照明土台ベース（WORLD_LIGHTING）】
 // ============================================================================
 const baseAmbientLight = new THREE.AmbientLight(0xffffff, 0.82);
 scene.add(baseAmbientLight);
@@ -539,7 +550,7 @@ window.WORLD_LIGHTING = {
 };
 
 // ============================================================================
-// 【単一ボクセル描画メッシュ（不透明＋地下カメラ手前透視用半透明）】
+// 【単一ボクセル描画メッシュ】
 // ============================================================================
 const MAX_SUB_INSTANCES = 24000;
 const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
@@ -562,7 +573,6 @@ scene.add(translucentSubMesh);
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
-// クリック判定用タグ付与ヘルパー
 function tagFacilityClickable(rootObj, facilityType) {
   rootObj.traverse(obj => {
     obj.userData = obj.userData || {};
@@ -570,7 +580,7 @@ function tagFacilityClickable(rootObj, facilityType) {
   });
 }
 
-// --- 設置型1×1×1湧き水（複数対応） ---
+// --- 設置型1×1×1湧き水 ---
 const placedSpringsGroup = new THREE.Group();
 scene.add(placedSpringsGroup);
 let placedSpringRipples = [];
@@ -618,7 +628,7 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 西端：交換所（入口正面＝東側面 +X・タップで取引リスト表示） ---
+// --- 西端：交換所（人間用ラベルはAI撮影時のみ非表示対象） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
@@ -644,7 +654,6 @@ function buildExchangeSpot() {
   topBoard.position.y = roofH - boardThickness * 0.5;
   g.add(counter, topBoard);
 
-  // 東側面（+X＝入口正面）のカウンター窓口・ひさし・足元マット
   const frontWindow = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.16, 0.24), new THREE.MeshLambertMaterial({ color: 0x78350f }));
   frontWindow.position.set(0.205, bodyH * 0.56, 0);
   const frontAwning = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.035, 0.36), new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
@@ -654,7 +663,6 @@ function buildExchangeSpot() {
   frontMat.position.set(0.29, 0.004, 0);
   g.add(frontWindow, frontAwning, frontMat);
 
-  // 台上ディスプレイ：ペットボトルの水＋おにぎり
   const bottleBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.11, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
   bottleBody.position.set(0.08, roofH + 0.055, -0.09);
   const bottleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 0.025, 8), new THREE.MeshLambertMaterial({ color: 0xffffff }));
@@ -665,7 +673,6 @@ function buildExchangeSpot() {
   oniNori.position.set(0.08, roofH + 0.025, 0.06);
   g.add(bottleBody, bottleCap, oniRice, oniNori);
 
-  // 看板（隣接する保管庫と重ならないよう下段側へ配置）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -680,9 +687,10 @@ function buildExchangeSpot() {
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
   sign.scale.set(0.84, 0.29, 1);
   sign.position.set(0, roofH + 0.36, 0.08);
+  sign.visible = humanLabelsVisible;
+  humanLabelSprites.push(sign);
   g.add(sign);
 
-  // 預け土の積み上げ表示
   const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
   for (let i = 0; i < Math.min(4, deposited); i++) {
     const sCube = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), soilMat);
@@ -694,7 +702,7 @@ function buildExchangeSpot() {
   exchangeSpotGroup.add(g);
 }
 
-// --- 西端・交換所の隣：保管庫（入口正面＝東側面 +X・タップで5×5ウィンドウ表示） ---
+// --- 西端・交換所の隣：保管庫（人間用ラベルはAI撮影時のみ非表示対象） ---
 const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
@@ -727,7 +735,6 @@ function buildStorageSpot() {
   roof.position.y = roofH - boardThickness * 0.5;
   g.add(body, band, roof);
 
-  // 東側面（+X＝入口正面）の扉・ひさし・足元マット
   const frontDoor = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.24, 0.22), new THREE.MeshLambertMaterial({ color: 0x1e293b }));
   frontDoor.position.set(0.205, 0.12, 0);
   const frontKnob = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.03), new THREE.MeshLambertMaterial({ color: 0xfacc15 }));
@@ -739,7 +746,6 @@ function buildStorageSpot() {
   frontMat.position.set(0.29, 0.004, 0);
   g.add(frontDoor, frontKnob, frontAwning, frontMat);
 
-  // 保管中の土・宝石ミニ表示
   if (stSoil > 0) {
     const soilMat = new THREE.MeshLambertMaterial({ color: 0xb07d56 });
     for (let i = 0; i < Math.min(3, stSoil); i++) {
@@ -757,7 +763,6 @@ function buildStorageSpot() {
     g.add(gemMesh);
   }
 
-  // 看板（交換所と段違いにして視認性を確保）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -772,6 +777,8 @@ function buildStorageSpot() {
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
   sign.scale.set(0.84, 0.29, 1);
   sign.position.set(0, roofH + 0.66, -0.08);
+  sign.visible = humanLabelsVisible;
+  humanLabelSprites.push(sign);
   g.add(sign);
 
   tagFacilityClickable(g, 'storage');
@@ -848,6 +855,7 @@ function rebuildTerrainAndItems() {
 
   while (itemGroup.children.length) itemGroup.remove(itemGroup.children[0]);
   subVoxelsMeta = [];
+  humanLabelSprites = [];
 
   const colors = VW.CONST.BLOCK_COLOR;
   const B = VW.CONST.BLOCK;
@@ -880,7 +888,6 @@ function rebuildTerrainAndItems() {
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
   translucentSubMesh.visible = false;
 
-  // 地上ドロップアイテム描画
   (VW.items || []).forEach(it => {
     if (!it || it.count <= 0) return;
     const wx = VW.voxelToWorldX(it.x);
@@ -1026,6 +1033,70 @@ const robotGroup = new THREE.Group();
 const robotPoseGroup = new THREE.Group();
 robotGroup.add(robotPoseGroup);
 scene.add(robotGroup);
+
+// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵） ---
+function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 128, 128);
+  // 吹き出し本体（丸型）
+  ctx.fillStyle = bgHex;
+  ctx.strokeStyle = borderHex;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(64, 54, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // しっぽ
+  ctx.beginPath();
+  ctx.moveTo(52, 95);
+  ctx.lineTo(64, 118);
+  ctx.lineTo(76, 95);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // アイコン文字
+  ctx.font = 'bold 52px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(emojiText, 64, 56);
+  return new THREE.CanvasTexture(c);
+}
+
+const sleepBubbleTex = makeStatusBubbleTexture('💤', '#6366f1', 'rgba(238, 242, 255, 0.96)');
+const restBubbleTex  = makeStatusBubbleTexture('🍵', '#16a34a', 'rgba(240, 253, 244, 0.96)');
+const statusBubbleMat = new THREE.SpriteMaterial({ map: sleepBubbleTex, transparent: true, depthTest: false });
+const statusBubbleSprite = new THREE.Sprite(statusBubbleMat);
+statusBubbleSprite.scale.set(0.32, 0.32, 1);
+statusBubbleSprite.visible = false;
+statusBubbleSprite.renderOrder = 20;
+robotGroup.add(statusBubbleSprite);
+
+let currentStatusBubbleMode = 'none';
+function updateRobotStatusBubble(t, sSpec) {
+  const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
+  const isSleeping = Boolean((ROBOT && ROBOT.sleepTurnsLeft > 0) || (aeSt && aeSt.sleepTurnsLeft > 0));
+  const isResting  = !isSleeping && Boolean((ROBOT && ROBOT.isResting) || (aeSt && aeSt.isResting));
+  const nextMode = isSleeping ? 'sleep' : (isResting ? 'rest' : 'none');
+
+  if (nextMode === 'none') {
+    statusBubbleSprite.visible = false;
+    currentStatusBubbleMode = 'none';
+    return;
+  }
+  if (currentStatusBubbleMode !== nextMode) {
+    statusBubbleMat.map = (nextMode === 'sleep') ? sleepBubbleTex : restBubbleTex;
+    statusBubbleMat.needsUpdate = true;
+    currentStatusBubbleMode = nextMode;
+  }
+  statusBubbleSprite.visible = true;
+  const headTopY = 0.95 * (sSpec ? sSpec.scaleY : 0.20) + 0.24;
+  const floatY = Math.sin(t * 2.6) * 0.035;
+  const pulse = 0.30 + Math.sin(t * 2.2) * 0.025;
+  statusBubbleSprite.position.set(0, headTopY + floatY, 0);
+  statusBubbleSprite.scale.set(pulse, pulse, 1);
+}
 
 const matMainBlue   = new THREE.MeshLambertMaterial({ color: 0x38bdf8 });
 const matLightBlue  = new THREE.MeshLambertMaterial({ color: 0xbae6fd });
@@ -1391,7 +1462,6 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  // 長距離高速移動時は足運びの周期も軽く速める
   const fastStride = (st.batchSteps && st.batchSteps >= 6) ? 10.5 : 6.4;
   const wSin = Math.sin(t * fastStride);
   const wBounce = Math.abs(wSin) * 0.018;
@@ -1422,6 +1492,7 @@ function updateRobotUnifiedAnimation(t) {
 
   const sSpec = SIZE_SPECS[ROBOT.sizeLevel] || SIZE_SPECS.tiny;
   const target = getTargetCharacterWorldPos();
+  updateRobotStatusBubble(t, sSpec);
 
   if (!visualPosInitialized) {
     currentVisualPos.set(target.x, target.y, target.z);
@@ -1628,14 +1699,11 @@ function updateRobotUnifiedAnimation(t) {
 
 // ============================================================================
 // 【カメラ描画制御】
-// ・キャラ視点カメラ（🤖）は現行仕様そのまま維持
-// ・地下カメラ：地上〜緑2層目(y >= -2)は不透明維持、手前地下側面のみ半透明透視
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
 let prevPinchDist = null;
 
-// 建物短押しタップ判定（カメラ回転ドラッグと誤爆防止）
 const facilityRaycaster = new THREE.Raycaster();
 const facilityPointerNdc = new THREE.Vector2();
 let tapCandidate = null;
