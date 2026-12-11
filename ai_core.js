@@ -1,8 +1,7 @@
 // ============================================================================
-// 【新土台 8/9：ai_core.js】
+// 【新土台 6/6-B：ai_core.js】
 // ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)＆再テスト
-// ・旧英語プロンプト・ネタバレ要素・東西南北変換を全削除
-// ・AI感情5種＋既存20種モーション物理連動／直近3Tは日本語の物理結果のみ保持
+// ・入室中フラグ(insideBuildingId)・宝箱状態を含むスナップショット復元に対応
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -89,8 +88,9 @@
       bulbEmotion: ROBOT.bulbEmotion || null,
       sleepTurnsLeft: Math.max(0, Math.floor(Number(ROBOT.sleepTurnsLeft) || 0)),
       isResting: Boolean(ROBOT.isResting),
-      sizeLevel: ROBOT.sizeLevel || 'tiny',
-      bodyType: ROBOT.bodyType || 'slim1',
+      insideBuildingId: ROBOT.insideBuildingId || null,
+      sizeLevel: 'tiny',
+      bodyType: 'slim1',
       rigType: ROBOT.rigType || 'box',
       traits: deepClone(ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
       hiddenParams: deepClone(ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
@@ -148,6 +148,8 @@
         if (k === 'longTermMemory') return;
         ROBOT[k] = deepClone(snap.robot[k]);
       });
+      ROBOT.sizeLevel = 'tiny';
+      ROBOT.bodyType = 'slim1';
       delete ROBOT.longTermMemory;
       if (Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = ROBOT.diaryPages.slice(-MAX_RECENT_TURNS);
       ST.shortTermMemory = deepClone(ROBOT.diaryPages) || [];
@@ -245,7 +247,6 @@
     return 'wisdom';
   }
 
-  // AI感情5種＋物理結果ヒントから既存20種モーションを決定（骨組みリグ連動維持）
   function resolveFinalMotion(aiEmotion, actionRes) {
     if (actionRes && actionRes.isSleepingTurn) return 'sleep';
     if (actionRes && actionRes.gameOver) return 'sad';
@@ -264,7 +265,6 @@
     return (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[mapped]) ? mapped : 'normal';
   }
 
-  // ai_input.js 経由で送信ペイロード＋プレビュー画像を生成
   function buildPerceptionPayload(targetMode = 'text', isRunning = false) {
     if (SYS.input && typeof SYS.input.buildPayload === 'function') {
       const p = SYS.input.buildPayload({ isMoving: Boolean(isRunning), capturePreview: true, useLogicalPos: true });
@@ -297,7 +297,6 @@
     }
   }
 
-  // 直近3ターン記憶（日本語の物理結果のみ・過去thoughtは保存しない）
   function pushRecentEvent(actionText, resultText, isOk) {
     const nowTimeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
     if (!Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = [];
@@ -356,7 +355,6 @@
     if (typeof showToast === 'function') showToast(title);
   }
 
-  // --- 睡眠中の1ターン自動経過（API通信スキップ） ---
   function applySleepAutoTurn(beforeSnapshot, payload, isReplay = false) {
     const AE = window.ActionEngine;
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
@@ -452,7 +450,6 @@
     return { ok: true, turnNo: ST.turnSequenceNo, actionRes };
   }
 
-  // --- 共通の1ターン物理適用エンジン（通常実通信＆再テスト1本化） ---
   function applyDecisionToWorld(decInput, resMeta, payload, beforeSnapshot, isReplay = false) {
     const isMovingBefore = Boolean(beforeSnapshot ? beforeSnapshot.lastTurnWasMoving : ST.lastTurnWasMoving);
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
@@ -563,7 +560,6 @@
     return { ok: true, turnNo: ST.turnSequenceNo, actionRes };
   }
 
-  // --- ① 自動タイムマシン：1ターン前へ巻き戻す ---
   function getTimeMachineStatus() {
     const latest = tmState.history[tmState.history.length - 1] || null;
     const rep = tmState.pendingReplay || latest;
@@ -607,7 +603,6 @@
     return { ok: true, turnNo: entry.turnNo, message: `⏪ 第${entry.turnNo}ターン開始前へ戻しました（残${tmState.history.length}件）` };
   }
 
-  // --- ② 再テスト（API消費ゼロで物理再実行） ---
   function replayLastDecision() {
     let entry = tmState.pendingReplay;
     if (!entry) {
@@ -663,7 +658,6 @@
       const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
       const AE = window.ActionEngine;
 
-      // 睡眠中の経過ターンはAPI通信を消費せず自動経過
       const isAutoSleeping = Boolean(
         AE && AE.state && !AE.state.inWater && (AE.state.sleepTurnsLeft > 0)
       );
@@ -731,7 +725,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '9.0-clean-jp-relative',
+    version: '9.1-1x1-doors-chest',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
