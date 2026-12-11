@@ -89,9 +89,31 @@
     .modal-title { font-size: 15px; font-weight: 900; color: #1e293b; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
     #modal-diary .modal-content { overflow: hidden; padding: 12px 14px; gap: 0; }
-    #diary-fixed-header { flex-shrink: 0; display: flex; justify-content: flex-start; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
+    #diary-fixed-header { flex-shrink: 0; display: flex; flex-direction: column; gap: 7px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
+    .diary-tab-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; background: #f1f5f9; padding: 4px; border-radius: 11px; }
+    .diary-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 8px; padding: 6px 4px; font-size: 11px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
+    .diary-tab-btn.active { background: #ffffff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+    .diary-tab-btn.locked-tab { color: #64748b; background: #e2e8f0; }
+    .diary-tab-btn.locked-tab.active { background: #1e293b; color: #cbd5e1; border-color: #475569; }
     #diary-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 12px; }
+    .diary-tab-panel { display: flex; flex-direction: column; gap: 8px; }
     #diary-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; }
+
+    .diary-report-card { background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+    .diary-report-card.important { background: #fffbeb; border-color: #fcd34d; }
+    .diary-report-card.outcome { background: #fef2f2; border-color: #fca5a5; }
+    .diary-report-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 900; color: #1e293b; }
+    .diary-report-card.important .diary-report-head { color: #92400e; }
+    .diary-report-card.outcome .diary-report-head { color: #991b1b; }
+    .diary-report-cnt { font-size: 9.5px; font-weight: 800; color: #64748b; background: rgba(255,255,255,0.8); padding: 1px 6px; border-radius: 999px; border: 1px solid #e2e8f0; }
+    .diary-report-list { font-size: 10.5px; font-weight: 700; color: #334155; line-height: 1.48; display: flex; flex-direction: column; gap: 2px; }
+
+    .traits-locked-banner { background: #1e293b; color: #cbd5e1; border: 1.5px solid #475569; border-radius: 10px; padding: 7px 10px; font-size: 10.5px; font-weight: 800; line-height: 1.4; }
+    .lab-panel.locked-dark-panel { background: #0f172a; border-color: #334155; color: #94a3b8; opacity: 0.72; pointer-events: none; filter: grayscale(0.45); }
+    .lab-panel.locked-dark-panel .param-row,
+    .lab-panel.locked-dark-panel .param-val,
+    .lab-panel.locked-dark-panel .eff-val-box { color: #94a3b8; }
+    .lab-panel.locked-dark-panel .eff-bar-wrap { background: #1e293b; }
 
     #modal-bag, #modal-exchange, #modal-storage { background: rgba(15,23,42,0.36); z-index: 45; }
     #modal-bag .modal-content, #modal-exchange .modal-content, #modal-storage .modal-content { overflow: hidden; padding: 12px 14px; gap: 8px; max-width: 370px; }
@@ -152,7 +174,6 @@
     .rig-tab-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; }
     .rig-tab-btn { padding: 7px 5px; border-radius: 9px; font-size: 11px; font-weight: 900; text-align: center; cursor: pointer; color: #64748b; border: 2px solid transparent; transition: all 0.15s; }
     .rig-tab-btn.active { background: #fff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
-    .rig-tab-btn.active-danger { background: #fff1f2; color: #be123c; border-color: #f43f5e; box-shadow: 0 2px 6px rgba(244,63,94,0.15); }
     .expr-list-container { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 48vh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 4px 2px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
     .expr-row { display: flex; align-items: center; background: #f8fafc; padding: 4px; border-radius: 10px; border: 1.5px solid #e2e8f0; }
     .expr-row.selected { border-color: #3b82f6; background: #eff6ff; }
@@ -161,7 +182,6 @@
     .expr-icon { font-size: 17px; flex-shrink: 0; }
     .modal-footer-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 4px; }
     .lab-panel { background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
-    .lab-panel.hidden-tab { background: #fff1f2; border-color: #fda4af; }
     .param-row { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 800; color: #1e293b; }
     .param-label { width: 92px; flex-shrink: 0; display: flex; align-items: center; gap: 3px; white-space: nowrap; }
     .param-slider { flex: 1; accent-color: #3b82f6; height: 6px; cursor: pointer; }
@@ -171,7 +191,7 @@
     .eff-bar-fill.up { background: #f97316; }
     .eff-bar-fill.down { background: #8b5cf6; }
     .eff-val-box { width: 88px; text-align: right; font-size: 9.5px; font-weight: 900; white-space: nowrap; }
-    .diary-log-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 9px; padding: 7px 9px; font-size: 10.5px; color: #334155; line-height: 1.48; max-height: 132px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; flex-shrink: 0; }
+    .diary-log-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 9px; padding: 7px 9px; font-size: 10.5px; color: #334155; line-height: 1.48; max-height: 140px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -281,95 +301,133 @@
   </div>
 </div>
 
-<!-- 📖 日記帳モーダル -->
+<!-- 📖 日記帳モーダル（3タブ：レポート / 今の状態 / キャラの特徴） -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
   <div class="modal-content">
     <div id="diary-fixed-header">
       <div class="modal-title">📖 日記帳</div>
+      <div class="diary-tab-bar">
+        <button type="button" class="diary-tab-btn active" id="tab-diary-report" onclick="switchDiaryMainTab('report')">📝 レポート</button>
+        <button type="button" class="diary-tab-btn" id="tab-diary-status" onclick="switchDiaryMainTab('status')">❤️ 今の状態</button>
+        <button type="button" class="diary-tab-btn locked-tab" id="tab-diary-traits" onclick="switchDiaryMainTab('traits')">🔒 キャラの特徴</button>
+      </div>
     </div>
 
     <div id="diary-scroll-body" data-allow-inner-scroll="1">
-      <div style="font-size:11px; font-weight:900; color:#334155; flex-shrink:0;">行動日記</div>
-      <div class="diary-log-box" id="diary-action-logs" data-allow-inner-scroll="1"></div>
+      <!-- タブ1：レポート（記憶10件＋行動日記） -->
+      <div id="diary-tab-panel-report" class="diary-tab-panel">
+        <div class="diary-report-card">
+          <div class="diary-report-head">
+            <span>🕒 最近の記憶</span>
+            <span class="diary-report-cnt" id="cnt-mem-recent">0 / 5件</span>
+          </div>
+          <div class="diary-report-list" id="diary-mem-recent">（まだ記憶はありません）</div>
+        </div>
 
-      <div class="diary-six-grid" id="diary-six-grid">
-        <div class="diary-six-cell">❤️ 体力：100<span class="diary-six-sub">良好</span></div>
-        <div class="diary-six-cell">💧 水分：100<span class="diary-six-sub">良好</span></div>
-        <div class="diary-six-cell">🍙 空腹：100<span class="diary-six-sub">良好</span></div>
-        <div class="diary-six-cell">⚡ 元気：100<span class="diary-six-sub">良好</span></div>
-        <div class="diary-six-cell">✨ 充実：60<span class="diary-six-sub">普通</span></div>
-        <div class="diary-six-cell">🎓 経験：0<span class="diary-six-sub">確定0＋当日0</span></div>
+        <div class="diary-report-card important">
+          <div class="diary-report-head">
+            <span>⭐ 重要な記憶</span>
+            <span class="diary-report-cnt" id="cnt-mem-important">0 / 3件</span>
+          </div>
+          <div class="diary-report-list" id="diary-mem-important">（まだ記憶はありません）</div>
+        </div>
+
+        <div class="diary-report-card outcome">
+          <div class="diary-report-head">
+            <span>📌 失敗・成功の経験</span>
+            <span class="diary-report-cnt" id="cnt-mem-outcome">0 / 2件</span>
+          </div>
+          <div class="diary-report-list" id="diary-mem-outcome">（まだ記憶はありません）</div>
+        </div>
+
+        <div style="font-size:11px; font-weight:900; color:#334155; flex-shrink:0; margin-top:2px;">📖 行動日記（全記録）</div>
+        <div class="diary-log-box" id="diary-action-logs" data-allow-inner-scroll="1"></div>
       </div>
 
-      <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">持ち物（1枠最大125個）</div>
-      <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
+      <!-- タブ2：今の状態（6ゲージ＋持ち物） -->
+      <div id="diary-tab-panel-status" class="diary-tab-panel" style="display:none;">
+        <div style="font-size:11px; font-weight:900; color:#334155; flex-shrink:0;">❤️ 今の状態（6ゲージ）</div>
+        <div class="diary-six-grid" id="diary-six-grid">
+          <div class="diary-six-cell">❤️ 体力：100<span class="diary-six-sub">良好</span></div>
+          <div class="diary-six-cell">💧 水分：100<span class="diary-six-sub">良好</span></div>
+          <div class="diary-six-cell">🍙 空腹：100<span class="diary-six-sub">良好</span></div>
+          <div class="diary-six-cell">⚡ 元気：100<span class="diary-six-sub">良好</span></div>
+          <div class="diary-six-cell">✨ 充実：60<span class="diary-six-sub">普通</span></div>
+          <div class="diary-six-cell">🎓 経験：0<span class="diary-six-sub">確定0＋当日0</span></div>
+        </div>
 
-      <div class="rig-tab-bar" style="flex-shrink:0;">
-        <div class="rig-tab-btn active" id="tab-diary-base" onclick="switchDiaryParamTab('base')">🟢 キャラの特徴（0スタート・調整可）</div>
-        <div class="rig-tab-btn" id="tab-diary-hidden" onclick="switchDiaryParamTab('hidden')">🔴 裏ゲージ（0スタート・操作不可）</div>
+        <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">🎒 持ち物（1枠最大125個）</div>
+        <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
       </div>
 
-      <div class="lab-panel" id="diary-panel-base" style="flex-shrink:0;">
-        <div style="font-size:10px; font-weight:900; color:#1e3a8a; display:flex; justify-content:space-between;">
-          <span>✨ キャラの特徴（初期化時0）</span>
-          <span style="font-size:9px; color:#64748b;">※ぼうけん100＋裏100で滝落下</span>
+      <!-- タブ3：キャラの特徴（暗転・使用停止中） -->
+      <div id="diary-tab-panel-traits" class="diary-tab-panel" style="display:none;">
+        <div class="traits-locked-banner">
+          🔒 テスト土台のため「キャラの特徴」と「裏ゲージ」は一時停止中です（操作・自動増減・AI送信を停止）。
         </div>
-        <div class="param-row">
-          <span class="param-label">🗡️ ぼうけん</span>
-          <input type="range" min="0" max="100" id="param-adventure" class="param-slider" oninput="onTraitSliderInput('adventure', this.value)">
-          <span class="param-val" id="val-param-adventure">0 / 100</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">🎵 げいじゅつ</span>
-          <input type="range" min="0" max="100" id="param-art" class="param-slider" oninput="onTraitSliderInput('art', this.value)">
-          <span class="param-val" id="val-param-art">0 / 100</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">💪 ちから</span>
-          <input type="range" min="0" max="100" id="param-power" class="param-slider" oninput="onTraitSliderInput('power', this.value)">
-          <span class="param-val" id="val-param-power">0 / 100</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">💖 やさしさ</span>
-          <input type="range" min="0" max="100" id="param-kindness" class="param-slider" oninput="onTraitSliderInput('kindness', this.value)">
-          <span class="param-val" id="val-param-kindness">0 / 100</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">💡 かしこさ</span>
-          <input type="range" min="0" max="100" id="param-wisdom" class="param-slider" oninput="onTraitSliderInput('wisdom', this.value)">
-          <span class="param-val" id="val-param-wisdom">0 / 100</span>
-        </div>
-      </div>
 
-      <div class="lab-panel hidden-tab" id="diary-panel-hidden" style="display:none; flex-shrink:0;">
-        <div style="font-size:10px; font-weight:900; color:#9f1239; display:flex; justify-content:space-between;">
-          <span>🔒 裏ゲージ（体験蓄積・操作不可・ゲームオーバーで0）</span>
-          <span id="adv-total-badge" style="font-size:9px; color:#be123c;">冒険合計 0/200</span>
+        <div class="lab-panel locked-dark-panel" id="diary-panel-base" style="flex-shrink:0;">
+          <div style="font-size:10px; font-weight:900; color:#cbd5e1; display:flex; justify-content:space-between;">
+            <span>🔒 キャラの特徴（使用停止中）</span>
+            <span style="font-size:9px; color:#64748b;">固定</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">🗡️ ぼうけん</span>
+            <input type="range" min="0" max="100" id="param-adventure" class="param-slider" disabled>
+            <span class="param-val" id="val-param-adventure">0 / 100</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">🎵 げいじゅつ</span>
+            <input type="range" min="0" max="100" id="param-art" class="param-slider" disabled>
+            <span class="param-val" id="val-param-art">0 / 100</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">💪 ちから</span>
+            <input type="range" min="0" max="100" id="param-power" class="param-slider" disabled>
+            <span class="param-val" id="val-param-power">0 / 100</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">💖 やさしさ</span>
+            <input type="range" min="0" max="100" id="param-kindness" class="param-slider" disabled>
+            <span class="param-val" id="val-param-kindness">0 / 100</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">💡 かしこさ</span>
+            <input type="range" min="0" max="100" id="param-wisdom" class="param-slider" disabled>
+            <span class="param-val" id="val-param-wisdom">0 / 100</span>
+          </div>
         </div>
-        <div class="param-row">
-          <span class="param-label">🗡️ ぼうけん</span>
-          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-adventure" style="width:0%"></div></div>
-          <span class="eff-val-box" id="eff-val-adventure">裏0 (計0/200)</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">🎵 げいじゅつ</span>
-          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-art" style="width:0%"></div></div>
-          <span class="eff-val-box" id="eff-val-art">裏0 (計0/200)</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">💪 ちから</span>
-          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-power" style="width:0%"></div></div>
-          <span class="eff-val-box" id="eff-val-power">裏0 (計0/200)</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">💖 やさしさ</span>
-          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-kindness" style="width:0%"></div></div>
-          <span class="eff-val-box" id="eff-val-kindness">裏0 (計0/200)</span>
-        </div>
-        <div class="param-row">
-          <span class="param-label">💡 かしこさ</span>
-          <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-wisdom" style="width:0%"></div></div>
-          <span class="eff-val-box" id="eff-val-wisdom">裏0 (計0/200)</span>
+
+        <div class="lab-panel locked-dark-panel" id="diary-panel-hidden" style="flex-shrink:0;">
+          <div style="font-size:10px; font-weight:900; color:#cbd5e1; display:flex; justify-content:space-between;">
+            <span>🔒 裏ゲージ（使用停止中）</span>
+            <span id="adv-total-badge" style="font-size:9px; color:#94a3b8;">冒険合計 0/200</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">🗡️ ぼうけん</span>
+            <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-adventure" style="width:0%"></div></div>
+            <span class="eff-val-box" id="eff-val-adventure">裏0 (計0/200)</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">🎵 げいじゅつ</span>
+            <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-art" style="width:0%"></div></div>
+            <span class="eff-val-box" id="eff-val-art">裏0 (計0/200)</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">💪 ちから</span>
+            <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-power" style="width:0%"></div></div>
+            <span class="eff-val-box" id="eff-val-power">裏0 (計0/200)</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">💖 やさしさ</span>
+            <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-kindness" style="width:0%"></div></div>
+            <span class="eff-val-box" id="eff-val-kindness">裏0 (計0/200)</span>
+          </div>
+          <div class="param-row">
+            <span class="param-label">💡 かしこさ</span>
+            <div class="eff-bar-wrap"><div class="eff-bar-fill" id="eff-bar-wisdom" style="width:0%"></div></div>
+            <span class="eff-val-box" id="eff-val-wisdom">裏0 (計0/200)</span>
+          </div>
         </div>
       </div>
     </div>
@@ -466,7 +524,7 @@
   </div>
 </div>
 
-<!-- 🎭 キャラ基本表現モーダル（本番3D骨組み＆20種モーション維持） -->
+<!-- 🎭 キャラ基本表現モーダル -->
 <div class="modal-overlay" id="modal-expressions" style="display:none;">
   <div class="modal-content">
     <div class="modal-close" onclick="cancelExpressionModal()">✕</div>
