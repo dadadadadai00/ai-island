@@ -1,6 +1,8 @@
 // ============================================================================
-// 【新土台 6/6-A：ai_input.js】
+// 【新土台 4/6：ai_input.js】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
+// ・日記帳レポート10件（最近の記憶5 / 重要な記憶3 / 失敗・成功の経験2）をAIへ送信
+// ・キャラの特徴・裏ゲージ停止中(TRAITS_SYSTEM_LOCKED)は[特徴]行の送信をカット
 // ・宝箱アイテム「種(seed)」対応／入室状態の伝達／移動上限n=1..15統一
 // ・ネタバレゼロ（未発見要素・UNAVAILABLE・計算式・東西南北・絶対座標・過去thoughtなし）
 // ============================================================================
@@ -8,7 +10,9 @@
   const SYS = window.AI_SYS = window.AI_SYS || {};
 
   const INPUT_CONFIG = {
-    MAX_RECENT_EVENTS: 3,
+    MAX_RECENT_EVENTS: 5,
+    MAX_IMPORTANT_MEMORIES: 3,
+    MAX_OUTCOME_MEMORIES: 2,
 
     GAUGE_LABELS: {
       health:      '体力',
@@ -64,7 +68,7 @@
 
   function buildSystemPrompt() {
     return [
-      '返答はJSONオブジェクト1個のみ出力する。',
+      '今の状態・周囲の状況・記憶レポート(最近の記憶/重要な記憶/失敗・成功の経験)をもとに次の1行動を決め、JSONオブジェクト1個のみ出力する。',
       '方角はすべて自分から見た相対方向（前/右前/右/右後/後/左後/左/左前/上/下/なし）で選ぶ。',
       '使えるaction: ' + INPUT_CONFIG.ACTIONS.join(' / '),
       'emotionは5種から選ぶ: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)',
@@ -117,6 +121,7 @@
   }
 
   function getTraitsLine() {
+    if (window.TRAITS_SYSTEM_LOCKED) return '';
     const base = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.traits) ? ROBOT.traits : {};
     const hidden = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.hiddenParams) ? ROBOT.hiddenParams : {};
     const parts = Object.keys(INPUT_CONFIG.TRAIT_LABELS).map(key => {
@@ -165,48 +170,69 @@
     ];
   }
 
-  function getRecentEventsLines() {
-    const src = (typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.diaryPages) && ROBOT.diaryPages.length)
-      ? ROBOT.diaryPages
-      : ((SYS.state && Array.isArray(SYS.state.shortTermMemory)) ? SYS.state.shortTermMemory : []);
-    const sliced = src.slice(-INPUT_CONFIG.MAX_RECENT_EVENTS);
-    const lines = ['[直近の出来事]'];
-    if (!sliced.length) {
-      lines.push('まだ何もない');
-      return lines;
-    }
+  function formatMemoryEntry(item) {
+    if (!item) return '';
+    if (typeof item === 'string') return item.trim();
+    const act = String(item.actionText || item.action || '').trim();
+    const res = String(item.resultText || item.result || item.text || '').trim();
+    const base = act ? `${act} → ${res}` : res;
+    if (!base) return '';
+    const rep = Math.max(1, Math.floor(Number(item.repeatCount) || 1));
+    return rep > 1 ? `${base}（${rep}回連続）` : base;
+  }
 
-    const compact = [];
-    sliced.forEach(item => {
-      const act = String(item.actionText || item.action || '').trim();
-      const res = String(item.resultText || item.result || item.text || '').trim();
-      const text = act ? `${act} → ${res}` : res;
-      if (!text) return;
-      const rep = Math.max(1, Math.floor(Number(item.repeatCount) || 1));
-      const prev = compact[compact.length - 1];
-      if (prev && prev.text === text) prev.count += rep;
-      else compact.push({ text, count: rep });
-    });
+  // 日記帳レポートの記憶10件（最近5・重要3・失敗/成功2）を物理結果ベースで送信
+  function getMemoryReportLines() {
+    const lim = window.MEMORY_LIMITS || {
+      RECENT: INPUT_CONFIG.MAX_RECENT_EVENTS,
+      IMPORTANT: INPUT_CONFIG.MAX_IMPORTANT_MEMORIES,
+      OUTCOMES: INPUT_CONFIG.MAX_OUTCOME_MEMORIES
+    };
 
-    if (!compact.length) {
-      lines.push('まだ何もない');
-      return lines;
-    }
-    compact.forEach(c => {
-      lines.push(c.count > 1 ? `・${c.text}（${c.count}回連続）` : `・${c.text}`);
-    });
+    const rep = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.memoryReport && typeof ROBOT.memoryReport === 'object')
+      ? ROBOT.memoryReport : null;
+
+    const recentSrc = (rep && Array.isArray(rep.recent) && rep.recent.length)
+      ? rep.recent
+      : ((typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.diaryPages) && ROBOT.diaryPages.length)
+          ? ROBOT.diaryPages
+          : ((SYS.state && Array.isArray(SYS.state.shortTermMemory)) ? SYS.state.shortTermMemory : []));
+    const importantSrc = (rep && Array.isArray(rep.important)) ? rep.important : [];
+    const outcomesSrc  = (rep && Array.isArray(rep.outcomes))  ? rep.outcomes  : [];
+
+    const lines = [];
+
+    lines.push('【最近の記憶】');
+    const recentItems = recentSrc.slice(-lim.RECENT).map(formatMemoryEntry).filter(Boolean);
+    if (recentItems.length) recentItems.forEach(t => lines.push(`・${t}`));
+    else lines.push('・まだ何もない');
+
+    lines.push('【重要な記憶】');
+    const impItems = importantSrc.slice(-lim.IMPORTANT).map(formatMemoryEntry).filter(Boolean);
+    if (impItems.length) impItems.forEach(t => lines.push(`・${t}`));
+    else lines.push('・まだ何もない');
+
+    lines.push('【失敗・成功の経験】');
+    const outItems = outcomesSrc.slice(-lim.OUTCOMES).map(formatMemoryEntry).filter(Boolean);
+    if (outItems.length) outItems.forEach(t => lines.push(`・${t}`));
+    else lines.push('・まだ何もない');
+
     return lines;
   }
 
   function buildUserPrompt() {
-    return [
+    const blocks = [
       getTimeAndPostureLine(),
-      getGaugesLine(),
-      getTraitsLine(),
+      getGaugesLine()
+    ];
+    const traitsLine = getTraitsLine();
+    if (traitsLine) blocks.push(traitsLine);
+    blocks.push(
       getBagLine(),
       ...getSurroundingsLines(),
-      ...getRecentEventsLines()
-    ].join('\n');
+      ...getMemoryReportLines()
+    );
+    return blocks.join('\n');
   }
 
   function buildPayload(options = {}) {
