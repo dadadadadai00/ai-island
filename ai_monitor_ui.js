@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 9/9：ai_monitor_ui.js】
+// 【新土台 6/6：ai_monitor_ui.js】
 // ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ）／固定フッター（コピペ＋閉じる）
-// ・前方180°＋真上・真下プレビュー表示（不要な走行暗転トグルを削除）
-// ・睡眠スキップ(💤)の輪っか表示・自動思考時の短縮進行に対応
-// ・コピペに system指示文＋日本語送信データ全文＋生返答JSON＋物理結果を出力
+// ・輪っかビジュアライザーの記憶バッジを記憶レポート10件（最近5＋重要3＋失敗/成功2）へ連動
+// ・前方180°＋真上・真下プレビュー表示／睡眠スキップ(💤)の輪っか表示・短縮進行
+// ・コピペに system指示文＋日本語送信データ全文（記憶レポート含む）＋生返答JSON＋物理結果を出力
 // ・タイムマシン(5T巻き戻し)・再テスト・自動思考間隔6段階・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
@@ -14,7 +14,6 @@
   const API = SYS.api;
   const CORE = SYS.core;
 
-  const MAX_RECENT_TURNS = 3;
   const AUTO_INTERVAL_KEY = 'ai_auto_interval_ms_v2';
   const AUTO_INTERVAL_OPTIONS = [
     { ms: 2500,  label: '① 2.5秒（高速・有料枠向け）' },
@@ -31,6 +30,21 @@
   let autoPlayEnabled = false;
   let autoTimerId = null;
   let autoBusy = false;
+
+  function getMemoryReportCounts() {
+    const lim = window.MEMORY_LIMITS || { RECENT: 5, IMPORTANT: 3, OUTCOMES: 2 };
+    const maxTotal = (lim.RECENT || 5) + (lim.IMPORTANT || 3) + (lim.OUTCOMES || 2);
+    if (typeof ROBOT === 'undefined' || !ROBOT) return { count: 0, maxTotal };
+    const rep = ROBOT.memoryReport;
+    if (rep && typeof rep === 'object') {
+      const r = Array.isArray(rep.recent) ? Math.min(lim.RECENT, rep.recent.length) : 0;
+      const i = Array.isArray(rep.important) ? Math.min(lim.IMPORTANT, rep.important.length) : 0;
+      const o = Array.isArray(rep.outcomes) ? Math.min(lim.OUTCOMES, rep.outcomes.length) : 0;
+      return { count: r + i + o, maxTotal };
+    }
+    const fallback = Array.isArray(ROBOT.diaryPages) ? Math.min(lim.RECENT, ROBOT.diaryPages.length) : 0;
+    return { count: fallback, maxTotal };
+  }
 
   function getAutoIntervalMs() {
     const raw = (typeof safeStorage !== 'undefined') ? Number(safeStorage.getItem(AUTO_INTERVAL_KEY)) : 60000;
@@ -125,6 +139,7 @@
     const msgBox = document.getElementById('message-box');
     if (!bottomPanel || !msgBox || document.getElementById('true-loop-visualizer')) return;
 
+    const mc = getMemoryReportCounts();
     const wrap = document.createElement('div');
     wrap.id = 'true-loop-visualizer';
     wrap.style.cssText = 'background:#f0f9ff;border:1.5px solid #38bdf8;border-radius:10px;padding:5px 8px;display:flex;flex-direction:column;gap:4px;transition:all 0.25s;';
@@ -135,10 +150,10 @@
         <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai判断</span>
         <span style="color:#64748b;">➡</span>
         <span id="loop-node-3" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">③ 物理実行</span>
-        <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">📝 0/${MAX_RECENT_TURNS}T</span>
+        <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">📝 ${mc.count}/${mc.maxTotal}件</span>
       </div>
       <div id="loop-detail-line" style="font-size:10px;font-weight:800;color:#0369a1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        待機中：輪っかが1周すると行動・直近ログが更新されます
+        待機中：輪っかが1周すると行動・記憶レポートが更新されます
       </div>
     `;
     bottomPanel.insertBefore(wrap, msgBox);
@@ -186,13 +201,13 @@
       if (line) line.style.color = '#dc2626';
     }
 
-    if (pill && typeof ROBOT !== 'undefined') {
-      const cnt = Math.min(MAX_RECENT_TURNS, Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.length : 0);
+    if (pill) {
+      const mc = getMemoryReportCounts();
       const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
       const statusIcon = (aeSt && aeSt.sleepTurnsLeft > 0) ? '💤'
         : ((aeSt && aeSt.isResting) ? '🍵'
           : ((typeof life !== 'undefined' && life && life.isZone) ? '🔥' : ''));
-      pill.innerText = `${statusIcon}📝 ${cnt}/${MAX_RECENT_TURNS}T`;
+      pill.innerText = `${statusIcon}📝 ${mc.count}/${mc.maxTotal}件`;
     }
     if (line && detailText) line.innerText = detailText;
     syncTimeMachineButtonsUI();
@@ -258,7 +273,6 @@
       return;
     }
 
-    // 睡眠中のAPIスキップターンは通信消費がないため短め間隔で経過させる
     const nextDelay = (ST.lastTurnAudit && ST.lastTurnAudit.skippedSleep)
       ? Math.min(getAutoIntervalMs(), 1800)
       : getAutoIntervalMs();
@@ -291,7 +305,7 @@
     return CORE.buildPerceptionPayload('text', Boolean(ST.lastTurnWasMoving));
   }
 
-  // コピペ中身：system指示文＋日本語送信データ全文＋生返答JSON＋物理結果
+  // コピペ中身：system指示文＋日本語送信データ全文（記憶レポート10件含む）＋生返答JSON＋物理結果
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
     if (!a.hasData) {
