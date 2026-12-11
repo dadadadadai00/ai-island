@@ -94,7 +94,7 @@
     #diary-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 2px 12px; }
     #diary-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; }
 
-    /* 🎒 ロボの持ち物 / 🏪 交換所 / 📦 保管庫（自動思考を止めない軽量ウィンドウ・右上✕なし・下部閉じる） */
+    /* 🎒 ロボの持ち物 / 🏪 交換所 / 📦 保管庫 */
     #modal-bag, #modal-exchange, #modal-storage { background: rgba(15,23,42,0.36); z-index: 45; }
     #modal-bag .modal-content, #modal-exchange .modal-content, #modal-storage .modal-content { overflow: hidden; padding: 12px 14px; gap: 8px; max-width: 370px; }
     .mini-modal-header { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; gap: 8px; }
@@ -158,13 +158,12 @@
     .rig-tab-btn { padding: 7px 5px; border-radius: 9px; font-size: 11px; font-weight: 900; text-align: center; cursor: pointer; color: #64748b; border: 2px solid transparent; transition: all 0.15s; }
     .rig-tab-btn.active { background: #fff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
     .rig-tab-btn.active-danger { background: #fff1f2; color: #be123c; border-color: #f43f5e; box-shadow: 0 2px 6px rgba(244,63,94,0.15); }
-    .expr-list-container { display: flex; flex-direction: column; gap: 6px; max-height: 48vh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 4px 2px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
-    .expr-row { display: flex; align-items: center; gap: 6px; background: #f8fafc; padding: 5px; border-radius: 10px; border: 1.5px solid #e2e8f0; }
+    .expr-list-container { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 48vh; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 4px 2px; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
+    .expr-row { display: flex; align-items: center; background: #f8fafc; padding: 4px; border-radius: 10px; border: 1.5px solid #e2e8f0; }
     .expr-row.selected { border-color: #3b82f6; background: #eff6ff; }
-    .expr-left-btn { width: 118px; flex-shrink: 0; display: flex; align-items: center; gap: 5px; background: #fff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 6px 6px; cursor: pointer; font-size: 11px; font-weight: 900; color: #1e293b; text-align: left; }
+    .expr-left-btn { flex: 1; display: flex; align-items: center; gap: 6px; background: #fff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 7px 8px; cursor: pointer; font-size: 11px; font-weight: 900; color: #1e293b; text-align: left; }
     .expr-row.selected .expr-left-btn { border-color: #2563eb; background: #dbeafe; color: #1e3a8a; }
     .expr-icon { font-size: 17px; flex-shrink: 0; }
-    .expr-right-input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 11px; color: #334155; background: #fff; }
     .modal-footer-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 4px; }
     .lab-panel { background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
     .lab-panel.hidden-tab { background: #fff1f2; border-color: #fda4af; }
@@ -243,7 +242,7 @@
 
 <div id="toast">💾 データを保存したよ</div>
 
-<!-- 🎒 ロボの持ち物モーダル（自動思考を止めない・右上✕なし・1枠最大125個） -->
+<!-- 🎒 ロボの持ち物モーダル -->
 <div class="modal-overlay" id="modal-bag" data-keep-auto="1" style="display:none;">
   <div class="modal-content">
     <div class="mini-modal-header">
@@ -257,7 +256,7 @@
   </div>
 </div>
 
-<!-- 🏪 交換所 取引内容ウィンドウ（自動思考を止めない・右上✕なし・下部閉じる） -->
+<!-- 🏪 交換所 取引内容ウィンドウ -->
 <div class="modal-overlay" id="modal-exchange" data-keep-auto="1" style="display:none;">
   <div class="modal-content">
     <div class="mini-modal-header">
@@ -272,7 +271,7 @@
   </div>
 </div>
 
-<!-- 📦 保管庫 5×5ウィンドウ（自動思考を止めない・右上✕なし・種別無限保管・下部閉じる） -->
+<!-- 📦 保管庫 5×5ウィンドウ -->
 <div class="modal-overlay" id="modal-storage" data-keep-auto="1" style="display:none;">
   <div class="modal-content">
     <div class="mini-modal-header">
@@ -287,7 +286,7 @@
   </div>
 </div>
 
-<!-- 📖 日記帳モーダル（右上✕なし・固定ヘッダー/フッター） -->
+<!-- 📖 日記帳モーダル -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
   <div class="modal-content">
     <div id="diary-fixed-header">
@@ -386,7 +385,7 @@
   </div>
 </div>
 
-<!-- ⚙️ システム設定モーダル（2タブ簡潔構成＋ゾーン機能ON/OFFトグル） -->
+<!-- ⚙️ システム設定モーダル -->
 <div class="modal-overlay" id="modal-settings" style="display:none;">
   <div class="modal-content">
     <div class="modal-close" onclick="closeModal('modal-settings')">✕</div>
@@ -459,7 +458,7 @@
         <div class="setting-group">
           <label class="setting-label">🤖 使う頭脳（Groq自律思考一本・非プロンプト設計）</label>
           <select id="setting-ai-type" class="setting-input locked-dark" disabled>
-            <option value="groq" selected>🟪 Groq 自律思考（データ駆動＋英語送信）</option>
+            <option value="groq" selected>🟪 Groq 自律思考（データ駆動＋日本語送信）</option>
           </select>
         </div>
 
@@ -518,6 +517,7 @@
 <script src="brain.js"></script>
 <script src="action_engine.js"></script>
 <script src="world.js"></script>
+<script src="ai_input.js"></script>
 <script src="ai_api.js"></script>
 <script src="ai_camera.js"></script>
 <script src="ai_core.js"></script>
