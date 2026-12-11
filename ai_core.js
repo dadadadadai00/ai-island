@@ -1,7 +1,9 @@
 // ============================================================================
-// 【新土台 6/6-B：ai_core.js】
+// 【新土台 5/6：ai_core.js】
 // ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)＆再テスト
-// ・入室中フラグ(insideBuildingId)・宝箱状態を含むスナップショット復元に対応
+// ・記憶レポート10件（最近5・重要3・失敗/成功2）を物理結果から自動分類＆保存
+// ・タイムマシン巻き戻し時に memoryReport・insideBuildingId・宝箱状態を完全復元
+// ・キャラの特徴・裏ゲージ停止フラグ(TRAITS_SYSTEM_LOCKED)対応
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -15,7 +17,6 @@
     rotToShortDirName: () => '-'
   };
 
-  const MAX_RECENT_TURNS = 3;
   const TIMEMACHINE_KEY = 'ais_island_timemachine_v6';
   const MAX_TM_HISTORY = 5;
   const tmState = { history: [], pendingReplay: null };
@@ -26,8 +27,29 @@
     throw: '投げる', push: '押す', play: '遊ぶ', rest: '休憩', sleep: '眠る'
   };
 
+  function getMemoryLimits() {
+    return window.MEMORY_LIMITS || { RECENT: 5, IMPORTANT: 3, OUTCOMES: 2 };
+  }
+
   function deepClone(obj) {
     try { return JSON.parse(JSON.stringify(obj)); } catch (e) { return null; }
+  }
+
+  function ensureMemoryReport() {
+    const lim = getMemoryLimits();
+    if (typeof ROBOT === 'undefined' || !ROBOT) {
+      return { recent: [], important: [], outcomes: [] };
+    }
+    if (!ROBOT.memoryReport || typeof ROBOT.memoryReport !== 'object') {
+      ROBOT.memoryReport = { recent: [], important: [], outcomes: [] };
+    }
+    if (!Array.isArray(ROBOT.memoryReport.recent)) ROBOT.memoryReport.recent = [];
+    if (!Array.isArray(ROBOT.memoryReport.important)) ROBOT.memoryReport.important = [];
+    if (!Array.isArray(ROBOT.memoryReport.outcomes)) ROBOT.memoryReport.outcomes = [];
+    ROBOT.memoryReport.recent = ROBOT.memoryReport.recent.filter(Boolean).slice(-lim.RECENT);
+    ROBOT.memoryReport.important = ROBOT.memoryReport.important.filter(Boolean).slice(-lim.IMPORTANT);
+    ROBOT.memoryReport.outcomes = ROBOT.memoryReport.outcomes.filter(Boolean).slice(-lim.OUTCOMES);
+    return ROBOT.memoryReport;
   }
 
   function saveTimeMachineStore() {
@@ -80,6 +102,8 @@
   }
 
   function captureWorldSnapshot() {
+    const lim = getMemoryLimits();
+    const memSnap = deepClone(ensureMemoryReport());
     const robotSnap = (typeof ROBOT !== 'undefined' && ROBOT) ? {
       pos: deepClone(ROBOT.pos || { x: 2, y: 0, z: 2 }),
       rotY: Number.isFinite(ROBOT.rotY) ? ROBOT.rotY : Math.PI,
@@ -96,7 +120,8 @@
       hiddenParams: deepClone(ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
       failStreaks: deepClone(ROBOT.failStreaks || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
       failDebt: deepClone(ROBOT.failDebt || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
-      diaryPages: deepClone(Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.slice(-MAX_RECENT_TURNS) : [])
+      diaryPages: deepClone(Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.slice(-lim.RECENT) : []),
+      memoryReport: memSnap
     } : null;
 
     const lifeSnap = (typeof life !== 'undefined' && life) ? {
@@ -130,6 +155,7 @@
 
   function restoreWorldSnapshot(snap) {
     if (!snap || typeof snap !== 'object') return false;
+    const lim = getMemoryLimits();
 
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;
@@ -151,8 +177,12 @@
       ROBOT.sizeLevel = 'tiny';
       ROBOT.bodyType = 'slim1';
       delete ROBOT.longTermMemory;
-      if (Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = ROBOT.diaryPages.slice(-MAX_RECENT_TURNS);
-      ST.shortTermMemory = deepClone(ROBOT.diaryPages) || [];
+      const rep = ensureMemoryReport();
+      if (!rep.recent.length && Array.isArray(ROBOT.diaryPages) && ROBOT.diaryPages.length) {
+        rep.recent = ROBOT.diaryPages.slice(-lim.RECENT);
+      }
+      ROBOT.diaryPages = deepClone(rep.recent) || [];
+      ST.shortTermMemory = deepClone(rep.recent) || [];
     }
     if (typeof life !== 'undefined' && life && snap.life) {
       life.health = snap.life.health;
@@ -225,7 +255,10 @@
     ST.lastTurnWasMoving = false;
     ST.turnSequenceNo = 0;
     ST.lastTurnAudit.hasData = false;
-    if (typeof ROBOT !== 'undefined') ROBOT.diaryPages = [];
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.diaryPages = [];
+      ROBOT.memoryReport = { recent: [], important: [], outcomes: [] };
+    }
     clearTimeMachine();
   }
 
@@ -297,28 +330,86 @@
     }
   }
 
-  function pushRecentEvent(actionText, resultText, isOk) {
+  // --- 記憶レポート10件（最近5・重要3・失敗/成功2）の自動振り分け ---
+  function recordTurnMemoryReport(actionText, actionRes) {
+    const lim = getMemoryLimits();
+    const rep = ensureMemoryReport();
     const nowTimeStr = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
-    if (!Array.isArray(ROBOT.diaryPages)) ROBOT.diaryPages = [];
     const act = String(actionText || '').trim();
-    const res = String(resultText || '').trim();
-    const last = ROBOT.diaryPages[ROBOT.diaryPages.length - 1];
+    const resText = String((actionRes && actionRes.physicalResult) || '').trim();
+    const isOk = Boolean(actionRes && actionRes.ok);
 
-    if (!isOk && last && last.actionText === act && last.resultText === res) {
-      last.turn = ST.turnSequenceNo;
-      last.time = nowTimeStr;
-      last.repeatCount = (Number(last.repeatCount) || 1) + 1;
-    } else {
-      ROBOT.diaryPages.push({
+    // 1. 最近の記憶（最大5件・同じ失敗の連続は集約）
+    if (resText) {
+      const lastRecent = rep.recent[rep.recent.length - 1];
+      if (!isOk && lastRecent && lastRecent.actionText === act && lastRecent.resultText === resText) {
+        lastRecent.turn = ST.turnSequenceNo;
+        lastRecent.time = nowTimeStr;
+        lastRecent.repeatCount = (Number(lastRecent.repeatCount) || 1) + 1;
+      } else {
+        rep.recent.push({
+          turn: ST.turnSequenceNo,
+          time: nowTimeStr,
+          actionText: act,
+          resultText: resText,
+          repeatCount: 1
+        });
+      }
+      while (rep.recent.length > lim.RECENT) rep.recent.shift();
+    }
+
+    // 2. 重要な記憶（最大3件・実体験から得たルール/発見事実のみ・重複は最新へ更新）
+    const impMemo = String((actionRes && actionRes.importantMemo) || '').trim();
+    if (impMemo) {
+      const dupIdx = rep.important.findIndex(e => String((e && (e.text || e.resultText)) || e || '') === impMemo);
+      if (dupIdx >= 0) rep.important.splice(dupIdx, 1);
+      rep.important.push({
         turn: ST.turnSequenceNo,
         time: nowTimeStr,
-        actionText: act,
-        resultText: res,
+        text: impMemo
+      });
+      while (rep.important.length > lim.IMPORTANT) rep.important.shift();
+    }
+
+    // 3. 失敗・成功の経験（最大2件・大きな成功または失敗の物理結果）
+    const outMemo = String((actionRes && actionRes.outcomeMemo) || '').trim();
+    if (outMemo) {
+      const dupIdx = rep.outcomes.findIndex(e => String((e && (e.text || e.resultText)) || e || '') === outMemo);
+      if (dupIdx >= 0) rep.outcomes.splice(dupIdx, 1);
+      rep.outcomes.push({
+        turn: ST.turnSequenceNo,
+        time: nowTimeStr,
+        kind: 'success',
+        text: outMemo,
         repeatCount: 1
       });
+      while (rep.outcomes.length > lim.OUTCOMES) rep.outcomes.shift();
+    } else if (!isOk && resText) {
+      const failText = act ? `失敗：${act} → ${resText}` : `失敗：${resText}`;
+      const lastOut = rep.outcomes[rep.outcomes.length - 1];
+      if (lastOut && lastOut.kind === 'fail' && lastOut.text === failText) {
+        lastOut.turn = ST.turnSequenceNo;
+        lastOut.time = nowTimeStr;
+        lastOut.repeatCount = (Number(lastOut.repeatCount) || 1) + 1;
+      } else {
+        const dupIdx = rep.outcomes.findIndex(e => e && e.kind === 'fail' && e.text === failText);
+        if (dupIdx >= 0) rep.outcomes.splice(dupIdx, 1);
+        rep.outcomes.push({
+          turn: ST.turnSequenceNo,
+          time: nowTimeStr,
+          kind: 'fail',
+          text: failText,
+          repeatCount: 1
+        });
+      }
+      while (rep.outcomes.length > lim.OUTCOMES) rep.outcomes.shift();
     }
-    while (ROBOT.diaryPages.length > MAX_RECENT_TURNS) ROBOT.diaryPages.shift();
-    ST.shortTermMemory = deepClone(ROBOT.diaryPages) || [];
+
+    // 互換配列の同期
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.diaryPages = deepClone(rep.recent) || [];
+    }
+    ST.shortTermMemory = deepClone(rep.recent) || [];
   }
 
   function handleGameOverIfNeeded(actionRes) {
@@ -334,7 +425,7 @@
     } else {
       ROBOT.emotion = 'sad';
     }
-    if (msgEl) msgEl.innerText = `${reasonLabel}（当日経験と裏ゲージが0にリセットされ、島中央へ戻ります）`;
+    if (msgEl) msgEl.innerText = `${reasonLabel}（当日経験がリセットされ、島中央へ戻ります）`;
     DIARY_LOGS.push(`💀 ${GAME_DAY}日目：${reasonLabel}`);
     if (typeof showToast === 'function') showToast(reasonLabel);
 
@@ -375,7 +466,7 @@
       ? `💤 すやすや眠っているよ…（あと${AE.state.sleepTurnsLeft}ターン・通信お休み中）`
       : '☀️ よく眠れたよ！目が覚めた！';
 
-    pushRecentEvent('眠る', actionRes.physicalResult, true);
+    recordTurnMemoryReport('眠る', actionRes);
     DIARY_LOGS.push(`${isReplay ? '🔁' : '💤'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
 
     const msgEl = document.getElementById('message-box');
@@ -466,7 +557,9 @@
 
     if (AE) {
       AE.updateSixGaugesAndExp(life, actionRes);
-      AE.updateHiddenParamWithStreak(ROBOT, getHiddenFieldForAction(dec.action), Boolean(actionRes.ok));
+      if (!window.TRAITS_SYSTEM_LOCKED) {
+        AE.updateHiddenParamWithStreak(ROBOT, getHiddenFieldForAction(dec.action), Boolean(actionRes.ok));
+      }
     }
 
     const finalEmo = resolveFinalMotion(dec.emotion, actionRes);
@@ -478,7 +571,7 @@
     const actJp = ACTION_JP_MAP[dec.action] || dec.action;
     const dirSuffix = (dec.dir && dec.dir !== 'なし' && ['move', 'dig', 'place', 'throw', 'push'].includes(dec.action))
       ? `(${dec.dir})` : '';
-    pushRecentEvent(`${actJp}${dirSuffix}`, actionRes.physicalResult, Boolean(actionRes.ok));
+    recordTurnMemoryReport(`${actJp}${dirSuffix}`, actionRes);
 
     ST.lastTurnWasMoving = Boolean(actionRes.moved);
     DIARY_LOGS.push(`${isReplay ? '🔁' : '📖'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
@@ -668,7 +761,7 @@
       }
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-        SYS.ui.setTrueLoopState('step1', '① 360°周囲・6ゲージを日本語データへ整理中…');
+        SYS.ui.setTrueLoopState('step1', '① 周囲・状態・記憶レポートを日本語データへ整理中…');
       }
 
       const payload = buildPerceptionPayload('text', isMovingBefore);
@@ -725,7 +818,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '9.1-1x1-doors-chest',
+    version: '9.2-memory-report-10',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
