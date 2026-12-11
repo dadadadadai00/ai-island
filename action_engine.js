@@ -1,7 +1,7 @@
 // ============================================================================
-// 【新土台 5/9：action_engine.js】
+// 【新土台 5/9 改：action_engine.js】
 // ・純粋な5×5×5物理エンジン（攻略ヒント・UNAVAILABLE・東西南北・遠隔透視を全廃）
-// ・360°相対視界（前後左右・斜め・上下／障害物裏不可視／未確認は見た目のみ）
+// ・360°相対視界（前後左右・斜め・上下／障害物裏不可視／未確認は見た目のみ／歩数距離表示）
 // ・move（水中自動泳ぎ・潜る/浮上・上陸統合）＋ interact（調べる・使う1本化）
 // ・睡眠（元気50未満・ターン数決定・自動経過用stepSleepTurn）＆休憩（元気80未満・毎ターン判断）
 // ============================================================================
@@ -15,8 +15,8 @@
     STAIR_MAX_BY_H: [0, 0, 1, 1, 2, 2],
     CRAWL_H_BY_H:   [0, 1, 1, 2, 2, 3],
     MAX_DIVE_TURNS: 3,
-    SLEEP_MAX_ENERGY: 50,   // 睡眠は元気50未満でのみ可
-    REST_MAX_ENERGY:  80,   // 休憩は元気80未満でのみ可
+    SLEEP_MAX_ENERGY: 50,
+    REST_MAX_ENERGY:  80,
     DRINK_FULL_THRESHOLD: 100,
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
@@ -74,7 +74,6 @@
     if (clean === '下') return { rel: '下', dx: 0, dz: 0, dy: -1, rot: rotBase };
     if (clean === 'なし') return { rel: 'なし', dx: 0, dz: 0, dy: 0, rot: rotBase };
     const off = REL_ANGLE_OFFSETS[clean] ?? 0;
-    // Three.js右手系（+Y上）では右回転がマイナス角度
     const worldRot = rotBase - off;
     const dx = Math.round(Math.sin(worldRot));
     const dz = Math.round(Math.cos(worldRot));
@@ -89,7 +88,7 @@
     const rightX = -fwdZ, rightZ = fwdX;
     const fDot = vx * fwdX + vz * fwdZ;
     const rDot = vx * rightX + vz * rightZ;
-    const ang = Math.atan2(rDot, fDot); // 0=前, +PI/2=右, -PI/2=左, ±PI=後
+    const ang = Math.atan2(rDot, fDot);
     const deg = ang * 180 / Math.PI;
     if (deg >= -22.5 && deg < 22.5) return '前';
     if (deg >= 22.5 && deg < 67.5) return '右前';
@@ -101,11 +100,11 @@
     return '後';
   }
 
-  function formatApproxDistance(dist) {
-    if (dist <= 1) return '目の前';
-    if (dist <= 4) return 'すぐ近く';
-    if (dist <= 10) return '少し先';
-    return '遠く';
+  // 触れる距離(1以下)は「目の前」、離れている場合は歩数で明確に伝える
+  function formatStepDistance(dist) {
+    const d = Math.max(0, Math.round(Number(dist) || 0));
+    if (d <= 1) return '目の前';
+    return `${d}歩先`;
   }
 
   function hasTag(itemId, tag) {
@@ -280,7 +279,7 @@
         { id: 'water_bottle', count: 5 }
       ],
       storage: {},
-      confirmedFacilities: {}, // 一度正面で調べて存在を確認した施設のみ
+      confirmedFacilities: {},
       signRead: false,
       inWater: false,
       inSpring: false,
@@ -554,7 +553,7 @@
     const selfRect = VW ? VW.getFootprintRect(pos.x, pos.z, stats.wRank) : { centerWX: 0, centerWZ: 0 };
 
     if (!VW) {
-      return { visible: [], adjacentText: '前:平ら 右:平ら 左:平ら 後:平ら 上:空き 下:地面', drops: [] };
+      return { visible: [], adjacentText: '前:平ら / 右:平ら / 左:平ら / 後:平ら / 上:空 / 下:地面', drops: [] };
     }
 
     const visible = [];
@@ -576,9 +575,9 @@
       }
       if (!inSight) return;
 
-      const distLabel = formatApproxDistance(dist);
+      const distLabel = formatStepDistance(dist);
       if (f.isPlacedSpring) {
-        visible.push(`${relDir}の${distLabel}${heightTag}:湧き水`);
+        visible.push(`${relDir}(${distLabel})${heightTag}:湧き水`);
         return;
       }
 
@@ -588,19 +587,18 @@
       );
 
       if (isFront) {
-        // 正面の目の前に立った時だけ入口と名前・その場の様子がわかる
         if (!AE.state.confirmedFacilities) AE.state.confirmedFacilities = {};
         AE.state.confirmedFacilities[f.id] = true;
         if (f.id === 'exchange') {
           const dep = AE.state.exchangeSoilDeposited || 0;
-          visible.push(`${relDir}の目の前:交換所の入口(預け土:${dep})`);
+          visible.push(`${relDir}(目の前):交換所の入口(預け土:${dep})`);
         } else if (f.id === 'storage') {
-          visible.push(`${relDir}の目の前:保管庫の入口(中身:${getStorageSummaryJa()})`);
+          visible.push(`${relDir}(目の前):保管庫の入口(中身:${getStorageSummaryJa()})`);
         }
       } else if (confirmed[f.id]) {
-        visible.push(`${relDir}の${distLabel}${heightTag}:${f.name}`);
+        visible.push(`${relDir}(${distLabel})${heightTag}:${f.name}`);
       } else {
-        visible.push(`${relDir}の${distLabel}${heightTag}:四角い建物`);
+        visible.push(`${relDir}(${distLabel})${heightTag}:四角い建物`);
       }
     });
 
@@ -620,7 +618,7 @@
         const label = (sDist <= 1 && Math.abs(pos.y - signPos.y) <= stats.hRank)
           ? '文字が書かれた木の板'
           : '木の板';
-        visible.push(`${relDir}の${formatApproxDistance(sDist)}${heightTag}:${label}`);
+        visible.push(`${relDir}(${formatStepDistance(sDist)})${heightTag}:${label}`);
       }
     }
 
@@ -635,7 +633,7 @@
           if (dist > 1 && !VW.hasLineOfSight(pos.x, eyeY, pos.z, x, y + 0.5, z, stats.wRank, 1)) continue;
           const tRect = VW.getFootprintRect(x, z, 1);
           const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
-          visible.push(`${relDir}の${formatApproxDistance(dist)}:光る石の塊`);
+          visible.push(`${relDir}(${formatStepDistance(dist)}):光る石の塊`);
           gemShown++;
         }
       }
@@ -656,10 +654,9 @@
       const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       const meta = ITEM_TAGS[it.id] || { name: it.id };
       const qtyTxt = it.count > 1 ? `×${it.count}` : '';
-      drops.push(`${relDir}の${formatApproxDistance(dist)}:${meta.name}${qtyTxt}`);
+      drops.push(`${relDir}(${formatStepDistance(dist)}):${meta.name}${qtyTxt}`);
     });
 
-    // すぐ近くに散らばった土があるか
     const { minOff, maxOff } = VW.getFootprintBounds(stats.wRank);
     let looseNear = 0;
     for (let ox = minOff - 1; ox <= maxOff + 1; ox++) {
@@ -671,7 +668,7 @@
         }
       }
     }
-    if (looseNear > 0) drops.unshift(`足元付近:崩れた土×${looseNear}`);
+    if (looseNear > 0) drops.unshift(`足元(目の前):崩れた土×${looseNear}`);
 
     // 5. 前・右・左・後・上・下の隣接状況（相対方向・ヒントなし）
     const adjLabels = [];
@@ -726,7 +723,6 @@
       else adjLabels.push(`${rel}:低い(${diff})`);
     });
 
-    // 上と下の感覚
     if (AE.state.inWater) {
       const upTxt = (AE.state.diveDepth || 0) > 0 ? '水中(上に水面)' : '空';
       adjLabels.push(`上:${upTxt}`, '下:海の中');
@@ -737,7 +733,6 @@
       adjLabels.push(`上:${upTxt}`, `下:${underTxt}`);
     }
 
-    // 遠くの海の気配（陸上から周囲360°で海が見える方向を補助的に示す）
     if (!AE.state.inWater) {
       const seaDirs = [];
       ['前', '右', '左', '後'].forEach(rel => {
@@ -755,14 +750,14 @@
       });
       if (seaDirs.length) visible.push(`${seaDirs.join('・')}の先:海`);
     } else {
-      // 海中から見える岸の方向（通常の視界として、距離の数値ガイドは出さない）
+      // 海中から見える岸の方向（数値距離の特別ガイドなし・通常視界のみ）
       const landDirs = [];
       ['前', '右前', '右', '右後', '後', '左後', '左', '左前'].forEach(rel => {
         const wd = relativeDirToWorldDir(rel, rotY);
         for (let d = 1; d <= 14; d++) {
           const sx = pos.x + wd.dx * d, sz = pos.z + wd.dz * d;
           if (VW.isLandXZ(sx, sz)) {
-            landDirs.push(`${rel}の${formatApproxDistance(d)}:島の岸`);
+            landDirs.push(d <= 1 ? `${rel}(目の前):島の岸` : `${rel}の先:島の岸`);
             break;
           }
         }
@@ -1052,7 +1047,7 @@
   }
 
   // --- interact（調べる・使うの1本化：看板・交換所・保管庫・湧き水） ---
-  function runInteractAction(pos, stats, targetRaw, reqN, lifeObj) {
+  function runInteractAction(pos, stats, targetRaw, reqN, lifeObj, dir, baseRotY) {
     const VW = window.VoxelWorld;
     const B = VW.CONST.BLOCK;
 
@@ -1159,7 +1154,6 @@
       const wantTake = tgtStr.includes('取') || tgtStr.includes('出') || tgtStr.toLowerCase().includes('take');
       const specificId = resolveItemAlias(tgtStr);
 
-      // 取り出し指定、または持ち物が空で保管庫に物がある場合は取り出す
       const bagCounts = getBagCountsMap();
       const bagTotal = Object.keys(bagCounts).reduce((a, k) => a + bagCounts[k], 0);
       const stTotal = getStorageTotalCount();
@@ -1189,7 +1183,6 @@
         };
       }
 
-      // 預ける（指定アイテムがあればそれ、なければ土など保管可能な物を預ける）
       if (specificId && countBagItem(specificId) > 0 && hasTag(specificId, '保管できる')) {
         const have = countBagItem(specificId);
         const putCnt = Math.max(1, Math.min(have, reqN > 0 ? reqN : have));
@@ -1245,10 +1238,32 @@
       return executeAction({ action: 'drink', dir: '前', n: 1, target: '湧き水', lifeObj });
     }
 
+    // 6. 水中・壁・空き地の物理事実のみを返す
+    if (AE.state.inWater) {
+      return {
+        ok: false, motionHint: 'swim',
+        actionLabel: '🔍 水中で探ったが何も触れなかった',
+        physicalResult: '水の中を探ってみたが、手の届くものに何も触れなかった'
+      };
+    }
+
+    const useDir = (dir && (dir.dx !== 0 || dir.dz !== 0)) ? dir : relativeDirToWorldDir('前', baseRotY);
+    const edge = VW.getFrontEdgeOffset(useDir.dx, useDir.dz, stats.wRank);
+    const fx = pos.x + edge.ox, fz = pos.z + edge.oz;
+    const frontBlocked = VW.isLandXZ(fx, fz) && VW.isSolid(fx, pos.y, fz);
+
+    if (frontBlocked) {
+      return {
+        ok: false, motionHint: 'look',
+        actionLabel: '🔍 目の前の土や壁に触れたが何も起きなかった',
+        physicalResult: '目の前の土や壁に触れてみたが、特に何も起きなかった'
+      };
+    }
+
     return {
       ok: false, motionHint: 'look',
-      actionLabel: '🔍 周囲を調べたが何も起きなかった',
-      physicalResult: '目の前を調べてみたが、特に何も起きなかった'
+      actionLabel: '🔍 目の前は開けていて何も触れなかった',
+      physicalResult: '目の前は開けていて、手の届くものに何も触れなかった'
     };
   }
 
@@ -1299,7 +1314,7 @@
     if (action !== 'rest') AE.state.isResting = false;
     syncRobotSleepRestFlags();
 
-    const directionalActions = ['move', 'dig', 'place', 'throw', 'push', 'posture'];
+    const directionalActions = ['move', 'interact', 'dig', 'place', 'throw', 'push', 'posture'];
     if (directionalActions.includes(action) && (dir.dx !== 0 || dir.dz !== 0) && typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.rotY = dir.rot;
     }
@@ -1311,12 +1326,11 @@
 
     // 0. interact（調べる・使う1本化）
     if (action === 'interact') {
-      return runInteractAction(pos, stats, target, reqN, lifeObj);
+      return runInteractAction(pos, stats, target, reqN, lifeObj, dir, baseRotY);
     }
 
     // 1. move（陸移動＋水中自動泳ぎ・潜る/浮上・上陸をすべて統合）
     if (action === 'move') {
-      // 水中での上（浮上）・下（潜る）
       if (AE.state.inWater && dir.dy !== 0) {
         if (dir.dy > 0) {
           AE.state.diveDepth = 0; AE.state.diveTurns = 0;
@@ -1433,7 +1447,7 @@
         applyPosToRobot(curX, curY, curZ, curPosture);
         saveState();
 
-        const dmgText = fallDamageTotal > 0 ? `（衝撃で少し痛かった）` : '';
+        const dmgText = fallDamageTotal > 0 ? '（衝撃で少し痛かった）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
         let labelText = `👣 ${dir.rel}へ進んだ${dmgText}`;
         let resultText = `${dir.rel}へ${moved}歩ぶん進んだ${dmgText}${stopText}`;
@@ -1522,7 +1536,7 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dir.rel}を見渡した`, physicalResult: `${dir.rel}のあたりを見渡した` };
     }
 
-    // 3. dig（素手掘り：dirが下なら真下、上なら真上、それ以外は指定方向）
+    // 3. dig（素手掘り）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const maxDig = Math.max(1, Math.min(stats.digQuota, reqN));
