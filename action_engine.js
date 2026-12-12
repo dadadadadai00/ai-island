@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 3/6：action_engine.js（案A 宝箱2ターン分離 ＋ 対象別5パターン選択肢）】
+// 【新土台 1/4：action_engine.js（案A 宝箱2ターン分離 ＋ 5パターン往復ループ対策）】
 // ・1×1×1極小・やせっちょ統一／1ターン移動上限15分割
 // ・宝箱案A：1T目 interact(蓋を開けて中身確認・3秒窓) → 2T目 pickup(箱から取り出し)
-// ・開いた宝箱への place(持ち物を入れる・最大5枠)／到達時の発見フラグ(discoveredChests)
+// ・空の宝箱の選択肢①を「移動」へ変更し、出し入れ重複誘導を削除して20b往復ループを防止
 // ・対象ごとの5パターン選択肢生成(getContextualOptionSets) ※既存actionのみ・ネタバレゼロ
 // ・360°相対視界2段分離(reachable/distant)／裏ゲージ停止フラグ対応
 // ============================================================================
@@ -669,7 +669,7 @@
 
   // ==========================================================================
   // 【対象ごとの5パターン選択肢生成（ai_input.js専用・既存actionのみ）】
-  // ・目の前の対象や持ち物アイテムごとに5つの行動候補を並べてAIへ提示する
+  // ・空の宝箱は「①別の場所へ移動」を先頭にし、出し入れ重複誘導を排除
   // ==========================================================================
   function getContextualOptionSets() {
     const VW = window.VoxelWorld;
@@ -745,21 +745,22 @@
             subject: `${chDir}の${ch.name || '宝箱'}(開・中に${getChestLootSummaryJa(ch)})`,
             options: [
               `①中の${lootName}を取り出す(pickup / target:${lootName})`,
-              `②${bagSampleName}を宝箱へ入れる(place / dir:${chDir} / target:${bagSampleName})`,
+              '②そのままにして別の場所へ移動する(move)',
               `③もう一度中身を見る(interact / dir:${chDir})`,
-              '④そのままにして別の場所へ移動する(move)',
+              '④周囲を見渡す(posture / target:観察)',
               '⑤ひと休みする(rest)'
             ]
           });
         } else {
+          // 空の宝箱は「移動」を①にし、戻す行動を⑤へ下げて出し入れループを防止
           sets.push({
             subject: `${chDir}の空の${ch.name || '宝箱'}(開)`,
             options: [
-              `①${bagSampleName}を宝箱へ入れる(place / dir:${chDir} / target:${bagSampleName})`,
-              '②空のまま別の場所へ移動する(move)',
-              '③周囲を見渡す(posture / target:観察)',
-              '④別の方向の土を掘る(dig)',
-              '⑤気ままに遊ぶ(play)'
+              '①空のまま別の場所へ移動する(move)',
+              '②周囲を見渡す(posture / target:観察)',
+              '③別の方向の土を掘る(dig)',
+              '④気ままに遊ぶ(play)',
+              `⑤${bagSampleName}を宝箱へ戻す(place / dir:${chDir} / target:${bagSampleName})`
             ]
           });
         }
@@ -803,16 +804,14 @@
       }
     }
 
-    // 2. 持ち物アイテムに対する5パターン（最大2種を優先選出：特殊/新規アイテム優先）
+    // 2. 持ち物アイテムに対する5パターン（宝箱への戻し重複を排除）
     const bagMap = getBagCountsMap();
     const itemPriority = ['seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'stone', 'wood', 'oil', 'grass'];
     const heldIds = itemPriority.filter(id => (bagMap[id] || 0) > 0);
     const maxItemSets = sets.length > 0 ? 1 : 2;
-    const hasOpenChestNear = !AE.state.inWater && (typeof VW.findAdjacentChests6 === 'function')
-      && VW.findAdjacentChests6(pos.x, pos.y, pos.z).some(c => c && c.opened);
-    const storePlaceLabel = hasOpenChestNear
-      ? '開いた宝箱へしまう(place)'
-      : (knowStorage ? '保管庫へしまう(place ※保管庫内)' : '空き地へ置いてみる(place)');
+    const altStoreOrExplore = knowStorage
+      ? '保管庫へしまう(place ※保管庫内)'
+      : '周囲を見渡して使い道を探す(posture / target:観察)';
 
     heldIds.slice(0, maxItemSets).forEach(id => {
       const name = ITEM_TAGS[id]?.name || id;
@@ -821,10 +820,10 @@
           subject: `持ち物の${name}`,
           options: [
             `①地面の空き地へ置く(place / target:${name})`,
-            `②遠くへ投げる(throw / target:${name})`,
-            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '②持ったまま別の場所へ運ぶ(move)',
+            `③遠くへ投げる(throw / target:${name})`,
             `④食べられるか試す(eat / target:${name})`,
-            '⑤持ったまま別の場所へ運ぶ(move)'
+            `⑤${altStoreOrExplore}`
           ]
         });
       } else if (id === 'onigiri') {
@@ -832,10 +831,10 @@
           subject: `持ち物の${name}`,
           options: [
             `①食べて空腹を回復する(eat / target:${name})`,
-            `②地面へ置く(place / target:${name})`,
-            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '②非常食として持ったまま移動する(move)',
+            `③地面へ置く(place / target:${name})`,
             `④遠くへ投げる(throw / target:${name})`,
-            '⑤非常食として持ったまま移動する(move)'
+            `⑤${altStoreOrExplore}`
           ]
         });
       } else if (id === 'water_bottle') {
@@ -843,10 +842,10 @@
           subject: `持ち物の${name}`,
           options: [
             `①飲んで水分を回復する(drink / target:${name})`,
-            `②地面へ置く(place / target:${name})`,
-            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '②持ったまま別の場所へ移動する(move)',
+            `③地面へ置く(place / target:${name})`,
             `④遠くへ投げる(throw / target:${name})`,
-            '⑤持ったまま別の場所へ移動する(move)'
+            `⑤${altStoreOrExplore}`
           ]
         });
       } else if (id === 'soil') {
@@ -855,9 +854,9 @@
           options: [
             `①地面へ積む(place / target:${name})`,
             knowExchange ? '②交換所で水やおにぎりと交換する(interact ※交換所内)' : '②使い道を探して移動する(move)',
-            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '③持ったまま別の場所へ運ぶ(move)',
             `④遠くへ投げる(throw / target:${name})`,
-            '⑤持ったまま別の場所へ運ぶ(move)'
+            `⑤${altStoreOrExplore}`
           ]
         });
       } else if (id === 'gem') {
@@ -865,10 +864,10 @@
           subject: `持ち物の${name}`,
           options: [
             knowExchange ? '①交換所で湧き水のもとと交換する(interact ※交換所内)' : '①使い道を探して移動する(move)',
-            `②地面へ置く(place / target:${name})`,
-            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '②大切に持ったまま移動する(move)',
+            `③地面へ置く(place / target:${name})`,
             `④遠くへ投げる(throw / target:${name})`,
-            '⑤大切に持ったまま移動する(move)'
+            `⑤${altStoreOrExplore}`
           ]
         });
       } else if (id === 'spring_item') {
@@ -876,9 +875,9 @@
           subject: `持ち物の${name}`,
           options: [
             `①平らな地面に設置する(place / target:${name})`,
-            `②${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
-            '③設置場所を探して移動する(move)',
-            '④周囲を見渡す(posture / target:観察)',
+            '②設置場所を探して移動する(move)',
+            '③周囲を見渡す(posture / target:観察)',
+            `④${altStoreOrExplore}`,
             '⑤ひと休みする(rest)'
           ]
         });
@@ -887,10 +886,10 @@
           subject: `持ち物の${name}`,
           options: [
             `①地面へ置く(place / target:${name})`,
-            `②遠くへ投げる(throw / target:${name})`,
-            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
-            '④持ったまま移動する(move)',
-            '⑤周囲を見渡す(posture / target:観察)'
+            '②持ったまま別の場所へ移動する(move)',
+            `③遠くへ投げる(throw / target:${name})`,
+            '④周囲を見渡す(posture / target:観察)',
+            `⑤${altStoreOrExplore}`
           ]
         });
       }
@@ -996,7 +995,7 @@
       }
     });
 
-    // 2. 宝箱・木箱グループ（案A：閉 / 開・中身あり / 空を明確に分ける）
+    // 2. 宝箱・木箱グループ（空の宝箱はシンプルに「中身なし」のみ表記）
     (VW.getChests ? VW.getChests() : []).forEach(ch => {
       if (!ch) return;
       const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, ch.x, ch.z, 1);
@@ -1012,7 +1011,7 @@
         const loot = getChestLootList(ch);
         const hint = !ch.opened
           ? 'interactで開けて中身を見る'
-          : (loot.length > 0 ? 'pickupで取り出せる' : '中身なし・placeでしまえる');
+          : (loot.length > 0 ? 'pickupで取り出せる' : '中身なし');
         reachable.push(`${posTag}:${formatChestLabel(ch)}(${hint})`);
         return;
       }
@@ -1274,7 +1273,7 @@
       const ch = VW.getChestAt(nextX, curY, nextZ);
       const loot = getChestLootList(ch);
       if (ch && ch.opened) {
-        return { ok: false, reason: loot.length > 0 ? `目の前に開いた宝箱があって進めなかった（中身はpickupで取れる）` : '目の前に空の宝箱があって進めなかった' };
+        return { ok: false, reason: loot.length > 0 ? '目の前に開いた宝箱があって進めなかった（中身はpickupで取れる）' : '目の前に空の宝箱があって進めなかった' };
       }
       return { ok: false, reason: '目の前に宝箱があって進めなかった（interactで開けて中身を見られる）' };
     }
