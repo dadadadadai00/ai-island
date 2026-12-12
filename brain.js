@@ -2,7 +2,7 @@
 // 【新土台 2/6：brain.js】
 // ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
 // ・日記帳3タブ（レポート：記憶10件＋行動日記 / 今の状態 / キャラの特徴：暗転停止）
-// ・記憶レポート構造 ROBOT.memoryReport（recent:5 / important:3 / outcomes:2）を保持
+// ・宝箱ウィンドウ（横並び5枠・AI確認時は3秒自動閉じ／指タップ時は下部閉じるボタン）
 // ・キャラ体格を極小(tiny)×やせっちょ(slim1)の1×1×1へ固定
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
@@ -503,7 +503,7 @@ async function executeTurn() {
 }
 
 // ============================================================================
-// 🎒 持ち物・🏪 交換所・📦 保管庫 UI共通描画
+// 🎒 持ち物・🧰 宝箱（横並び5枠）・🏪 交換所・📦 保管庫 UI共通描画
 // ============================================================================
 const BAG_ICON_MAP = {
   soil:         { icon: '🟫', label: '土の塊' },
@@ -518,6 +518,95 @@ const BAG_ICON_MAP = {
   oil:          { icon: '🛢️', label: 'オイル' },
   grass:        { icon: '🌿', label: '草ブロック' }
 };
+
+let currentChestModalId = null;
+let chestAutoCloseTimer = null;
+
+function clearChestAutoCloseTimer() {
+  if (chestAutoCloseTimer) {
+    clearTimeout(chestAutoCloseTimer);
+    chestAutoCloseTimer = null;
+  }
+}
+
+function findChestObjById(chestId) {
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getChests !== 'function') return null;
+  const list = VW.getChests();
+  if (!list.length) return null;
+  if (chestId) {
+    const hit = list.find(c => c && c.id === chestId);
+    if (hit) return hit;
+  }
+  return list[0];
+}
+
+function renderChestModal(chestId = currentChestModalId) {
+  const chest = findChestObjById(chestId);
+  const titleEl = document.getElementById('chest-modal-title');
+  const badgeEl = document.getElementById('chest-modal-badge');
+  const gridEl  = document.getElementById('chest-modal-grid');
+  if (!gridEl) return;
+
+  const CHEST_SLOTS = 5;
+  const rawLoot = (chest && Array.isArray(chest.loot)) ? chest.loot.filter(e => e && e.id && Number(e.count) > 0) : [];
+  if (titleEl) titleEl.innerText = `🧰 ${(chest && chest.name) ? chest.name : '宝箱'}の中身`;
+  if (badgeEl) badgeEl.innerText = `${Math.min(CHEST_SLOTS, rawLoot.length)} / ${CHEST_SLOTS}枠`;
+
+  gridEl.innerHTML = '';
+  for (let i = 0; i < CHEST_SLOTS; i++) {
+    const slotEl = document.createElement('div');
+    const entry = rawLoot[i];
+    const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
+    slotEl.className = 'bag-slot' + (entry ? ' chest-filled' : '');
+    if (entry && info) {
+      slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${Math.floor(Number(entry.count))}</span>`;
+      slotEl.title = `${info.label} ×${Math.floor(Number(entry.count))}`;
+    }
+    gridEl.appendChild(slotEl);
+  }
+}
+
+function openChestModal(chestId = null, opts = {}) {
+  closeFanMenu();
+  clearChestAutoCloseTimer();
+
+  const chest = findChestObjById(chestId);
+  if (!chest) return;
+  currentChestModalId = chest.id || null;
+  renderChestModal(currentChestModalId);
+
+  const autoMs = Number(opts && opts.autoCloseMs) || 0;
+  const noteEl = document.getElementById('chest-auto-note');
+  const footEl = document.getElementById('chest-modal-footer');
+  if (autoMs > 0) {
+    if (noteEl) {
+      const sec = Math.max(1, Math.round(autoMs / 1000));
+      noteEl.innerText = `⏱️ ${sec}秒後に自動で閉じます`;
+      noteEl.style.display = 'block';
+    }
+    if (footEl) footEl.style.display = 'none';
+  } else {
+    if (noteEl) noteEl.style.display = 'none';
+    if (footEl) footEl.style.display = 'block';
+  }
+
+  openModal('modal-chest');
+
+  if (autoMs > 0) {
+    chestAutoCloseTimer = setTimeout(() => {
+      chestAutoCloseTimer = null;
+      closeChestModal();
+    }, autoMs);
+  }
+}
+window.openChestModal = openChestModal;
+
+function closeChestModal() {
+  clearChestAutoCloseTimer();
+  closeModal('modal-chest');
+}
+window.closeChestModal = closeChestModal;
 
 function getNormalizedBagSlots() {
   const raw = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
@@ -655,6 +744,10 @@ function syncRobotBagUI() {
   const stModal = document.getElementById('modal-storage');
   if (stModal && (stModal.classList.contains('active') || stModal.style.display === 'flex')) {
     renderStorageModal();
+  }
+  const chModal = document.getElementById('modal-chest');
+  if (chModal && (chModal.classList.contains('active') || chModal.style.display === 'flex')) {
+    renderChestModal(currentChestModalId);
   }
 }
 window.syncRobotBagUI = syncRobotBagUI;
@@ -832,6 +925,7 @@ function openModal(id) {
   if (id === 'modal-bag') renderRobotBagModal();
   if (id === 'modal-exchange') renderExchangeModal();
   if (id === 'modal-storage') renderStorageModal();
+  if (id === 'modal-chest') renderChestModal(currentChestModalId);
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
@@ -855,6 +949,7 @@ function openModal(id) {
 }
 
 function closeModal(id) {
+  if (id === 'modal-chest') clearChestAutoCloseTimer();
   if (typeof activePointers !== 'undefined') activePointers.clear();
   if (typeof isDragging !== 'undefined') isDragging = false;
   const el = document.getElementById(id);
