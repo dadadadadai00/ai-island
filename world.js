@@ -1,6 +1,6 @@
 // ============================================================================
-// 【新土台 4/6：world.js】
-// ・交換所・保管庫を1×1×1サイズへ統一し、屋根上装飾アイテムを全削除
+// 【新土台 3/5：world.js】
+// ・交換所・保管庫を1×1×1サイズへ統一し、上部枠（看板）＆屋根上装飾を完全削除
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
 // ・宝箱(1×1×1)：閉/開描画＋確認済みの宝箱を指タップで横5枠ウィンドウ表示
@@ -715,7 +715,7 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 交換所（1×1×1統一・屋根上アイテム装飾なし・統一ドア自動装着） ---
+// --- 交換所（1×1×1統一・上部枠削除・屋根上装飾なし・統一ドア自動装着） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
@@ -727,8 +727,6 @@ function buildExchangeSpot() {
   const wx = VW.voxelToWorldX(ex.x);
   const wy = VW.voxelToWorldY(Number.isFinite(ex.y) ? ex.y : (ex.baseY || 0));
   const wz = VW.voxelToWorldZ(ex.z);
-  const deposited = (window.ActionEngine && window.ActionEngine.state && Number.isFinite(window.ActionEngine.state.exchangeSoilDeposited))
-    ? window.ActionEngine.state.exchangeSoilDeposited : 0;
 
   const g = new THREE.Group();
   g.position.set(wx, wy, wz);
@@ -742,29 +740,19 @@ function buildExchangeSpot() {
   const faces = Array.isArray(ex.entrances) && ex.entrances.length ? ex.entrances : ['E'];
   faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0xf59e0b));
 
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 88;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = 'rgba(255, 251, 235, 0.96)';
-  ctx.strokeStyle = '#d97706'; ctx.lineWidth = 6;
-  ctx.fillRect(4, 4, 248, 80); ctx.strokeRect(4, 4, 248, 80);
-  ctx.fillStyle = '#92400e'; ctx.font = 'bold 22px sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(`🏪 交換所 (土${deposited}/5)`, 128, 30);
-  ctx.fillStyle = '#0369a1'; ctx.font = 'bold 18px sans-serif';
-  ctx.fillText('タップで取引一覧', 128, 60);
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(0.76, 0.26, 1);
-  sign.position.set(0, 0.42, 0.06);
-  sign.visible = humanLabelsVisible;
-  humanLabelSprites.push(sign);
-  g.add(sign);
+  // スマホの指タップで反応しやすい不可視ヒットボックス
+  const hitBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.28, 0.26, 0.28),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  hitBox.position.y = 0.13;
+  g.add(hitBox);
 
   tagFacilityClickable(g, 'exchange');
   exchangeSpotGroup.add(g);
 }
 
-// --- 保管庫（1×1×1統一・屋根上アイテム装飾なし・統一ドア自動装着） ---
+// --- 保管庫（1×1×1統一・上部枠削除・屋根上装飾なし・統一ドア自動装着） ---
 const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
@@ -776,11 +764,6 @@ function buildStorageSpot() {
   const wx = VW.voxelToWorldX(st.x);
   const wy = VW.voxelToWorldY(Number.isFinite(st.y) ? st.y : (st.baseY || 0));
   const wz = VW.voxelToWorldZ(st.z);
-
-  const stObj = (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.storage)
-    ? window.ActionEngine.state.storage : {};
-  const kindKeys = Object.keys(stObj).filter(k => (stObj[k] || 0) > 0);
-  const totalQty = kindKeys.reduce((acc, k) => acc + Math.floor(Number(stObj[k]) || 0), 0);
 
   const g = new THREE.Group();
   g.position.set(wx, wy, wz);
@@ -796,23 +779,13 @@ function buildStorageSpot() {
   const faces = Array.isArray(st.entrances) && st.entrances.length ? st.entrances : ['E'];
   faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0x64748b));
 
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 88;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = 'rgba(241, 245, 249, 0.96)';
-  ctx.strokeStyle = '#475569'; ctx.lineWidth = 6;
-  ctx.fillRect(4, 4, 248, 80); ctx.strokeRect(4, 4, 248, 80);
-  ctx.fillStyle = '#0f172a'; ctx.font = 'bold 22px sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('📦 保管庫（無限）', 128, 30);
-  ctx.fillStyle = '#334155'; ctx.font = 'bold 19px sans-serif';
-  ctx.fillText(`${kindKeys.length}種 / 計${totalQty}個`, 128, 60);
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
-  sign.scale.set(0.76, 0.26, 1);
-  sign.position.set(0, 0.72, -0.06);
-  sign.visible = humanLabelsVisible;
-  humanLabelSprites.push(sign);
-  g.add(sign);
+  // スマホの指タップで反応しやすい不可視ヒットボックス
+  const hitBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.28, 0.26, 0.28),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  hitBox.position.y = 0.13;
+  g.add(hitBox);
 
   tagFacilityClickable(g, 'storage');
   storageSpotGroup.add(g);
