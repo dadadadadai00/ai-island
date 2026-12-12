@@ -1,10 +1,11 @@
 // ============================================================================
-// 【新土台 5/6：world.js】
+// 【新土台 4/6：world.js】
 // ・交換所・保管庫を1×1×1サイズへ統一し、屋根上装飾アイテムを全削除
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
-// ・テスト用宝箱(1×1×1)を3D描画：未開封(閉)／開封済(蓋がパカッと開いて残存)
-// ・睡眠(💤)・休憩(🍵)吹き出し／AI撮影時ラベル非表示／3D骨組み＆20種モーション維持
+// ・宝箱(1×1×1)：閉/開描画＋確認済みの宝箱を指タップで横5枠ウィンドウ表示
+// ・頭上吹き出し：イベント吹き出し(🧰 宝箱発見! 等)＋睡眠(💤)・休憩(🍵)吹き出し
+// ・AI撮影時ラベル非表示／3D骨組み＆20種モーション維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -33,6 +34,9 @@ window.setHumanLabelsVisible = function(isVisible) {
   humanLabelsVisible = Boolean(isVisible);
   for (let i = 0; i < humanLabelSprites.length; i++) {
     if (humanLabelSprites[i]) humanLabelSprites[i].visible = humanLabelsVisible;
+  }
+  if (typeof eventBubbleSprite !== 'undefined' && eventBubbleSprite) {
+    eventBubbleSprite.visible = humanLabelsVisible && eventBubbleState.active && (performance.now() < eventBubbleState.expiresAt);
   }
 };
 
@@ -308,6 +312,9 @@ function startNextQueuedStep() {
       ROBOT.bulbEmotion = null;
       if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
       if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      if (typeof arrival.onArrival === 'function') {
+        try { arrival.onArrival(); } catch (e) {}
+      }
       scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
     }
     return false;
@@ -353,6 +360,7 @@ window.playRobotTurnMotion = function(opts = {}) {
   const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
   const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
   const keepEmotion = Boolean(opts.keepEmotion);
+  const onArrival = (typeof opts.onArrival === 'function') ? opts.onArrival : null;
 
   if (rawPath.length > 0 && VW) {
     walkQueue = rawPath.map(st => {
@@ -374,7 +382,7 @@ window.playRobotTurnMotion = function(opts = {}) {
     });
     walkBatchTotalSteps = walkQueue.length;
     isWalkingSteps = true;
-    pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion };
+    pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion, onArrival };
     ROBOT.emotion = 'normal';
     ROBOT.bulbEmotion = null;
     startNextQueuedStep();
@@ -389,6 +397,9 @@ window.playRobotTurnMotion = function(opts = {}) {
   syncRobotVisibility(null, 1);
   if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  if (onArrival) {
+    try { onArrival(); } catch (e) {}
+  }
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
 };
 
@@ -602,10 +613,13 @@ scene.add(translucentSubMesh);
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
-function tagFacilityClickable(rootObj, facilityType) {
+function tagFacilityClickable(rootObj, facilityType, extraData = null) {
   rootObj.traverse(obj => {
     obj.userData = obj.userData || {};
     obj.userData.facilityClick = facilityType;
+    if (extraData && typeof extraData === 'object') {
+      Object.assign(obj.userData, extraData);
+    }
   });
 }
 
@@ -635,7 +649,6 @@ function attachUnifiedEntrance(parentGroup, faceKey, awningHex = 0xf59e0b) {
   const rotMap = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 };
   sideGroup.rotation.y = rotMap[faceKey] ?? (Math.PI / 2);
 
-  // 1×1×1（0.20立方）の側面に収まる統一ドア・ひさし・足元マット
   const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.128, 0.014), frameMat);
   doorFrame.position.set(0, 0.064, 0.096);
   const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.114, 0.016), doorMat);
@@ -720,7 +733,6 @@ function buildExchangeSpot() {
   const g = new THREE.Group();
   g.position.set(wx, wy, wz);
 
-  // 1×1×1（0.20立方）の建物本体＋屋根のみ（装飾アイテムなし）
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.168, 0.194), new THREE.MeshLambertMaterial({ color: 0xd97706 }));
   body.position.y = 0.084;
   const roof = new THREE.Mesh(new THREE.BoxGeometry(0.206, 0.032, 0.206), new THREE.MeshLambertMaterial({ color: 0xfef3c7 }));
@@ -730,7 +742,6 @@ function buildExchangeSpot() {
   const faces = Array.isArray(ex.entrances) && ex.entrances.length ? ex.entrances : ['E'];
   faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0xf59e0b));
 
-  // 人間用ラベル（AIカメラ撮影時のみ非表示）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -774,7 +785,6 @@ function buildStorageSpot() {
   const g = new THREE.Group();
   g.position.set(wx, wy, wz);
 
-  // 1×1×1（0.20立方）の建物本体＋屋根のみ（装飾アイテムなし）
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.168, 0.194), new THREE.MeshLambertMaterial({ color: 0x475569 }));
   body.position.y = 0.084;
   const band = new THREE.Mesh(new THREE.BoxGeometry(0.200, 0.026, 0.200), new THREE.MeshLambertMaterial({ color: 0x94a3b8 }));
@@ -786,7 +796,6 @@ function buildStorageSpot() {
   const faces = Array.isArray(st.entrances) && st.entrances.length ? st.entrances : ['E'];
   faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0x64748b));
 
-  // 人間用ラベル（AIカメラ撮影時のみ非表示）
   const c = document.createElement('canvas');
   c.width = 256; c.height = 88;
   const ctx = c.getContext('2d');
@@ -809,7 +818,7 @@ function buildStorageSpot() {
   storageSpotGroup.add(g);
 }
 
-// --- 宝箱・木箱グループ（1×1×1統一・開封で蓋がパカッと開いたまま残存） ---
+// --- 宝箱・木箱グループ（1×1×1統一・開封で蓋がパカッと開いたまま残存・指タップ対応） ---
 const chestGroup = new THREE.Group();
 scene.add(chestGroup);
 
@@ -822,6 +831,7 @@ function buildChests() {
   const lidMat    = new THREE.MeshLambertMaterial({ color: 0xb45309 });
   const goldMat   = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
   const insideMat = new THREE.MeshLambertMaterial({ color: 0x1c1917 });
+  const hitMat    = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
   const rotMap    = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 };
 
   VW.getChests().forEach(ch => {
@@ -834,7 +844,6 @@ function buildChests() {
     );
     g.rotation.y = rotMap[ch.facing || 'W'] ?? (-Math.PI / 2);
 
-    // 宝箱下箱（1×1×1サイズ内）
     const baseBox = new THREE.Mesh(new THREE.BoxGeometry(0.176, 0.108, 0.144), woodMat);
     baseBox.position.y = 0.054;
     const trimL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.112, 0.148), goldMat);
@@ -847,7 +856,6 @@ function buildChests() {
     clasp.position.set(0, 0.094, 0.074);
     g.add(baseBox, trimL, trimR, hollow, clasp);
 
-    // 蓋ピボット（後ろ上端を軸にパカッと開く）
     const lidPivot = new THREE.Group();
     lidPivot.position.set(0, 0.108, -0.072);
     const lidBody = new THREE.Mesh(new THREE.BoxGeometry(0.180, 0.054, 0.148), lidMat);
@@ -859,9 +867,16 @@ function buildChests() {
     lidPivot.add(lidBody, lidBandL, lidBandR);
 
     if (ch.opened) {
-      lidPivot.rotation.x = -Math.PI * 0.62; // 蓋が開いた状態で残る
+      lidPivot.rotation.x = -Math.PI * 0.62;
     }
     g.add(lidPivot);
+
+    // スマホの指タップでも反応しやすい不可視ヒットボックス
+    const hitBox = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.26, 0.30), hitMat);
+    hitBox.position.y = 0.12;
+    g.add(hitBox);
+
+    tagFacilityClickable(g, 'chest', { chestId: ch.id || 'chest_test_1' });
     chestGroup.add(g);
   });
 }
@@ -1161,8 +1176,86 @@ statusBubbleSprite.visible = false;
 statusBubbleSprite.renderOrder = 20;
 robotGroup.add(statusBubbleSprite);
 
+// --- 頭上イベント吹き出し（「🧰 宝箱発見！」など一時表示テキスト） ---
+function makeSpeechBubbleTexture(labelText, borderHex = '#d97706', bgHex = 'rgba(255, 251, 235, 0.98)', textHex = '#92400e') {
+  const c = document.createElement('canvas');
+  c.width = 360; c.height = 116;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 360, 116);
+
+  const rx = 12, ry = 10, rw = 336, rh = 76, r = 24;
+  ctx.fillStyle = bgHex;
+  ctx.strokeStyle = borderHex;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(rx + r, ry);
+  ctx.lineTo(rx + rw - r, ry);
+  ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + r);
+  ctx.lineTo(rx + rw, ry + rh - r);
+  ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - r, ry + rh);
+  ctx.lineTo(196, ry + rh);
+  ctx.lineTo(180, ry + rh + 24);
+  ctx.lineTo(164, ry + rh);
+  ctx.lineTo(rx + r, ry + rh);
+  ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - r);
+  ctx.lineTo(rx, ry + r);
+  ctx.quadraticCurveTo(rx, ry, rx + r, ry);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = textHex;
+  ctx.font = 'bold 34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(labelText || ''), 180, ry + rh / 2 + 1);
+  return new THREE.CanvasTexture(c);
+}
+
+const eventBubbleMat = new THREE.SpriteMaterial({ map: makeSpeechBubbleTexture('🧰 宝箱発見！'), transparent: true, depthTest: false });
+const eventBubbleSprite = new THREE.Sprite(eventBubbleMat);
+eventBubbleSprite.scale.set(0.92, 0.30, 1);
+eventBubbleSprite.visible = false;
+eventBubbleSprite.renderOrder = 25;
+robotGroup.add(eventBubbleSprite);
+
+const eventBubbleState = { active: false, expiresAt: 0, text: '' };
+
+function showRobotSpeechBubble(text, durationMs = 3200) {
+  const msg = String(text || '').trim();
+  if (!msg) return;
+  if (eventBubbleState.text !== msg) {
+    if (eventBubbleMat.map && typeof eventBubbleMat.map.dispose === 'function') {
+      eventBubbleMat.map.dispose();
+    }
+    eventBubbleMat.map = makeSpeechBubbleTexture(msg);
+    eventBubbleMat.needsUpdate = true;
+    eventBubbleState.text = msg;
+  }
+  eventBubbleState.active = true;
+  eventBubbleState.expiresAt = performance.now() + Math.max(800, Number(durationMs) || 3200);
+  eventBubbleSprite.visible = humanLabelsVisible;
+}
+window.showRobotSpeechBubble = showRobotSpeechBubble;
+
 let currentStatusBubbleMode = 'none';
 function updateRobotStatusBubble(t, sSpec) {
+  const headTopY = 0.95 * (sSpec ? sSpec.scaleY : 0.20) + 0.24;
+
+  if (eventBubbleState.active) {
+    if (performance.now() >= eventBubbleState.expiresAt) {
+      eventBubbleState.active = false;
+      eventBubbleSprite.visible = false;
+    } else {
+      eventBubbleSprite.visible = humanLabelsVisible;
+      const floatY = Math.sin(t * 4.2) * 0.025;
+      eventBubbleSprite.position.set(0, headTopY + 0.08 + floatY, 0);
+      statusBubbleSprite.visible = false;
+      currentStatusBubbleMode = 'none';
+      return;
+    }
+  }
+
   const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
   const isSleeping = Boolean((ROBOT && ROBOT.sleepTurnsLeft > 0) || (aeSt && aeSt.sleepTurnsLeft > 0));
   const isResting  = !isSleeping && Boolean((ROBOT && ROBOT.isResting) || (aeSt && aeSt.isResting));
@@ -1178,8 +1271,7 @@ function updateRobotStatusBubble(t, sSpec) {
     statusBubbleMat.needsUpdate = true;
     currentStatusBubbleMode = nextMode;
   }
-  statusBubbleSprite.visible = true;
-  const headTopY = 0.95 * (sSpec ? sSpec.scaleY : 0.20) + 0.24;
+  statusBubbleSprite.visible = humanLabelsVisible;
   const floatY = Math.sin(t * 2.6) * 0.035;
   const pulse = 0.30 + Math.sin(t * 2.2) * 0.025;
   statusBubbleSprite.position.set(0, headTopY + floatY, 0);
@@ -1792,7 +1884,7 @@ function updateRobotUnifiedAnimation(t) {
 }
 
 // ============================================================================
-// 【カメラ描画制御】
+// 【カメラ描画制御・建物＆宝箱タップ】
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
@@ -1811,15 +1903,30 @@ function tryOpenFacilityByTap(clientX, clientY) {
   facilityPointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   facilityRaycaster.setFromCamera(facilityPointerNdc, activeCamera);
 
-  const hits = facilityRaycaster.intersectObjects([exchangeSpotGroup, storageSpotGroup], true);
+  const hits = facilityRaycaster.intersectObjects([exchangeSpotGroup, storageSpotGroup, chestGroup], true);
   for (let i = 0; i < hits.length; i++) {
-    const kind = hits[i].object && hits[i].object.userData && hits[i].object.userData.facilityClick;
+    const ud = (hits[i].object && hits[i].object.userData) ? hits[i].object.userData : null;
+    const kind = ud ? ud.facilityClick : null;
     if (kind === 'exchange' && typeof window.openExchangeModal === 'function') {
       window.openExchangeModal();
       return true;
     }
     if (kind === 'storage' && typeof window.openStorageModal === 'function') {
       window.openStorageModal();
+      return true;
+    }
+    if (kind === 'chest') {
+      const VW = window.VoxelWorld;
+      const chestId = ud.chestId || 'chest_test_1';
+      const ch = (VW && typeof VW.getChests === 'function')
+        ? VW.getChests().find(c => c && c.id === chestId) : null;
+      if (ch && ch.opened) {
+        if (typeof window.openChestModal === 'function') {
+          window.openChestModal(ch.id); // 下部の「閉じる」ボタン表示・自動クローズなし
+        }
+      } else if (typeof showToast === 'function') {
+        showToast('🧰 キャラが宝箱を調べると中身を見られるよ');
+      }
       return true;
     }
   }
@@ -2052,7 +2159,7 @@ function updateEnvironmentAndUI() {
   if (timeEl) timeEl.innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
 }
 
-// --- ボタン・カメラ操作＆建物タップ ---
+// --- ボタン・カメラ操作＆建物・宝箱タップ ---
 document.getElementById('cam-ground-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
   camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
