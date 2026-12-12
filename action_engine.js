@@ -1,6 +1,9 @@
 // ============================================================================
-// 【新土台：action_engine.js（空宝箱の遠距離除外・掘削面表記・満腹80制限・休憩調整）】
+// 【新土台：action_engine.js（土の直接回収・真下積み禁止・凹み投棄対応）】
 // ・1×1×1極小・やせっちょ統一／1ターン移動上限15分割
+// ・digで掘った土は持ち物に空きがあれば直接回収（満杯時のみ左→右→後に積み上げ／削った穴へ戻す）
+// ・自分の真下/真上へのplace積み上げを禁止（隣の凹み・下部穴空間へのplace/throwは可）
+// ・throwで目の前が壁のときに自分の足元へ落ちないよう防止
 // ・中身が空の開いた宝箱は「遠くに見える」から除外＆選択肢の「戻す」を撤廃
 // ・未開/中身ありの宝箱は周囲1マス(斜め含む)到達で自動停止（軸ズレ素通り防止）
 // ・足元と隣で掘削可能な面のみ(土)を明記＆通常時の周囲地面5選択肢にdigを1枠含める
@@ -964,9 +967,9 @@
         sets.push({
           subject: `持ち物の${name}`,
           options: [
-            `①地面の空き地へ置く(place / target:${name})`,
+            `①隣の空き地へ置く(place / target:${name})`,
             '②持ったまま別の場所へ運ぶ(move)',
-            `③遠くへ投げる(throw / target:${name})`,
+            `③遠くや凹みへ投げる(throw / target:${name})`,
             `④食べられるか試す(eat / target:${name})`,
             `⑤${altStoreOrExplore}`
           ]
@@ -977,8 +980,8 @@
           options: [
             `①お腹が空いたら食べて満腹度を回復する(eat / target:${name})`,
             '②非常食として持ったまま移動する(move)',
-            `③地面へ置く(place / target:${name})`,
-            `④遠くへ投げる(throw / target:${name})`,
+            `③隣の空き地へ置く(place / target:${name})`,
+            `④遠くや凹みへ投げる(throw / target:${name})`,
             `⑤${altStoreOrExplore}`
           ]
         });
@@ -988,8 +991,8 @@
           options: [
             `①飲んで水分を回復する(drink / target:${name})`,
             '②持ったまま別の場所へ移動する(move)',
-            `③地面へ置く(place / target:${name})`,
-            `④遠くへ投げる(throw / target:${name})`,
+            `③隣の空き地へ置く(place / target:${name})`,
+            `④遠くや凹みへ投げる(throw / target:${name})`,
             `⑤${altStoreOrExplore}`
           ]
         });
@@ -997,10 +1000,10 @@
         sets.push({
           subject: `持ち物の${name}`,
           options: [
-            `①地面へ積む(place / target:${name})`,
+            `①隣の空き地や凹みへ積む(place / target:${name})`,
             knowExchange ? '②交換所で水やおにぎりと交換する(interact ※交換所内)' : '②使い道を探して移動する(move)',
             '③持ったまま別の場所へ運ぶ(move)',
-            `④遠くへ投げる(throw / target:${name})`,
+            `④遠くや凹みへ投げ捨てる(throw / target:${name})`,
             `⑤${altStoreOrExplore}`
           ]
         });
@@ -1010,7 +1013,7 @@
           options: [
             knowExchange ? '①交換所で湧き水のもとと交換する(interact ※交換所内)' : '①使い道を探して移動する(move)',
             '②大切に持ったまま移動する(move)',
-            `③地面へ置く(place / target:${name})`,
+            `③隣の空き地へ置く(place / target:${name})`,
             `④遠くへ投げる(throw / target:${name})`,
             `⑤${altStoreOrExplore}`
           ]
@@ -1019,7 +1022,7 @@
         sets.push({
           subject: `持ち物の${name}`,
           options: [
-            `①平らな地面に設置する(place / target:${name})`,
+            `①隣の平らな地面に設置する(place / target:${name})`,
             '②設置場所を探して移動する(move)',
             '③周囲を見渡す(posture / target:観察)',
             `④${altStoreOrExplore}`,
@@ -1030,9 +1033,9 @@
         sets.push({
           subject: `持ち物の${name}`,
           options: [
-            `①地面へ置く(place / target:${name})`,
+            `①隣の空き地へ置く(place / target:${name})`,
             '②持ったまま別の場所へ運ぶ(move)',
-            `③遠くへ投げる(throw / target:${name})`,
+            `③遠くや凹みへ投げる(throw / target:${name})`,
             '④周囲を見渡す(posture / target:観察)',
             `⑤${altStoreOrExplore}`
           ]
@@ -1619,28 +1622,26 @@
     return list;
   }
 
-  function findScatterLandingSpot(dugX, dugZ, px, py, pz) {
+  // 持ち物が満杯のときだけ、左→右→後の順で隣1マスに土を積める場所を探す（自分の真下は不可）
+  function findFullBagSoilStackSpot(px, py, pz, baseRotY, stats) {
     const VW = window.VoxelWorld;
-    const candidates = [];
-    for (let ox = -2; ox <= 2; ox++) {
-      for (let oz = -2; oz <= 2; oz++) {
-        const cx = px + ox, cz = pz + oz;
-        if (!VW.isLandXZ(cx, cz)) continue;
-        if (cx === px && cz === pz) continue;
-        if (cx === dugX && cz === dugZ) continue;
-        if (VW.isSolid(cx, py, cz)) continue;
-        const fy = VW.findFloorBelowCell(cx, py + 1, cz);
-        if (!VW.inBounds(cx, fy, cz) || VW.isSolid(cx, fy, cz)) continue;
-        if (VW.isSpringBlock(cx, fy - 1, cz) || VW.isBuilding(cx, fy - 1, cz) || (VW.isChestBlock && VW.isChestBlock(cx, fy - 1, cz))) continue;
-        const looseCnt = countLooseSoilStackAt(cx, fy, cz);
-        const distFromDug = Math.hypot(cx - dugX, cz - dugZ);
-        const distFromPlayer = Math.abs(ox) + Math.abs(oz);
-        candidates.push({ x: cx, y: fy, z: cz, score: looseCnt * 10 + distFromPlayer * 2.5 + distFromDug });
-      }
+    const B = VW.CONST.BLOCK;
+    const order = ['左', '右', '後'];
+    for (let i = 0; i < order.length; i++) {
+      const wd = relativeDirToWorldDir(order[i], baseRotY);
+      const cx = px + wd.dx;
+      const cz = pz + wd.dz;
+      if (cx === px && cz === pz) continue;
+      if (!VW.isLandXZ(cx, cz)) continue;
+      if (VW.isBuilding(cx, py, cz) || (VW.isChestBlock && VW.isChestBlock(cx, py, cz)) || (VW.isSignBlock && VW.isSignBlock(cx, py, cz))) continue;
+      const fy = VW.findFloorBelowCell(cx, py + stats.digReach + 1, cz);
+      if (!VW.inBounds(cx, fy, cz) || VW.isSolid(cx, fy, cz)) continue;
+      const belowBlk = VW.get(cx, fy - 1, cz);
+      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING) continue;
+      if (countLooseSoilStackAt(cx, fy, cz) >= stats.maxStackHeight) continue;
+      return { x: cx, y: fy, z: cz, rel: order[i] };
     }
-    if (!candidates.length) return null;
-    candidates.sort((a, b) => a.score - b.score);
-    return candidates[0];
+    return null;
   }
 
   function settleFloatingWorldItems() {
@@ -2404,7 +2405,7 @@
       return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dir.rel}を見渡した`, physicalResult: `${dir.rel}のあたりをじっくり観察した` };
     }
 
-    // 3. dig
+    // 3. dig（持ち物に空きがあれば直接回収／満杯時のみ左→右→後に積み上げ or 削った穴へ戻す）
     if (action === 'dig') {
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       const maxDig = Math.max(1, Math.min(stats.digQuota, reqN));
@@ -2416,7 +2417,7 @@
 
       let hitProtected = false, hitBuilding = false, hitSpring = false, hitSign = false, hitChest = false;
       let dugCount = 0, overheadDugCount = 0;
-      let baggedCount = 0, scatteredCount = 0;
+      let baggedCount = 0, stackedCount = 0, returnedCount = 0;
       let gemsBagged = 0, gemsDropped = 0;
       let usedMode = primaryMode;
       const dugSoils = [];
@@ -2503,13 +2504,27 @@
         }
       }
 
+      const rotAfterDig = (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : baseRotY;
       dugSoils.forEach(t => {
-        const spot = findScatterLandingSpot(t.x, t.z, pos.x, curY, pos.z);
-        if (spot) { VW.set(spot.x, spot.y, spot.z, B.LOOSE_SOIL); scatteredCount++; }
-        else if (addBagItem('soil', 1) > 0) baggedCount++;
-        else {
+        // 空きがあれば持ち物へ直接追加
+        if (addBagItem('soil', 1) > 0) {
+          baggedCount++;
+          return;
+        }
+        // 満杯時のみ：左→右→後の順で隣1マスへ積み上げ（自分の真下には積まない）
+        const stackSpot = findFullBagSoilStackSpot(pos.x, curY, pos.z, rotAfterDig, stats);
+        if (stackSpot) {
+          VW.set(stackSpot.x, stackSpot.y, stackSpot.z, B.LOOSE_SOIL);
+          stackedCount++;
+          return;
+        }
+        // 隣も塞がっていれば、自分の真下でない場合に限り削った穴へ戻す
+        if (t.x !== pos.x || t.z !== pos.z) {
           const fy = VW.findFloorBelowCell(t.x, Math.max(t.y, curY) + 1, t.z);
-          if (VW.inBounds(t.x, fy, t.z) && !VW.isSolid(t.x, fy, t.z)) VW.set(t.x, fy, t.z, B.LOOSE_SOIL);
+          if (VW.inBounds(t.x, fy, t.z) && !VW.isSolid(t.x, fy, t.z)) {
+            VW.set(t.x, fy, t.z, B.LOOSE_SOIL);
+            returnedCount++;
+          }
         }
       });
 
@@ -2522,8 +2537,9 @@
       const notes = [];
       if (gemsBagged > 0) notes.push(`宝石を${gemsBagged}個掘り出した`);
       if (gemsDropped > 0) notes.push(`宝石を${gemsDropped}個掘り出したが持ちきれず落ちた`);
-      if (scatteredCount > 0) notes.push(`土が周囲へ${scatteredCount}個転がった`);
-      if (baggedCount > 0) notes.push(`土を${baggedCount}個手に入れた`);
+      if (baggedCount > 0) notes.push(`土を${baggedCount}個持ち物に入れた`);
+      if (stackedCount > 0) notes.push(`持ち物がいっぱいで土を周囲へ${stackedCount}個積んだ`);
+      if (returnedCount > 0) notes.push(`持ち物がいっぱいで土を削った穴へ${returnedCount}個戻した`);
       if (collapsedSprings > 0) notes.push('足場が崩れて湧き水が消えてしまった');
       if (digDropSub > 0) notes.push(underFallDmg > 0 ? '足場が抜けて落ちて少し痛かった' : '足場が抜けて下へ降りた');
       if (overheadDmg > 0) notes.push('上から土をかぶって痛かった');
@@ -2542,7 +2558,7 @@
       };
     }
 
-    // 4. place（開いた宝箱へしまう／保管庫室内なら預け入れ／空き地へ置く）
+    // 4. place（開いた宝箱へしまう／保管庫室内なら預け入れ／隣の空き地・凹みへ置く。真下積み禁止）
     if (action === 'place') {
       if (insideBldNow) {
         if (insideBldNow.id === 'storage') {
@@ -2599,6 +2615,19 @@
         }
       }
 
+      // 自分の真下・真上への設置／積み上げは禁止（隣の凹みや穴空間は許可）
+      if (tx === pos.x && tz === pos.z) {
+        saveState();
+        const isDown = (useDir.dy || 0) < 0;
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: isDown ? '🚫 真下には積めなかった' : '🚫 自分の足元・真上には置けなかった',
+          physicalResult: isDown
+            ? '自分の真下には物を置いたり積んだりできなかった（前・右・左・後など隣1マスの空き地や凹みへ置く必要がある）'
+            : '自分の足元や真上には物を置けなかった（前・右・左・後など隣1マスへ置く必要がある）'
+        };
+      }
+
       if (!VW.isLandXZ(tx, tz)) {
         saveState();
         return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${useDir.rel}は海の上で置けなかった`, physicalResult: `${useDir.rel}は海の上なので置けなかった` };
@@ -2651,10 +2680,11 @@
         removeBagItem('soil', 1);
         VW.set(tx, floorY, tz, B.LOOSE_SOIL);
         saveState();
+        const inHollow = floorY < pos.y;
         return {
           ok: true, energyCost: 2, motionHint: 'place',
-          actionLabel: `🟫 ${useDir.rel}へ土を積んだ`,
-          physicalResult: `${useDir.rel}へ土を1つ積んだ`
+          actionLabel: inHollow ? `🟫 ${useDir.rel}の凹みへ土を入れた` : `🟫 ${useDir.rel}へ土を積んだ`,
+          physicalResult: inHollow ? `${useDir.rel}の凹みに土を1つ入れた` : `${useDir.rel}へ土を1つ積んだ`
         };
       }
 
@@ -2753,7 +2783,7 @@
       };
     }
 
-    // 6. throw / push
+    // 6. throw / push（凹み・下部穴空間への投げ捨てOK。目の前が壁で自分足元になる場合は不可）
     if (action === 'throw' || action === 'push') {
       const useDir = (dir.dx === 0 && dir.dz === 0) ? relativeDirToWorldDir('前', baseRotY) : dir;
       if (action === 'throw') {
@@ -2764,7 +2794,6 @@
           saveState();
           return { ok: false, motionHint: 'idle', actionLabel: '🎯 投げられるものを持っていない', physicalResult: '持ち物に投げられるものがなかった' };
         }
-        removeBagItem(itemId, 1);
         const meta = ITEM_TAGS[itemId] || { name: itemId };
         let lx = pos.x, lz = pos.z;
         for (let step = 1; step <= stats.throwMaxDist; step++) {
@@ -2773,16 +2802,32 @@
           if (VW.isLandXZ(tx, tz) && VW.isSolid(tx, pos.y, tz)) break;
           lx = tx; lz = tz;
         }
+        // 目の前が壁などで1歩も飛ばず自分の位置になる場合は、真下積み防止のため投げ失敗にする
+        if (lx === pos.x && lz === pos.z) {
+          saveState();
+          return {
+            ok: false, motionHint: 'throw',
+            actionLabel: `🎯 ${useDir.rel}は塞がっていて投げられなかった`,
+            physicalResult: `${useDir.rel}の目の前が塞がっていて${meta.name}を投げられなかった`
+          };
+        }
+        removeBagItem(itemId, 1);
+        let droppedInHollow = false;
         if (VW.isLandXZ(lx, lz)) {
           const fy = VW.findFloorBelowCell(lx, pos.y + 2, lz);
           const bl = VW.get(lx, fy - 1, lz);
           if (VW.inBounds(lx, fy, lz) && !VW.isSolid(lx, fy, lz) && bl !== B.SPRING && bl !== B.BUILDING && bl !== B.CHEST) {
             if (itemId === 'soil') VW.set(lx, fy, lz, B.LOOSE_SOIL);
             else VW.addItem(itemId, lx, fy, lz, 1);
+            if (fy < pos.y) droppedInHollow = true;
           }
         }
         saveState();
-        return { ok: true, energyCost: 4, thirstCost: 1, motionHint: 'throw', actionLabel: `🎯 ${useDir.rel}へ${meta.name}を投げた`, physicalResult: `${meta.name}を${useDir.rel}へ投げた` };
+        return {
+          ok: true, energyCost: 4, thirstCost: 1, motionHint: 'throw',
+          actionLabel: droppedInHollow ? `🎯 ${useDir.rel}の凹みへ${meta.name}を投げ捨てた` : `🎯 ${useDir.rel}へ${meta.name}を投げた`,
+          physicalResult: droppedInHollow ? `${meta.name}を${useDir.rel}の凹み（下の空間）へ投げ捨てた` : `${meta.name}を${useDir.rel}へ投げた`
+        };
       }
 
       const px = pos.x + useDir.dx, pz = pos.z + useDir.dz;
