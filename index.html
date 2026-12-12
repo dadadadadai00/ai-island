@@ -53,6 +53,26 @@
     }
     .gauge-box.health-hit-flash { animation: healthHitFlash 0.42s ease-in-out 3; }
 
+    @keyframes facilityFlashPulse {
+      0%, 100% { border-color: #f59e0b; background: #fef3c7; box-shadow: 0 0 0 0 rgba(245,158,11,0.0); }
+      50%      { border-color: #ea580c; background: #fde68a; box-shadow: 0 0 12px rgba(245,158,11,0.85); }
+    }
+    @keyframes storageSlotFlashPulse {
+      0%, 100% { border-color: #0284c7; background: #e0f2fe; box-shadow: 0 0 0 0 rgba(2,132,199,0.0); }
+      50%      { border-color: #f59e0b; background: #fef08a; box-shadow: 0 0 12px rgba(245,158,11,0.9); }
+    }
+    .exchange-trade-row.flash-active,
+    .mini-modal-badge.flash-active {
+      animation: facilityFlashPulse 0.5s ease-in-out infinite !important;
+      border-width: 2px;
+    }
+    .bag-slot.flash-active,
+    .storage-grid.flash-active {
+      animation: storageSlotFlashPulse 0.5s ease-in-out infinite !important;
+      border-style: solid !important;
+      border-width: 2px !important;
+    }
+
     .robot-status-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding-top: 5px; border-top: 1px solid #f1f5f9; gap: 6px; flex-wrap: nowrap; }
     .status-left-group { display: flex; align-items: center; gap: 5px; flex-shrink: 1; min-width: 0; }
     .status-right-group { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
@@ -132,7 +152,6 @@
     .exchange-trade-side { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-weight: 900; color: #1e293b; }
     .exchange-trade-sub { font-size: 10px; font-weight: 700; color: #64748b; }
     .exchange-trade-arrow { font-size: 15px; font-weight: 900; color: #d97706; flex-shrink: 0; }
-    .exchange-note-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px; font-size: 10.5px; font-weight: 700; color: #475569; line-height: 1.4; }
 
     #modal-settings .modal-content { overflow: hidden; padding-bottom: 12px; }
     .settings-tab-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 12px; flex-shrink: 0; }
@@ -290,15 +309,14 @@
   </div>
 </div>
 
-<!-- 🏪 交換所 取引内容ウィンドウ -->
+<!-- 🏪 交換所ウィンドウ -->
 <div class="modal-overlay" id="modal-exchange" data-keep-auto="1" style="display:none;">
   <div class="modal-content">
     <div class="mini-modal-header">
-      <div class="modal-title">🏪 交換所（取引内容）</div>
+      <div class="modal-title">🏪 交換所</div>
       <span class="mini-modal-badge amber" id="exchange-deposit-badge">預け土 0 / 5</span>
     </div>
     <div class="exchange-trade-list" id="exchange-trade-list"></div>
-    <div class="exchange-note-box">※ドアのある面から中に入ると取引できます。</div>
     <div class="mini-modal-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-exchange')">閉じる</button>
     </div>
@@ -309,11 +327,10 @@
 <div class="modal-overlay" id="modal-storage" data-keep-auto="1" style="display:none;">
   <div class="modal-content">
     <div class="mini-modal-header">
-      <div class="modal-title">📦 保管庫（種別・無限）</div>
+      <div class="modal-title">📦 保管庫</div>
       <span class="mini-modal-badge slate" id="storage-modal-summary">0種 / 計0個</span>
     </div>
     <div class="storage-grid" id="storage-modal-grid"></div>
-    <div class="exchange-note-box">※ドアのある面から中に入ると全アイテムを預け・取り出しできます。</div>
     <div class="mini-modal-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-storage')">閉じる</button>
     </div>
