@@ -1,7 +1,7 @@
 // ============================================================================
-// 【新土台 3/4：ai_core.js（タイムマシン ◀戻す / ■再テスト / ▶進む 対応）】
+// 【新土台 5/5：ai_core.js（交換所・保管庫3秒点滅連動 ＋ タイムマシン ◀ / ■ / ▶）】
 // ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)往復＆再テスト
-// ・afterSnapshot＋redoStack保存により、戻しすぎた時にAPI消費なしで1ターン進める(forwardOneTurn)
+// ・交換所(flashExchangeKey)／保管庫(flashStorageItemId)の取引・入出庫時に該当枠を3秒点滅
 // ・宝箱発見時の頭上吹き出し(🧰 宝箱発見!)を移動到着時(onArrival)へ連動
 // ・宝箱interact/place時に横並び5枠ウィンドウを3秒自動クローズで表示
 // ・記憶レポート10件（最近5・重要3・失敗/成功2）を物理結果から自動分類＆保存
@@ -601,7 +601,7 @@
       );
     }
 
-    // 到着・実行後イベント演出（宝箱発見吹き出し／横5枠ウィンドウ3秒自動閉じ）
+    // 到着・実行後イベント演出（宝箱発見吹き出し／横5枠ウィンドウ3秒自動閉じ／交換所・保管庫3秒点滅）
     const onArrivalEvents = () => {
       if (actionRes && actionRes.chestDiscovered && typeof window.showRobotSpeechBubble === 'function') {
         const cName = actionRes.chestDiscovered.name || '宝箱';
@@ -609,6 +609,12 @@
       }
       if (actionRes && actionRes.openChestAutoModal && typeof window.openChestModal === 'function') {
         window.openChestModal(actionRes.openChestAutoModal, { autoCloseMs: 3000 });
+      }
+      if (actionRes && actionRes.flashExchangeKey && typeof window.triggerExchangeFlash === 'function') {
+        window.triggerExchangeFlash(actionRes.flashExchangeKey, 3000);
+      }
+      if (actionRes && actionRes.flashStorageItemId && typeof window.triggerStorageFlash === 'function') {
+        window.triggerStorageFlash(actionRes.flashStorageItemId, 3000);
       }
     };
 
@@ -897,7 +903,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '9.4-tm-forward-loopfix',
+    version: '9.5-facility-flash-diagfix',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
