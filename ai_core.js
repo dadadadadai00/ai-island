@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 5/6：ai_core.js】
+// 【新土台 6/6：ai_core.js（案A 宝箱演出・吹き出し＆3秒窓連動）】
 // ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)＆再テスト
+// ・宝箱発見時の頭上吹き出し(🧰 宝箱発見!)を移動到着時(onArrival)へ連動
+// ・宝箱interact/place時に横並び5枠ウィンドウを3秒自動クローズで表示
 // ・記憶レポート10件（最近5・重要3・失敗/成功2）を物理結果から自動分類＆保存
-// ・タイムマシン巻き戻し時に memoryReport・insideBuildingId・宝箱状態を完全復元
 // ・キャラの特徴・裏ゲージ停止フラグ(TRAITS_SYSTEM_LOCKED)対応
 // ============================================================================
 (function initAiCoreModule() {
@@ -157,6 +158,8 @@
     if (!snap || typeof snap !== 'object') return false;
     const lim = getMemoryLimits();
 
+    if (typeof window.closeChestModal === 'function') window.closeChestModal();
+
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;
     ST.turnSequenceNo = Number.isFinite(snap.turnSequenceNo) ? snap.turnSequenceNo : 0;
@@ -292,7 +295,7 @@
       push: 'push', throw: 'swing_h', play: 'fun', look: 'peek',
       jump: 'joy', swim: 'swing_h', dive: 'swing_h',
       scramble_climb: 'struggle', struggle: 'struggle', blocked: 'anger',
-      joy: 'joy', sleep: 'sleep', rest: 'normal'
+      joy: 'joy', surprise: 'surprise', sleep: 'sleep', rest: 'normal'
     };
     const mapped = hintToPose[hint] || 'normal';
     return (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[mapped]) ? mapped : 'normal';
@@ -405,7 +408,6 @@
       while (rep.outcomes.length > lim.OUTCOMES) rep.outcomes.shift();
     }
 
-    // 互換配列の同期
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.diaryPages = deepClone(rep.recent) || [];
     }
@@ -590,12 +592,30 @@
       );
     }
 
+    // 到着・実行後イベント演出（宝箱発見吹き出し／横5枠ウィンドウ3秒自動閉じ）
+    const onArrivalEvents = () => {
+      if (actionRes && actionRes.chestDiscovered && typeof window.showRobotSpeechBubble === 'function') {
+        const cName = actionRes.chestDiscovered.name || '宝箱';
+        window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200);
+      }
+      if (actionRes && actionRes.openChestAutoModal && typeof window.openChestModal === 'function') {
+        window.openChestModal(actionRes.openChestAutoModal, { autoCloseMs: 3000 });
+      }
+    };
+
     if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
     if (typeof window.playRobotTurnMotion === 'function') {
-      window.playRobotTurnMotion({ stepPath, finalEmotion: finalEmo, holdMs: 5000, keepEmotion });
+      window.playRobotTurnMotion({
+        stepPath,
+        finalEmotion: finalEmo,
+        holdMs: 5000,
+        keepEmotion,
+        onArrival: onArrivalEvents
+      });
     } else {
       ROBOT.emotion = finalEmo;
       ROBOT.bulbEmotion = null;
+      onArrivalEvents();
     }
     if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
@@ -761,7 +781,7 @@
       }
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-        SYS.ui.setTrueLoopState('step1', '① 周囲・状態・記憶レポートを日本語データへ整理中…');
+        SYS.ui.setTrueLoopState('step1', '① 周囲・状態・選択肢・記憶レポートを日本語データへ整理中…');
       }
 
       const payload = buildPerceptionPayload('text', isMovingBefore);
@@ -818,7 +838,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '9.2-memory-report-10',
+    version: '9.3-chest-phaseA-options5',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
