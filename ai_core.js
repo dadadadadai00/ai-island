@@ -1,6 +1,7 @@
 // ============================================================================
-// 【新土台 6/6：ai_core.js（案A 宝箱演出・吹き出し＆3秒窓連動）】
-// ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)＆再テスト
+// 【新土台 3/4：ai_core.js（タイムマシン ◀戻す / ■再テスト / ▶進む 対応）】
+// ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)往復＆再テスト
+// ・afterSnapshot＋redoStack保存により、戻しすぎた時にAPI消費なしで1ターン進める(forwardOneTurn)
 // ・宝箱発見時の頭上吹き出し(🧰 宝箱発見!)を移動到着時(onArrival)へ連動
 // ・宝箱interact/place時に横並び5枠ウィンドウを3秒自動クローズで表示
 // ・記憶レポート10件（最近5・重要3・失敗/成功2）を物理結果から自動分類＆保存
@@ -20,7 +21,7 @@
 
   const TIMEMACHINE_KEY = 'ais_island_timemachine_v6';
   const MAX_TM_HISTORY = 5;
-  const tmState = { history: [], pendingReplay: null };
+  const tmState = { history: [], redoStack: [], pendingReplay: null };
 
   const ACTION_JP_MAP = {
     move: '移動', interact: '調べる・使う', dig: '掘る', place: '置く',
@@ -56,6 +57,7 @@
   function saveTimeMachineStore() {
     const payload = {
       history: tmState.history.slice(-MAX_TM_HISTORY),
+      redoStack: tmState.redoStack.slice(-MAX_TM_HISTORY),
       pendingReplay: tmState.pendingReplay || null
     };
     const store = (typeof safeStorage !== 'undefined') ? safeStorage : (typeof localStorage !== 'undefined' ? localStorage : null);
@@ -63,11 +65,13 @@
     try {
       store.setItem(TIMEMACHINE_KEY, JSON.stringify(payload));
     } catch (e) {
-      while (payload.history.length > 1) {
-        payload.history.shift();
+      while (payload.history.length > 1 || payload.redoStack.length > 1) {
+        if (payload.history.length > 1) payload.history.shift();
+        else if (payload.redoStack.length > 1) payload.redoStack.shift();
         try {
           store.setItem(TIMEMACHINE_KEY, JSON.stringify(payload));
           tmState.history = payload.history;
+          tmState.redoStack = payload.redoStack;
           return;
         } catch (e2) {}
       }
@@ -82,6 +86,7 @@
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.history)) tmState.history = parsed.history.slice(-MAX_TM_HISTORY);
+      if (parsed && Array.isArray(parsed.redoStack)) tmState.redoStack = parsed.redoStack.slice(-MAX_TM_HISTORY);
       if (parsed && parsed.pendingReplay && typeof parsed.pendingReplay === 'object') tmState.pendingReplay = parsed.pendingReplay;
       const latest = tmState.pendingReplay || tmState.history[tmState.history.length - 1];
       if (latest && latest.auditLite && !ST.lastTurnAudit.hasData) {
@@ -95,6 +100,7 @@
 
   function clearTimeMachine() {
     tmState.history = [];
+    tmState.redoStack = [];
     tmState.pendingReplay = null;
     const store = (typeof safeStorage !== 'undefined') ? safeStorage : (typeof localStorage !== 'undefined' ? localStorage : null);
     if (store) {
@@ -515,11 +521,12 @@
       actionId: 'sleep', dirName: 'なし', nVal: 1, targetVal: '-',
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
       thoughtText,
-      actionLabel: `${isReplay ? '🔁[再テスト] ' : ''}${actionRes.actionLabel}`,
+      actionLabel: `${isReplay ? '■[再テスト] ' : ''}${actionRes.actionLabel}`,
       physicalResult: actionRes.physicalResult, error: ''
     };
 
     if (!isReplay && beforeSnapshot) {
+      const afterSnapshot = captureWorldSnapshot();
       const auditLite = Object.assign({}, ST.lastTurnAudit, { beforeImageUrl: null, afterImageUrl: null });
       tmState.history.push({
         turnNo: ST.turnSequenceNo,
@@ -528,6 +535,7 @@
         savedAt: auditNowTime,
         isSleepSkip: true,
         beforeSnapshot,
+        afterSnapshot,
         decision: { action: 'sleep', dir: 'なし', n: 1, target: 'なし', emotion: 'normal', thought: thoughtText },
         resMeta: { modelId: '睡眠中（API通信スキップ）', raw: '-' },
         systemText: '',
@@ -535,6 +543,7 @@
         auditLite
       });
       while (tmState.history.length > MAX_TM_HISTORY) tmState.history.shift();
+      tmState.redoStack = [];
       tmState.pendingReplay = null;
       saveTimeMachineStore();
     }
@@ -576,10 +585,10 @@
     recordTurnMemoryReport(`${actJp}${dirSuffix}`, actionRes);
 
     ST.lastTurnWasMoving = Boolean(actionRes.moved);
-    DIARY_LOGS.push(`${isReplay ? '🔁' : '📖'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
+    DIARY_LOGS.push(`${isReplay ? '■' : '📖'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
 
     const msgEl = document.getElementById('message-box');
-    const replayPrefix = isReplay ? '🔁[再テスト] ' : '';
+    const replayPrefix = isReplay ? '■[再テスト] ' : '';
     if (msgEl) msgEl.innerText = thoughtText;
 
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
@@ -587,7 +596,7 @@
       SYS.ui.setTrueLoopState(
         'step3',
         isReplay
-          ? `🔁 再テスト完了(${resMeta.modelId || '-'})！${zoneNote}`
+          ? `■ 再テスト完了(${resMeta.modelId || '-'})！${zoneNote}`
           : `③ 輪っか成功(${resMeta.modelId || '-'})！${zoneNote}`
       );
     }
@@ -650,6 +659,7 @@
     };
 
     if (!isReplay && beforeSnapshot) {
+      const afterSnapshot = captureWorldSnapshot();
       const auditLite = Object.assign({}, ST.lastTurnAudit, { beforeImageUrl: null, afterImageUrl: null });
       tmState.history.push({
         turnNo: ST.turnSequenceNo,
@@ -658,6 +668,7 @@
         savedAt: auditNowTime,
         isSleepSkip: false,
         beforeSnapshot,
+        afterSnapshot,
         decision: deepClone(dec),
         resMeta: { modelId: resMeta.modelId || '-', raw: resMeta.raw || JSON.stringify(dec) },
         systemText: payload.systemText || '',
@@ -665,6 +676,7 @@
         auditLite
       });
       while (tmState.history.length > MAX_TM_HISTORY) tmState.history.shift();
+      tmState.redoStack = [];
       tmState.pendingReplay = null;
       saveTimeMachineStore();
     }
@@ -675,7 +687,8 @@
 
   function getTimeMachineStatus() {
     const latest = tmState.history[tmState.history.length - 1] || null;
-    const rep = tmState.pendingReplay || latest;
+    const nextRedo = tmState.redoStack[tmState.redoStack.length - 1] || null;
+    const rep = tmState.pendingReplay || latest || nextRedo;
     const formatEntry = (e) => {
       if (!e) return '';
       if (e.isSleepSkip) return `第${e.turnNo}T(睡眠)`;
@@ -685,21 +698,35 @@
     };
     return {
       historyCount: tmState.history.length,
+      redoCount: tmState.redoStack.length,
       maxHistory: MAX_TM_HISTORY,
+      canRewind: tmState.history.length > 0,
+      canForward: tmState.redoStack.length > 0,
       hasReplay: Boolean(rep && rep.beforeSnapshot && rep.decision),
       latestLabel: formatEntry(latest),
+      forwardLabel: formatEntry(nextRedo),
       replayLabel: formatEntry(rep)
     };
   }
 
+  // ◀ 1ターン戻す（redoStackへ積んで ▶ で戻せるようにする）
   function rewindOneTurn() {
     if (!tmState.history.length) {
       return { ok: false, message: '戻せる控えターンがまだありません（1ターン進めると自動保存されます）' };
     }
     const entry = tmState.history.pop();
-    const ok = restoreWorldSnapshot(entry.beforeSnapshot);
-    if (!ok) return { ok: false, message: 'スナップショットの復元に失敗しました' };
+    if (!entry.afterSnapshot) {
+      entry.afterSnapshot = captureWorldSnapshot();
+    }
 
+    const ok = restoreWorldSnapshot(entry.beforeSnapshot);
+    if (!ok) {
+      tmState.history.push(entry);
+      return { ok: false, message: 'スナップショットの復元に失敗しました' };
+    }
+
+    tmState.redoStack.push(entry);
+    while (tmState.redoStack.length > MAX_TM_HISTORY) tmState.redoStack.shift();
     tmState.pendingReplay = entry;
     saveTimeMachineStore();
 
@@ -709,23 +736,55 @@
 
     const msgEl = document.getElementById('message-box');
     const actName = (entry.decision && entry.decision.action) ? entry.decision.action : '-';
-    if (msgEl) msgEl.innerText = `直前の判断（${actName}）を実行する前の状態へ巻き戻しました。👁️通信レポートから「🔁 再テスト」または「⚡ 今すぐ考える」を実行できます。`;
+    if (msgEl) msgEl.innerText = `◀ 第${entry.turnNo}ターン（${actName}）の開始前へ戻しました。通信レポートの ▶ で進めるか、■ で再テストできます。`;
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-      SYS.ui.setTrueLoopState('idle', `⏪ 第${entry.turnNo}T開始前へ巻き戻し完了（再テスト待機中）`);
+      SYS.ui.setTrueLoopState('idle', `◀ 第${entry.turnNo}T開始前へ戻しました（戻${tmState.history.length} / 進${tmState.redoStack.length}）`);
     }
-    return { ok: true, turnNo: entry.turnNo, message: `⏪ 第${entry.turnNo}ターン開始前へ戻しました（残${tmState.history.length}件）` };
+    return { ok: true, turnNo: entry.turnNo, message: `◀ 第${entry.turnNo}ターン開始前へ戻しました` };
   }
 
-  function replayLastDecision() {
-    let entry = tmState.pendingReplay;
-    if (!entry) {
-      if (!tmState.history.length) return { ok: false, message: '再テストできる直前のターンがまだありません' };
-      entry = tmState.history.pop();
-      tmState.pendingReplay = entry;
-      saveTimeMachineStore();
+  // ▶ 1ターン進む（戻しすぎた分をAPI消費なしで進める）
+  function forwardOneTurn() {
+    if (!tmState.redoStack.length) {
+      return { ok: false, message: '進められるターンがありません（◀ で戻した分だけ進めます）' };
     }
+    const entry = tmState.redoStack.pop();
+    if (!entry.afterSnapshot) {
+      tmState.redoStack.push(entry);
+      return { ok: false, message: '進める先のスナップショットがありません' };
+    }
+
+    const ok = restoreWorldSnapshot(entry.afterSnapshot);
+    if (!ok) {
+      tmState.redoStack.push(entry);
+      return { ok: false, message: 'スナップショットの復元に失敗しました' };
+    }
+
+    tmState.history.push(entry);
+    while (tmState.history.length > MAX_TM_HISTORY) tmState.history.shift();
+    tmState.pendingReplay = entry;
+    saveTimeMachineStore();
+
+    if (entry.auditLite) {
+      ST.lastTurnAudit = Object.assign({}, ST.lastTurnAudit, entry.auditLite, { hasData: true });
+    }
+
+    const msgEl = document.getElementById('message-box');
+    const actName = (entry.decision && entry.decision.action) ? entry.decision.action : '-';
+    if (msgEl) msgEl.innerText = `▶ 第${entry.turnNo}ターン（${actName}）実行後の状態へ進みました。`;
+    if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+      SYS.ui.setTrueLoopState('idle', `▶ 第${entry.turnNo}T後へ進みました（戻${tmState.history.length} / 進${tmState.redoStack.length}）`);
+    }
+    return { ok: true, turnNo: entry.turnNo, message: `▶ 第${entry.turnNo}ターン後へ進みました` };
+  }
+
+  // ■ 直前ターンを再テスト（履歴件数を壊さずAPI消費なしで物理再実行）
+  function replayLastDecision() {
+    const entry = tmState.pendingReplay
+      || tmState.history[tmState.history.length - 1]
+      || tmState.redoStack[tmState.redoStack.length - 1];
     if (!entry || !entry.beforeSnapshot || !entry.decision) {
-      return { ok: false, message: '再テスト用データが不足しています' };
+      return { ok: false, message: '再テストできるターンがまだありません' };
     }
 
     restoreWorldSnapshot(entry.beforeSnapshot);
@@ -748,7 +807,7 @@
     return {
       ok: Boolean(out && out.ok),
       turnNo: entry.turnNo,
-      message: `🔁 第${entry.turnNo}ターン（${entry.decision.action || '-'}）を再テストしました`
+      message: `■ 第${entry.turnNo}ターン（${entry.decision.action || '-'}）を再テストしました`
     };
   }
 
@@ -838,11 +897,12 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '9.3-chest-phaseA-options5',
+    version: '9.4-tm-forward-loopfix',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
     rewindOneTurn,
+    forwardOneTurn,
     replayLastDecision,
     clearTimeMachine,
     openVisionMonitor: (tab) => SYS.ui && SYS.ui.openVisionMonitor(tab),
@@ -856,6 +916,6 @@
 
   SYS.core = {
     buildPerceptionPayload, setEnabled, setVisionMode, resetPhysicalHistory, runTurn,
-    getTimeMachineStatus, rewindOneTurn, replayLastDecision, clearTimeMachine
+    getTimeMachineStatus, rewindOneTurn, forwardOneTurn, replayLastDecision, clearTimeMachine
   };
 })();
