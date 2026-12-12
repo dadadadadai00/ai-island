@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 2/2：ai_input.js（20b空振り対策・統一版）】
+// 【新土台 5/6：ai_input.js（案A 宝箱2ターン分離 ＋ 対象別5パターン選択肢）】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
 // ・周囲情報を「手が届く(隣・足元・室内)」と「遠くに見える(移動が必要)」の2段へ分離
-// ・全行動を「行動(効果 / 使える条件)」の統一書式で提示し、20bの空振りを防止
+// ・目の前の対象や持ち物アイテムごとの「5パターン選択肢」をAIへ送信し分析・判断させる
 // ・日記帳レポート10件（最近5 / 重要3 / 失敗・成功2）を送信・特徴停止フラグ対応
 // ・ネタバレゼロ（未発見要素・UNAVAILABLE・計算式・東西南北・絶対座標・過去thoughtなし）
 // ============================================================================
@@ -32,18 +32,18 @@
 
     REL_DIRS: ['前', '右前', '右', '右後', '後', '左後', '左', '左前', '上', '下', 'なし'],
 
-    // 全行動を「行動ID(効果 / 使える条件)」で統一
+    // 全行動を「行動ID(効果 / 使える条件)」で統一（案A対応）
     ACTIONS: [
       'move(移動・ドア入室 / dir方向へ最大n=15歩)',
-      'interact(調べる・使う / 手が届く対象のみ・離れた物には届かない)',
+      'interact(調べる・使う / 手が届く対象のみ・宝箱は蓋を開けて中身確認・離れた物には届かない)',
       'dig(掘る / 隣1マスの土や光る石のみ)',
-      'place(置く・積む / 持ち物を隣1マスの空き地へ・保管庫内は預け入れ)',
-      'pickup(拾う / 足元・隣1マスの落ち物のみ)',
+      'place(置く・積む・しまう / 持ち物を隣1マスの空き地や開いた宝箱へ・保管庫内は預け入れ)',
+      'pickup(拾う・取り出す / 開いた宝箱の中身や足元・隣1マスの落ち物のみ)',
       'eat(食べる / 持ち物か足元に食べ物がある時)',
       'drink(飲む / 水分100未満かつ水ボトルか隣の湧き水がある時)',
-      'posture(姿勢変更 / targetに立ち・しゃがみ・座り・ジャンプのいずれか)',
+      'posture(姿勢変更・観察 / targetに立ち・しゃがみ・座り・ジャンプ・観察のいずれか)',
       'throw(投げる / 持ち物をdir方向へ投げる)',
-      'push(押す / 隣1マスの積まれた土のみ)',
+      'push(押す / 隣1マスの積まれた土や箱など)',
       'play(遊ぶ / いつでも可・気分回復)',
       'rest(休憩 / 元気80未満・陸地のみ)',
       'sleep(眠る / 元気50未満・陸地のみ・nでターン数)'
@@ -69,8 +69,8 @@
 
   function buildSystemPrompt() {
     return [
-      '今の状態・周囲の状況・記憶レポートをもとに次の1行動を決め、JSONオブジェクト1個のみ出力する。',
-      '物理ルール: 「遠くに見える」対象にはinteractやpickupが届かないため先にmoveで近づく。建物はドア前でmoveすると中に入れる。同じ失敗を繰り返さない。',
+      '今の状態・周囲の状況・対象ごとの選択肢(5パターン)・記憶レポートを分析して次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+      '物理ルール: 「遠くに見える」対象にはinteractやpickupが届かないため先にmoveで近づく。宝箱はinteractで蓋を開けて中身確認し、次ターンでpickupすると取り出せる。建物はドア前でmoveすると中に入れる。同じ失敗を繰り返さない。',
       '方角はすべて自分から見た相対方向（前/右前/右/右後/後/左後/左/左前/上/下/なし）で選ぶ。',
       '使えるaction: ' + INPUT_CONFIG.ACTIONS.join(' / '),
       'emotionは5種から選ぶ: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)',
@@ -177,6 +177,21 @@
     ];
   }
 
+  // 対象ごとの5パターン選択肢をAIへ送信
+  function getOptionSetsLines() {
+    const eng = window.ActionEngine;
+    if (!eng || typeof eng.getContextualOptionSets !== 'function') return [];
+    const sets = eng.getContextualOptionSets();
+    if (!Array.isArray(sets) || !sets.length) return [];
+
+    const lines = ['[対象ごとの選択肢(5パターン)]'];
+    sets.forEach(s => {
+      if (!s || !s.subject || !Array.isArray(s.options) || !s.options.length) return;
+      lines.push(`・${s.subject}: ${s.options.join(' / ')}`);
+    });
+    return lines.length > 1 ? lines : [];
+  }
+
   function formatMemoryEntry(item) {
     if (!item) return '';
     if (typeof item === 'string') return item.trim();
@@ -237,6 +252,7 @@
     blocks.push(
       getBagLine(),
       ...getSurroundingsLines(),
+      ...getOptionSetsLines(),
       ...getMemoryReportLines()
     );
     return blocks.join('\n');
@@ -293,6 +309,8 @@
     const valid = ['move', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
     if (valid.includes(s)) return s;
     if (s === 'swim') return 'move';
+    if (s === 'look' || s === 'observe' || s === 'watch') return 'posture';
+    if (s === 'get' || s === 'loot' || s === 'grab') return 'pickup';
     if (s === 'read' || s === 'exchange' || s === 'store' || s === 'take' || s === 'use' || s === 'check' || s === 'open') return 'interact';
     return 'move';
   }
