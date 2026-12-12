@@ -1,10 +1,11 @@
 // ============================================================================
-// 【新土台 6/6：ai_monitor_ui.js】
+// 【新土台 4/4：ai_monitor_ui.js（タイムマシン ◀ / ■ / ▶ 対応）】
 // ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ）／固定フッター（コピペ＋閉じる）
+// ・タイムマシン操作をシンプル表記「◀（戻す）」「■（再テスト）」「▶（進む）」の3ボタンへ統一
 // ・輪っかビジュアライザーの記憶バッジを記憶レポート10件（最近5＋重要3＋失敗/成功2）へ連動
 // ・前方180°＋真上・真下プレビュー表示／睡眠スキップ(💤)の輪っか表示・短縮進行
-// ・コピペに system指示文＋日本語送信データ全文（記憶レポート含む）＋生返答JSON＋物理結果を出力
-// ・タイムマシン(5T巻き戻し)・再テスト・自動思考間隔6段階・ピンチズームを維持
+// ・コピペに system指示文＋日本語送信データ全文（5パターン選択肢・記憶レポート含む）＋生返答JSON＋物理結果を出力
+// ・自動思考間隔6段階・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
@@ -67,36 +68,52 @@
   function syncTimeMachineButtonsUI() {
     const st = (typeof CORE.getTimeMachineStatus === 'function')
       ? CORE.getTimeMachineStatus()
-      : { historyCount: 0, maxHistory: 5, hasReplay: false, latestLabel: '', replayLabel: '' };
+      : {
+          historyCount: 0, redoCount: 0, maxHistory: 5,
+          canRewind: false, canForward: false, hasReplay: false,
+          latestLabel: '', forwardLabel: '', replayLabel: ''
+        };
 
-    const canRewind = st.historyCount > 0;
+    const canRewind = Boolean(st.canRewind ?? (st.historyCount > 0));
+    const canForward = Boolean(st.canForward ?? (st.redoCount > 0));
     const canReplay = Boolean(st.hasReplay);
+    const redoCount = Number(st.redoCount) || 0;
 
     const monRewindBtn = document.getElementById('btn-mon-rewind-turn');
     if (monRewindBtn) {
       monRewindBtn.disabled = !canRewind;
-      monRewindBtn.style.opacity = canRewind ? '1' : '0.45';
+      monRewindBtn.style.opacity = canRewind ? '1' : '0.4';
       monRewindBtn.style.cursor = canRewind ? 'pointer' : 'not-allowed';
-      monRewindBtn.innerText = canRewind
-        ? `⏪ 1ターン戻す (${st.historyCount}/${st.maxHistory})`
-        : `⏪ 戻せる控えなし (0/${st.maxHistory})`;
+      monRewindBtn.innerText = '◀';
+      monRewindBtn.title = canRewind ? `1ターン戻す (${st.latestLabel})` : '戻せる控えなし';
     }
 
     const monReplayBtn = document.getElementById('btn-mon-replay-turn');
     if (monReplayBtn) {
       monReplayBtn.disabled = !canReplay;
-      monReplayBtn.style.opacity = canReplay ? '1' : '0.45';
+      monReplayBtn.style.opacity = canReplay ? '1' : '0.4';
       monReplayBtn.style.cursor = canReplay ? 'pointer' : 'not-allowed';
-      monReplayBtn.innerText = canReplay
-        ? `🔁 再テスト: ${st.replayLabel || '直前ターン'}`
-        : '🔁 再テスト対象なし';
+      monReplayBtn.innerText = '■';
+      monReplayBtn.title = canReplay ? `再テスト (${st.replayLabel || '直前ターン'})` : '再テスト対象なし';
+    }
+
+    const monForwardBtn = document.getElementById('btn-mon-forward-turn');
+    if (monForwardBtn) {
+      monForwardBtn.disabled = !canForward;
+      monForwardBtn.style.opacity = canForward ? '1' : '0.4';
+      monForwardBtn.style.cursor = canForward ? 'pointer' : 'not-allowed';
+      monForwardBtn.innerText = '▶';
+      monForwardBtn.title = canForward ? `1ターン進む (${st.forwardLabel})` : '進める控えなし';
     }
 
     const monHint = document.getElementById('mon-tm-hint');
     if (monHint) {
-      monHint.innerText = canReplay
-        ? `タイムマシン控え ${st.historyCount}/${st.maxHistory}件 ／ 🔁押下で閉じて「${st.replayLabel}」をAPI消費なしで物理再実行`
-        : `タイムマシン控え 0/${st.maxHistory}件（1ターン実行ごとに直前状態を自動保存）`;
+      if (canRewind || canForward || canReplay) {
+        const repTxt = st.replayLabel ? ` ／ ■:${st.replayLabel}` : '';
+        monHint.innerText = `◀戻:${st.historyCount}/${st.maxHistory}  ▶進:${redoCount}/${st.maxHistory}${repTxt}`;
+      } else {
+        monHint.innerText = `控え 0/${st.maxHistory}（1ターン実行ごとに自動保存）`;
+      }
     }
 
     const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
@@ -104,14 +121,20 @@
       setRewindBtn.disabled = !canRewind;
       setRewindBtn.style.opacity = canRewind ? '1' : '0.45';
       setRewindBtn.style.cursor = canRewind ? 'pointer' : 'not-allowed';
-      setRewindBtn.innerText = canRewind
-        ? `⏪ 1ターン前へ戻す（控え ${st.historyCount}/${st.maxHistory}件・${st.latestLabel}）`
-        : `⏪ 1ターン前へ戻す（控え 0/${st.maxHistory}件）`;
+      setRewindBtn.innerText = `◀ 戻す (${st.historyCount}/${st.maxHistory})`;
+    }
+
+    const setForwardBtn = document.getElementById('btn-settings-forward-turn');
+    if (setForwardBtn) {
+      setForwardBtn.disabled = !canForward;
+      setForwardBtn.style.opacity = canForward ? '1' : '0.45';
+      setForwardBtn.style.cursor = canForward ? 'pointer' : 'not-allowed';
+      setForwardBtn.innerText = `▶ 進む (${redoCount}/${st.maxHistory})`;
     }
   }
 
   function handleRewindClick(fromSettings = false) {
-    if (autoPlayEnabled) stopAutoPlay('⏪ 巻き戻しのため自動思考を停止しました');
+    if (autoPlayEnabled) stopAutoPlay('◀ 巻き戻しのため自動思考を停止しました');
     if (typeof CORE.rewindOneTurn !== 'function') return;
     const res = CORE.rewindOneTurn();
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
@@ -124,8 +147,22 @@
     }
   }
 
+  function handleForwardClick(fromSettings = false) {
+    if (autoPlayEnabled) stopAutoPlay('▶ ターン移動のため自動思考を停止しました');
+    if (typeof CORE.forwardOneTurn !== 'function') return;
+    const res = CORE.forwardOneTurn();
+    if (typeof showToast === 'function' && res && res.message) showToast(res.message);
+    syncTimeMachineButtonsUI();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    if (fromSettings) {
+      if (res && res.ok && typeof closeModal === 'function') closeModal('modal-settings');
+    } else {
+      renderUnifiedMonitor('after');
+    }
+  }
+
   function handleReplayClick() {
-    if (autoPlayEnabled) stopAutoPlay('🔁 再テストのため自動思考を停止しました');
+    if (autoPlayEnabled) stopAutoPlay('■ 再テストのため自動思考を停止しました');
     if (typeof CORE.replayLastDecision !== 'function') return;
     closeVisionMonitor();
     const res = CORE.replayLastDecision();
@@ -305,7 +342,7 @@
     return CORE.buildPerceptionPayload('text', Boolean(ST.lastTurnWasMoving));
   }
 
-  // コピペ中身：system指示文＋日本語送信データ全文（記憶レポート10件含む）＋生返答JSON＋物理結果
+  // コピペ中身：system指示文＋日本語送信データ全文（選択肢・記憶レポート含む）＋生返答JSON＋物理結果
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
     if (!a.hasData) {
@@ -626,8 +663,11 @@
       group.innerHTML = `
         <label class="setting-label" style="color:#0369a1;">▶ 自動思考の実行間隔（6段階）</label>
         <select id="setting-auto-interval" class="setting-input">${intervalOptsHtml}</select>
-        <button type="button" id="btn-settings-rewind-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">⏪ 1ターン前へ戻す</button>
-        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">📡 通信レポート・再テストを開く</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <button type="button" id="btn-settings-rewind-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">◀ 戻す</button>
+          <button type="button" id="btn-settings-forward-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">▶ 進む</button>
+        </div>
+        <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">📡 通信レポート・タイムマシンを開く</button>
       `;
       if (commCard && commCard.parentNode) commCard.parentNode.insertBefore(group, commCard.nextSibling);
       else commPanel.appendChild(group);
@@ -641,6 +681,9 @@
       }
       const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
       if (setRewindBtn) setRewindBtn.addEventListener('click', () => handleRewindClick(true));
+
+      const setForwardBtn = document.getElementById('btn-settings-forward-turn');
+      if (setForwardBtn) setForwardBtn.addEventListener('click', () => handleForwardClick(true));
 
       const openBtn = document.getElementById('btn-open-vision-mon-from-settings');
       if (openBtn) openBtn.addEventListener('click', () => { if (typeof closeModal === 'function') closeModal('modal-settings'); openVisionMonitor(); });
@@ -679,11 +722,12 @@
             <div id="mon-meta" style="flex-shrink:0;font-size:10px;font-weight:800;color:#0369a1;background:#f0f9ff;padding:5px 8px;border-radius:8px;border:1px solid #bae6fd;"></div>
 
             <div id="mon-tm-box" style="flex-shrink:0;background:#fffbeb;border:1.5px solid #f59e0b;border-radius:9px;padding:6px 7px;display:flex;flex-direction:column;gap:5px;">
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                <button type="button" id="btn-mon-rewind-turn" style="padding:7px 5px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:900;cursor:pointer;">⏪ 1ターン戻す</button>
-                <button type="button" id="btn-mon-replay-turn" style="padding:7px 5px;border:1.5px solid #0284c7;border-radius:8px;background:#e0f2fe;color:#075985;font-size:10.5px;font-weight:900;cursor:pointer;">🔁 再テスト</button>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <button type="button" id="btn-mon-rewind-turn" aria-label="1ターン戻す" style="padding:8px 4px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:15px;font-weight:900;cursor:pointer;line-height:1;">◀</button>
+                <button type="button" id="btn-mon-replay-turn" aria-label="再テスト" style="padding:8px 4px;border:1.5px solid #0284c7;border-radius:8px;background:#e0f2fe;color:#075985;font-size:15px;font-weight:900;cursor:pointer;line-height:1;">■</button>
+                <button type="button" id="btn-mon-forward-turn" aria-label="1ターン進む" style="padding:8px 4px;border:1.5px solid #d97706;border-radius:8px;background:#fef3c7;color:#92400e;font-size:15px;font-weight:900;cursor:pointer;line-height:1;">▶</button>
               </div>
-              <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.35;"></div>
+              <div id="mon-tm-hint" style="font-size:9.5px;font-weight:800;color:#92400e;line-height:1.35;text-align:center;"></div>
             </div>
 
             <div id="mon-img-wrap" style="flex-shrink:0;background:#0f172a;padding:6px;border-radius:10px;">
@@ -710,6 +754,7 @@
       document.getElementById('btn-tab-after').onclick = () => renderUnifiedMonitor('after');
       document.getElementById('btn-mon-rewind-turn').onclick = () => handleRewindClick(false);
       document.getElementById('btn-mon-replay-turn').onclick = () => handleReplayClick();
+      document.getElementById('btn-mon-forward-turn').onclick = () => handleForwardClick(false);
 
       const copyBtn = document.getElementById('btn-copy-turn-report');
       if (copyBtn) {
