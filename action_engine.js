@@ -1,9 +1,10 @@
 // ============================================================================
-// 【新土台 1/2：action_engine.js（20b空振り対策・統一版）】
+// 【新土台 3/6：action_engine.js（案A 宝箱2ターン分離 ＋ 対象別5パターン選択肢）】
 // ・1×1×1極小・やせっちょ統一／1ターン移動上限15分割
-// ・360°相対視界を「reachable(手が届く:隣/足元/室内)」と「distant(遠く:移動が必要)」へ2段分離
-// ・空振り・条件不足の物理結果に不足理由（距離・現在値・ドア仕様）を明記（ネタバレゼロ）
-// ・空の宝箱は「空の宝箱(開)」表示＆空振り時ok:false／裏ゲージ停止フラグ対応
+// ・宝箱案A：1T目 interact(蓋を開けて中身確認・3秒窓) → 2T目 pickup(箱から取り出し)
+// ・開いた宝箱への place(持ち物を入れる・最大5枠)／到達時の発見フラグ(discoveredChests)
+// ・対象ごとの5パターン選択肢生成(getContextualOptionSets) ※既存actionのみ・ネタバレゼロ
+// ・360°相対視界2段分離(reachable/distant)／裏ゲージ停止フラグ対応
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -15,6 +16,7 @@
     STAIR_MAX_BY_H: [0, 0, 1, 1, 2, 2],
     CRAWL_H_BY_H:   [0, 1, 1, 2, 2, 3],
     FIXED_MOVE_STEP: 15,
+    CHEST_MAX_SLOTS: 5,
     MAX_DIVE_TURNS: 3,
     SLEEP_MAX_ENERGY: 50,
     REST_MAX_ENERGY:  80,
@@ -270,6 +272,39 @@
     return Object.keys(st).reduce((acc, k) => acc + Math.max(0, Math.floor(Number(st[k]) || 0)), 0);
   }
 
+  function getChestLootList(ch) {
+    if (!ch || !Array.isArray(ch.loot)) return [];
+    return ch.loot.filter(e => e && e.id && Number(e.count) > 0);
+  }
+
+  function getChestLootSummaryJa(ch) {
+    const list = getChestLootList(ch);
+    if (!list.length) return '空っぽ';
+    return list.map(e => `${ITEM_TAGS[e.id]?.name || e.id}×${Math.floor(Number(e.count))}`).join('・');
+  }
+
+  function addItemToChest(ch, itemId, qty = 1) {
+    const want = Math.max(0, Math.floor(Number(qty) || 0));
+    if (!ch || !itemId || want <= 0) return 0;
+    if (!Array.isArray(ch.loot)) ch.loot = [];
+    const maxSt = getMaxStackForItem(itemId);
+    let rem = want;
+    for (let i = 0; i < ch.loot.length && rem > 0; i++) {
+      const slot = ch.loot[i];
+      if (slot && slot.id === itemId && slot.count < maxSt) {
+        const put = Math.min(rem, maxSt - slot.count);
+        slot.count += put;
+        rem -= put;
+      }
+    }
+    while (rem > 0 && ch.loot.length < CONST.CHEST_MAX_SLOTS) {
+      const put = Math.min(rem, maxSt);
+      ch.loot.push({ id: itemId, count: put });
+      rem -= put;
+    }
+    return want - rem;
+  }
+
   function createDefaultActionState() {
     return {
       bag: [
@@ -278,6 +313,7 @@
       ],
       storage: {},
       confirmedFacilities: {},
+      discoveredChests: {},
       signRead: false,
       inWater: false,
       inSpring: false,
@@ -320,6 +356,7 @@
       AE.state.bag = normalizeBagArray(saved.bag);
       AE.state.storage = normalizeStorageObj(saved.storage);
       if (!AE.state.confirmedFacilities || typeof AE.state.confirmedFacilities !== 'object') AE.state.confirmedFacilities = {};
+      if (!AE.state.discoveredChests || typeof AE.state.discoveredChests !== 'object') AE.state.discoveredChests = {};
       if (!Number.isFinite(AE.state.exchangeSoilDeposited)) AE.state.exchangeSoilDeposited = 0;
       AE.state.signRead = Boolean(AE.state.signRead);
       AE.state.inWater = Boolean(AE.state.inWater);
@@ -548,7 +585,27 @@
 
   function formatChestLabel(ch) {
     if (!ch) return '宝箱(閉)';
-    return ch.opened ? '空の宝箱(開)' : `${ch.name || '宝箱'}(閉)`;
+    if (!ch.opened) return `${ch.name || '宝箱'}(閉)`;
+    const loot = getChestLootList(ch);
+    if (loot.length > 0) return `${ch.name || '宝箱'}(開・中に${getChestLootSummaryJa(ch)})`;
+    return `空の${ch.name || '宝箱'}(開)`;
+  }
+
+  // 移動後に未発見の宝箱へ隣接したか判定（「🧰 宝箱発見！」吹き出し用）
+  function checkChestDiscoveryAt(pos) {
+    const VW = window.VoxelWorld;
+    if (!VW || AE.state.inWater || typeof VW.findAdjacentChests6 !== 'function') return null;
+    if (!AE.state.discoveredChests) AE.state.discoveredChests = {};
+    const adj = VW.findAdjacentChests6(pos.x, pos.y, pos.z);
+    for (let i = 0; i < adj.length; i++) {
+      const ch = adj[i];
+      if (!ch || !ch.id) continue;
+      if (!AE.state.discoveredChests[ch.id]) {
+        AE.state.discoveredChests[ch.id] = true;
+        return { id: ch.id, name: ch.name || '宝箱' };
+      }
+    }
+    return null;
   }
 
   // 空振り時に、視線が通っている先の対象と距離を物理事実として添える（ネタバレなし）
@@ -608,6 +665,238 @@
     if (!found.length) return '';
     found.sort((a, b) => a.dist - b.dist);
     return `（${found[0].text}がある。近づくにはmoveが必要）`;
+  }
+
+  // ==========================================================================
+  // 【対象ごとの5パターン選択肢生成（ai_input.js専用・既存actionのみ）】
+  // ・目の前の対象や持ち物アイテムごとに5つの行動候補を並べてAIへ提示する
+  // ==========================================================================
+  function getContextualOptionSets() {
+    const VW = window.VoxelWorld;
+    const stats = getBodyStats();
+    const pos = getRobotPos();
+    const rotY = (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI;
+    const selfRect = VW ? VW.getFootprintRect(pos.x, pos.z, stats.wRank) : { centerWX: 0, centerWZ: 0 };
+    const confirmed = AE.state.confirmedFacilities || {};
+    const knowExchange = Boolean(confirmed.exchange || AE.state.signRead);
+    const knowStorage  = Boolean(confirmed.storage  || AE.state.signRead);
+    const sets = [];
+
+    if (!VW) return sets;
+
+    // 1. 室内・目の前の対象に対する5パターン
+    const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) {
+      let exitRel = '出口方向';
+      ['前', '右', '左', '後'].forEach(rel => {
+        const wd = relativeDirToWorldDir(rel, rotY);
+        if (VW.canExitBuildingTo(pos.x, pos.y, pos.z, pos.x + wd.dx, pos.y, pos.z + wd.dz)) exitRel = rel;
+      });
+
+      if (insideBld.id === 'exchange') {
+        sets.push({
+          subject: '交換所の中',
+          options: [
+            '①土や宝石を交換する(interact)',
+            '②張り紙の案内を見る(interact / target:案内)',
+            '③持ち物を飲食する(eat/drink)',
+            `④${exitRel}の出口から外へ出る(move / dir:${exitRel})`,
+            '⑤室内でひと休みする(rest)'
+          ]
+        });
+      } else if (insideBld.id === 'storage') {
+        sets.push({
+          subject: '保管庫の中',
+          options: [
+            '①持ち物を預ける(place)',
+            '②預けた物を取り出す(interact / target:取り出す)',
+            '③保管庫の中身を確認する(interact)',
+            `④${exitRel}の出口から外へ出る(move / dir:${exitRel})`,
+            '⑤室内でひと休みする(rest)'
+          ]
+        });
+      }
+    } else if (!AE.state.inWater) {
+      // 6面隣接の宝箱
+      const adjChests = (typeof VW.findAdjacentChests6 === 'function') ? VW.findAdjacentChests6(pos.x, pos.y, pos.z) : [];
+      if (adjChests.length > 0) {
+        const ch = adjChests[0];
+        const tRect = VW.getFootprintRect(ch.x, ch.z, 1);
+        const dy = ch.y - pos.y;
+        const chDir = dy > 0 ? '上' : (dy < 0 ? '下' : worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY));
+        const loot = getChestLootList(ch);
+        const firstBagItemId = findFirstBagItemByTag('置ける');
+        const bagSampleName = firstBagItemId ? (ITEM_TAGS[firstBagItemId]?.name || firstBagItemId) : '持ち物';
+
+        if (!ch.opened) {
+          sets.push({
+            subject: `${chDir}の${ch.name || '宝箱'}(閉)`,
+            options: [
+              `①開けて中身を見る(interact / dir:${chDir})`,
+              `②様子を観察する(posture / dir:${chDir} / target:観察)`,
+              `③押して動くか試す(push / dir:${chDir})`,
+              '④今は開けず別の場所へ移動する(move)',
+              '⑤近くで気ままに遊ぶ(play)'
+            ]
+          });
+        } else if (loot.length > 0) {
+          const lootName = ITEM_TAGS[loot[0].id]?.name || loot[0].id;
+          sets.push({
+            subject: `${chDir}の${ch.name || '宝箱'}(開・中に${getChestLootSummaryJa(ch)})`,
+            options: [
+              `①中の${lootName}を取り出す(pickup / target:${lootName})`,
+              `②${bagSampleName}を宝箱へ入れる(place / dir:${chDir} / target:${bagSampleName})`,
+              `③もう一度中身を見る(interact / dir:${chDir})`,
+              '④そのままにして別の場所へ移動する(move)',
+              '⑤ひと休みする(rest)'
+            ]
+          });
+        } else {
+          sets.push({
+            subject: `${chDir}の空の${ch.name || '宝箱'}(開)`,
+            options: [
+              `①${bagSampleName}を宝箱へ入れる(place / dir:${chDir} / target:${bagSampleName})`,
+              '②空のまま別の場所へ移動する(move)',
+              '③周囲を見渡す(posture / target:観察)',
+              '④別の方向の土を掘る(dig)',
+              '⑤気ままに遊ぶ(play)'
+            ]
+          });
+        }
+      }
+
+      // ドア前
+      if (Array.isArray(VW.BUILDINGS)) {
+        const doorBld = VW.BUILDINGS.find(b => VW.isAtBuildingEntrance(pos.x, pos.y, pos.z, b));
+        if (doorBld) {
+          const tRect = VW.getFootprintRect(doorBld.x, doorBld.z, 1);
+          const dRel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
+          const dName = confirmed[doorBld.id] ? `${doorBld.name}のドア` : '建物のドア';
+          sets.push({
+            subject: `${dRel}の${dName}`,
+            options: [
+              `①ドアから中へ入る(move / dir:${dRel})`,
+              `②ドアを確かめる(interact / dir:${dRel})`,
+              `③建物を観察する(posture / dir:${dRel} / target:観察)`,
+              '④入らず別の場所へ移動する(move)',
+              '⑤近くで遊ぶ(play)'
+            ]
+          });
+        }
+      }
+
+      // 隣1マスの木の板
+      const signPos = findReachableSign(pos, stats);
+      if (signPos) {
+        const tRect = VW.getFootprintRect(signPos.x, signPos.z, 1);
+        const sRel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
+        sets.push({
+          subject: `${sRel}の木の本(文字の板)`,
+          options: [
+            `①書かれた文字を読む(interact / dir:${sRel})`,
+            `②板を観察する(posture / dir:${sRel} / target:観察)`,
+            '③読まずに別の場所へ移動する(move)',
+            '④周囲の土を掘る(dig)',
+            '⑤近くで遊ぶ(play)'
+          ]
+        });
+      }
+    }
+
+    // 2. 持ち物アイテムに対する5パターン（最大2種を優先選出：特殊/新規アイテム優先）
+    const bagMap = getBagCountsMap();
+    const itemPriority = ['seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'stone', 'wood', 'oil', 'grass'];
+    const heldIds = itemPriority.filter(id => (bagMap[id] || 0) > 0);
+    const maxItemSets = sets.length > 0 ? 1 : 2;
+    const hasOpenChestNear = !AE.state.inWater && (typeof VW.findAdjacentChests6 === 'function')
+      && VW.findAdjacentChests6(pos.x, pos.y, pos.z).some(c => c && c.opened);
+    const storePlaceLabel = hasOpenChestNear
+      ? '開いた宝箱へしまう(place)'
+      : (knowStorage ? '保管庫へしまう(place ※保管庫内)' : '空き地へ置いてみる(place)');
+
+    heldIds.slice(0, maxItemSets).forEach(id => {
+      const name = ITEM_TAGS[id]?.name || id;
+      if (id === 'seed') {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            `①地面の空き地へ置く(place / target:${name})`,
+            `②遠くへ投げる(throw / target:${name})`,
+            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            `④食べられるか試す(eat / target:${name})`,
+            '⑤持ったまま別の場所へ運ぶ(move)'
+          ]
+        });
+      } else if (id === 'onigiri') {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            `①食べて空腹を回復する(eat / target:${name})`,
+            `②地面へ置く(place / target:${name})`,
+            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            `④遠くへ投げる(throw / target:${name})`,
+            '⑤非常食として持ったまま移動する(move)'
+          ]
+        });
+      } else if (id === 'water_bottle') {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            `①飲んで水分を回復する(drink / target:${name})`,
+            `②地面へ置く(place / target:${name})`,
+            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            `④遠くへ投げる(throw / target:${name})`,
+            '⑤持ったまま別の場所へ移動する(move)'
+          ]
+        });
+      } else if (id === 'soil') {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            `①地面へ積む(place / target:${name})`,
+            knowExchange ? '②交換所で水やおにぎりと交換する(interact ※交換所内)' : '②使い道を探して移動する(move)',
+            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            `④遠くへ投げる(throw / target:${name})`,
+            '⑤持ったまま別の場所へ運ぶ(move)'
+          ]
+        });
+      } else if (id === 'gem') {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            knowExchange ? '①交換所で湧き水のもとと交換する(interact ※交換所内)' : '①使い道を探して移動する(move)',
+            `②地面へ置く(place / target:${name})`,
+            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            `④遠くへ投げる(throw / target:${name})`,
+            '⑤大切に持ったまま移動する(move)'
+          ]
+        });
+      } else if (id === 'spring_item') {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            `①平らな地面に設置する(place / target:${name})`,
+            `②${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '③設置場所を探して移動する(move)',
+            '④周囲を見渡す(posture / target:観察)',
+            '⑤ひと休みする(rest)'
+          ]
+        });
+      } else {
+        sets.push({
+          subject: `持ち物の${name}`,
+          options: [
+            `①地面へ置く(place / target:${name})`,
+            `②遠くへ投げる(throw / target:${name})`,
+            `③${storePlaceLabel.replace('(place)', `(place / target:${name})`)}`,
+            '④持ったまま移動する(move)',
+            '⑤周囲を見渡す(posture / target:観察)'
+          ]
+        });
+      }
+    });
+
+    return sets.slice(0, 2);
   }
 
   // ==========================================================================
@@ -707,7 +996,7 @@
       }
     });
 
-    // 2. 宝箱・木箱グループ（6面隣接のみ reachable、斜めや2歩以上先は distant）
+    // 2. 宝箱・木箱グループ（案A：閉 / 開・中身あり / 空を明確に分ける）
     (VW.getChests ? VW.getChests() : []).forEach(ch => {
       if (!ch) return;
       const dist = VW.getEdgeDist(pos.x, pos.z, stats.wRank, ch.x, ch.z, 1);
@@ -720,7 +1009,10 @@
 
       if (adj6) {
         const posTag = (dy > 0) ? '上' : (dy < 0 ? '下' : relDir);
-        const hint = ch.opened ? '中身なし' : 'interactで開けられる';
+        const loot = getChestLootList(ch);
+        const hint = !ch.opened
+          ? 'interactで開けて中身を見る'
+          : (loot.length > 0 ? 'pickupで取り出せる' : '中身なし・placeでしまえる');
         reachable.push(`${posTag}:${formatChestLabel(ch)}(${hint})`);
         return;
       }
@@ -770,7 +1062,7 @@
       }
     }
 
-    // 5. 視界内の落ち物（手元は reachable、2歩以上先は distant）
+    // 5. 視界内の落ち物
     const drops = [];
     const seenDrop = new Set();
     (VW.items || []).forEach(it => {
@@ -848,7 +1140,7 @@
       if (VW.isBuilding(tx, floorY - 1, tz)) { adjLabels.push(`${rel}:建物の屋根(${diff})`); return; }
       if (VW.isChestBlock && VW.isChestBlock(tx, floorY - 1, tz)) {
         const ch = VW.getChestAt(tx, floorY - 1, tz);
-        adjLabels.push(`${rel}:${ch && ch.opened ? '空の宝箱の上' : '宝箱の上'}(${diff})`);
+        adjLabels.push(`${rel}:${formatChestLabel(ch)}の上(${diff})`);
         return;
       }
       if (VW.isSpringBlock(tx, floorY - 1, tz)) { adjLabels.push(`${rel}:湧き水`); return; }
@@ -980,7 +1272,11 @@
     if (VW.isSignBlock && VW.isSignBlock(nextX, curY, nextZ)) return { ok: false, reason: '目の前に木の板が立っていて進めなかった（interactで読める）' };
     if (VW.isChestBlock && VW.isChestBlock(nextX, curY, nextZ)) {
       const ch = VW.getChestAt(nextX, curY, nextZ);
-      return { ok: false, reason: ch && ch.opened ? '目の前に空の宝箱があって進めなかった' : '目の前に宝箱があって進めなかった（interactで開けられる）' };
+      const loot = getChestLootList(ch);
+      if (ch && ch.opened) {
+        return { ok: false, reason: loot.length > 0 ? `目の前に開いた宝箱があって進めなかった（中身はpickupで取れる）` : '目の前に空の宝箱があって進めなかった' };
+      }
+      return { ok: false, reason: '目の前に宝箱があって進めなかった（interactで開けて中身を見られる）' };
     }
     if (VW.isBuilding(nextX, curY, nextZ)) return { ok: false, reason: '建物の壁にぶつかって進めなかった（ドアのある面からなら入れる）' };
 
@@ -1302,49 +1598,98 @@
     };
   }
 
-  // --- 宝箱の開封・取り出し処理（6面隣接限定・空の宝箱はok:falseでループ防止） ---
-  function runOpenChest(chest, pos, stats) {
+  // --- 案A・1ターン目：宝箱を開けて中身を確認する（取り出しは次ターンのpickup） ---
+  function runInspectChest(chest, pos, stats) {
     const VW = window.VoxelWorld;
     if (typeof ROBOT !== 'undefined' && ROBOT && (chest.x !== pos.x || chest.z !== pos.z)) {
       ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, chest.x, chest.z, 1);
     }
+    if (!AE.state.discoveredChests) AE.state.discoveredChests = {};
+    if (chest.id) AE.state.discoveredChests[chest.id] = true;
 
-    if (chest.opened) {
-      return {
-        ok: false, energyCost: 0, motionHint: 'look',
-        actionLabel: '🧰 空の宝箱で何も入っていなかった',
-        physicalResult: '宝箱はすでに蓋が開いていて空っぽだった（これ以上中身はない）'
-      };
-    }
-
+    const loot = getChestLootList(chest);
+    const summary = getChestLootSummaryJa(chest);
+    const wasOpened = Boolean(chest.opened);
     chest.opened = true;
-    const lootList = Array.isArray(chest.loot) ? chest.loot.slice() : [];
-    chest.loot = [];
-
-    const gained = [];
-    lootList.forEach(item => {
-      if (!item || !item.id || !(item.count > 0)) return;
-      const added = addBagItem(item.id, item.count);
-      const rem = item.count - added;
-      if (rem > 0) VW.addItem(item.id, pos.x, pos.y, pos.z, rem);
-      const meta = ITEM_TAGS[item.id] || { name: item.id };
-      gained.push(`${meta.name}×${item.count}${rem > 0 ? '(一部足元へ)' : ''}`);
-    });
     saveState();
 
-    if (gained.length) {
+    if (!wasOpened) {
+      if (loot.length > 0) {
+        return {
+          ok: true, energyCost: 1, fulfillmentGain: 4, motionHint: 'look',
+          openChestAutoModal: chest.id || 'chest_test_1',
+          importantMemo: `${chest.name}を開けると中に${summary}が入っていた（pickupで取り出せる）`,
+          actionLabel: `🧰 ${chest.name}を開けて中身を確認した（${summary}）`,
+          physicalResult: `${chest.name}の蓋がパカッと開いた！中をのぞくと${summary}が入っている（取り出すにはpickupが必要）`
+        };
+      }
       return {
-        ok: true, energyCost: 1, fulfillmentGain: 8, motionHint: 'joy',
-        importantMemo: `${chest.name}を開けて${gained.join('・')}を手に入れた（空になった箱は開いたまま残る）`,
-        outcomeMemo: `成功：${chest.name}を開けて${gained.join('・')}を手に入れた`,
-        actionLabel: `🧰 ${chest.name}を開けて${gained.join('・')}を手に入れた！`,
-        physicalResult: `${chest.name}の蓋がパカッと開いた！中から${gained.join('・')}を取り出した`
+        ok: true, energyCost: 1, motionHint: 'look',
+        openChestAutoModal: chest.id || 'chest_test_1',
+        actionLabel: `🧰 ${chest.name}を開けたが中は空だった`,
+        physicalResult: `${chest.name}の蓋を開けて中を見たが、空っぽだった`
       };
     }
+
+    if (loot.length > 0) {
+      return {
+        ok: true, energyCost: 0, motionHint: 'look',
+        openChestAutoModal: chest.id || 'chest_test_1',
+        actionLabel: `🧰 ${chest.name}の中を確認した（${summary}）`,
+        physicalResult: `開いた${chest.name}の中をのぞいた。${summary}がまだ入っている（取り出すにはpickupが必要）`
+      };
+    }
+
     return {
-      ok: false, energyCost: 1, motionHint: 'look',
-      actionLabel: `🧰 ${chest.name}を開けたが中は空だった`,
-      physicalResult: `${chest.name}の蓋を開けてみたが、中は空っぽだった`
+      ok: false, energyCost: 0, motionHint: 'look',
+      openChestAutoModal: chest.id || 'chest_test_1',
+      actionLabel: '🧰 空の宝箱で何も入っていなかった',
+      physicalResult: `${chest.name}はすでに蓋が開いていて空っぽだった（これ以上中身はない）`
+    };
+  }
+
+  // --- 案A・2ターン目：開いている宝箱からアイテムを取り出す（pickup） ---
+  function runPickupFromOpenChest(chest, pos, stats, targetRaw, reqN) {
+    const VW = window.VoxelWorld;
+    if (typeof ROBOT !== 'undefined' && ROBOT && (chest.x !== pos.x || chest.z !== pos.z)) {
+      ROBOT.rotY = VW.getAngleBetween(pos.x, pos.z, stats.wRank, chest.x, chest.z, 1);
+    }
+    const loot = getChestLootList(chest);
+    if (!loot.length) return null;
+
+    const wantId = resolveItemAlias(targetRaw);
+    let idx = wantId ? chest.loot.findIndex(e => e && e.id === wantId && e.count > 0) : -1;
+    if (idx < 0) idx = chest.loot.findIndex(e => e && e.id && e.count > 0);
+    if (idx < 0) return null;
+
+    const slot = chest.loot[idx];
+    const itemId = slot.id;
+    const avail = Math.floor(Number(slot.count) || 0);
+    const addable = getMaxAddableQty(itemId);
+    if (addable <= 0) {
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: '🤲 持ち物がいっぱいで宝箱から取り出せなかった',
+        physicalResult: '持ち物がいっぱいで宝箱の中身を取り出せなかった'
+      };
+    }
+
+    const wantCnt = (reqN > 1) ? Math.min(avail, reqN) : avail;
+    const takeCnt = Math.max(1, Math.min(avail, addable, wantCnt));
+    const added = addBagItem(itemId, takeCnt);
+    slot.count = Math.max(0, avail - added);
+    if (slot.count <= 0) chest.loot.splice(idx, 1);
+    saveState();
+
+    const meta = ITEM_TAGS[itemId] || { name: itemId };
+    const restLoot = getChestLootList(chest);
+    const restNote = restLoot.length > 0 ? `（箱の残り:${getChestLootSummaryJa(chest)}）` : '（宝箱は空になった）';
+    return {
+      ok: true, energyCost: 1, fulfillmentGain: 8, motionHint: 'pickup',
+      importantMemo: `${chest.name}から${meta.name}×${added}を取り出して持ち物に入れた`,
+      outcomeMemo: `成功：${chest.name}から${meta.name}×${added}を取り出した`,
+      actionLabel: `🤲 ${chest.name}から${meta.name}×${added}を取り出した！`,
+      physicalResult: `開いた${chest.name}から${meta.name}を${added}個取り出して持ち物に入れた${restNote}`
     };
   }
 
@@ -1368,7 +1713,7 @@
         if (dir && (dir.dx !== 0 || dir.dy !== 0 || dir.dz !== 0)) {
           picked = adjChests.find(c => c.x === pos.x + dir.dx && c.y === pos.y + dir.dy && c.z === pos.z + dir.dz) || null;
         }
-        return runOpenChest(picked || adjChests[0], pos, stats);
+        return runInspectChest(picked || adjChests[0], pos, stats);
       }
       const diagChest = (VW.getChests ? VW.getChests() : []).find(c =>
         c && !VW.isFaceAdjacent6(pos.x, pos.y, pos.z, c.x, c.y, c.z)
@@ -1657,12 +2002,14 @@
       if (moved > 0) {
         if (typeof ROBOT !== 'undefined' && ROBOT && stepPath.length > 0) ROBOT.rotY = stepPath[stepPath.length - 1].rotY;
         applyPosToRobot(curX, curY, curZ, curPosture);
+        const chestDiscovered = checkChestDiscoveryAt({ x: curX, y: curY, z: curZ });
         saveState();
 
         const dmgText = fallDamageTotal > 0 ? '（衝撃で少し痛かった）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
-        let labelText = `👣 ${dir.rel}へ進んだ${dmgText}`;
-        let resultText = `${dir.rel}へ${moved}歩ぶん進んだ${dmgText}${stopText}`;
+        const discText = chestDiscovered ? `。目の前で${chestDiscovered.name}を発見した！` : '';
+        let labelText = chestDiscovered ? `🧰 ${chestDiscovered.name}を発見した！` : `👣 ${dir.rel}へ進んだ${dmgText}`;
+        let resultText = `${dir.rel}へ${moved}歩ぶん進んだ${dmgText}${stopText}${discText}`;
         let importantMemo = '';
 
         if (enteredBuilding) {
@@ -1702,7 +2049,8 @@
         return {
           ok: true, moved: true, stepPath, fallDamage: fallDamageTotal, fulfillmentGain: diveFulfillGain,
           energyCost: moveEnergyCost, thirstCost: moveExtraDrinkFood, hungerCost: moveExtraDrinkFood,
-          motionHint: AE.state.inWater ? 'swim' : (enteredBuilding ? 'normal' : lastKind),
+          motionHint: AE.state.inWater ? 'swim' : (chestDiscovered ? 'surprise' : (enteredBuilding ? 'normal' : lastKind)),
+          chestDiscovered,
           importantMemo,
           actionLabel: labelText,
           physicalResult: resultText
@@ -1769,7 +2117,7 @@
         }
         return { ok: true, energyCost: 4, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場でぴょんとジャンプした' };
       }
-      return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dir.rel}を見渡した`, physicalResult: `${dir.rel}のあたりを見渡した` };
+      return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dir.rel}を見渡した`, physicalResult: `${dir.rel}のあたりをじっくり観察した` };
     }
 
     // 3. dig
@@ -1909,7 +2257,7 @@
       };
     }
 
-    // 4. place
+    // 4. place（開いた宝箱へしまう／保管庫室内なら預け入れ／空き地へ置く）
     if (action === 'place') {
       if (insideBldNow) {
         if (insideBldNow.id === 'storage') {
@@ -1928,8 +2276,39 @@
 
       const meta = ITEM_TAGS[itemId] || { name: itemId };
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
-      const useDir = (dx === 0 && dz === 0) ? relativeDirToWorldDir('前', baseRotY) : dir;
-      const tx = pos.x + useDir.dx, tz = pos.z + useDir.dz;
+      const useDir = (dx === 0 && dz === 0 && dir.dy === 0) ? relativeDirToWorldDir('前', baseRotY) : dir;
+      const tx = pos.x + useDir.dx, ty = pos.y + (useDir.dy || 0), tz = pos.z + useDir.dz;
+
+      // 指定方向1マス先が開いた宝箱なら、中へしまう
+      if (!AE.state.inWater && VW.getChestAt) {
+        const targetChest = VW.getChestAt(tx, ty, tz);
+        if (targetChest) {
+          if (!targetChest.opened) {
+            return {
+              ok: false, motionHint: 'idle',
+              actionLabel: `🧰 閉じた${targetChest.name}には入れられなかった`,
+              physicalResult: `${targetChest.name}は蓋が閉じていて入れられなかった（先にinteractで開ける必要がある）`
+            };
+          }
+          const putCnt = Math.max(1, Math.min(countBagItem(itemId), reqN));
+          const added = addItemToChest(targetChest, itemId, putCnt);
+          if (added <= 0) {
+            return {
+              ok: false, motionHint: 'idle',
+              actionLabel: `🧰 ${targetChest.name}がいっぱいで入れられなかった`,
+              physicalResult: `${targetChest.name}の5枠がいっぱいで${meta.name}を入れられなかった`
+            };
+          }
+          removeBagItem(itemId, added);
+          saveState();
+          return {
+            ok: true, energyCost: 1, fulfillmentGain: 2, motionHint: 'place',
+            openChestAutoModal: targetChest.id || 'chest_test_1',
+            actionLabel: `🧰 ${targetChest.name}へ${meta.name}×${added}を入れた`,
+            physicalResult: `開いた${targetChest.name}へ${meta.name}を${added}個しまった（中身:${getChestLootSummaryJa(targetChest)}）`
+          };
+        }
+      }
 
       if (!VW.isLandXZ(tx, tz)) {
         return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${useDir.rel}は海の上で置けなかった`, physicalResult: `${useDir.rel}は海の上なので置けなかった` };
@@ -1993,7 +2372,7 @@
       };
     }
 
-    // 5. pickup
+    // 5. pickup（開いた宝箱から取り出し → 足元/隣の落ち物 → 崩れた土）
     if (action === 'pickup') {
       if (AE.state.inWater) {
         return { ok: false, motionHint: 'swim', actionLabel: '🤲 水中では拾えなかった', physicalResult: '泳ぎながらでは何も拾えなかった' };
@@ -2003,6 +2382,24 @@
           return runInsideStorage(pos, stats, `取り出す ${target}`, reqN, false);
         }
         return { ok: false, motionHint: 'idle', actionLabel: '🤲 室内には拾えるものがなかった', physicalResult: '室内の床に拾えるものはなかった' };
+      }
+
+      // 案A：6面隣接に蓋が開いて中身がある宝箱があれば優先して取り出す
+      if (typeof VW.findAdjacentChests6 === 'function') {
+        const adjChests = VW.findAdjacentChests6(pos.x, pos.y, pos.z);
+        const openWithLoot = adjChests.find(c => c && c.opened && getChestLootList(c).length > 0);
+        if (openWithLoot) {
+          const takeRes = runPickupFromOpenChest(openWithLoot, pos, stats, target, reqN);
+          if (takeRes) return takeRes;
+        }
+        const closedAdj = adjChests.find(c => c && !c.opened);
+        if (closedAdj && (target.includes('宝') || target.includes('箱') || target.includes('種'))) {
+          return {
+            ok: false, motionHint: 'look',
+            actionLabel: `🧰 ${closedAdj.name}は閉じていて取り出せなかった`,
+            physicalResult: `${closedAdj.name}はまだ蓋が閉じていて中身を取り出せなかった（先にinteractで開ける必要がある）`
+          };
+        }
       }
 
       for (let i = VW.items.length - 1; i >= 0; i--) {
@@ -2086,6 +2483,13 @@
       }
 
       const px = pos.x + useDir.dx, pz = pos.z + useDir.dz;
+      if (VW.isChestBlock && VW.isChestBlock(px, pos.y, pz)) {
+        return {
+          ok: false, energyCost: 2, motionHint: 'push',
+          actionLabel: '🦵 宝箱を押したが重くて動かなかった',
+          physicalResult: '宝箱を押してみたが重くてビクともしなかった'
+        };
+      }
       let targetY = null;
       for (let y = pos.y + 1; y >= pos.y; y--) {
         if (VW.isLooseSoil(px, y, pz)) { targetY = y; break; }
@@ -2108,12 +2512,22 @@
         saveState();
         return { ok: true, energyCost: 4, motionHint: 'push', actionLabel: `🦵 ${useDir.rel}の土を崩した`, physicalResult: `${useDir.rel}に積まれていた土を蹴り崩した` };
       }
-      return { ok: false, motionHint: 'push', actionLabel: `🦵 ${useDir.rel}に押せる土がなかった`, physicalResult: `${useDir.rel}の隣1マスに押せる積まれた土がなかった` };
+      return { ok: false, motionHint: 'push', actionLabel: `🦵 ${useDir.rel}に押せるものがなかった`, physicalResult: `${useDir.rel}の隣1マスに押して動かせるものがなかった` };
     }
 
-    // 7. eat
+    // 7. eat（食べられないアイテムを指定されたら物理事実を返す）
     if (action === 'eat') {
-      const eatId = findFirstBagItemByTag('食べられる');
+      const wantEatId = resolveItemAlias(target);
+      if (wantEatId && !hasTag(wantEatId, '食べられる')) {
+        const badMeta = ITEM_TAGS[wantEatId] || { name: target };
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: `🍽️ ${badMeta.name}は食べられなかった`,
+          physicalResult: `${badMeta.name}をかじってみたが、硬くて食べ物ではなかった`
+        };
+      }
+
+      const eatId = (wantEatId && countBagItem(wantEatId) > 0) ? wantEatId : findFirstBagItemByTag('食べられる');
       if (eatId) {
         removeBagItem(eatId, 1);
         const meta = ITEM_TAGS[eatId] || { name: eatId };
@@ -2371,6 +2785,7 @@
   AE.relativeDirToWorldDir = relativeDirToWorldDir;
   AE.worldVecToRelativeDir = worldVecToRelativeDir;
   AE.getRelativeSurroundings = getRelativeSurroundings;
+  AE.getContextualOptionSets = getContextualOptionSets;
   AE.getMaxStackForItem = getMaxStackForItem;
   AE.getBagSlotCap = getBagSlotCap;
   AE.countBagItem = countBagItem;
