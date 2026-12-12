@@ -1,6 +1,7 @@
 // ============================================================================
-// 【新土台 2/4：ai_input.js（案A 宝箱2ターン分離 ＋ 5パターン往復ループ対策）】
+// 【新土台 2/4：ai_input.js（初回ルール/商品把握の短い一言 ＋ 5パターン往復ループ対策）】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
+// ・初めて施設/店へ入った直後の1ターンのみ[いま覚えたこと]を送り、thought先頭へ繋げる
 // ・物理ルールに「同じ行動・物の出し入れ・往復を繰り返さない」を追加
 // ・周囲情報を「手が届く(隣・足元・室内)」と「遠くに見える(移動が必要)」の2段へ分離
 // ・目の前の対象や持ち物アイテムごとの「5パターン選択肢」をAIへ送信し分析・判断させる
@@ -75,6 +76,7 @@
       '方角はすべて自分から見た相対方向（前/右前/右/右後/後/左後/左/左前/上/下/なし）で選ぶ。',
       '使えるaction: ' + INPUT_CONFIG.ACTIONS.join(' / '),
       'emotionは5種から選ぶ: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)',
+      'thoughtの書き方: 50文字以内の自然な日本語。[いま覚えたこと]がある時は先頭に「●●のルールを覚えた！」や「●●の商品を覚えた！」を短く繋げる（例：「交換所のルールを覚えた！休憩しよう」）。交換は「材料を作る」ではなく「土を集めて交換する」と書く。',
       '出力JSON形式: {"action":"行動ID","dir":"相対方向","n":1,"target":"対象名またはなし","emotion":"normal","thought":"50文字以内の自然な日本語のみ"}'
     ].join('\n');
   }
@@ -103,10 +105,26 @@
     const insideId = (aeSt && aeSt.insideBuildingId) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
     let placeSuffix = '';
     if (insideId) {
-      const bName = insideId === 'exchange' ? '交換所' : (insideId === 'storage' ? '保管庫' : '建物');
+      const vwBld = (window.VoxelWorld && Array.isArray(window.VoxelWorld.BUILDINGS))
+        ? window.VoxelWorld.BUILDINGS.find(b => b && b.id === insideId)
+        : null;
+      const bName = (vwBld && vwBld.name)
+        ? vwBld.name
+        : (insideId === 'exchange' ? '交換所' : (insideId === 'storage' ? '保管庫' : '建物'));
       placeSuffix = ` / 場所:${bName}の中`;
     }
     return `[時間と姿勢] ${day}日目 ${slotName} / 姿勢:${posture}${placeSuffix}`;
+  }
+
+  function getJustLearnedLine() {
+    const f = (window.ActionEngine && window.ActionEngine.state)
+      ? window.ActionEngine.state.justLearnedFacility
+      : null;
+    if (!f || !f.name) return '';
+    if (f.kind === 'item') {
+      return `[いま覚えたこと] ${f.name}の商品を初めて知った（thoughtの先頭に「${f.name}の商品を覚えた！」と短く入れて次の行動を繋げる）`;
+    }
+    return `[いま覚えたこと] ${f.name}のルールを初めて知った（thoughtの先頭に「${f.name}のルールを覚えた！」と短く入れて次の行動を繋げる）`;
   }
 
   function getGaugesLine() {
@@ -245,9 +263,11 @@
 
   function buildUserPrompt() {
     const blocks = [
-      getTimeAndPostureLine(),
-      getGaugesLine()
+      getTimeAndPostureLine()
     ];
+    const learnedLine = getJustLearnedLine();
+    if (learnedLine) blocks.push(learnedLine);
+    blocks.push(getGaugesLine());
     const traitsLine = getTraitsLine();
     if (traitsLine) blocks.push(traitsLine);
     blocks.push(
