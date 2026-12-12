@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 2/6：brain.js】
+// 【新土台 2/5：brain.js】
 // ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
 // ・日記帳3タブ（レポート：記憶10件＋行動日記 / 今の状態 / キャラの特徴：暗転停止）
 // ・宝箱ウィンドウ（横並び5枠・AI確認時は3秒自動閉じ／指タップ時は下部閉じるボタン）
+// ・交換所テキスト簡略化（土／水／湧き水・「差し出すもの」削除）＆取引・入出庫3秒点滅
 // ・キャラ体格を極小(tiny)×やせっちょ(slim1)の1×1×1へ固定
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
@@ -503,14 +504,14 @@ async function executeTurn() {
 }
 
 // ============================================================================
-// 🎒 持ち物・🧰 宝箱（横並び5枠）・🏪 交換所・📦 保管庫 UI共通描画
+// 🎒 持ち物・🧰 宝箱（横並び5枠）・🏪 交換所・📦 保管庫 UI共通描画＆3秒点滅
 // ============================================================================
 const BAG_ICON_MAP = {
-  soil:         { icon: '🟫', label: '土の塊' },
-  water_bottle: { icon: '💧', label: 'ペットボトルの水' },
+  soil:         { icon: '🟫', label: '土' },
+  water_bottle: { icon: '💧', label: '水' },
   onigiri:      { icon: '🍙', label: 'おにぎり' },
   gem:          { icon: '💎', label: '宝石' },
-  spring_item:  { icon: '⛲', label: '湧き水(設置用)' },
+  spring_item:  { icon: '⛲', label: '湧き水' },
   seed:         { icon: '🌱', label: '種' },
   flower:       { icon: '🌸', label: 'パステル花' },
   stone:        { icon: '🪨', label: '丸い石' },
@@ -521,6 +522,66 @@ const BAG_ICON_MAP = {
 
 let currentChestModalId = null;
 let chestAutoCloseTimer = null;
+
+const facilityFlashState = {
+  exchangeKey: null,
+  exchangeExpiresAt: 0,
+  exchangeTimer: null,
+  storageItemId: null,
+  storageExpiresAt: 0,
+  storageTimer: null
+};
+
+function isModalVisibleById(id) {
+  const el = document.getElementById(id);
+  return Boolean(el && (el.classList.contains('active') || el.style.display === 'flex'));
+}
+
+function clearExchangeFlash() {
+  if (facilityFlashState.exchangeTimer) {
+    clearTimeout(facilityFlashState.exchangeTimer);
+    facilityFlashState.exchangeTimer = null;
+  }
+  facilityFlashState.exchangeKey = null;
+  facilityFlashState.exchangeExpiresAt = 0;
+}
+
+function clearStorageFlash() {
+  if (facilityFlashState.storageTimer) {
+    clearTimeout(facilityFlashState.storageTimer);
+    facilityFlashState.storageTimer = null;
+  }
+  facilityFlashState.storageItemId = null;
+  facilityFlashState.storageExpiresAt = 0;
+}
+
+function triggerExchangeFlash(key = 'deposit', durationMs = 3000) {
+  if (!isModalVisibleById('modal-exchange')) return;
+  clearExchangeFlash();
+  const dur = Math.max(500, Number(durationMs) || 3000);
+  facilityFlashState.exchangeKey = String(key || 'deposit');
+  facilityFlashState.exchangeExpiresAt = performance.now() + dur;
+  renderExchangeModal();
+  facilityFlashState.exchangeTimer = setTimeout(() => {
+    clearExchangeFlash();
+    if (isModalVisibleById('modal-exchange')) renderExchangeModal();
+  }, dur);
+}
+window.triggerExchangeFlash = triggerExchangeFlash;
+
+function triggerStorageFlash(itemId = null, durationMs = 3000) {
+  if (!isModalVisibleById('modal-storage')) return;
+  clearStorageFlash();
+  const dur = Math.max(500, Number(durationMs) || 3000);
+  facilityFlashState.storageItemId = itemId ? String(itemId) : '__all__';
+  facilityFlashState.storageExpiresAt = performance.now() + dur;
+  renderStorageModal();
+  facilityFlashState.storageTimer = setTimeout(() => {
+    clearStorageFlash();
+    if (isModalVisibleById('modal-storage')) renderStorageModal();
+  }, dur);
+}
+window.triggerStorageFlash = triggerStorageFlash;
 
 function clearChestAutoCloseTimer() {
   if (chestAutoCloseTimer) {
@@ -662,36 +723,55 @@ function renderRobotBagModal() {
   renderBagGridInto(document.getElementById('bag-modal-grid'));
 }
 
+function formatShortExchangeLabel(name) {
+  const s = String(name || '');
+  if (s === '土の塊') return '土';
+  if (s === 'ペットボトルの水') return '水';
+  if (s === '湧き水(設置用)' || s === '湧き水のもと') return '湧き水';
+  return s;
+}
+
 function renderExchangeModal() {
   const listEl = document.getElementById('exchange-trade-list');
   const badgeEl = document.getElementById('exchange-deposit-badge');
   const dep = (window.ActionEngine && window.ActionEngine.state && Number.isFinite(window.ActionEngine.state.exchangeSoilDeposited))
     ? window.ActionEngine.state.exchangeSoilDeposited : 0;
   const needSoil = (window.VoxelWorld && window.VoxelWorld.EXCHANGE_SPOT) ? (window.VoxelWorld.EXCHANGE_SPOT.needSoil || 5) : 5;
-  if (badgeEl) badgeEl.innerText = `預け土 ${dep} / ${needSoil}`;
+
+  const isFlashOn = Boolean(facilityFlashState.exchangeKey && performance.now() < facilityFlashState.exchangeExpiresAt);
+  const flashKey = isFlashOn ? facilityFlashState.exchangeKey : null;
+
+  if (badgeEl) {
+    badgeEl.innerText = `預け土 ${dep} / ${needSoil}`;
+    badgeEl.classList.toggle('flash-active', flashKey === 'deposit');
+  }
   if (!listEl) return;
 
   const trades = (window.ActionEngine && Array.isArray(window.ActionEngine.EXCHANGE_TRADES))
     ? window.ActionEngine.EXCHANGE_TRADES
     : [
-        { giveIcon: '🟫', giveName: '土の塊', giveQty: needSoil, getIcon: '💧', getName: 'ペットボトルの水', getQty: 1, desc: '水分 +50 回復' },
-        { giveIcon: '🟫', giveName: '土の塊', giveQty: needSoil, getIcon: '🍙', getName: 'おにぎり', getQty: 1, desc: '空腹 +50 回復' },
-        { giveIcon: '💎', giveName: '宝石', giveQty: 1, getIcon: '⛲', getName: '湧き水(設置用)', getQty: 1, desc: '1×1×1設置・水分+100(何度でも可)' }
+        { id: 'water',   giveIcon: '🟫', giveName: '土',   giveQty: needSoil, getIcon: '💧', getName: '水',       getQty: 1, desc: '水分 +50 回復' },
+        { id: 'onigiri', giveIcon: '🟫', giveName: '土',   giveQty: needSoil, getIcon: '🍙', getName: 'おにぎり', getQty: 1, desc: '空腹 +50 回復' },
+        { id: 'spring',  giveIcon: '💎', giveName: '宝石', giveQty: 1,        getIcon: '⛲', getName: '湧き水',   getQty: 1, desc: '1×1×1設置・水分+100(何度でも可)' }
       ];
 
-  listEl.innerHTML = trades.map(tr => `
-    <div class="exchange-trade-row">
-      <div class="exchange-trade-side">
-        <span>${tr.giveIcon} ${tr.giveName} ×${tr.giveQty}</span>
-        <span class="exchange-trade-sub">差し出すもの</span>
+  listEl.innerHTML = trades.map(tr => {
+    const giveName = formatShortExchangeLabel(tr.giveName);
+    const getName = formatShortExchangeLabel(tr.getName);
+    const rowFlash = (flashKey && tr.id && flashKey === tr.id) ? ' flash-active' : '';
+    return `
+      <div class="exchange-trade-row${rowFlash}" data-trade-id="${tr.id || ''}">
+        <div class="exchange-trade-side">
+          <span>${tr.giveIcon} ${giveName} ×${tr.giveQty}</span>
+        </div>
+        <div class="exchange-trade-arrow">➡</div>
+        <div class="exchange-trade-side" style="text-align:right;">
+          <span>${tr.getIcon} ${getName} ×${tr.getQty}</span>
+          <span class="exchange-trade-sub">${tr.desc || ''}</span>
+        </div>
       </div>
-      <div class="exchange-trade-arrow">➡</div>
-      <div class="exchange-trade-side" style="text-align:right;">
-        <span>${tr.getIcon} ${tr.getName} ×${tr.getQty}</span>
-        <span class="exchange-trade-sub">${tr.desc || ''}</span>
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 }
 
 function renderStorageModal() {
@@ -714,7 +794,14 @@ function renderStorageModal() {
     }
   });
 
-  if (sumEl) sumEl.innerText = `${entries.length}種 / 計${totalQty}個`;
+  const isFlashOn = Boolean(facilityFlashState.storageItemId && performance.now() < facilityFlashState.storageExpiresAt);
+  const flashId = isFlashOn ? facilityFlashState.storageItemId : null;
+  let matchedSlot = false;
+
+  if (sumEl) {
+    sumEl.innerText = `${entries.length}種 / 計${totalQty}個`;
+    sumEl.classList.toggle('flash-active', isFlashOn);
+  }
 
   gridEl.innerHTML = '';
   const TOTAL_STORAGE_SLOTS = 25;
@@ -722,33 +809,27 @@ function renderStorageModal() {
     const slotEl = document.createElement('div');
     const entry = entries[i];
     const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
-    slotEl.className = 'bag-slot' + (entry ? ' storage-filled' : '');
+    const isHitSlot = Boolean(isFlashOn && entry && flashId && entry.id === flashId);
+    if (isHitSlot) matchedSlot = true;
+    slotEl.className = 'bag-slot' + (entry ? ' storage-filled' : '') + (isHitSlot ? ' flash-active' : '');
     if (entry && info) {
+      slotEl.dataset.itemId = entry.id;
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
       slotEl.title = `${info.label} ×${entry.count}（上限なし）`;
     }
     gridEl.appendChild(slotEl);
   }
+
+  // 出庫で0個になり枠から消えた場合は保管庫グリッド枠全体を点滅させる
+  gridEl.classList.toggle('flash-active', Boolean(isFlashOn && !matchedSlot));
 }
 
 function syncRobotBagUI() {
   renderRobotBagModal();
-  const diaryModal = document.getElementById('modal-diary');
-  if (diaryModal && (diaryModal.classList.contains('active') || diaryModal.style.display === 'flex')) {
-    renderDiaryModal();
-  }
-  const exModal = document.getElementById('modal-exchange');
-  if (exModal && (exModal.classList.contains('active') || exModal.style.display === 'flex')) {
-    renderExchangeModal();
-  }
-  const stModal = document.getElementById('modal-storage');
-  if (stModal && (stModal.classList.contains('active') || stModal.style.display === 'flex')) {
-    renderStorageModal();
-  }
-  const chModal = document.getElementById('modal-chest');
-  if (chModal && (chModal.classList.contains('active') || chModal.style.display === 'flex')) {
-    renderChestModal(currentChestModalId);
-  }
+  if (isModalVisibleById('modal-diary')) renderDiaryModal();
+  if (isModalVisibleById('modal-exchange')) renderExchangeModal();
+  if (isModalVisibleById('modal-storage')) renderStorageModal();
+  if (isModalVisibleById('modal-chest')) renderChestModal(currentChestModalId);
 }
 window.syncRobotBagUI = syncRobotBagUI;
 
@@ -950,6 +1031,8 @@ function openModal(id) {
 
 function closeModal(id) {
   if (id === 'modal-chest') clearChestAutoCloseTimer();
+  if (id === 'modal-exchange') clearExchangeFlash();
+  if (id === 'modal-storage') clearStorageFlash();
   if (typeof activePointers !== 'undefined') activePointers.clear();
   if (typeof isDragging !== 'undefined') isDragging = false;
   const el = document.getElementById(id);
