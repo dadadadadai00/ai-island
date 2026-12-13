@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 5/5：ai_core.js（方式B：思考吹き出し宣言→時間差で演技＆物理反映）】
-// ・1回の「⚡ 今すぐ考える」内で以下を明確に2段階分離して実行
+// 【新土台 5/5：ai_core.js（方式B：2段階演出 ＋ 底抜けステージクリア＆次ステージ移行）】
+// ・1回の「⚡ 今すぐ考える」内で以下を2段階分離して実行
 //   第1段階：状況整理 → API通信 → 吹き出し＆コメント枠で思考宣言（数値・物理はまだ未反映）
 //   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を一括反映
+// ・最下層(y=-25)を掘り抜いて落下した際、ステージクリア演出後に次ステージ(S2,S3...)へ自動移行
 // ・待機中にタイムマシン操作／通信OFFが入った場合は世代トークンで安全にキャンセル
 // ・タイムマシン(◀ / ■ / ▶)・睡眠中APIスキップ・記憶レポート10件・3秒点滅連動を維持
 // ============================================================================
@@ -21,11 +22,14 @@
   const TIMEMACHINE_KEY = 'ais_island_timemachine_v6';
   const MAX_TM_HISTORY = 5;
   const THOUGHT_PAUSE_MS = 1400; // 第1段階（吹き出し宣言）→ 第2段階（演技・物理反映）の間
+  const STAGE_CLEAR_DELAY_MS = 2200; // 底抜け落下アニメーション後に次ステージへ切り替える待機時間
   const tmState = { history: [], redoStack: [], pendingReplay: null };
 
   let turnRunSeq = 0;
   let isTurnBusy = false;
   let pendingReplayTimerId = null;
+  let stageClearTimerId = null;
+  let gameOverTimerId = null;
 
   const ACTION_JP_MAP = {
     move: '移動', interact: '調べる・使う', dig: '掘る', place: '置く',
@@ -43,9 +47,19 @@
       clearTimeout(pendingReplayTimerId);
       pendingReplayTimerId = null;
     }
+    if (stageClearTimerId) {
+      clearTimeout(stageClearTimerId);
+      stageClearTimerId = null;
+    }
+    if (gameOverTimerId) {
+      clearTimeout(gameOverTimerId);
+      gameOverTimerId = null;
+    }
     if (typeof window.hideRobotSpeechBubble === 'function') {
       window.hideRobotSpeechBubble();
     }
+    const btn = document.getElementById('btn-action');
+    if (btn && !isTurnBusy) btn.disabled = false;
   }
 
   function getMemoryLimits() {
@@ -315,6 +329,7 @@
   }
 
   function resolveFinalMotion(aiEmotion, actionRes) {
+    if (actionRes && (actionRes.stageClear || actionRes.gameClear)) return 'joy';
     if (actionRes && actionRes.isSleepingTurn) return 'sleep';
     if (actionRes && actionRes.gameOver) return 'sad';
     if (aiEmotion && aiEmotion !== 'normal' && typeof POSE_TABLE !== 'undefined' && POSE_TABLE[aiEmotion]) {
@@ -442,8 +457,64 @@
     ST.shortTermMemory = deepClone(rep.recent) || [];
   }
 
+  // --- 底抜けステージクリア＆次ステージ移行 ---
+  function handleStageClearIfNeeded(actionRes) {
+    if (!actionRes || !(actionRes.stageClear || actionRes.gameClear)) return false;
+    const AE = window.ActionEngine;
+    const clearedStage = Math.max(1, Math.floor(Number(actionRes.clearedStage || (AE && AE.state && AE.state.stage) || 1)));
+    const nextStageNum = clearedStage + 1;
+    const gemScore = Math.max(0, Math.floor(Number((AE && AE.state && AE.state.gemScore) || 0)));
+
+    const msgEl = document.getElementById('message-box');
+    const clearBanner = `🎉 ステージ${clearedStage}クリア！（宝石スコア：${gemScore}点）次のステージ（S${nextStageNum}）へ進みます…`;
+    if (msgEl) msgEl.innerText = clearBanner;
+    DIARY_LOGS.push(`🎉 ${GAME_DAY}日目：ステージ${clearedStage}クリア！（宝石スコア:${gemScore}点）`);
+    if (typeof showToast === 'function') showToast(`🎉 ステージ${clearedStage}クリア！次へ進みます`);
+    if (typeof window.showRobotSpeechBubble === 'function') {
+      window.showRobotSpeechBubble(`🎉 ステージ${clearedStage}クリア！`, STAGE_CLEAR_DELAY_MS, { kind: 'event' });
+    }
+    if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+      SYS.ui.setTrueLoopState('step3', `🎉 ステージ${clearedStage}クリア！S${nextStageNum}を準備中…`);
+    }
+
+    const btn = document.getElementById('btn-action');
+    if (btn) btn.disabled = true;
+
+    const mySeq = turnRunSeq;
+    if (stageClearTimerId) clearTimeout(stageClearTimerId);
+    stageClearTimerId = setTimeout(() => {
+      stageClearTimerId = null;
+      if (mySeq !== turnRunSeq) {
+        if (btn) btn.disabled = false;
+        return;
+      }
+      let nextStage = nextStageNum;
+      if (AE && typeof AE.handleStageClearAdvance === 'function') {
+        nextStage = AE.handleStageClearAdvance(ROBOT, life) || nextStageNum;
+      }
+      if (typeof window.hideRobotSpeechBubble === 'function') window.hideRobotSpeechBubble();
+      resetRobotMotionOnStop();
+      if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
+      if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
+      if (typeof cameraDirty !== 'undefined') cameraDirty = true;
+      if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+      if (typeof saveWorldState === 'function') saveWorldState();
+
+      const nowScore = Math.max(0, Math.floor(Number((AE && AE.state && AE.state.gemScore) || 0)));
+      if (msgEl) msgEl.innerText = `🌱 ステージ${nextStage}スタート！（累計宝石スコア：${nowScore}点）`;
+      if (typeof showToast === 'function') showToast(`🌱 ステージ${nextStage}スタート！`);
+      if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+        SYS.ui.setTrueLoopState('idle', `🌱 ステージ${nextStage}開始：「⚡ 今すぐ考える」で1ターン進みます`);
+      }
+      if (btn) btn.disabled = false;
+    }, STAGE_CLEAR_DELAY_MS);
+
+    return true;
+  }
+
   function handleGameOverIfNeeded(actionRes) {
-    if (!actionRes || !actionRes.gameOver) return;
+    if (!actionRes || !actionRes.gameOver || actionRes.stageClear || actionRes.gameClear) return;
     const AE = window.ActionEngine;
     const msgEl = document.getElementById('message-box');
     const reasonLabel = actionRes.gameOverReason === 'waterfall_adventure_200'
@@ -459,7 +530,11 @@
     DIARY_LOGS.push(`💀 ${GAME_DAY}日目：${reasonLabel}`);
     if (typeof showToast === 'function') showToast(reasonLabel);
 
-    setTimeout(() => {
+    const mySeq = turnRunSeq;
+    if (gameOverTimerId) clearTimeout(gameOverTimerId);
+    gameOverTimerId = setTimeout(() => {
+      gameOverTimerId = null;
+      if (mySeq !== turnRunSeq) return;
       if (AE && typeof AE.handleGameOverReset === 'function') AE.handleGameOverReset(ROBOT, life);
       resetRobotMotionOnStop();
       if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
@@ -614,9 +689,10 @@
       }
     }
 
+    const isStageClear = Boolean(actionRes && (actionRes.stageClear || actionRes.gameClear));
     const finalEmo = resolveFinalMotion(dec.emotion, actionRes);
     const isSleepingNow = Boolean(actionRes.isSleepingTurn && AE && AE.state && AE.state.sleepTurnsLeft > 0);
-    const keepEmotion = isSleepingNow || Boolean(actionRes.gameOver);
+    const keepEmotion = isSleepingNow || Boolean(actionRes.gameOver) || isStageClear;
     const stepPath = Array.isArray(actionRes.stepPath) ? actionRes.stepPath : [];
     const thoughtText = dec.thought || '……';
 
@@ -630,9 +706,9 @@
 
     const msgEl = document.getElementById('message-box');
     const replayPrefix = isReplay ? '■[再テスト] ' : '';
-    if (msgEl) msgEl.innerText = thoughtText;
+    if (msgEl && !isStageClear) msgEl.innerText = thoughtText;
 
-    if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+    if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function' && !isStageClear) {
       const zoneNote = (life && life.isZone) ? '🔥ゾーン突入中！' : '';
       SYS.ui.setTrueLoopState(
         'step3',
@@ -643,6 +719,7 @@
     }
 
     const onArrivalEvents = () => {
+      if (isStageClear) return;
       if (actionRes && actionRes.chestDiscovered && typeof window.showRobotSpeechBubble === 'function') {
         const cName = actionRes.chestDiscovered.name || '宝箱';
         window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200, { kind: 'event' });
@@ -727,7 +804,9 @@
       saveTimeMachineStore();
     }
 
-    handleGameOverIfNeeded(actionRes);
+    if (!handleStageClearIfNeeded(actionRes)) {
+      handleGameOverIfNeeded(actionRes);
+    }
     return { ok: true, turnNo: ST.turnSequenceNo, actionRes };
   }
 
@@ -867,11 +946,11 @@
     pendingReplayTimerId = setTimeout(() => {
       pendingReplayTimerId = null;
       if (mySeq !== turnRunSeq) {
-        if (btn) btn.disabled = false;
+        if (btn && !stageClearTimerId) btn.disabled = false;
         return;
       }
       applyDecisionToWorld(dec, resMeta, replayPayload, entry.beforeSnapshot, true);
-      if (btn) btn.disabled = false;
+      if (btn && !stageClearTimerId) btn.disabled = false;
     }, THOUGHT_PAUSE_MS);
 
     return {
@@ -882,7 +961,7 @@
   }
 
   async function runTurn() {
-    if (isTurnBusy) return;
+    if (isTurnBusy || stageClearTimerId) return;
     if (!ST.commEnabled) {
       cancelPendingTurnStages();
       resetRobotMotionOnStop();
@@ -978,7 +1057,7 @@
       isTurnBusy = false;
       setTimeout(() => {
         if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
-        if (btn && !pendingReplayTimerId) btn.disabled = false;
+        if (btn && !pendingReplayTimerId && !stageClearTimerId) btn.disabled = false;
       }, 220);
     }
   }
@@ -992,7 +1071,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '10.0-twostage-gravity',
+    version: '10.1-all15625-stageclear',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
