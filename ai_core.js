@@ -1,11 +1,10 @@
 // ============================================================================
-// 【新土台 5/5：ai_core.js（交換所・保管庫3秒点滅連動 ＋ タイムマシン ◀ / ■ / ▶）】
-// ・1ターン進行／ai_input.js連携／睡眠中API通信スキップ／タイムマシン(5T)往復＆再テスト
-// ・交換所(flashExchangeKey)／保管庫(flashStorageItemId)の取引・入出庫時に該当枠を3秒点滅
-// ・宝箱発見時の頭上吹き出し(🧰 宝箱発見!)を移動到着時(onArrival)へ連動
-// ・宝箱interact/place時に横並び5枠ウィンドウを3秒自動クローズで表示
-// ・記憶レポート10件（最近5・重要3・失敗/成功2）を物理結果から自動分類＆保存
-// ・キャラの特徴・裏ゲージ停止フラグ(TRAITS_SYSTEM_LOCKED)対応
+// 【新土台 5/5：ai_core.js（方式B：思考吹き出し宣言→時間差で演技＆物理反映）】
+// ・1回の「⚡ 今すぐ考える」内で以下を明確に2段階分離して実行
+//   第1段階：状況整理 → API通信 → 吹き出し＆コメント枠で思考宣言（数値・物理はまだ未反映）
+//   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を一括反映
+// ・待機中にタイムマシン操作／通信OFFが入った場合は世代トークンで安全にキャンセル
+// ・タイムマシン(◀ / ■ / ▶)・睡眠中APIスキップ・記憶レポート10件・3秒点滅連動を維持
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -21,13 +20,33 @@
 
   const TIMEMACHINE_KEY = 'ais_island_timemachine_v6';
   const MAX_TM_HISTORY = 5;
+  const THOUGHT_PAUSE_MS = 1400; // 第1段階（吹き出し宣言）→ 第2段階（演技・物理反映）の間
   const tmState = { history: [], redoStack: [], pendingReplay: null };
+
+  let turnRunSeq = 0;
+  let isTurnBusy = false;
+  let pendingReplayTimerId = null;
 
   const ACTION_JP_MAP = {
     move: '移動', interact: '調べる・使う', dig: '掘る', place: '置く',
     pickup: '拾う', eat: '食べる', drink: '飲む', posture: '姿勢',
     throw: '投げる', push: '押す', play: '遊ぶ', rest: '休憩', sleep: '眠る'
   };
+
+  function sleepMs(ms) {
+    return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+  }
+
+  function cancelPendingTurnStages() {
+    turnRunSeq++;
+    if (pendingReplayTimerId) {
+      clearTimeout(pendingReplayTimerId);
+      pendingReplayTimerId = null;
+    }
+    if (typeof window.hideRobotSpeechBubble === 'function') {
+      window.hideRobotSpeechBubble();
+    }
+  }
 
   function getMemoryLimits() {
     return window.MEMORY_LIMITS || { RECENT: 5, IMPORTANT: 3, OUTCOMES: 2 };
@@ -99,6 +118,7 @@
   }
 
   function clearTimeMachine() {
+    cancelPendingTurnStages();
     tmState.history = [];
     tmState.redoStack = [];
     tmState.pendingReplay = null;
@@ -164,6 +184,7 @@
     if (!snap || typeof snap !== 'object') return false;
     const lim = getMemoryLimits();
 
+    if (typeof window.hideRobotSpeechBubble === 'function') window.hideRobotSpeechBubble();
     if (typeof window.closeChestModal === 'function') window.closeChestModal();
 
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
@@ -242,12 +263,15 @@
         ? '📡 通信 ON（実通信・自律思考稼働中）'
         : '⏸️ 通信 OFF（輪っか停止・ダミー行動なし）';
     }
-    if (!ST.commEnabled) resetRobotMotionOnStop();
+    if (!ST.commEnabled) {
+      cancelPendingTurnStages();
+      resetRobotMotionOnStop();
+    }
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
       SYS.ui.setTrueLoopState(
         ST.commEnabled ? 'idle' : 'error',
         ST.commEnabled
-          ? '待機中：「⚡ 今すぐ考える」または「▶ 自動」で1ターン進みます'
+          ? '待機中：「⚡ 今すぐ考える」で1ターン進みます（思考宣言 → 演技・反映）'
           : '⏸️ 通信OFFのため輪っかが停止しています'
       );
     }
@@ -260,6 +284,7 @@
   function isMovingVision() { return Boolean(ST.lastTurnWasMoving); }
 
   function resetPhysicalHistory() {
+    cancelPendingTurnStages();
     ST.shortTermMemory = [];
     ST.lastTurnWasMoving = false;
     ST.turnSequenceNo = 0;
@@ -348,7 +373,6 @@
     const resText = String((actionRes && actionRes.physicalResult) || '').trim();
     const isOk = Boolean(actionRes && actionRes.ok);
 
-    // 1. 最近の記憶（最大5件・同じ失敗の連続は集約）
     if (resText) {
       const lastRecent = rep.recent[rep.recent.length - 1];
       if (!isOk && lastRecent && lastRecent.actionText === act && lastRecent.resultText === resText) {
@@ -367,7 +391,6 @@
       while (rep.recent.length > lim.RECENT) rep.recent.shift();
     }
 
-    // 2. 重要な記憶（最大3件・実体験から得たルール/発見事実のみ・重複は最新へ更新）
     const impMemo = String((actionRes && actionRes.importantMemo) || '').trim();
     if (impMemo) {
       const dupIdx = rep.important.findIndex(e => String((e && (e.text || e.resultText)) || e || '') === impMemo);
@@ -380,7 +403,6 @@
       while (rep.important.length > lim.IMPORTANT) rep.important.shift();
     }
 
-    // 3. 失敗・成功の経験（最大2件・大きな成功または失敗の物理結果）
     const outMemo = String((actionRes && actionRes.outcomeMemo) || '').trim();
     if (outMemo) {
       const dupIdx = rep.outcomes.findIndex(e => String((e && (e.text || e.resultText)) || e || '') === outMemo);
@@ -452,6 +474,24 @@
     const msgEl = document.getElementById('message-box');
     if (msgEl) msgEl.innerText = detail;
     if (typeof showToast === 'function') showToast(title);
+  }
+
+  // 第1段階：思考・行動意図の吹き出し宣言（物理・数値はまだ一切変更しない）
+  function announceThoughtPhase(dec, modelId, isReplay = false) {
+    const thoughtText = (dec && dec.thought) ? dec.thought : '……';
+    const msgEl = document.getElementById('message-box');
+    if (msgEl) msgEl.innerText = thoughtText;
+
+    if (typeof window.showRobotSpeechBubble === 'function') {
+      window.showRobotSpeechBubble(thoughtText, THOUGHT_PAUSE_MS + 1400, { kind: 'thought' });
+    }
+
+    if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
+      const label = isReplay
+        ? `■[再テスト] 思考を吹き出し宣言中… (${modelId || '-'})`
+        : `② 思考を吹き出し宣言中… (${modelId || '-'}) → まもなく行動`;
+      SYS.ui.setTrueLoopState('step2', label);
+    }
   }
 
   function applySleepAutoTurn(beforeSnapshot, payload, isReplay = false) {
@@ -552,6 +592,7 @@
     return { ok: true, turnNo: ST.turnSequenceNo, actionRes };
   }
 
+  // 第2段階：物理実行・キャラ演技・ゲージ＆地形反映
   function applyDecisionToWorld(decInput, resMeta, payload, beforeSnapshot, isReplay = false) {
     const isMovingBefore = Boolean(beforeSnapshot ? beforeSnapshot.lastTurnWasMoving : ST.lastTurnWasMoving);
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
@@ -597,15 +638,14 @@
         'step3',
         isReplay
           ? `■ 再テスト完了(${resMeta.modelId || '-'})！${zoneNote}`
-          : `③ 輪っか成功(${resMeta.modelId || '-'})！${zoneNote}`
+          : `③ 行動・反映完了(${resMeta.modelId || '-'})！${zoneNote}`
       );
     }
 
-    // 到着・実行後イベント演出（宝箱発見吹き出し／横5枠ウィンドウ3秒自動閉じ／交換所・保管庫3秒点滅）
     const onArrivalEvents = () => {
       if (actionRes && actionRes.chestDiscovered && typeof window.showRobotSpeechBubble === 'function') {
         const cName = actionRes.chestDiscovered.name || '宝箱';
-        window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200);
+        window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200, { kind: 'event' });
       }
       if (actionRes && actionRes.openChestAutoModal && typeof window.openChestModal === 'function') {
         window.openChestModal(actionRes.openChestAutoModal, { autoCloseMs: 3000 });
@@ -715,8 +755,9 @@
     };
   }
 
-  // ◀ 1ターン戻す（redoStackへ積んで ▶ で戻せるようにする）
+  // ◀ 1ターン戻す
   function rewindOneTurn() {
+    cancelPendingTurnStages();
     if (!tmState.history.length) {
       return { ok: false, message: '戻せる控えターンがまだありません（1ターン進めると自動保存されます）' };
     }
@@ -749,8 +790,9 @@
     return { ok: true, turnNo: entry.turnNo, message: `◀ 第${entry.turnNo}ターン開始前へ戻しました` };
   }
 
-  // ▶ 1ターン進む（戻しすぎた分をAPI消費なしで進める）
+  // ▶ 1ターン進む
   function forwardOneTurn() {
+    cancelPendingTurnStages();
     if (!tmState.redoStack.length) {
       return { ok: false, message: '進められるターンがありません（◀ で戻した分だけ進めます）' };
     }
@@ -784,8 +826,9 @@
     return { ok: true, turnNo: entry.turnNo, message: `▶ 第${entry.turnNo}ターン後へ進みました` };
   }
 
-  // ■ 直前ターンを再テスト（履歴件数を壊さずAPI消費なしで物理再実行）
+  // ■ 直前ターンを再テスト（方式Bの2段階演出でAPI消費なし再実行）
   function replayLastDecision() {
+    cancelPendingTurnStages();
     const entry = tmState.pendingReplay
       || tmState.history[tmState.history.length - 1]
       || tmState.redoStack[tmState.redoStack.length - 1];
@@ -800,25 +843,48 @@
       promptText: entry.promptText || livePayload.promptText
     });
 
-    const out = entry.isSleepSkip
-      ? applySleepAutoTurn(entry.beforeSnapshot, replayPayload, true)
-      : applyDecisionToWorld(
-          deepClone(entry.decision),
-          entry.resMeta || { modelId: '-', raw: JSON.stringify(entry.decision) },
-          replayPayload,
-          entry.beforeSnapshot,
-          true
-        );
+    if (entry.isSleepSkip) {
+      const out = applySleepAutoTurn(entry.beforeSnapshot, replayPayload, true);
+      return {
+        ok: Boolean(out && out.ok),
+        turnNo: entry.turnNo,
+        message: `■ 第${entry.turnNo}ターン（睡眠）を再テストしました`
+      };
+    }
+
+    const mySeq = ++turnRunSeq;
+    const dec = (SYS.input && typeof SYS.input.normalizeDecision === 'function')
+      ? SYS.input.normalizeDecision(deepClone(entry.decision))
+      : deepClone(entry.decision);
+    const resMeta = entry.resMeta || { modelId: '-', raw: JSON.stringify(dec) };
+    const btn = document.getElementById('btn-action');
+    if (btn) btn.disabled = true;
+
+    // 第1段階：吹き出し宣言
+    announceThoughtPhase(dec, resMeta.modelId || '-', true);
+
+    // 第2段階：時間差で演技＆物理反映
+    pendingReplayTimerId = setTimeout(() => {
+      pendingReplayTimerId = null;
+      if (mySeq !== turnRunSeq) {
+        if (btn) btn.disabled = false;
+        return;
+      }
+      applyDecisionToWorld(dec, resMeta, replayPayload, entry.beforeSnapshot, true);
+      if (btn) btn.disabled = false;
+    }, THOUGHT_PAUSE_MS);
 
     return {
-      ok: Boolean(out && out.ok),
+      ok: true,
       turnNo: entry.turnNo,
-      message: `■ 第${entry.turnNo}ターン（${entry.decision.action || '-'}）を再テストしました`
+      message: `■ 第${entry.turnNo}ターン（${dec.action || '-'}）を再テスト中…`
     };
   }
 
   async function runTurn() {
+    if (isTurnBusy) return;
     if (!ST.commEnabled) {
+      cancelPendingTurnStages();
       resetRobotMotionOnStop();
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
         SYS.ui.setTrueLoopState('error', '❌ 通信OFFのため輪っかが停止中（ダミー行動なし）');
@@ -827,6 +893,8 @@
       return;
     }
 
+    isTurnBusy = true;
+    const mySeq = ++turnRunSeq;
     const btn = document.getElementById('btn-action');
     if (btn) btn.disabled = true;
 
@@ -846,7 +914,7 @@
       }
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-        SYS.ui.setTrueLoopState('step1', '① 周囲・状態・選択肢・記憶レポートを日本語データへ整理中…');
+        SYS.ui.setTrueLoopState('step1', '① 周囲・状態・選択肢・記憶レポートを整理中…');
       }
 
       const payload = buildPerceptionPayload('text', isMovingBefore);
@@ -856,6 +924,8 @@
       }
 
       const res = await API.requestDecision(payload);
+      if (mySeq !== turnRunSeq) return;
+
       if (!res.ok) {
         resetRobotMotionOnStop();
         ST.lastTurnAudit = {
@@ -885,11 +955,30 @@
         return;
       }
 
-      applyDecisionToWorld(res.data || {}, { modelId: res.modelId || '-', raw: res.raw || '-' }, payload, beforeSnapshot, false);
+      const normalizedDec = (SYS.input && typeof SYS.input.normalizeDecision === 'function')
+        ? SYS.input.normalizeDecision(res.data || {})
+        : Object.assign({ action: 'move', dir: '前', n: 1, target: 'なし', emotion: 'normal', thought: '……' }, res.data || {});
+
+      // 第1段階：まず思考を頭上吹き出し＆コメント枠へ宣言（物理反映はまだ行わない）
+      announceThoughtPhase(normalizedDec, res.modelId || '-', false);
+
+      // 方式B：宣言を読んでから演技・物理反映へ移るための時間差
+      await sleepMs(THOUGHT_PAUSE_MS);
+      if (mySeq !== turnRunSeq || !ST.commEnabled) return;
+
+      // 第2段階：キャラ演技＆物理結果を反映
+      applyDecisionToWorld(
+        normalizedDec,
+        { modelId: res.modelId || '-', raw: res.raw || '-' },
+        payload,
+        beforeSnapshot,
+        false
+      );
     } finally {
+      isTurnBusy = false;
       setTimeout(() => {
         if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
-        if (btn) btn.disabled = false;
+        if (btn && !pendingReplayTimerId) btn.disabled = false;
       }, 220);
     }
   }
@@ -903,7 +992,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '9.5-facility-flash-diagfix',
+    version: '10.0-twostage-gravity',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
