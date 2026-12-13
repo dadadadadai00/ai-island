@@ -1,9 +1,10 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js】
+// 【新土台 1/6：voxel_world.js（建物・宝箱・看板・アイテム土台分離＆重力落下対応）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
 // ・建物(交換所・保管庫)および宝箱・看板・設置湧き水をすべて1×1×1サイズへ統一
-// ・建物の入口は6面(E/W/N/S/U/D)対応の「entrances」配列で一元管理（入室型・キャラ非表示）
-// ・宝箱グループ(VW.chests)を新設：地上テスト用に1個配置(中身:種×1)、6面隣接(斜め禁止)、開封後残存
+// ・建物・宝箱・看板の真下の土ブロック保護ロックを撤廃（通常ルールで掘削可能）
+// ・真下に空間がある限り、建物・宝箱・看板・アイテムが下へ落下する settleGravityStructures() を追加
+// ・建物の現在高さ(y / baseY)をセーブ・復元(exportState / importState)へ対応
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -66,8 +67,15 @@
   const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z;
   const grid = new Uint8Array(TOTAL_CELLS);
 
+  // 初期座標定義（初期化・旧セーブ復元用）
+  const DEFAULT_SIGN_POS = { x: 2, y: 5, z: -8 };
+  const DEFAULT_BUILDING_POS = {
+    exchange: { x: -8, y: 0, z: 2 },
+    storage:  { x: -8, y: 0, z: 0 }
+  };
+
   // チュートリアル看板：北の階段先の地上ブロック上部中央(2,5,-8)
-  const SIGN_SPOT = VW.SIGN_SPOT = { x: 2, y: 5, z: -8 };
+  const SIGN_SPOT = VW.SIGN_SPOT = { x: DEFAULT_SIGN_POS.x, y: DEFAULT_SIGN_POS.y, z: DEFAULT_SIGN_POS.z };
 
   // 建物グループ（入室型・キャラ非表示対象・1×1×1統一・ドア面配列で6面すべて追加可能）
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
@@ -76,11 +84,11 @@
     accessType: 'enter',
     icon: '🏪',
     name: '交換所',
-    x: -8,
-    y: 0,
-    z: 2,
+    x: DEFAULT_BUILDING_POS.exchange.x,
+    y: DEFAULT_BUILDING_POS.exchange.y,
+    z: DEFAULT_BUILDING_POS.exchange.z,
     wRank: 1,
-    baseY: 0,
+    baseY: DEFAULT_BUILDING_POS.exchange.y,
     roofH: 1,
     entrances: ['E'], // ドアを取り付ける面（E/W/N/S/U/D いずれも追加可能）
     frontDir: 'E',
@@ -93,11 +101,11 @@
     accessType: 'enter',
     icon: '📦',
     name: '保管庫',
-    x: -8,
-    y: 0,
-    z: 0,
+    x: DEFAULT_BUILDING_POS.storage.x,
+    y: DEFAULT_BUILDING_POS.storage.y,
+    z: DEFAULT_BUILDING_POS.storage.z,
     wRank: 1,
-    baseY: 0,
+    baseY: DEFAULT_BUILDING_POS.storage.y,
     roofH: 1,
     entrances: ['E'], // ドアを取り付ける面
     frontDir: 'E'
@@ -324,7 +332,12 @@
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-          if (grid[idxOf(x, y, z)] === B.SIGN) return { x, y, z };
+          if (grid[idxOf(x, y, z)] === B.SIGN) {
+            SIGN_SPOT.x = x;
+            SIGN_SPOT.y = y;
+            SIGN_SPOT.z = z;
+            return { x, y, z };
+          }
         }
       }
     }
@@ -336,25 +349,17 @@
     return b ? b.name : '建物';
   }
 
-  function isFacilityBedCell(x, y, z) {
-    if (y > -1) return false;
-    const ix = Math.round(x), iz = Math.round(z);
-    if (BUILDINGS.some(b => b.x === ix && b.z === iz)) return true;
-    if (getChests().some(c => c && c.x === ix && c.z === iz && y === c.y - 1)) return true;
-    return false;
-  }
-
   function isWaterProtected(x, y, z) {
     if (y <= CONST.MIN_Y) return true;
     if (y > -3) return false;
     return x === CONST.MIN_X || x === CONST.MAX_X || z === CONST.MIN_Z || z === CONST.MAX_Z;
   }
 
+  // 建物・宝箱・看板の真下の土ブロックも通常ルールで掘削可能
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
     if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST) return false;
     if (isWaterProtected(x, y, z)) return false;
-    if (isFacilityBedCell(x, y, z)) return false;
     return true;
   }
 
@@ -392,6 +397,113 @@
       }
     }
     return collapsed;
+  }
+
+  // --- 重力落下処理：建物・宝箱・看板・アイテムの真下に空間がある限り下へ落下 ---
+  function settleGravityStructures() {
+    const result = {
+      fellBuildings: [],
+      fellChests: [],
+      fellSigns: [],
+      fellItems: 0
+    };
+    const bStartY = new Map();
+    const cStartY = new Map();
+    let signStart = null;
+
+    let changed = true;
+    let safety = 0;
+    while (changed && safety < 60) {
+      changed = false;
+      safety++;
+
+      // 1. 建物（1×1×1）
+      for (let i = 0; i < BUILDINGS.length; i++) {
+        const b = BUILDINGS[i];
+        if (!b) continue;
+        const curY = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
+        if (curY > CONST.MIN_Y + 1 && !isSolid(b.x, curY - 1, b.z)) {
+          if (!bStartY.has(b.id)) bStartY.set(b.id, curY);
+          if (get(b.x, curY, b.z) === B.BUILDING) set(b.x, curY, b.z, B.AIR);
+          let ny = curY - 1;
+          while (ny > CONST.MIN_Y + 1 && !isSolid(b.x, ny - 1, b.z)) {
+            ny--;
+          }
+          b.y = ny;
+          b.baseY = ny;
+          set(b.x, ny, b.z, B.BUILDING);
+          changed = true;
+        }
+      }
+
+      // 2. 宝箱（1×1×1）
+      const chests = getChests();
+      for (let i = 0; i < chests.length; i++) {
+        const c = chests[i];
+        if (!c) continue;
+        const curY = Math.round(Number(c.y) || 0);
+        if (curY > CONST.MIN_Y + 1 && !isSolid(c.x, curY - 1, c.z)) {
+          if (!cStartY.has(c.id)) cStartY.set(c.id, curY);
+          if (get(c.x, curY, c.z) === B.CHEST) set(c.x, curY, c.z, B.AIR);
+          let ny = curY - 1;
+          while (ny > CONST.MIN_Y + 1 && !isSolid(c.x, ny - 1, c.z)) {
+            ny--;
+          }
+          c.y = ny;
+          set(c.x, ny, c.z, B.CHEST);
+          changed = true;
+        }
+      }
+
+      // 3. 看板（1×1×1）
+      const sp = getSignPos();
+      if (sp && sp.y > CONST.MIN_Y + 1 && !isSolid(sp.x, sp.y - 1, sp.z)) {
+        if (!signStart) signStart = { x: sp.x, y: sp.y, z: sp.z };
+        set(sp.x, sp.y, sp.z, B.AIR);
+        let ny = sp.y - 1;
+        while (ny > CONST.MIN_Y + 1 && !isSolid(sp.x, ny - 1, sp.z)) {
+          ny--;
+        }
+        set(sp.x, ny, sp.z, B.SIGN);
+        SIGN_SPOT.x = sp.x;
+        SIGN_SPOT.y = ny;
+        SIGN_SPOT.z = sp.z;
+        changed = true;
+      }
+    }
+
+    // 4. 落ちているアイテム
+    (VW.items || []).forEach(it => {
+      if (!it || it.count <= 0) return;
+      if (isLandXZ(it.x, it.z)) {
+        const ny = findFloorBelowCell(it.x, it.y + 1, it.z);
+        if (ny < it.y) {
+          it.y = ny;
+          result.fellItems++;
+        }
+      }
+    });
+
+    bStartY.forEach((fromY, id) => {
+      const b = BUILDINGS.find(x => x && x.id === id);
+      if (b && b.y < fromY) {
+        result.fellBuildings.push({ id: b.id, name: b.name || '建物', x: b.x, fromY, toY: b.y, z: b.z });
+      }
+    });
+    cStartY.forEach((fromY, id) => {
+      const c = getChests().find(x => x && x.id === id);
+      if (c && c.y < fromY) {
+        result.fellChests.push({ id: c.id, name: c.name || '宝箱', x: c.x, fromY, toY: c.y, z: c.z });
+      }
+    });
+    if (signStart) {
+      const spNow = getSignPos();
+      if (spNow && spNow.y < signStart.y) {
+        result.fellSigns.push({ x: spNow.x, fromY: signStart.y, toY: spNow.y, z: spNow.z });
+      }
+    }
+
+    return result;
   }
 
   function isSpringOverlap() { return false; }
@@ -503,22 +615,25 @@
   }
 
   function getVitalFacilities() {
-    const list = BUILDINGS.map(b => ({
-      id: b.id,
-      group: b.group,
-      accessType: b.accessType,
-      icon: b.icon,
-      name: b.name,
-      x: b.x,
-      y: b.y,
-      z: b.z,
-      wRank: b.wRank,
-      entrances: b.entrances,
-      frontDir: b.frontDir,
-      needSoil: b.needSoil,
-      floorY: b.baseY,
-      eyeTargetY: b.baseY + 0.6
-    }));
+    const list = BUILDINGS.map(b => {
+      const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
+      return {
+        id: b.id,
+        group: b.group,
+        accessType: b.accessType,
+        icon: b.icon,
+        name: b.name,
+        x: b.x,
+        y: by,
+        z: b.z,
+        wRank: b.wRank,
+        entrances: b.entrances,
+        frontDir: b.frontDir,
+        needSoil: b.needSoil,
+        floorY: by,
+        eyeTargetY: by + 0.6
+      };
+    });
     getPlacedSprings().forEach((sp) => {
       list.push({
         id: `spring_${sp.x}_${sp.y}_${sp.z}`,
@@ -560,40 +675,58 @@
       }
     }
 
-    // 旧2×2建物の残骸ブロックがあれば掃除
+    // 座標リストと一致しない残留BUILDING/CHESTブロックを掃除
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
-      for (let y = 0; y <= CONST.MAX_Y; y++) {
+      for (let y = CONST.MIN_Y + 1; y <= CONST.MAX_Y; y++) {
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-          if (grid[idxOf(x, y, z)] === B.BUILDING && !getBuildingAt(x, y, z)) {
+          const blk = grid[idxOf(x, y, z)];
+          if (blk === B.BUILDING && !getBuildingAt(x, y, z)) {
+            grid[idxOf(x, y, z)] = B.AIR;
+          } else if (blk === B.CHEST && !getChestAt(x, y, z)) {
             grid[idxOf(x, y, z)] = B.AIR;
           }
         }
       }
     }
 
-    // 1×1×1建物グループ配置
+    // 1×1×1建物グループ配置（真下の土は再生成せず独立維持）
     BUILDINGS.forEach(b => {
-      set(b.x, -1, b.z, B.GRASS_TOP);
-      if (!isSolid(b.x, -2, b.z)) set(b.x, -2, b.z, B.GRASS_MID);
+      const by = Math.max(CONST.MIN_Y + 1, Math.min(CONST.MAX_Y, Math.round(Number.isFinite(b.y) ? b.y : (b.baseY || 0))));
+      b.y = by;
+      b.baseY = by;
       set(b.x, b.y, b.z, B.BUILDING);
     });
 
-    // 1×1×1宝箱・木箱グループ配置
+    // 1×1×1宝箱・木箱グループ配置（真下の土は再生成せず独立維持）
     if (!Array.isArray(VW.chests) || !VW.chests.length) {
       VW.chests = createDefaultChests();
     }
     VW.chests.forEach(c => {
       if (!c) return;
-      if (c.y === 0) {
-        set(c.x, -1, c.z, B.GRASS_TOP);
-        if (!isSolid(c.x, -2, c.z)) set(c.x, -2, c.z, B.GRASS_MID);
-      }
+      c.y = Math.max(CONST.MIN_Y + 1, Math.min(CONST.MAX_Y, Math.round(Number(c.y) || 0)));
       set(c.x, c.y, c.z, B.CHEST);
     });
   }
 
+  function resetBuildingAndSignPositions() {
+    EXCHANGE_SPOT.x = DEFAULT_BUILDING_POS.exchange.x;
+    EXCHANGE_SPOT.y = DEFAULT_BUILDING_POS.exchange.y;
+    EXCHANGE_SPOT.baseY = DEFAULT_BUILDING_POS.exchange.y;
+    EXCHANGE_SPOT.z = DEFAULT_BUILDING_POS.exchange.z;
+
+    STORAGE_SPOT.x = DEFAULT_BUILDING_POS.storage.x;
+    STORAGE_SPOT.y = DEFAULT_BUILDING_POS.storage.y;
+    STORAGE_SPOT.baseY = DEFAULT_BUILDING_POS.storage.y;
+    STORAGE_SPOT.z = DEFAULT_BUILDING_POS.storage.z;
+
+    SIGN_SPOT.x = DEFAULT_SIGN_POS.x;
+    SIGN_SPOT.y = DEFAULT_SIGN_POS.y;
+    SIGN_SPOT.z = DEFAULT_SIGN_POS.z;
+  }
+
   function resetToDefault() {
     grid.fill(B.AIR);
+    resetBuildingAndSignPositions();
 
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
@@ -671,8 +804,14 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 5,
+      v: 6,
       rle,
+      buildings: BUILDINGS.map(b => ({
+        id: b.id,
+        x: b.x,
+        y: Number.isFinite(b.y) ? b.y : (b.baseY || 0),
+        z: b.z
+      })),
       items: JSON.parse(JSON.stringify(VW.items || [])),
       chests: JSON.parse(JSON.stringify(VW.chests || []))
     };
@@ -684,6 +823,8 @@
       return false;
     }
     grid.fill(B.AIR);
+    resetBuildingAndSignPositions();
+
     let pos = 0;
     for (let i = 0; i < saved.rle.length; i += 2) {
       const val = Number(saved.rle[i]) || 0;
@@ -693,6 +834,21 @@
       pos = end;
       if (pos >= TOTAL_CELLS) break;
     }
+
+    if (Array.isArray(saved.buildings)) {
+      saved.buildings.forEach(sb => {
+        if (!sb || !sb.id) return;
+        const target = BUILDINGS.find(b => b && b.id === sb.id);
+        if (!target) return;
+        if (Number.isFinite(Number(sb.x))) target.x = Math.round(Number(sb.x));
+        if (Number.isFinite(Number(sb.y))) {
+          target.y = Math.round(Number(sb.y));
+          target.baseY = target.y;
+        }
+        if (Number.isFinite(Number(sb.z))) target.z = Math.round(Number(sb.z));
+      });
+    }
+
     VW.items = Array.isArray(saved.items)
       ? saved.items.map(it => ({
         id: String(it.id || 'onigiri'),
@@ -723,6 +879,7 @@
       VW.chests = createDefaultChests();
     }
     enforceStaticStructures();
+    settleGravityStructures();
     checkAndCollapseSprings();
     return true;
   }
@@ -771,6 +928,7 @@
   VW.isExposed = isExposed;
   VW.getPlacedSprings = getPlacedSprings;
   VW.checkAndCollapseSprings = checkAndCollapseSprings;
+  VW.settleGravityStructures = settleGravityStructures;
   VW.findFloorBelowCell = findFloorBelowCell;
   VW.findFootprintFloorBelow = findFootprintFloorBelow;
   VW.getCeilingClearance = getCeilingClearance;
