@@ -1,11 +1,9 @@
 // ============================================================================
-// 【新土台 4/4：ai_monitor_ui.js（タイムマシン ◀ / ■ / ▶ 対応）】
+// 【新土台 4/4：ai_monitor_ui.js（自動ボタン停止・暗転 ＋ 2段階表示 ＋ タイムマシン）】
+// ・自動思考ボタン(▶ 自動)および自動実行間隔を一時停止・暗転(AUTO_PLAY_LOCKED = true)
+// ・輪っかビジュアライザーを「① 周囲・状態 ➡ ② 思考・宣言 ➡ ③ 演技・反映」へ統一
 // ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ）／固定フッター（コピペ＋閉じる）
-// ・タイムマシン操作をシンプル表記「◀（戻す）」「■（再テスト）」「▶（進む）」の3ボタンへ統一
-// ・輪っかビジュアライザーの記憶バッジを記憶レポート10件（最近5＋重要3＋失敗/成功2）へ連動
-// ・前方180°＋真上・真下プレビュー表示／睡眠スキップ(💤)の輪っか表示・短縮進行
-// ・コピペに system指示文＋日本語送信データ全文（5パターン選択肢・記憶レポート含む）＋生返答JSON＋物理結果を出力
-// ・自動思考間隔6段階・ピンチズームを維持
+// ・タイムマシン操作「◀（戻す）」「■（再テスト）」「▶（進む）」・記憶バッジ・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
   const SYS = window.AI_SYS;
@@ -14,6 +12,9 @@
   const ST = SYS.state;
   const API = SYS.api;
   const CORE = SYS.core;
+
+  // 自動思考機能の一時停止・暗転ロック
+  const AUTO_PLAY_LOCKED = true;
 
   const AUTO_INTERVAL_KEY = 'ai_auto_interval_ms_v2';
   const AUTO_INTERVAL_OPTIONS = [
@@ -184,13 +185,13 @@
       <div style="display:flex;align-items:center;justify-content:space-between;gap:3px;font-size:10px;font-weight:900;text-align:center;">
         <span id="loop-node-1" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">① 周囲・状態</span>
         <span style="color:#64748b;">➡</span>
-        <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② Ai判断</span>
+        <span id="loop-node-2" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">② 思考・宣言</span>
         <span style="color:#64748b;">➡</span>
-        <span id="loop-node-3" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">③ 物理実行</span>
+        <span id="loop-node-3" style="flex:1;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;color:#334155;">③ 演技・反映</span>
         <span id="loop-diary-pill" style="background:#fef9c3;border:1px solid #facc15;color:#854d0e;border-radius:999px;padding:2px 6px;white-space:nowrap;">📝 ${mc.count}/${mc.maxTotal}件</span>
       </div>
       <div id="loop-detail-line" style="font-size:10px;font-weight:800;color:#0369a1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        待機中：輪っかが1周すると行動・記憶レポートが更新されます
+        待機中：「⚡ 今すぐ考える」で1ターン進みます（思考宣言 → 演技・反映）
       </div>
     `;
     bottomPanel.insertBefore(wrap, msgBox);
@@ -254,6 +255,23 @@
   function updateAutoPlayButtonUI() {
     const btn = document.getElementById('btn-auto-play');
     if (!btn) return;
+    if (AUTO_PLAY_LOCKED) {
+      btn.disabled = true;
+      btn.innerText = '🔒 自動';
+      btn.title = '自動思考は一時停止中です（「⚡ 今すぐ考える」で1ターンずつ確認できます）';
+      btn.style.background = '#1e293b';
+      btn.style.color = '#64748b';
+      btn.style.borderColor = '#334155';
+      btn.style.opacity = '0.58';
+      btn.style.cursor = 'not-allowed';
+      btn.style.boxShadow = 'none';
+      btn.style.filter = 'grayscale(0.5)';
+      return;
+    }
+    btn.disabled = false;
+    btn.style.opacity = '1';
+    btn.style.cursor = 'pointer';
+    btn.style.filter = 'none';
     if (autoPlayEnabled) {
       btn.innerText = '⏹ 停止';
       btn.style.background = '#ef4444';
@@ -275,14 +293,14 @@
   }
 
   function scheduleNextAutoTick(delayMs) {
-    if (!autoPlayEnabled) return;
+    if (AUTO_PLAY_LOCKED || !autoPlayEnabled) return;
     if (autoTimerId) clearTimeout(autoTimerId);
     autoTimerId = setTimeout(runAutoTick, delayMs);
   }
 
   async function runAutoTick() {
     autoTimerId = null;
-    if (!autoPlayEnabled) return;
+    if (AUTO_PLAY_LOCKED || !autoPlayEnabled) { stopAutoPlay(); return; }
     if (!ST.commEnabled) { stopAutoPlay('⏸️ 通信OFFのため自動思考を停止しました'); return; }
     if (isAnyBlockingModalOpen()) { stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました'); return; }
     if (autoBusy) { scheduleNextAutoTick(500); return; }
@@ -300,7 +318,7 @@
     }
     autoBusy = false;
 
-    if (!autoPlayEnabled) return;
+    if (AUTO_PLAY_LOCKED || !autoPlayEnabled) return;
     if (isAnyBlockingModalOpen()) { stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました'); return; }
     if (ST.lastTurnAudit && ST.lastTurnAudit.error) {
       const is429 = String(ST.lastTurnAudit.error).includes('429');
@@ -317,6 +335,13 @@
   }
 
   function setAutoPlay(isOn) {
+    if (AUTO_PLAY_LOCKED) {
+      stopAutoPlay();
+      if (isOn && typeof showToast === 'function') {
+        showToast('🔒 自動思考は一時停止中です（「⚡ 今すぐ考える」を使用してください）');
+      }
+      return;
+    }
     if (!isOn) { stopAutoPlay('⏹ 自動思考を停止しました'); return; }
     if (!ST.commEnabled) {
       if (typeof showToast === 'function') showToast('⚠️ 先に⚙️設定で通信ONにしてください');
@@ -641,7 +666,7 @@
     const autoBtn = document.createElement('button');
     autoBtn.type = 'button';
     autoBtn.id = 'btn-auto-play';
-    autoBtn.style.cssText = 'flex:0 0 88px;border-radius:12px;border:2px solid #38bdf8;font-size:12px;font-weight:900;cursor:pointer;padding:0 6px;box-shadow:0 3px 10px rgba(15,23,42,0.22);transition:background 0.15s ease;';
+    autoBtn.style.cssText = 'flex:0 0 88px;border-radius:12px;border:2px solid #334155;font-size:12px;font-weight:900;padding:0 6px;transition:background 0.15s ease;';
     autoBtn.onclick = () => setAutoPlay(!autoPlayEnabled);
     row.appendChild(autoBtn);
     updateAutoPlayButtonUI();
@@ -660,9 +685,15 @@
       group.className = 'setting-group';
       group.style.cssText = 'background:#f0f9ff;border:1.5px solid #7dd3fc;border-radius:12px;padding:8px 10px;gap:6px;';
       const intervalOptsHtml = AUTO_INTERVAL_OPTIONS.map(o => `<option value="${o.ms}">${o.label}</option>`).join('');
+      const intervalLabelText = AUTO_PLAY_LOCKED
+        ? '🔒 自動思考の実行間隔（一時停止・暗転中）'
+        : '▶ 自動思考の実行間隔（6段階）';
+      const intervalSelectClass = AUTO_PLAY_LOCKED ? 'setting-input locked-dark' : 'setting-input';
+      const intervalDisabledAttr = AUTO_PLAY_LOCKED ? 'disabled' : '';
+
       group.innerHTML = `
-        <label class="setting-label" style="color:#0369a1;">▶ 自動思考の実行間隔（6段階）</label>
-        <select id="setting-auto-interval" class="setting-input">${intervalOptsHtml}</select>
+        <label class="setting-label" style="color:${AUTO_PLAY_LOCKED ? '#64748b' : '#0369a1'};">${intervalLabelText}</label>
+        <select id="setting-auto-interval" class="${intervalSelectClass}" ${intervalDisabledAttr}>${intervalOptsHtml}</select>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
           <button type="button" id="btn-settings-rewind-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">◀ 戻す</button>
           <button type="button" id="btn-settings-forward-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">▶ 進む</button>
@@ -676,6 +707,7 @@
       if (intSel) {
         intSel.value = String(getAutoIntervalMs());
         intSel.addEventListener('change', () => {
+          if (AUTO_PLAY_LOCKED) return;
           if (typeof safeStorage !== 'undefined') safeStorage.setItem(AUTO_INTERVAL_KEY, intSel.value);
         });
       }
@@ -778,7 +810,7 @@
   SYS.ui = {
     openVisionMonitor, closeVisionMonitor,
     enablePinchZoomOnAllModals, resetAllModalZooms,
-    buildTurnCopyText, setAutoPlay, stopAutoPlay, isAutoPlay: () => autoPlayEnabled,
+    buildTurnCopyText, setAutoPlay, stopAutoPlay, isAutoPlay: () => !AUTO_PLAY_LOCKED && autoPlayEnabled,
     setTrueLoopState, syncTimeMachineButtonsUI, syncDiaryNotebookPanel
   };
 
