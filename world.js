@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 3/5：world.js（思考吹き出し複数行対応・入室中吹き出し表示・落下高さ連動）】
-// ・交換所・保管庫を1×1×1サイズへ統一し、上部枠（看板）＆屋根上装飾を完全削除
+// 【新土台 3/5：world.js（底抜けクリア落下演出・底落ち建物非表示・ステージ/宝石スコア表示）】
+// ・交換所・保管庫を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
-// ・宝箱(1×1×1)：閉/開描画＋確認済みの宝箱を指タップで横5枠ウィンドウ表示
-// ・頭上吹き出し：AI思考宣言(複数行自動折り返し・建物入室中も頭上表示)＋イベント＋睡眠/休憩
-// ・AI撮影時ラベル非表示／3D骨組み＆20種モーション維持
+// ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・開封後タップで横5枠表示
+// ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示)＋イベント＋睡眠/休憩
+// ・底辺落下(void_clear_fall)の加速落下アニメーション＆上部バッジへステージ・宝石点表示
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -144,7 +144,8 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
   const totalN = Math.max(1, Number(batchSteps) || 1);
 
   let baseSec;
-  if (stepKind === 'enter_building' || stepKind === 'exit_building') baseSec = 0.36;
+  if (stepKind === 'void_clear_fall') return 1.10;
+  else if (stepKind === 'enter_building' || stepKind === 'exit_building') baseSec = 0.36;
   else if (stepKind === 'arc_fall') baseSec = Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
   else if (stepKind === 'scramble_climb') baseSec = Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
   else if (stepKind === 'land_from_water') baseSec = Math.max(0.64, (0.48 + Math.max(1, absDiff) * 0.14) * heavyMul);
@@ -409,6 +410,18 @@ window.playRobotTurnMotion = function(opts = {}) {
 function evaluateActiveStepTrajectory(st, u, scaleY) {
   const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, horizSteps } = st;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
+
+  if (stepKind === 'void_clear_fall') {
+    const hT = Math.min(1, u * 2.5);
+    return {
+      x: sx + dx * smooth01(hT),
+      y: sy + dy * (u * u),
+      z: sz + dz * smooth01(hT),
+      waterBlend: 0,
+      phaseTag: 'drop_fall_high',
+      localU: u
+    };
+  }
 
   if (stepKind === 'flat' || stepKind === 'swim' || stepKind === 'enter_building' || stepKind === 'exit_building') {
     const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
@@ -718,14 +731,14 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 交換所（1×1×1統一・上部枠削除・屋根上装飾なし・統一ドア自動装着） ---
+// --- 交換所（1×1×1統一・底落ち時は非表示） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
 function buildExchangeSpot() {
   while (exchangeSpotGroup.children.length) exchangeSpotGroup.remove(exchangeSpotGroup.children[0]);
   const VW = window.VoxelWorld;
-  if (!VW || !VW.EXCHANGE_SPOT) return;
+  if (!VW || !VW.EXCHANGE_SPOT || VW.EXCHANGE_SPOT.fallenOut) return;
   const ex = VW.EXCHANGE_SPOT;
   const wx = VW.voxelToWorldX(ex.x);
   const wy = VW.voxelToWorldY(Number.isFinite(ex.y) ? ex.y : (ex.baseY || 0));
@@ -754,14 +767,14 @@ function buildExchangeSpot() {
   exchangeSpotGroup.add(g);
 }
 
-// --- 保管庫（1×1×1統一・上部枠削除・屋根上装飾なし・統一ドア自動装着） ---
+// --- 保管庫（1×1×1統一・底落ち時は非表示） ---
 const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
 function buildStorageSpot() {
   while (storageSpotGroup.children.length) storageSpotGroup.remove(storageSpotGroup.children[0]);
   const VW = window.VoxelWorld;
-  if (!VW || !VW.STORAGE_SPOT) return;
+  if (!VW || !VW.STORAGE_SPOT || VW.STORAGE_SPOT.fallenOut) return;
   const st = VW.STORAGE_SPOT;
   const wx = VW.voxelToWorldX(st.x);
   const wy = VW.voxelToWorldY(Number.isFinite(st.y) ? st.y : (st.baseY || 0));
@@ -792,7 +805,7 @@ function buildStorageSpot() {
   storageSpotGroup.add(g);
 }
 
-// --- 宝箱・木箱グループ（1×1×1統一・開封で蓋がパカッと開いたまま残存・指タップ対応） ---
+// --- 宝箱・木箱グループ（地上1個＋地下1〜5層中央5個・1×1×1統一・指タップ対応） ---
 const chestGroup = new THREE.Group();
 scene.add(chestGroup);
 
@@ -849,7 +862,7 @@ function buildChests() {
     hitBox.position.y = 0.12;
     g.add(hitBox);
 
-    tagFacilityClickable(g, 'chest', { chestId: ch.id || 'chest_test_1' });
+    tagFacilityClickable(g, 'chest', { chestId: ch.id || 'chest_ground_1' });
     chestGroup.add(g);
   });
 }
@@ -1149,7 +1162,7 @@ statusBubbleSprite.visible = false;
 statusBubbleSprite.renderOrder = 20;
 robotGroup.add(statusBubbleSprite);
 
-// --- 頭上テキスト吹き出し（AI思考宣言・複数行自動折り返し／イベント通知対応・scene直下で入室中も表示） ---
+// --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・scene直下で入室中も表示） ---
 function wrapBubbleLines(ctx, text, maxWidth, maxLines = 3) {
   const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
   if (!chars.length) return ['……'];
@@ -1959,7 +1972,7 @@ function tryOpenFacilityByTap(clientX, clientY) {
     }
     if (kind === 'chest') {
       const VW = window.VoxelWorld;
-      const chestId = ud.chestId || 'chest_test_1';
+      const chestId = ud.chestId || 'chest_ground_1';
       const ch = (VW && typeof VW.getChests === 'function')
         ? VW.getChests().find(c => c && c.id === chestId) : null;
       if (ch && ch.opened) {
@@ -2186,8 +2199,11 @@ function updateEnvironmentAndUI() {
   if (expBarEl) expBarEl.style.width = `${Math.min(100, (st.totalExp % 100))}%`;
   if (expStgEl) expStgEl.innerText = `当日+${st.expToday}`;
 
+  const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
+  const stageNo = Math.max(1, Math.floor(Number((aeSt && aeSt.stage) || 1)));
+  const gemScore = Math.max(0, Math.floor(Number((aeSt && aeSt.gemScore) || 0)));
   const daysEl = document.getElementById('ui-days');
-  if (daysEl) daysEl.innerText = `🌱 ${GAME_DAY}日目`;
+  if (daysEl) daysEl.innerText = `🌱 S${stageNo} ${GAME_DAY}日目 💎${gemScore}点`;
 
   const tp = getTimePeriodInfo(TIME_STEP);
   let starOpacity = tp.starOpacity;
