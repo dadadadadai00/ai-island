@@ -1,6 +1,8 @@
 // ============================================================================
-// 【新土台 2/5：brain.js】
+// 【新土台 2/5：brain.js（初期化漏れ完全修正版）】
 // ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
+// ・resetGameDirectly() で v7 含むアクション・ワールド・タイムマシンキーを動的・完全消去
+//   （Groq APIキー・モデル選択・通信ON/OFFは保持）
 // ・日記帳3タブ（レポート：記憶10件＋行動日記 / 今の状態 / キャラの特徴：暗転停止）
 // ・宝箱ウィンドウ（横並び5枠・AI確認時は3秒自動閉じ／指タップ時は下部閉じるボタン）
 // ・交換所テキスト簡略化（土／水／湧き水・「差し出すもの」削除）＆取引・入出庫3秒点滅
@@ -450,7 +452,7 @@ function saveWorldState() {
 }
 
 function resetGameDirectly() {
-  [
+  const keysToRemove = new Set([
     WORLD_SAVE_KEY,
     'ais_island_voxel_save_v3',
     'ais_island_voxel_save_v2',
@@ -462,6 +464,7 @@ function resetGameDirectly() {
     'ais_island_action_state_v4',
     'ais_island_action_state_v5',
     'ais_island_action_state_v6',
+    'ais_island_action_state_v7',
     'ais_island_timemachine_v1',
     'ais_island_timemachine_v2',
     'ais_island_timemachine_v3',
@@ -471,7 +474,31 @@ function resetGameDirectly() {
     'island_spacecore_v15',
     'rules_dig_state_v7_0_clean',
     'island_sky_time_v19'
-  ].forEach(k => safeStorage.removeItem(k));
+  ]);
+
+  if (window.ActionEngine && window.ActionEngine.CONST && window.ActionEngine.CONST.STORAGE_KEY) {
+    keysToRemove.add(window.ActionEngine.CONST.STORAGE_KEY);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (
+          k.startsWith('ais_island_action_state_')
+          || k.startsWith('ais_island_voxel_save_')
+          || k.startsWith('ais_island_timemachine_')
+        )) {
+          keysToRemove.add(k);
+        }
+      }
+    }
+  } catch (e) {}
+
+  keysToRemove.forEach(k => safeStorage.removeItem(k));
+  window._PENDING_LOADED_WORLD_DATA = null;
+  if (window.AICommCore && typeof window.AICommCore.clearTimeMachine === 'function') {
+    window.AICommCore.clearTimeMachine();
+  }
   location.reload();
 }
 
@@ -809,7 +836,7 @@ function renderStorageModal() {
     const slotEl = document.createElement('div');
     const entry = entries[i];
     const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
-    const isHitSlot = Boolean(isFlashOn && entry && flashId && entry.id === flashId);
+    const isHitSlot = Boolean(isFlashOn && entry && flashId && (flashId === '__all__' || entry.id === flashId));
     if (isHitSlot) matchedSlot = true;
     slotEl.className = 'bag-slot' + (entry ? ' storage-filled' : '') + (isHitSlot ? ' flash-active' : '');
     if (entry && info) {
