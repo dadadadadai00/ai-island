@@ -1,11 +1,12 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（地下5層15,625全掘削・各層中央宝箱・底抜けクリア対応）】
+// 【新土台 1/6：voxel_world.js（地下5層15,625全掘削・各層中央宝箱・底抜けクリア・1段低入口よじ登り対応）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
 // ・岩盤(BEDROCK)と外周保護壁(isWaterProtected)を全撤廃：地下1〜5層すべて掘削可能
 // ・地下1〜5層の各中央(2,-3,2 / 2,-8,2 / 2,-13,2 / 2,-18,2 / 2,-23,2)に宝箱各1個配置
 //   宝石価値：地下5層100点 / 4層80点 / 3層50点 / 2層30点 / 1層10点
 // ・掘削用露出判定(isDigExposed)：空気(AIR)に接して見えている土のみ掘削可能
 //   （建物・宝箱・看板下の土も手前・周囲を掘って露出させれば掘り落とせる共通ルール）
+// ・建物共通ルール：入口前が1段低い(b.y-1)状態でも、入口面をよじ登って入室可能
 // ・底辺(y=-25)より下は完全な空間(VOID_Y=-26)：建物・宝箱・看板・アイテムも底抜け落下
 // ============================================================================
 (function initVoxelWorld() {
@@ -312,7 +313,7 @@
     return d === 1;
   }
 
-  // --- 建物（入室型）の座標・ドア面判定ヘルパー ---
+  // --- 建物（入室型）の座標・ドア面判定ヘルパー（入口前が1段低くてもよじ登り入室可） ---
   function getBuildingAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     for (let i = 0; i < BUILDINGS.length; i++) {
@@ -338,9 +339,10 @@
     for (let i = 0; i < faces.length; i++) {
       const v = FACE_VECTORS[faces[i]];
       if (!v) continue;
-      if (ix === spot.x + v.dx && iy === by + v.dy && iz === spot.z + v.dz) {
-        return true;
-      }
+      if (ix !== spot.x + v.dx || iz !== spot.z + v.dz) continue;
+      if (iy === by + v.dy) return true;
+      // 水平入口面は、床が1段下がった位置(by - 1)からでもドア前が空いていればよじ登って入室可
+      if (v.dy === 0 && iy === by - 1 && !isSolid(ix, by, iz)) return true;
     }
     return false;
   }
@@ -350,9 +352,15 @@
   }
 
   function canEnterBuildingFrom(fromX, fromY, fromZ, toX, toY, toZ) {
-    const b = getBuildingAt(toX, toY, toZ);
+    const ix = Math.round(toX), iy = Math.round(toY), iz = Math.round(toZ);
+    const fx = Math.round(fromX), fy = Math.round(fromY), fz = Math.round(fromZ);
+    let b = getBuildingAt(ix, iy, iz);
+    // 入口前が1段低い場合、水平移動先(toX, toZ)の1段上(iy + 1)にある建物へよじ登り入室を許可
+    if (!b && iy === fy && (ix !== fx || iz !== fz)) {
+      b = getBuildingAt(ix, iy + 1, iz);
+    }
     if (!b || b.accessType !== 'enter') return null;
-    if (isAtBuildingEntrance(fromX, fromY, fromZ, b)) return b;
+    if (isAtBuildingEntrance(fx, fy, fz, b)) return b;
     return null;
   }
 
