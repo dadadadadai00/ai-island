@@ -1,10 +1,10 @@
 // ============================================================================
-// 【新土台 3/5：world.js】
+// 【新土台 3/5：world.js（思考吹き出し複数行対応・入室中吹き出し表示・落下高さ連動）】
 // ・交換所・保管庫を1×1×1サイズへ統一し、上部枠（看板）＆屋根上装飾を完全削除
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
 // ・宝箱(1×1×1)：閉/開描画＋確認済みの宝箱を指タップで横5枠ウィンドウ表示
-// ・頭上吹き出し：イベント吹き出し(🧰 宝箱発見! 等)＋睡眠(💤)・休憩(🍵)吹き出し
+// ・頭上吹き出し：AI思考宣言(複数行自動折り返し・建物入室中も頭上表示)＋イベント＋睡眠/休憩
 // ・AI撮影時ラベル非表示／3D骨組み＆20種モーション維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
@@ -36,7 +36,10 @@ window.setHumanLabelsVisible = function(isVisible) {
     if (humanLabelSprites[i]) humanLabelSprites[i].visible = humanLabelsVisible;
   }
   if (typeof eventBubbleSprite !== 'undefined' && eventBubbleSprite) {
-    eventBubbleSprite.visible = humanLabelsVisible && eventBubbleState.active && (performance.now() < eventBubbleState.expiresAt);
+    eventBubbleSprite.visible = humanLabelsVisible
+      && manualCameraMode !== 'robot'
+      && eventBubbleState.active
+      && (performance.now() < eventBubbleState.expiresAt);
   }
 };
 
@@ -740,7 +743,6 @@ function buildExchangeSpot() {
   const faces = Array.isArray(ex.entrances) && ex.entrances.length ? ex.entrances : ['E'];
   faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0xf59e0b));
 
-  // スマホの指タップで反応しやすい不可視ヒットボックス
   const hitBox = new THREE.Mesh(
     new THREE.BoxGeometry(0.28, 0.26, 0.28),
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
@@ -779,7 +781,6 @@ function buildStorageSpot() {
   const faces = Array.isArray(st.entrances) && st.entrances.length ? st.entrances : ['E'];
   faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0x64748b));
 
-  // スマホの指タップで反応しやすい不可視ヒットボックス
   const hitBox = new THREE.Mesh(
     new THREE.BoxGeometry(0.28, 0.26, 0.28),
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
@@ -844,7 +845,6 @@ function buildChests() {
     }
     g.add(lidPivot);
 
-    // スマホの指タップでも反応しやすい不可視ヒットボックス
     const hitBox = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.26, 0.30), hitMat);
     hitBox.position.y = 0.12;
     g.add(hitBox);
@@ -1149,14 +1149,56 @@ statusBubbleSprite.visible = false;
 statusBubbleSprite.renderOrder = 20;
 robotGroup.add(statusBubbleSprite);
 
-// --- 頭上イベント吹き出し（「🧰 宝箱発見！」など一時表示テキスト） ---
+// --- 頭上テキスト吹き出し（AI思考宣言・複数行自動折り返し／イベント通知対応・scene直下で入室中も表示） ---
+function wrapBubbleLines(ctx, text, maxWidth, maxLines = 3) {
+  const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
+  if (!chars.length) return ['……'];
+  const lines = [];
+  let cur = '';
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const test = cur + ch;
+    if (ctx.measureText(test).width > maxWidth && cur.length > 0) {
+      lines.push(cur);
+      cur = ch;
+      if (lines.length >= maxLines - 1) {
+        const rest = chars.slice(i).join('');
+        let last = rest;
+        while (last.length > 1 && ctx.measureText(last + '…').width > maxWidth) {
+          last = last.slice(0, -1);
+        }
+        lines.push(ctx.measureText(rest).width <= maxWidth ? rest : (last + '…'));
+        return lines;
+      }
+    } else {
+      cur = test;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 function makeSpeechBubbleTexture(labelText, borderHex = '#d97706', bgHex = 'rgba(255, 251, 235, 0.98)', textHex = '#92400e') {
   const c = document.createElement('canvas');
-  c.width = 360; c.height = 116;
+  c.width = 512;
+  c.height = 192;
   const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 360, 116);
+  ctx.clearRect(0, 0, c.width, c.height);
 
-  const rx = 12, ry = 10, rw = 336, rh = 76, r = 24;
+  const fontSize = 30;
+  ctx.font = `bold ${fontSize}px sans-serif`;
+  const maxTextW = 436;
+  const lines = wrapBubbleLines(ctx, labelText, maxTextW, 3);
+  const lineH = 38;
+  const textBlockH = lines.length * lineH;
+
+  const rx = 18;
+  const rw = c.width - 36;
+  const rh = Math.max(76, textBlockH + 34);
+  const tailH = 24;
+  const ry = Math.max(8, c.height - tailH - rh - 8);
+  const r = 24;
+
   ctx.fillStyle = bgHex;
   ctx.strokeStyle = borderHex;
   ctx.lineWidth = 7;
@@ -1166,9 +1208,9 @@ function makeSpeechBubbleTexture(labelText, borderHex = '#d97706', bgHex = 'rgba
   ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + r);
   ctx.lineTo(rx + rw, ry + rh - r);
   ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - r, ry + rh);
-  ctx.lineTo(196, ry + rh);
-  ctx.lineTo(180, ry + rh + 24);
-  ctx.lineTo(164, ry + rh);
+  ctx.lineTo(c.width / 2 + 18, ry + rh);
+  ctx.lineTo(c.width / 2, ry + rh + tailH);
+  ctx.lineTo(c.width / 2 - 18, ry + rh);
   ctx.lineTo(rx + r, ry + rh);
   ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - r);
   ctx.lineTo(rx, ry + r);
@@ -1178,38 +1220,59 @@ function makeSpeechBubbleTexture(labelText, borderHex = '#d97706', bgHex = 'rgba
   ctx.stroke();
 
   ctx.fillStyle = textHex;
-  ctx.font = 'bold 34px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(labelText || ''), 180, ry + rh / 2 + 1);
-  return new THREE.CanvasTexture(c);
+  const startY = ry + rh / 2 - ((lines.length - 1) * lineH) / 2 + 1;
+  lines.forEach((ln, idx) => {
+    ctx.fillText(ln, c.width / 2, startY + idx * lineH);
+  });
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 const eventBubbleMat = new THREE.SpriteMaterial({ map: makeSpeechBubbleTexture('🧰 宝箱発見！'), transparent: true, depthTest: false });
 const eventBubbleSprite = new THREE.Sprite(eventBubbleMat);
-eventBubbleSprite.scale.set(0.92, 0.30, 1);
+eventBubbleSprite.scale.set(1.38, 0.52, 1);
 eventBubbleSprite.visible = false;
 eventBubbleSprite.renderOrder = 25;
-robotGroup.add(eventBubbleSprite);
+scene.add(eventBubbleSprite);
 
-const eventBubbleState = { active: false, expiresAt: 0, text: '' };
+const eventBubbleState = { active: false, expiresAt: 0, cacheKey: '' };
 
-function showRobotSpeechBubble(text, durationMs = 3200) {
+function showRobotSpeechBubble(text, durationMs = 3200, opts = null) {
   const msg = String(text || '').trim();
   if (!msg) return;
-  if (eventBubbleState.text !== msg) {
+  const kind = (opts && opts.kind) ? String(opts.kind) : 'event';
+  const isThought = (kind === 'thought');
+  const borderHex = (opts && opts.borderHex) || (isThought ? '#2563eb' : '#d97706');
+  const bgHex     = (opts && opts.bgHex)     || (isThought ? 'rgba(255, 255, 255, 0.98)' : 'rgba(255, 251, 235, 0.98)');
+  const textHex   = (opts && opts.textHex)   || (isThought ? '#0f172a' : '#92400e');
+
+  const cacheKey = `${kind}|${borderHex}|${bgHex}|${textHex}|${msg}`;
+  if (eventBubbleState.cacheKey !== cacheKey) {
     if (eventBubbleMat.map && typeof eventBubbleMat.map.dispose === 'function') {
       eventBubbleMat.map.dispose();
     }
-    eventBubbleMat.map = makeSpeechBubbleTexture(msg);
+    eventBubbleMat.map = makeSpeechBubbleTexture(msg, borderHex, bgHex, textHex);
     eventBubbleMat.needsUpdate = true;
-    eventBubbleState.text = msg;
+    eventBubbleState.cacheKey = cacheKey;
   }
+  eventBubbleSprite.scale.set(isThought ? 1.56 : 1.32, isThought ? 0.58 : 0.49, 1);
   eventBubbleState.active = true;
   eventBubbleState.expiresAt = performance.now() + Math.max(800, Number(durationMs) || 3200);
-  eventBubbleSprite.visible = humanLabelsVisible;
+  eventBubbleSprite.visible = humanLabelsVisible && manualCameraMode !== 'robot';
 }
+
+function hideRobotSpeechBubble() {
+  eventBubbleState.active = false;
+  eventBubbleState.expiresAt = 0;
+  eventBubbleSprite.visible = false;
+}
+
 window.showRobotSpeechBubble = showRobotSpeechBubble;
+window.hideRobotSpeechBubble = hideRobotSpeechBubble;
 
 let currentStatusBubbleMode = 'none';
 function updateRobotStatusBubble(t, sSpec) {
@@ -1220,9 +1283,13 @@ function updateRobotStatusBubble(t, sSpec) {
       eventBubbleState.active = false;
       eventBubbleSprite.visible = false;
     } else {
-      eventBubbleSprite.visible = humanLabelsVisible;
-      const floatY = Math.sin(t * 4.2) * 0.025;
-      eventBubbleSprite.position.set(0, headTopY + 0.08 + floatY, 0);
+      eventBubbleSprite.visible = humanLabelsVisible && manualCameraMode !== 'robot';
+      const floatY = Math.sin(t * 3.8) * 0.022;
+      eventBubbleSprite.position.set(
+        robotGroup.position.x,
+        robotGroup.position.y + headTopY + 0.22 + floatY,
+        robotGroup.position.z
+      );
       statusBubbleSprite.visible = false;
       currentStatusBubbleMode = 'none';
       return;
@@ -1648,10 +1715,10 @@ function updateRobotUnifiedAnimation(t) {
 
   const sSpec = SIZE_SPECS.tiny;
   const target = getTargetCharacterWorldPos();
-  updateRobotStatusBubble(t, sSpec);
 
   if (!visualPosInitialized) {
     currentVisualPos.set(target.x, target.y, target.z);
+    robotGroup.position.copy(currentVisualPos);
     visualPosInitialized = true;
   }
 
@@ -1667,6 +1734,7 @@ function updateRobotUnifiedAnimation(t) {
       currentPoseWaterBlend = traj.waterBlend;
       applyRobotPoseGroupBlend(currentPoseWaterBlend, sSpec);
       syncRobotVisibility(activeStep, u);
+      updateRobotStatusBubble(t, sSpec);
 
       let diffRot = activeStep.rotY - robotGroup.rotation.y;
       while (diffRot > Math.PI) diffRot -= Math.PI * 2;
@@ -1696,6 +1764,7 @@ function updateRobotUnifiedAnimation(t) {
 
   robotGroup.position.copy(currentVisualPos);
   applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
+  updateRobotStatusBubble(t, sSpec);
 
   let diffRot = (ROBOT.rotY || 0) - robotGroup.rotation.y;
   while (diffRot > Math.PI) diffRot -= Math.PI * 2;
@@ -1895,7 +1964,7 @@ function tryOpenFacilityByTap(clientX, clientY) {
         ? VW.getChests().find(c => c && c.id === chestId) : null;
       if (ch && ch.opened) {
         if (typeof window.openChestModal === 'function') {
-          window.openChestModal(ch.id); // 下部の「閉じる」ボタン表示・自動クローズなし
+          window.openChestModal(ch.id);
         }
       } else if (typeof showToast === 'function') {
         showToast('🧰 キャラが宝箱を調べると中身を見られるよ');
