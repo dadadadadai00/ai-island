@@ -1,10 +1,12 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（建物・宝箱・看板・アイテム土台分離＆重力落下対応）】
+// 【新土台 1/6：voxel_world.js（地下5層15,625全掘削・各層中央宝箱・底抜けクリア対応）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
-// ・建物(交換所・保管庫)および宝箱・看板・設置湧き水をすべて1×1×1サイズへ統一
-// ・建物・宝箱・看板の真下の土ブロック保護ロックを撤廃（通常ルールで掘削可能）
-// ・真下に空間がある限り、建物・宝箱・看板・アイテムが下へ落下する settleGravityStructures() を追加
-// ・建物の現在高さ(y / baseY)をセーブ・復元(exportState / importState)へ対応
+// ・岩盤(BEDROCK)と外周保護壁(isWaterProtected)を全撤廃：地下1〜5層すべて掘削可能
+// ・地下1〜5層の各中央(2,-3,2 / 2,-8,2 / 2,-13,2 / 2,-18,2 / 2,-23,2)に宝箱各1個配置
+//   宝石価値：地下5層100点 / 4層80点 / 3層50点 / 2層30点 / 1層10点
+// ・掘削用露出判定(isDigExposed)：空気(AIR)に接して見えている土のみ掘削可能
+//   （建物・宝箱・看板下の土も手前・周囲を掘って露出させれば掘り落とせる共通ルール）
+// ・底辺(y=-25)より下は完全な空間(VOID_Y=-26)：建物・宝箱・看板・アイテムも底抜け落下
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -12,8 +14,9 @@
   const CONST = VW.CONST = {
     SUB_SIZE: 0.20,
     MIN_X: -10, MAX_X: 14, // 25分割（5×5大ブロック）
-    MIN_Y: -25, MAX_Y: 24, // 50分割（地下5段 -25..-1 / 地上5段 0..24）
+    MIN_Y: -25, MAX_Y: 24, // 50分割（地下5層 -25..-1 / 地上5段 0..24）
     MIN_Z: -10, MAX_Z: 14, // 25分割（5×5大ブロック）
+    VOID_Y: -26,           // 底辺(-25)を突き抜けた先の底抜け空間
     SIZE_X: 25,
     SIZE_Y: 50,
     SIZE_Z: 25,
@@ -22,19 +25,20 @@
     SEA_SURFACE_Y: -2,
     BLOCK: {
       AIR:        0,
-      GRASS_TOP:  1,
-      GRASS_MID:  2,
-      SOIL:       3,
-      WET_1:      4,
-      WET_2:      5,
-      WET_3:      6,
-      BEDROCK:    7,  // 最下層＆水面下の保護壁（掘れない）
+      GRASS_TOP:  1,  // 地下1層(y=-1)
+      GRASS_MID:  2,  // 地下1層(y=-2)
+      SOIL:       3,  // 地下1層(y=-3..-5)
+      WET_1:      4,  // 地下2層(y=-6..-10)
+      WET_2:      5,  // 地下3層(y=-11..-15)
+      WET_3:      6,  // 地下4層(y=-16..-20)
+      BEDROCK:    7,  // 互換予約（未使用）
       LOOSE_SOIL: 8,  // 掘って散らばった／積んだ土
-      BUILDING:   9,  // 建物グループ（交換所・保管庫・1×1×1・入室型・掘れない）
-      GEM:        10, // 地中の宝石ブロック
+      BUILDING:   9,  // 建物グループ（交換所・保管庫・1×1×1・入室型）
+      GEM:        10, // 互換予約（宝石は宝箱配置へ統一）
       SPRING:     11, // 設置型1×1×1湧き水
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
-      CHEST:      13  // 宝箱・木箱グループ（1×1×1・6面外接アクセス・斜め禁止・開封後残存）
+      CHEST:      13, // 宝箱・木箱グループ（1×1×1・6面外接アクセス・斜め禁止）
+      WET_4:      14  // 地下5層(y=-21..-25・掘削可能)
     },
     BLOCK_COLOR: {
       1:  0xa7f3d0,
@@ -49,7 +53,8 @@
       10: 0xe879f9,
       11: 0x38bdf8,
       12: 0xf59e0b,
-      13: 0xb45309
+      13: 0xb45309,
+      14: 0x603813
     }
   };
 
@@ -67,17 +72,16 @@
   const TOTAL_CELLS = CONST.SIZE_X * CONST.SIZE_Y * CONST.SIZE_Z;
   const grid = new Uint8Array(TOTAL_CELLS);
 
-  // 初期座標定義（初期化・旧セーブ復元用）
+  // 初期座標定義
   const DEFAULT_SIGN_POS = { x: 2, y: 5, z: -8 };
   const DEFAULT_BUILDING_POS = {
     exchange: { x: -8, y: 0, z: 2 },
     storage:  { x: -8, y: 0, z: 0 }
   };
 
-  // チュートリアル看板：北の階段先の地上ブロック上部中央(2,5,-8)
   const SIGN_SPOT = VW.SIGN_SPOT = { x: DEFAULT_SIGN_POS.x, y: DEFAULT_SIGN_POS.y, z: DEFAULT_SIGN_POS.z };
 
-  // 建物グループ（入室型・キャラ非表示対象・1×1×1統一・ドア面配列で6面すべて追加可能）
+  // 建物グループ（1×1×1統一・底抜け時は fallenOut:true）
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
     group: 'building',
@@ -90,9 +94,10 @@
     wRank: 1,
     baseY: DEFAULT_BUILDING_POS.exchange.y,
     roofH: 1,
-    entrances: ['E'], // ドアを取り付ける面（E/W/N/S/U/D いずれも追加可能）
+    entrances: ['E'],
     frontDir: 'E',
-    needSoil: 5
+    needSoil: 5,
+    fallenOut: false
   };
 
   const STORAGE_SPOT = VW.STORAGE_SPOT = {
@@ -107,13 +112,14 @@
     wRank: 1,
     baseY: DEFAULT_BUILDING_POS.storage.y,
     roofH: 1,
-    entrances: ['E'], // ドアを取り付ける面
-    frontDir: 'E'
+    entrances: ['E'],
+    frontDir: 'E',
+    fallenOut: false
   };
 
   const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT];
 
-  // 宝箱・木箱グループ（外接6面アクセス型・斜め禁止・1×1×1統一・開封後残存）
+  // 宝箱グループ：地上テスト用1個 ＋ 地下1〜5層の中央各1個（宝石1個・価値10/30/50/80/100点）
   function createDefaultChests() {
     return [
       {
@@ -123,12 +129,88 @@
         accessType: 'adjacent6',
         icon: '🧰',
         name: '宝箱',
+        layer: 0,
         x: 4,
         y: 0,
         z: 2,
-        facing: 'W', // 初期位置(2,0,2)側を向く正面デザイン
+        facing: 'W',
         opened: false,
         loot: [{ id: 'seed', count: 1 }]
+      },
+      {
+        id: 'chest_ug_1',
+        kind: 'chest',
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: '🧰',
+        name: '地下1層の宝箱',
+        layer: 1,
+        x: 2,
+        y: -3,
+        z: 2,
+        facing: 'S',
+        opened: false,
+        loot: [{ id: 'gem', count: 1, points: 10 }]
+      },
+      {
+        id: 'chest_ug_2',
+        kind: 'chest',
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: '🧰',
+        name: '地下2層の宝箱',
+        layer: 2,
+        x: 2,
+        y: -8,
+        z: 2,
+        facing: 'S',
+        opened: false,
+        loot: [{ id: 'gem', count: 1, points: 30 }]
+      },
+      {
+        id: 'chest_ug_3',
+        kind: 'chest',
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: '🧰',
+        name: '地下3層の宝箱',
+        layer: 3,
+        x: 2,
+        y: -13,
+        z: 2,
+        facing: 'S',
+        opened: false,
+        loot: [{ id: 'gem', count: 1, points: 50 }]
+      },
+      {
+        id: 'chest_ug_4',
+        kind: 'chest',
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: '🧰',
+        name: '地下4層の宝箱',
+        layer: 4,
+        x: 2,
+        y: -18,
+        z: 2,
+        facing: 'S',
+        opened: false,
+        loot: [{ id: 'gem', count: 1, points: 80 }]
+      },
+      {
+        id: 'chest_ug_5',
+        kind: 'chest',
+        group: 'container',
+        accessType: 'adjacent6',
+        icon: '🧰',
+        name: '地下5層の宝箱',
+        layer: 5,
+        x: 2,
+        y: -23,
+        z: 2,
+        facing: 'S',
+        opened: false,
+        loot: [{ id: 'gem', count: 1, points: 100 }]
       }
     ];
   }
@@ -235,6 +317,7 @@
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     for (let i = 0; i < BUILDINGS.length; i++) {
       const b = BUILDINGS[i];
+      if (!b || b.fallenOut) continue;
       const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
       if (ix === b.x && iy === by && iz === b.z) return b;
     }
@@ -247,9 +330,8 @@
     return spot ? (b.id === spot.id) : true;
   }
 
-  // 建物のいずれかの「ドアがある面」の外側1マス（斜め禁止）にいるかを判定
   function isAtBuildingEntrance(x, y, z, spot) {
-    if (!spot) return false;
+    if (!spot || spot.fallenOut) return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     const by = Number.isFinite(spot.y) ? spot.y : (spot.baseY || 0);
     const faces = Array.isArray(spot.entrances) && spot.entrances.length ? spot.entrances : [spot.frontDir || 'E'];
@@ -263,12 +345,10 @@
     return false;
   }
 
-  // 互換ヘルパー：ドア面の前に立っているか（1×1×1基準・6面対応）
   function isAtFacilityFront(x, y, z, wRank, spot) {
     return isAtBuildingEntrance(x, y, z, spot);
   }
 
-  // ドアのある面から建物座標へ入室できるか（斜め進入は不可）
   function canEnterBuildingFrom(fromX, fromY, fromZ, toX, toY, toZ) {
     const b = getBuildingAt(toX, toY, toZ);
     if (!b || b.accessType !== 'enter') return null;
@@ -276,14 +356,13 @@
     return null;
   }
 
-  // 入室中の建物からドアのある面へ退室できるか（斜め退室は不可）
   function canExitBuildingTo(fromX, fromY, fromZ, toX, toY, toZ) {
     const b = getBuildingAt(fromX, fromY, fromZ);
     if (!b || b.accessType !== 'enter') return true;
     return isAtBuildingEntrance(toX, toY, toZ, b);
   }
 
-  // --- 宝箱・木箱グループ（外接6面アクセス・斜め禁止）ヘルパー ---
+  // --- 宝箱・木箱グループ ---
   function getChests() {
     return Array.isArray(VW.chests) ? VW.chests : [];
   }
@@ -297,12 +376,10 @@
     return getChests().filter(c => c && isFaceAdjacent6(x, y, z, c.x, c.y, c.z));
   }
 
+  // 範囲外（底辺 y < -25 を含む）はすべて完全な空間(AIR)
   function get(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
-    if (!inBounds(ix, iy, iz)) {
-      if (isLandXZ(ix, iz) && iy < CONST.MIN_Y) return B.BEDROCK;
-      return B.AIR;
-    }
+    if (!inBounds(ix, iy, iz)) return B.AIR;
     return grid[idxOf(ix, iy, iz)];
   }
 
@@ -326,7 +403,7 @@
   function isChestBlock(x, y, z) { return get(x, y, z) === B.CHEST; }
 
   function getSignPos() {
-    if (get(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) === B.SIGN) {
+    if (inBounds(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) && get(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) === B.SIGN) {
       return { x: SIGN_SPOT.x, y: SIGN_SPOT.y, z: SIGN_SPOT.z };
     }
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
@@ -345,29 +422,36 @@
   }
 
   function getBuildingNameAt(x, z, y = 0) {
-    const b = getBuildingAt(x, y, z) || BUILDINGS.find(sp => sp.x === Math.round(x) && sp.z === Math.round(z));
+    const b = getBuildingAt(x, y, z) || BUILDINGS.find(sp => sp && !sp.fallenOut && sp.x === Math.round(x) && sp.z === Math.round(z));
     return b ? b.name : '建物';
   }
 
-  function isWaterProtected(x, y, z) {
-    if (y <= CONST.MIN_Y) return true;
-    if (y > -3) return false;
-    return x === CONST.MIN_X || x === CONST.MAX_X || z === CONST.MIN_Z || z === CONST.MAX_Z;
+  // 外周保護・最下層保護を完全撤廃（地下5層15,625マスすべて制限なし）
+  function isWaterProtected() {
+    return false;
   }
 
-  // 建物・宝箱・看板の真下の土ブロックも通常ルールで掘削可能
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
     if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST) return false;
-    if (isWaterProtected(x, y, z)) return false;
     return true;
   }
 
+  // 描画用の露出判定（建物・宝箱の下の土も3D描画上で穴にならないよう描画する）
   function isExposed(x, y, z) {
     if (!isOpaqueTerrain(x, y, z)) return false;
     return !isOpaqueTerrain(x + 1, y, z) || !isOpaqueTerrain(x - 1, y, z)
       || !isOpaqueTerrain(x, y + 1, z) || !isOpaqueTerrain(x, y - 1, z)
       || !isOpaqueTerrain(x, y, z + 1) || !isOpaqueTerrain(x, y, z - 1);
+  }
+
+  // 掘削用の露出判定：6隣接のいずれかが空間(AIR)に面して見えている土ブロックのみ掘れる
+  // （建物・宝箱・看板の真下の土は、周囲・手前を掘って見えた時点で掘り落とせる共通ルール）
+  function isDigExposed(x, y, z) {
+    if (!isOpaqueTerrain(x, y, z)) return false;
+    return get(x + 1, y, z) === B.AIR || get(x - 1, y, z) === B.AIR
+      || get(x, y + 1, z) === B.AIR || get(x, y - 1, z) === B.AIR
+      || get(x, y, z + 1) === B.AIR || get(x, y, z - 1) === B.AIR;
   }
 
   function getPlacedSprings() {
@@ -399,13 +483,17 @@
     return collapsed;
   }
 
-  // --- 重力落下処理：建物・宝箱・看板・アイテムの真下に空間がある限り下へ落下 ---
+  // --- 重力落下処理：建物・宝箱・看板・アイテムすべて空間がある限り下へ落下（底抜け時は領域外へ落下） ---
   function settleGravityStructures() {
     const result = {
       fellBuildings: [],
+      fellOutBuildings: [],
       fellChests: [],
+      fellOutChests: [],
       fellSigns: [],
-      fellItems: 0
+      fellOutSigns: [],
+      fellItems: 0,
+      fellOutItems: 0
     };
     const bStartY = new Map();
     const cStartY = new Map();
@@ -413,80 +501,101 @@
 
     let changed = true;
     let safety = 0;
-    while (changed && safety < 60) {
+    while (changed && safety < 80) {
       changed = false;
       safety++;
 
       // 1. 建物（1×1×1）
       for (let i = 0; i < BUILDINGS.length; i++) {
         const b = BUILDINGS[i];
-        if (!b) continue;
+        if (!b || b.fallenOut) continue;
         const curY = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
-        if (curY > CONST.MIN_Y + 1 && !isSolid(b.x, curY - 1, b.z)) {
+        if (curY >= CONST.MIN_Y && !isSolid(b.x, curY - 1, b.z)) {
           if (!bStartY.has(b.id)) bStartY.set(b.id, curY);
           if (get(b.x, curY, b.z) === B.BUILDING) set(b.x, curY, b.z, B.AIR);
           let ny = curY - 1;
-          while (ny > CONST.MIN_Y + 1 && !isSolid(b.x, ny - 1, b.z)) {
+          while (ny >= CONST.MIN_Y && !isSolid(b.x, ny - 1, b.z)) {
             ny--;
           }
-          b.y = ny;
-          b.baseY = ny;
-          set(b.x, ny, b.z, B.BUILDING);
+          if (ny < CONST.MIN_Y) {
+            b.y = CONST.VOID_Y;
+            b.baseY = CONST.VOID_Y;
+            b.fallenOut = true;
+            result.fellOutBuildings.push({ id: b.id, name: b.name || '建物', x: b.x, fromY: bStartY.get(b.id), z: b.z });
+          } else {
+            b.y = ny;
+            b.baseY = ny;
+            set(b.x, ny, b.z, B.BUILDING);
+          }
           changed = true;
         }
       }
 
       // 2. 宝箱（1×1×1）
       const chests = getChests();
-      for (let i = 0; i < chests.length; i++) {
+      for (let i = chests.length - 1; i >= 0; i--) {
         const c = chests[i];
         if (!c) continue;
         const curY = Math.round(Number(c.y) || 0);
-        if (curY > CONST.MIN_Y + 1 && !isSolid(c.x, curY - 1, c.z)) {
+        if (curY >= CONST.MIN_Y && !isSolid(c.x, curY - 1, c.z)) {
           if (!cStartY.has(c.id)) cStartY.set(c.id, curY);
           if (get(c.x, curY, c.z) === B.CHEST) set(c.x, curY, c.z, B.AIR);
           let ny = curY - 1;
-          while (ny > CONST.MIN_Y + 1 && !isSolid(c.x, ny - 1, c.z)) {
+          while (ny >= CONST.MIN_Y && !isSolid(c.x, ny - 1, c.z)) {
             ny--;
           }
-          c.y = ny;
-          set(c.x, ny, c.z, B.CHEST);
+          if (ny < CONST.MIN_Y) {
+            result.fellOutChests.push({ id: c.id, name: c.name || '宝箱', x: c.x, fromY: cStartY.get(c.id), z: c.z });
+            chests.splice(i, 1);
+          } else {
+            c.y = ny;
+            set(c.x, ny, c.z, B.CHEST);
+          }
           changed = true;
         }
       }
 
       // 3. 看板（1×1×1）
       const sp = getSignPos();
-      if (sp && sp.y > CONST.MIN_Y + 1 && !isSolid(sp.x, sp.y - 1, sp.z)) {
+      if (sp && sp.y >= CONST.MIN_Y && !isSolid(sp.x, sp.y - 1, sp.z)) {
         if (!signStart) signStart = { x: sp.x, y: sp.y, z: sp.z };
         set(sp.x, sp.y, sp.z, B.AIR);
         let ny = sp.y - 1;
-        while (ny > CONST.MIN_Y + 1 && !isSolid(sp.x, ny - 1, sp.z)) {
+        while (ny >= CONST.MIN_Y && !isSolid(sp.x, ny - 1, sp.z)) {
           ny--;
         }
-        set(sp.x, ny, sp.z, B.SIGN);
-        SIGN_SPOT.x = sp.x;
-        SIGN_SPOT.y = ny;
-        SIGN_SPOT.z = sp.z;
+        if (ny < CONST.MIN_Y) {
+          SIGN_SPOT.y = CONST.VOID_Y;
+          result.fellOutSigns.push({ x: sp.x, fromY: signStart.y, z: sp.z });
+        } else {
+          set(sp.x, ny, sp.z, B.SIGN);
+          SIGN_SPOT.x = sp.x;
+          SIGN_SPOT.y = ny;
+          SIGN_SPOT.z = sp.z;
+        }
         changed = true;
       }
     }
 
-    // 4. 落ちているアイテム
-    (VW.items || []).forEach(it => {
-      if (!it || it.count <= 0) return;
+    // 4. 落ちているアイテム（底抜け時は下へ落下消滅）
+    for (let i = (VW.items || []).length - 1; i >= 0; i--) {
+      const it = VW.items[i];
+      if (!it || it.count <= 0) continue;
       if (isLandXZ(it.x, it.z)) {
         const ny = findFloorBelowCell(it.x, it.y + 1, it.z);
-        if (ny < it.y) {
+        if (ny < CONST.MIN_Y) {
+          VW.items.splice(i, 1);
+          result.fellOutItems++;
+        } else if (ny < it.y) {
           it.y = ny;
           result.fellItems++;
         }
       }
-    });
+    }
 
     bStartY.forEach((fromY, id) => {
       const b = BUILDINGS.find(x => x && x.id === id);
-      if (b && b.y < fromY) {
+      if (b && !b.fallenOut && b.y < fromY) {
         result.fellBuildings.push({ id: b.id, name: b.name || '建物', x: b.x, fromY, toY: b.y, z: b.z });
       }
     });
@@ -508,13 +617,14 @@
 
   function isSpringOverlap() { return false; }
 
+  // 底辺(MIN_Y=-25)まで床がなければ VOID_Y(-26) を返す
   function findFloorBelowCell(x, startY, z) {
     const ix = Math.round(x), iz = Math.round(z);
     const sy = Math.min(CONST.MAX_Y + 1, Math.floor(startY));
     for (let y = sy - 1; y >= CONST.MIN_Y; y--) {
       if (isSolid(ix, y, iz)) return y + 1;
     }
-    return CONST.MIN_Y;
+    return CONST.VOID_Y;
   }
 
   function findFootprintFloorBelow(x, startY, z, wRank = 1) {
@@ -528,7 +638,7 @@
         samples.push(findFloorBelowCell(cx, startY, cz));
       }
     }
-    if (!samples.length) return CONST.MIN_Y;
+    if (!samples.length) return CONST.VOID_Y;
     samples.sort((a, b) => a - b);
     return samples[Math.floor((samples.length - 1) / 2)];
   }
@@ -615,7 +725,7 @@
   }
 
   function getVitalFacilities() {
-    const list = BUILDINGS.map(b => {
+    const list = BUILDINGS.filter(b => b && !b.fallenOut).map(b => {
       const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
       return {
         id: b.id,
@@ -651,59 +761,49 @@
     return list;
   }
 
+  // 地下1〜5層すべて掘削可能な土ブロック（岩盤なし）
   function getDefaultLayerBlock(y) {
     if (y === -1) return B.GRASS_TOP;
     if (y === -2) return B.GRASS_MID;
-    if (y >= -5)  return B.SOIL;
-    if (y >= -10) return B.WET_1;
-    if (y >= -15) return B.WET_2;
-    if (y >= -20) return B.WET_3;
-    return B.BEDROCK;
+    if (y >= -5)  return B.SOIL;   // 地下1層目
+    if (y >= -10) return B.WET_1;  // 地下2層目
+    if (y >= -15) return B.WET_2;  // 地下3層目
+    if (y >= -20) return B.WET_3;  // 地下4層目
+    return B.WET_4;                // 地下5層目（掘削可能）
   }
 
   function enforceStaticStructures() {
-    // 外周・最下層の保護
+    // 座標リストと一致しない残留BUILDING/CHESTブロックを掃除（外周・最下層の自動埋め戻しは全撤廃）
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
-      for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-        set(x, CONST.MIN_Y, z, B.BEDROCK);
-        const isEdge = (x === CONST.MIN_X || x === CONST.MAX_X || z === CONST.MIN_Z || z === CONST.MAX_Z);
-        if (isEdge) {
-          for (let y = CONST.MIN_Y; y <= -3; y++) {
-            if (!isSolid(x, y, z)) set(x, y, z, getDefaultLayerBlock(y));
-          }
-        }
-      }
-    }
-
-    // 座標リストと一致しない残留BUILDING/CHESTブロックを掃除
-    for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
-      for (let y = CONST.MIN_Y + 1; y <= CONST.MAX_Y; y++) {
+      for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-          const blk = grid[idxOf(x, y, z)];
-          if (blk === B.BUILDING && !getBuildingAt(x, y, z)) {
-            grid[idxOf(x, y, z)] = B.AIR;
+          const idx = idxOf(x, y, z);
+          const blk = grid[idx];
+          if (blk === B.BEDROCK) {
+            grid[idx] = B.WET_4;
+          } else if (blk === B.BUILDING && !getBuildingAt(x, y, z)) {
+            grid[idx] = B.AIR;
           } else if (blk === B.CHEST && !getChestAt(x, y, z)) {
-            grid[idxOf(x, y, z)] = B.AIR;
+            grid[idx] = B.AIR;
           }
         }
       }
     }
 
-    // 1×1×1建物グループ配置（真下の土は再生成せず独立維持）
+    // 1×1×1建物グループ配置（底抜け済みは配置しない）
     BUILDINGS.forEach(b => {
-      const by = Math.max(CONST.MIN_Y + 1, Math.min(CONST.MAX_Y, Math.round(Number.isFinite(b.y) ? b.y : (b.baseY || 0))));
+      if (!b || b.fallenOut) return;
+      const by = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number.isFinite(b.y) ? b.y : (b.baseY || 0))));
       b.y = by;
       b.baseY = by;
       set(b.x, b.y, b.z, B.BUILDING);
     });
 
-    // 1×1×1宝箱・木箱グループ配置（真下の土は再生成せず独立維持）
-    if (!Array.isArray(VW.chests) || !VW.chests.length) {
-      VW.chests = createDefaultChests();
-    }
+    // 1×1×1宝箱グループ配置
+    if (!Array.isArray(VW.chests)) VW.chests = [];
     VW.chests.forEach(c => {
       if (!c) return;
-      c.y = Math.max(CONST.MIN_Y + 1, Math.min(CONST.MAX_Y, Math.round(Number(c.y) || 0)));
+      c.y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(c.y) || 0)));
       set(c.x, c.y, c.z, B.CHEST);
     });
   }
@@ -713,11 +813,13 @@
     EXCHANGE_SPOT.y = DEFAULT_BUILDING_POS.exchange.y;
     EXCHANGE_SPOT.baseY = DEFAULT_BUILDING_POS.exchange.y;
     EXCHANGE_SPOT.z = DEFAULT_BUILDING_POS.exchange.z;
+    EXCHANGE_SPOT.fallenOut = false;
 
     STORAGE_SPOT.x = DEFAULT_BUILDING_POS.storage.x;
     STORAGE_SPOT.y = DEFAULT_BUILDING_POS.storage.y;
     STORAGE_SPOT.baseY = DEFAULT_BUILDING_POS.storage.y;
     STORAGE_SPOT.z = DEFAULT_BUILDING_POS.storage.z;
+    STORAGE_SPOT.fallenOut = false;
 
     SIGN_SPOT.x = DEFAULT_SIGN_POS.x;
     SIGN_SPOT.y = DEFAULT_SIGN_POS.y;
@@ -728,6 +830,7 @@
     grid.fill(B.AIR);
     resetBuildingAndSignPositions();
 
+    // 地下5層（25×25×25 = 15,625マス）をすべて掘削可能な土ブロックで生成
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
         for (let y = CONST.MIN_Y; y <= -1; y++) {
@@ -753,22 +856,10 @@
       }
     }
 
-    // 地中の宝石配置（2層1・3層2・4層3・5層5個）
-    set(2, -8, 2, B.GEM);
-    set(2, -13, 2, B.GEM);
-    set(3, -13, 2, B.GEM);
-    set(1, -18, 2, B.GEM);
-    set(2, -18, 2, B.GEM);
-    set(3, -18, 2, B.GEM);
-    set(2, -23, 2, B.GEM);
-    set(1, -23, 2, B.GEM);
-    set(3, -23, 2, B.GEM);
-    set(2, -23, 1, B.GEM);
-    set(2, -23, 3, B.GEM);
-
     // 階段先の地上ブロック上部中央(2,5,-8)に1×1×1チュートリアル看板を配置
     set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
 
+    // 地上宝箱1個 ＋ 地下1〜5層の中央宝箱5個を配置
     VW.chests = createDefaultChests();
     enforceStaticStructures();
     VW.items = [];
@@ -804,13 +895,14 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 6,
+      v: 7,
       rle,
       buildings: BUILDINGS.map(b => ({
         id: b.id,
         x: b.x,
         y: Number.isFinite(b.y) ? b.y : (b.baseY || 0),
-        z: b.z
+        z: b.z,
+        fallenOut: Boolean(b.fallenOut)
       })),
       items: JSON.parse(JSON.stringify(VW.items || [])),
       chests: JSON.parse(JSON.stringify(VW.chests || []))
@@ -827,7 +919,8 @@
 
     let pos = 0;
     for (let i = 0; i < saved.rle.length; i += 2) {
-      const val = Number(saved.rle[i]) || 0;
+      const rawVal = Number(saved.rle[i]) || 0;
+      const val = (rawVal === B.BEDROCK) ? B.WET_4 : rawVal;
       const cnt = Number(saved.rle[i + 1]) || 0;
       const end = Math.min(TOTAL_CELLS, pos + cnt);
       for (let p = pos; p < end; p++) grid[p] = val;
@@ -846,6 +939,7 @@
           target.baseY = target.y;
         }
         if (Number.isFinite(Number(sb.z))) target.z = Math.round(Number(sb.z));
+        target.fallenOut = Boolean(sb.fallenOut);
       });
     }
 
@@ -858,7 +952,8 @@
         count: Math.max(1, Math.round(Number(it.count) || 1))
       }))
       : [];
-    if (Array.isArray(saved.chests) && saved.chests.length) {
+
+    if (Array.isArray(saved.chests)) {
       VW.chests = saved.chests.map(c => ({
         id: String(c.id || 'chest_ground_1'),
         kind: String(c.kind || 'chest'),
@@ -866,18 +961,26 @@
         accessType: 'adjacent6',
         icon: String(c.icon || '🧰'),
         name: String(c.name || '宝箱'),
+        layer: Number.isFinite(Number(c.layer)) ? Math.round(Number(c.layer)) : 0,
         x: Math.round(Number(c.x) || 4),
         y: Math.round(Number(c.y) || 0),
         z: Math.round(Number(c.z) || 2),
         facing: String(c.facing || 'W'),
         opened: Boolean(c.opened),
         loot: Array.isArray(c.loot)
-          ? c.loot.filter(l => l && l.id && Number(l.count) > 0).map(l => ({ id: String(l.id), count: Math.floor(Number(l.count)) }))
+          ? c.loot.filter(l => l && l.id && Number(l.count) > 0).map(l => {
+              const out = { id: String(l.id), count: Math.floor(Number(l.count)) };
+              if (Number.isFinite(Number(l.points)) && Number(l.points) > 0) {
+                out.points = Math.floor(Number(l.points));
+              }
+              return out;
+            })
           : []
       }));
     } else {
       VW.chests = createDefaultChests();
     }
+
     enforceStaticStructures();
     settleGravityStructures();
     checkAndCollapseSprings();
@@ -926,6 +1029,7 @@
   VW.isWaterProtected = isWaterProtected;
   VW.isDiggable = isDiggable;
   VW.isExposed = isExposed;
+  VW.isDigExposed = isDigExposed;
   VW.getPlacedSprings = getPlacedSprings;
   VW.checkAndCollapseSprings = checkAndCollapseSprings;
   VW.settleGravityStructures = settleGravityStructures;
