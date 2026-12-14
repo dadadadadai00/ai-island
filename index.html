@@ -178,17 +178,21 @@
     .setting-input.locked-dark { background: #1e293b; color: #94a3b8; border-color: #334155; opacity: 0.78; cursor: not-allowed; }
     .comm-toggle-card { background: #f5f3ff; border: 1.5px solid #c4b5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .zone-toggle-card { background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .range-toggle-card { background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 12px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .comm-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .comm-toggle-title { font-size: 12px; font-weight: 900; color: #4c1d95; }
     .comm-toggle-sub { font-size: 10px; font-weight: 700; color: #6d28d9; }
     .zone-toggle-card .comm-toggle-title { color: #166534; }
     .zone-toggle-card .comm-toggle-sub { color: #15803d; }
+    .range-toggle-card .comm-toggle-title { color: #1e40af; }
+    .range-toggle-card .comm-toggle-sub { color: #1d4ed8; }
     .toggle-switch { position: relative; display: inline-block; width: 48px; height: 26px; flex-shrink: 0; }
     .toggle-switch input { opacity: 0; width: 0; height: 0; }
     .toggle-slider { position: absolute; cursor: pointer; inset: 0; background: #94a3b8; transition: 0.25s; border-radius: 26px; }
     .toggle-slider::before { position: absolute; content: ""; height: 20px; width: 20px; left: 3px; bottom: 3px; background: #fff; transition: 0.25s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.25); }
     .toggle-switch input:checked + .toggle-slider { background: #7c3aed; }
     .zone-toggle-card .toggle-switch input:checked + .toggle-slider { background: #10b981; }
+    .range-toggle-card .toggle-switch input:checked + .toggle-slider { background: #2563eb; }
     .toggle-switch input:checked + .toggle-slider::before { transform: translateX(22px); }
     .btn-primary { background: #3b82f6; color: #fff; border: none; padding: 11px; border-radius: 10px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; }
     .btn-accent { background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); color: #fff; border: none; padding: 11px; border-radius: 12px; font-weight: 900; font-size: 13px; cursor: pointer; width: 100%; box-shadow: 0 3px 10px rgba(109,40,217,0.3); }
@@ -496,6 +500,17 @@
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="setting-zone-toggle" onchange="if(window.toggleZoneFeature){window.toggleZoneFeature(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="range-toggle-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="range-overlay-toggle-label">🗺️ 行動範囲の可視化 OFF（デフォルト）</div>
+            <div class="comm-toggle-sub">ONで今1ターンで移動できない地面を暗転表示（検証・範囲確認用）</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-range-overlay-toggle" onchange="if(window.toggleRangeOverlay){window.toggleRangeOverlay(this.checked);}">
             <span class="toggle-slider"></span>
           </label>
         </div>
