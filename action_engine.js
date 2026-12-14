@@ -1061,7 +1061,6 @@
       };
     };
 
-    // 1. 室内・目の前の対象に対する5パターン
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     if (insideBld) {
       let exitRel = '出口方向';
@@ -1251,7 +1250,6 @@
       }
     }
 
-    // 2. 持ち物アイテムに対する5パターン（空き枠がある場合のみ追加）
     const remainSlots = Math.max(0, 2 - sets.length);
     if (remainSlots > 0) {
       const bagMap = getBagCountsMap();
@@ -1913,10 +1911,10 @@
   function classifyFallTierAtHp100(damage) {
     const dmg = Math.max(0, Math.round(Number(damage) || 0));
     const remainHp = 100 - dmg;
-    if (remainHp <= 0) return null;          // 体力0（ゲームオーバー）は非表示
-    if (dmg === 0) return 'green';           // ダメージ0：緑色
-    if (remainHp >= 30) return 'yellow';     // ダメージあり体力30止まり(30〜99)：黄色
-    return 'red';                            // ダメージ体力1〜29で生き残る：赤色
+    if (remainHp <= 0) return null;      // 残存体力0以下は非表示
+    if (dmg === 0) return 'green';       // ダメージ0：緑色
+    if (remainHp >= 30) return 'yellow'; // ダメージあり残存体力30〜99：黄色
+    return 'red';                        // ダメージあり残存体力1〜29：赤色
   }
 
   function simulateDirectionRay(startPos, startPosture, inWaterStart, dx, dz, maxSteps, stats, startedNearChestIds, startedNearItemKeys) {
@@ -1965,7 +1963,6 @@
         };
       }
 
-      // 落下死（底抜け・滝落下）はライン非表示
       if (ev.voidClearFall || ev.waterfallGameOver) break;
 
       let stepDmg = 0;
@@ -1977,7 +1974,7 @@
       cumDamage += stepDmg;
 
       const tier = classifyFallTierAtHp100(cumDamage);
-      if (!tier) break; // 体力0到達ラインは表示しない
+      if (!tier) break;
 
       simInWater = Boolean(ev.enterWater);
       curX = nx; curY = ev.destY; curZ = nz; curPosture = ev.nextPosture;
@@ -2022,12 +2019,11 @@
     return pts;
   }
 
-  function simulateVerticalLines(startPos, inWaterStart, stats) {
+  function simulateVerticalLines(startPos, inWaterStart) {
     const VW = window.VoxelWorld;
     const vLines = [];
     if (!VW) return vLines;
 
-    // 水中の上下（水面浮上・潜水）
     if (inWaterStart) {
       if ((AE.state.diveDepth || 0) > 0) {
         vLines.push({
@@ -2051,7 +2047,7 @@
       return vLines;
     }
 
-    // 陸上：天（上：将来のはしご・上ハッチ等、空中不可は非表示）
+    // 天（上：将来のはしご・上ハッチ等、空中不可は非表示）
     const upY = startPos.y + 1;
     const canGoUp = Boolean(
       VW.canEnterBuildingFrom(startPos.x, startPos.y, startPos.z, startPos.x, upY, startPos.z)
@@ -2070,7 +2066,7 @@
       });
     }
 
-    // 陸上：地（下：下ハッチ・はしご降下等）
+    // 地（下：下ハッチ・はしご降下等）
     const downY = startPos.y - 1;
     const canGoDown = Boolean(
       VW.canEnterBuildingFrom(startPos.x, startPos.y, startPos.z, startPos.x, downY, startPos.z)
@@ -2153,13 +2149,13 @@
     });
 
     // 2. 天・地ライン（物理移動可能な上下のみ）
-    const vertLines = simulateVerticalLines(pos, Boolean(AE.state.inWater), stats);
+    const vertLines = simulateVerticalLines(pos, Boolean(AE.state.inWater));
     vertLines.forEach(vl => {
       vl.points.forEach(pt => registerCell(pt.x, pt.y, pt.z, pt));
       lines.push(vl);
     });
 
-    // 3. AI(API)が直近ターンに選択・移動した単色重ねライン
+    // 3. AI(API)が直近ターンに選択した単色重ねライン
     let aiLine = null;
     const plan = AE.state.lastAiMovePlan;
     if (plan && Array.isArray(plan.points) && plan.points.length >= 2) {
@@ -2176,7 +2172,6 @@
     };
   }
 
-  // 周囲8方向の水平隣(同じ高さ or 1段下)と頭上のみ候補生成
   function buildDigCandidates(mode, px, py, pz, dx, dz, stats) {
     const VW = window.VoxelWorld;
     const list = [];
@@ -2814,24 +2809,27 @@
       const maxStepAllowed = AE.state.inWater ? Math.min(3, stats.moveStep) : stats.moveStep;
       const reqSteps = Math.max(1, Math.min(maxStepAllowed, reqN));
 
-      // AIが選択した移動計画ライン（重ね検証用）を事前記録
+      // AI(API)が選択した移動計画ライン（単色重ね検証用）を事前記録
       const plannedPoints = [{ x: pos.x, y: pos.y, z: pos.z, inWater: Boolean(AE.state.inWater) }];
+      let planY = pos.y;
       for (let k = 1; k <= reqSteps; k++) {
         const px = pos.x + dx * k;
         const pz = pos.z + dz * k;
         if (VW.isWaterfallXZ(px, pz)) break;
         if (VW.isSeaXZ(px, pz)) {
-          plannedPoints.push({ x: px, y: VW.CONST.SEA_SURFACE_Y, z: pz, inWater: true });
+          planY = VW.CONST.SEA_SURFACE_Y;
+          plannedPoints.push({ x: px, y: planY, z: pz, inWater: true });
           continue;
         }
-        const bAt = VW.getBuildingAt(px, pos.y, pz) || VW.getBuildingAt(px, pos.y + 1, pz);
+        const bAt = VW.getBuildingAt(px, planY, pz) || VW.getBuildingAt(px, planY + 1, pz);
         if (bAt) {
-          const by = Number.isFinite(bAt.y) ? bAt.y : (bAt.baseY || 0);
-          plannedPoints.push({ x: px, y: by, z: pz, inWater: false });
+          planY = Number.isFinite(bAt.y) ? bAt.y : (bAt.baseY || 0);
+          plannedPoints.push({ x: px, y: planY, z: pz, inWater: false });
           break;
         }
-        const fy = VW.findFloorBelowCell(px, pos.y + 2, pz);
-        plannedPoints.push({ x: px, y: fy >= VW.CONST.MIN_Y ? fy : pos.y, z: pz, inWater: false });
+        const fy = VW.findFloorBelowCell(px, planY + 2, pz);
+        if (fy >= VW.CONST.MIN_Y) planY = fy;
+        plannedPoints.push({ x: px, y: planY, z: pz, inWater: false });
       }
       if (plannedPoints.length >= 2) {
         AE.state.lastAiMovePlan = { points: plannedPoints };
