@@ -1,12 +1,11 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（地下5層15,625全掘削・各層中央宝箱・底抜けクリア・1段低入口よじ登り対応）】
+// 【新土台 1/6：voxel_world.js（3D視線遮蔽・埋蔵宝箱露出判定・斜め入室・宝箱名統一対応）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
 // ・岩盤(BEDROCK)と外周保護壁(isWaterProtected)を全撤廃：地下1〜5層すべて掘削可能
 // ・地下1〜5層の各中央(2,-3,2 / 2,-8,2 / 2,-13,2 / 2,-18,2 / 2,-23,2)に宝箱各1個配置
-//   宝石価値：地下5層100点 / 4層80点 / 3層50点 / 2層30点 / 1層10点
-// ・掘削用露出判定(isDigExposed)：空気(AIR)に接して見えている土のみ掘削可能
-//   （建物・宝箱・看板下の土も手前・周囲を掘って露出させれば掘り落とせる共通ルール）
-// ・建物共通ルール：入口前が1段低い(b.y-1)状態でも、入口面をよじ登って入室可能
+//   表示名はすべて「宝箱」統一／宝石価値：地下5層100点 / 4層80点 / 3層50点 / 2層30点 / 1層10点
+// ・hasLineOfSight を3Dセル遮蔽へ修正＋isChestExposed で埋蔵宝箱の透視を完全防止
+// ・建物共通ルール(entrances配列)：正面入口およびドア側斜め手前（1段低よじ登り含む）から入室可能
 // ・底辺(y=-25)より下は完全な空間(VOID_Y=-26)：建物・宝箱・看板・アイテムも底抜け落下
 // ============================================================================
 (function initVoxelWorld() {
@@ -82,7 +81,7 @@
 
   const SIGN_SPOT = VW.SIGN_SPOT = { x: DEFAULT_SIGN_POS.x, y: DEFAULT_SIGN_POS.y, z: DEFAULT_SIGN_POS.z };
 
-  // 建物グループ（1×1×1統一・底抜け時は fallenOut:true）
+  // 建物グループ（1×1×1統一・entrances配列で出入口面を共通定義・底抜け時は fallenOut:true）
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
     group: 'building',
@@ -120,7 +119,7 @@
 
   const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT];
 
-  // 宝箱グループ：地上テスト用1個 ＋ 地下1〜5層の中央各1個（宝石1個・価値10/30/50/80/100点）
+  // 宝箱グループ：地上テスト用1個 ＋ 地下1〜5層の中央各1個（名称はすべて「宝箱」へ統一）
   function createDefaultChests() {
     return [
       {
@@ -136,7 +135,7 @@
         z: 2,
         facing: 'W',
         opened: false,
-        loot: [{ id: 'seed', count: 1 }]
+        loot: [{ id: 'seed', count: 1, initial: true }]
       },
       {
         id: 'chest_ug_1',
@@ -144,14 +143,14 @@
         group: 'container',
         accessType: 'adjacent6',
         icon: '🧰',
-        name: '地下1層の宝箱',
+        name: '宝箱',
         layer: 1,
         x: 2,
         y: -3,
         z: 2,
         facing: 'S',
         opened: false,
-        loot: [{ id: 'gem', count: 1, points: 10 }]
+        loot: [{ id: 'gem', count: 1, points: 10, initial: true }]
       },
       {
         id: 'chest_ug_2',
@@ -159,14 +158,14 @@
         group: 'container',
         accessType: 'adjacent6',
         icon: '🧰',
-        name: '地下2層の宝箱',
+        name: '宝箱',
         layer: 2,
         x: 2,
         y: -8,
         z: 2,
         facing: 'S',
         opened: false,
-        loot: [{ id: 'gem', count: 1, points: 30 }]
+        loot: [{ id: 'gem', count: 1, points: 30, initial: true }]
       },
       {
         id: 'chest_ug_3',
@@ -174,14 +173,14 @@
         group: 'container',
         accessType: 'adjacent6',
         icon: '🧰',
-        name: '地下3層の宝箱',
+        name: '宝箱',
         layer: 3,
         x: 2,
         y: -13,
         z: 2,
         facing: 'S',
         opened: false,
-        loot: [{ id: 'gem', count: 1, points: 50 }]
+        loot: [{ id: 'gem', count: 1, points: 50, initial: true }]
       },
       {
         id: 'chest_ug_4',
@@ -189,14 +188,14 @@
         group: 'container',
         accessType: 'adjacent6',
         icon: '🧰',
-        name: '地下4層の宝箱',
+        name: '宝箱',
         layer: 4,
         x: 2,
         y: -18,
         z: 2,
         facing: 'S',
         opened: false,
-        loot: [{ id: 'gem', count: 1, points: 80 }]
+        loot: [{ id: 'gem', count: 1, points: 80, initial: true }]
       },
       {
         id: 'chest_ug_5',
@@ -204,14 +203,14 @@
         group: 'container',
         accessType: 'adjacent6',
         icon: '🧰',
-        name: '地下5層の宝箱',
+        name: '宝箱',
         layer: 5,
         x: 2,
         y: -23,
         z: 2,
         facing: 'S',
         opened: false,
-        loot: [{ id: 'gem', count: 1, points: 100 }]
+        loot: [{ id: 'gem', count: 1, points: 100, initial: true }]
       }
     ];
   }
@@ -273,6 +272,14 @@
     return dx + dz;
   }
 
+  function getChebyshevDist(ax, az, wA, bx, bz, wB) {
+    const rA = getFootprintRect(ax, az, wA);
+    const rB = getFootprintRect(bx, bz, wB);
+    const dx = Math.max(0, rB.minX - rA.maxX, rA.minX - rB.maxX);
+    const dz = Math.max(0, rB.minZ - rA.maxZ, rA.minZ - rB.maxZ);
+    return Math.max(dx, dz);
+  }
+
   function getChebyshevDistToCell(ax, az, wA, cx, cz) {
     const r = getFootprintRect(ax, az, wA);
     const dx = Math.max(0, cx - r.maxX, r.minX - cx);
@@ -313,7 +320,7 @@
     return d === 1;
   }
 
-  // --- 建物（入室型）の座標・ドア面判定ヘルパー（入口前が1段低くてもよじ登り入室可） ---
+  // --- 建物（入室型）の座標・ドア面判定ヘルパー（entrances配列ベース・正面＆ドア側斜め＆1段低よじ登り対応） ---
   function getBuildingAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     for (let i = 0; i < BUILDINGS.length; i++) {
@@ -331,6 +338,7 @@
     return spot ? (b.id === spot.id) : true;
   }
 
+  // 正面入口1マス（1段低い床からのよじ登り含む）
   function isAtBuildingEntrance(x, y, z, spot) {
     if (!spot || spot.fallenOut) return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
@@ -347,6 +355,31 @@
     return false;
   }
 
+  // ドア側の斜め手前マス（例：東ドアなら北東・南東の2マス。ドア正面が空いていれば斜め1手で直接入室可）
+  function isAtBuildingDiagonalEntrance(x, y, z, spot) {
+    if (!spot || spot.fallenOut) return false;
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const by = Number.isFinite(spot.y) ? spot.y : (spot.baseY || 0);
+    if (iy !== by && iy !== by - 1) return false;
+    const faces = Array.isArray(spot.entrances) && spot.entrances.length ? spot.entrances : [spot.frontDir || 'E'];
+    for (let i = 0; i < faces.length; i++) {
+      const v = FACE_VECTORS[faces[i]];
+      if (!v || v.dy !== 0) continue;
+      const ex = spot.x + v.dx;
+      const ez = spot.z + v.dz;
+      // ドア正面が塞がっている場合は斜めからも入れない
+      if (isSolid(ex, by, ez)) continue;
+      const isDiagFront = (v.dx !== 0)
+        ? (ix === ex && Math.abs(iz - spot.z) === 1)
+        : (iz === ez && Math.abs(ix - spot.x) === 1);
+      if (!isDiagFront) continue;
+      // 1段低い位置から斜めよじ登り入室する場合は頭上(ix, by, iz)が空いていること
+      if (iy === by - 1 && isSolid(ix, by, iz)) continue;
+      return true;
+    }
+    return false;
+  }
+
   function isAtFacilityFront(x, y, z, wRank, spot) {
     return isAtBuildingEntrance(x, y, z, spot);
   }
@@ -355,12 +388,13 @@
     const ix = Math.round(toX), iy = Math.round(toY), iz = Math.round(toZ);
     const fx = Math.round(fromX), fy = Math.round(fromY), fz = Math.round(fromZ);
     let b = getBuildingAt(ix, iy, iz);
-    // 入口前が1段低い場合、水平移動先(toX, toZ)の1段上(iy + 1)にある建物へよじ登り入室を許可
+    // 入口前（正面・斜め手前）が1段低い場合、水平移動先(toX, toZ)の1段上(iy + 1)にある建物へよじ登り入室を許可
     if (!b && iy === fy && (ix !== fx || iz !== fz)) {
       b = getBuildingAt(ix, iy + 1, iz);
     }
     if (!b || b.accessType !== 'enter') return null;
     if (isAtBuildingEntrance(fx, fy, fz, b)) return b;
+    if (isAtBuildingDiagonalEntrance(fx, fy, fz, b)) return b;
     return null;
   }
 
@@ -378,6 +412,15 @@
   function getChestAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     return getChests().find(c => c && c.x === ix && c.y === iy && c.z === iz) || null;
+  }
+
+  // 宝箱が6面のいずれかで空気(AIR)に面して露出しているか（埋蔵状態の透視防止）
+  function isChestExposed(ch) {
+    if (!ch) return false;
+    const x = Math.round(ch.x), y = Math.round(ch.y), z = Math.round(ch.z);
+    return get(x + 1, y, z) === B.AIR || get(x - 1, y, z) === B.AIR
+      || get(x, y + 1, z) === B.AIR || get(x, y - 1, z) === B.AIR
+      || get(x, y, z + 1) === B.AIR || get(x, y, z - 1) === B.AIR;
   }
 
   function findAdjacentChests6(x, y, z) {
@@ -553,7 +596,7 @@
             ny--;
           }
           if (ny < CONST.MIN_Y) {
-            result.fellOutChests.push({ id: c.id, name: c.name || '宝箱', x: c.x, fromY: cStartY.get(c.id), z: c.z });
+            result.fellOutChests.push({ id: c.id, name: '宝箱', x: c.x, fromY: cStartY.get(c.id), z: c.z });
             chests.splice(i, 1);
           } else {
             c.y = ny;
@@ -610,7 +653,7 @@
     cStartY.forEach((fromY, id) => {
       const c = getChests().find(x => x && x.id === id);
       if (c && c.y < fromY) {
-        result.fellChests.push({ id: c.id, name: c.name || '宝箱', x: c.x, fromY, toY: c.y, z: c.z });
+        result.fellChests.push({ id: c.id, name: '宝箱', x: c.x, fromY, toY: c.y, z: c.z });
       }
     });
     if (signStart) {
@@ -695,14 +738,17 @@
     return false;
   }
 
+  // 3Dセル単位の視線遮蔽チェック（始点セルと終点セルのみスキップし、上下の土ブロックを透過させない）
   function hasLineOfSight(sx, sy, sz, tx, ty, tz, selfW = 1, targetW = 1) {
     const dx = tx - sx, dy = ty - sy, dz = tz - sz;
     const dist = Math.hypot(dx, dy, dz);
-    if (dist <= 1.2) return true;
+    if (dist <= 1.05) return true;
 
     const rSelf = getFootprintRect(sx, sz, selfW);
     const rTgt = getFootprintRect(tx, tz, targetW);
-    const steps = Math.max(2, Math.ceil(dist * 2));
+    const selfCellY = Math.floor(sy);
+    const tgtCellY = Math.floor(ty);
+    const steps = Math.max(4, Math.ceil(dist * 3));
 
     for (let i = 1; i < steps; i++) {
       const u = i / steps;
@@ -710,8 +756,8 @@
       const py = Math.floor(sy + dy * u);
       const pz = Math.round(sz + dz * u);
 
-      if (px >= rSelf.minX && px <= rSelf.maxX && pz >= rSelf.minZ && pz <= rSelf.maxZ) continue;
-      if (px >= rTgt.minX && px <= rTgt.maxX && pz >= rTgt.minZ && pz <= rTgt.maxZ) continue;
+      if (py === selfCellY && px >= rSelf.minX && px <= rSelf.maxX && pz >= rSelf.minZ && pz <= rSelf.maxZ) continue;
+      if (py === tgtCellY && px >= rTgt.minX && px <= rTgt.maxX && pz >= rTgt.minZ && pz <= rTgt.maxZ) continue;
       if (!isLandXZ(px, pz)) continue;
       if (isSolid(px, py, pz)) return false;
     }
@@ -811,6 +857,7 @@
     if (!Array.isArray(VW.chests)) VW.chests = [];
     VW.chests.forEach(c => {
       if (!c) return;
+      c.name = '宝箱';
       c.y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(c.y) || 0)));
       set(c.x, c.y, c.z, B.CHEST);
     });
@@ -847,7 +894,7 @@
       }
     }
 
-    // 北側の丘＆5段スロープ階段
+    // 北側の丘＆5段スロープ階段（通常の土と同じ扱いで掘削可能）
     for (let x = 0; x <= 4; x++) {
       for (let z = -10; z <= -6; z++) {
         for (let y = 0; y <= 4; y++) {
@@ -903,7 +950,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 7,
+      v: 8,
       rle,
       buildings: BUILDINGS.map(b => ({
         id: b.id,
@@ -962,29 +1009,36 @@
       : [];
 
     if (Array.isArray(saved.chests)) {
-      VW.chests = saved.chests.map(c => ({
-        id: String(c.id || 'chest_ground_1'),
-        kind: String(c.kind || 'chest'),
-        group: 'container',
-        accessType: 'adjacent6',
-        icon: String(c.icon || '🧰'),
-        name: String(c.name || '宝箱'),
-        layer: Number.isFinite(Number(c.layer)) ? Math.round(Number(c.layer)) : 0,
-        x: Math.round(Number(c.x) || 4),
-        y: Math.round(Number(c.y) || 0),
-        z: Math.round(Number(c.z) || 2),
-        facing: String(c.facing || 'W'),
-        opened: Boolean(c.opened),
-        loot: Array.isArray(c.loot)
-          ? c.loot.filter(l => l && l.id && Number(l.count) > 0).map(l => {
-              const out = { id: String(l.id), count: Math.floor(Number(l.count)) };
-              if (Number.isFinite(Number(l.points)) && Number(l.points) > 0) {
-                out.points = Math.floor(Number(l.points));
-              }
-              return out;
-            })
-          : []
-      }));
+      VW.chests = saved.chests.map(c => {
+        const openedFlag = Boolean(c.opened);
+        return {
+          id: String(c.id || 'chest_ground_1'),
+          kind: String(c.kind || 'chest'),
+          group: 'container',
+          accessType: 'adjacent6',
+          icon: String(c.icon || '🧰'),
+          name: '宝箱',
+          layer: Number.isFinite(Number(c.layer)) ? Math.round(Number(c.layer)) : 0,
+          x: Math.round(Number(c.x) || 4),
+          y: Math.round(Number(c.y) || 0),
+          z: Math.round(Number(c.z) || 2),
+          facing: String(c.facing || 'W'),
+          opened: openedFlag,
+          loot: Array.isArray(c.loot)
+            ? c.loot.filter(l => l && l.id && Number(l.count) > 0).map(l => {
+                const out = {
+                  id: String(l.id),
+                  count: Math.floor(Number(l.count)),
+                  initial: (l.initial !== undefined) ? Boolean(l.initial) : !openedFlag
+                };
+                if (Number.isFinite(Number(l.points)) && Number(l.points) > 0) {
+                  out.points = Math.floor(Number(l.points));
+                }
+                return out;
+              })
+            : []
+        };
+      });
     } else {
       VW.chests = createDefaultChests();
     }
@@ -1007,6 +1061,7 @@
   VW.getFootprintBounds = getFootprintBounds;
   VW.getFootprintRect = getFootprintRect;
   VW.getEdgeDist = getEdgeDist;
+  VW.getChebyshevDist = getChebyshevDist;
   VW.getChebyshevDistToCell = getChebyshevDistToCell;
   VW.getAngleBetween = getAngleBetween;
   VW.getDirNameBetween = getDirNameBetween;
@@ -1015,11 +1070,13 @@
   VW.getBuildingAt = getBuildingAt;
   VW.isInsideBuilding = isInsideBuilding;
   VW.isAtBuildingEntrance = isAtBuildingEntrance;
+  VW.isAtBuildingDiagonalEntrance = isAtBuildingDiagonalEntrance;
   VW.isAtFacilityFront = isAtFacilityFront;
   VW.canEnterBuildingFrom = canEnterBuildingFrom;
   VW.canExitBuildingTo = canExitBuildingTo;
   VW.getChests = getChests;
   VW.getChestAt = getChestAt;
+  VW.isChestExposed = isChestExposed;
   VW.findAdjacentChests6 = findAdjacentChests6;
   VW.get = get;
   VW.set = set;
