@@ -1,6 +1,7 @@
 // ============================================================================
-// 【新土台 2/5：brain.js（初期化漏れ完全修正版）】
+// 【新土台 2/5：brain.js（初期化漏れ完全修正・行動範囲可視化トグル対応版）】
 // ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
+// ・行動範囲の可視化トグル（デフォルトOFF・ONで今1ターンの到達外地面を暗転）
 // ・resetGameDirectly() で v7 含むアクション・ワールド・タイムマシンキーを動的・完全消去
 //   （Groq APIキー・モデル選択・通信ON/OFFは保持）
 // ・日記帳3タブ（レポート：記憶10件＋行動日記 / 今の状態 / キャラの特徴：暗転停止）
@@ -77,6 +78,7 @@ let currentDiaryMainTab = 'report';
 const TURNS_PER_DAY = 25;
 const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
+const RANGE_OVERLAY_STORAGE_KEY = 'ais_island_range_overlay_v1';
 
 const MEMORY_LIMITS = window.MEMORY_LIMITS = {
   RECENT: 5,
@@ -157,6 +159,36 @@ window.toggleZoneFeature = function(isOn) {
   if (typeof saveWorldState === 'function') saveWorldState();
   if (typeof showToast === 'function') {
     showToast(on ? '🔥 ゾーン機能をONにしました' : '⏸️ ゾーン機能をOFFにしました');
+  }
+};
+
+function isRangeOverlayEnabled() {
+  return safeStorage.getItem(RANGE_OVERLAY_STORAGE_KEY) === '1';
+}
+window.isRangeOverlayEnabled = isRangeOverlayEnabled;
+
+function syncRangeOverlayToggleUI() {
+  const on = isRangeOverlayEnabled();
+  const chk = document.getElementById('setting-range-overlay-toggle');
+  if (chk) chk.checked = on;
+  const lbl = document.getElementById('range-overlay-toggle-label');
+  if (lbl) {
+    lbl.innerText = on
+      ? '🗺️ 行動範囲の可視化 ON（到達外を暗転）'
+      : '🗺️ 行動範囲の可視化 OFF（デフォルト）';
+  }
+}
+window.syncRangeOverlayToggleUI = syncRangeOverlayToggleUI;
+
+window.toggleRangeOverlay = function(isOn) {
+  const on = Boolean(isOn);
+  safeStorage.setItem(RANGE_OVERLAY_STORAGE_KEY, on ? '1' : '0');
+  syncRangeOverlayToggleUI();
+  if (typeof window.updateReachableRangeVisual === 'function') {
+    window.updateReachableRangeVisual();
+  }
+  if (typeof showToast === 'function') {
+    showToast(on ? '🗺️ 行動範囲の可視化をONにしました' : '🗺️ 行動範囲の可視化をOFFにしました');
   }
 };
 
@@ -1038,6 +1070,7 @@ function openModal(id) {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
     syncZoneFeatureToggleUI();
+    syncRangeOverlayToggleUI();
     const sizeSel = document.getElementById('setting-size-level');
     if (sizeSel) { sizeSel.value = 'tiny'; sizeSel.disabled = true; }
     const bodySel = document.getElementById('setting-body-type');
@@ -1154,6 +1187,11 @@ function saveSettings() {
     life.clamp();
     syncZoneFeatureToggleUI();
   }
+  const rangeChk = document.getElementById('setting-range-overlay-toggle');
+  if (rangeChk) {
+    safeStorage.setItem(RANGE_OVERLAY_STORAGE_KEY, rangeChk.checked ? '1' : '0');
+    syncRangeOverlayToggleUI();
+  }
   ROBOT.sizeLevel = 'tiny';
   ROBOT.bodyType = 'slim1';
   syncPostureForCurrentCell();
@@ -1164,6 +1202,7 @@ function saveSettings() {
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  if (typeof window.updateReachableRangeVisual === 'function') window.updateReachableRangeVisual();
   syncRobotBagUI();
   saveWorldState();
   closeModal('modal-settings');
@@ -1179,3 +1218,4 @@ function showToast(msg) {
 }
 
 syncZoneFeatureToggleUI();
+syncRangeOverlayToggleUI();
