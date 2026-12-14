@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 3/5：world.js（底抜けクリア落下演出・底落ち建物非表示・ステージ/宝石スコア表示）】
+// 【新土台 5/6：world.js（行動範囲可視化・底抜けクリア落下演出・ステージ/宝石スコア表示）】
 // ・交換所・保管庫を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
 // ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・開封後タップで横5枠表示
 // ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示)＋イベント＋睡眠/休憩
-// ・底辺落下(void_clear_fall)の加速落下アニメーション＆上部バッジへステージ・宝石点表示
+// ・行動範囲の可視化トグルON時、今1ターンで到達できない地面ボクセルを暗転表示
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -40,6 +40,9 @@ window.setHumanLabelsVisible = function(isVisible) {
       && manualCameraMode !== 'robot'
       && eventBubbleState.active
       && (performance.now() < eventBubbleState.expiresAt);
+  }
+  if (typeof updateReachableRangeVisual === 'function') {
+    updateReachableRangeVisual(true);
   }
 };
 
@@ -321,6 +324,7 @@ function startNextQueuedStep() {
       }
       scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
     }
+    if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true);
     return false;
   }
 
@@ -401,6 +405,7 @@ window.playRobotTurnMotion = function(opts = {}) {
   syncRobotVisibility(null, 1);
   if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+  if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true);
   if (onArrival) {
     try { onArrival(); } catch (e) {}
   }
@@ -606,7 +611,7 @@ window.WORLD_LIGHTING = {
 };
 
 // ============================================================================
-// 【単一ボクセル描画メッシュ】
+// 【単一ボクセル描画メッシュ＆行動範囲暗転可視化】
 // ============================================================================
 const MAX_SUB_INSTANCES = 24000;
 const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
@@ -930,6 +935,54 @@ function buildSignBoard() {
 const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
+let lastRangeOverlayKey = '';
+
+// --- #9 行動範囲の可視化（到達できない地面ボクセルを暗転表示） ---
+function updateReachableRangeVisual(force = false) {
+  if (!subVoxelsMeta.length) return;
+  const AE = window.ActionEngine;
+  const overlaySettingOn = (typeof window.isRangeOverlayEnabled === 'function')
+    ? window.isRangeOverlayEnabled()
+    : false;
+  const active = Boolean(overlaySettingOn && humanLabelsVisible && AE && typeof AE.getReachableCellsForOverlay === 'function');
+
+  const pos = (AE && typeof AE.getRobotPos === 'function')
+    ? AE.getRobotPos()
+    : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+  const posture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
+  const inWater = Boolean(AE && AE.state && AE.state.inWater);
+  const key = active
+    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${subVoxelsMeta.length}`
+    : `OFF|${subVoxelsMeta.length}`;
+
+  if (!force && key === lastRangeOverlayKey) return;
+  lastRangeOverlayKey = key;
+
+  let cellKeySet = null;
+  if (active) {
+    const res = AE.getReachableCellsForOverlay();
+    cellKeySet = (res && res.cellKeySet) ? res.cellKeySet : new Set();
+  }
+
+  const DIM_FACTOR = 0.34;
+  for (let i = 0; i < subVoxelsMeta.length; i++) {
+    const sv = subVoxelsMeta[i];
+    if (!active) {
+      tempColor.setRGB(sv.baseR, sv.baseG, sv.baseB);
+    } else {
+      const standKey = `${sv.x},${sv.y + 1},${sv.z}`;
+      const isReachableFloor = cellKeySet.has(standKey);
+      const mul = isReachableFloor ? 1.0 : DIM_FACTOR;
+      tempColor.setRGB(sv.baseR * mul, sv.baseG * mul, sv.baseB * mul);
+    }
+    opaqueSubMesh.setColorAt(sv.idx, tempColor);
+    translucentSubMesh.setColorAt(sv.idx, tempColor);
+  }
+
+  if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
+  if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
+}
+window.updateReachableRangeVisual = updateReachableRangeVisual;
 
 function rebuildTerrainAndItems() {
   const VW = window.VoxelWorld;
@@ -949,6 +1002,7 @@ function rebuildTerrainAndItems() {
     const hex = colors[id] || 0xd4a373;
     const shade = (id === B.LOOSE_SOIL) ? (((x + y + z) % 2 === 0) ? 1.0 : 0.94) : 1.0;
     tempColor.setHex(hex).multiplyScalar(shade);
+    const baseR = tempColor.r, baseG = tempColor.g, baseB = tempColor.b;
     opaqueSubMesh.setColorAt(subIdx, tempColor);
     translucentSubMesh.setColorAt(subIdx, tempColor);
 
@@ -957,7 +1011,7 @@ function rebuildTerrainAndItems() {
     translucentSubMesh.setMatrixAt(subIdx, zeroMatrix);
 
     const isOuterWall = (x === MIN_X || x === MAX_X || z === MIN_Z || z === MAX_Z);
-    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, isOuterWall, fullMat, mode: 'opaque' });
+    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, isOuterWall, fullMat, mode: 'opaque', baseR, baseG, baseB });
     subIdx++;
   });
 
@@ -1041,6 +1095,8 @@ function rebuildTerrainAndItems() {
   buildStorageSpot();
   buildChests();
   buildSignBoard();
+  lastRangeOverlayKey = '';
+  updateReachableRangeVisual(true);
   cameraDirty = true;
 }
 
@@ -1534,6 +1590,7 @@ function syncRobot3DPosition(instant = false) {
   if (!isWalkingSteps) {
     applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
     syncRobotVisibility(null, 1);
+    updateReachableRangeVisual(false);
   }
   applyRobotBulbColor();
 }
@@ -2215,6 +2272,10 @@ function updateEnvironmentAndUI() {
 
   const timeEl = document.getElementById('ui-time');
   if (timeEl) timeEl.innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
+
+  if (!isWalkingSteps) {
+    updateReachableRangeVisual(false);
+  }
 }
 
 // --- ボタン・カメラ操作＆建物・宝箱タップ ---
