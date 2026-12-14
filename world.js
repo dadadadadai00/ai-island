@@ -1,12 +1,12 @@
 // ============================================================================
-// 【新土台 2/2：world.js（8方向＋天地3段階ライン・AI選択単色重ねライン・行動範囲可視化）】
+// 【新土台 2/2：world.js（#6・#7対応：直線ライン＋AI分岐折れ線重ね表示・全頂点キャッシュ）】
 // ・交換所・保管庫を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
 // ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・開封後タップで横5枠表示
 // ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示)＋イベント＋睡眠/休憩
-// ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地の3段階シンプルライン(緑/黄/赤)
-//   ＋AI(API)選択移動ルートの単色半透明ラインを重ね表示
+// ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地の3段階シンプル直線ライン(緑/黄/赤)
+//   ＋AI(API)選択移動ルート(直線・分岐折れ線)の単色半透明ラインを重ね表示
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -956,7 +956,7 @@ const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
 let lastRangeOverlayKey = '';
 
-// --- 行動範囲ライン描画ヘルパー（1本に繋がる3段階シンプルライン＋AI単色重ねライン） ---
+// --- 行動範囲ライン描画ヘルパー（1本に繋がる3段階シンプル直線ライン＋AI単色重ねライン） ---
 function clearRangeOverlayLines() {
   while (rangeOverlayGroup.children.length) {
     rangeOverlayGroup.remove(rangeOverlayGroup.children[0]);
@@ -993,7 +993,7 @@ function addConnectedRangePolyline(points, opts = {}) {
     const len = rangeVecA.distanceTo(rangeVecB);
     if (len < 0.001) continue;
 
-    // 1本に繋がる線分（端を少し重ねて角の隙間をなくす）
+    // 1本に繋がる線分（端を少し重ねて折れ角の隙間をなくす）
     rangeVecMid.addVectors(rangeVecA, rangeVecB).multiplyScalar(0.5);
     const seg = new THREE.Mesh(rangeLineUnitGeo, mat);
     seg.position.copy(rangeVecMid);
@@ -1008,7 +1008,7 @@ function rebuildRangeOverlayLines(overlayData) {
   clearRangeOverlayLines();
   if (!overlayData) return;
 
-  // 1. キャラ物理移動ライン（8方向＋天＋地・体力100基準 緑/黄/赤）
+  // 1. 歩く移動ライン（8方向＋天＋地のシンプルな直線ライン・体力100基準 緑/黄/赤）
   const lines = Array.isArray(overlayData.lines) ? overlayData.lines : [];
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
@@ -1021,7 +1021,7 @@ function rebuildRangeOverlayLines(overlayData) {
     });
   }
 
-  // 2. AI(API)選択ライン（色分けなしの単色半透明ラインを上に重ね表示）
+  // 2. AI(API)選択ライン（直線・target分岐折れ線とも単色半透明ラインで上に重ね表示）
   const aiLine = overlayData.aiLine;
   if (aiLine && Array.isArray(aiLine.points) && aiLine.points.length >= 2) {
     addConnectedRangePolyline(aiLine.points, {
@@ -1036,7 +1036,7 @@ function rebuildRangeOverlayLines(overlayData) {
   rangeOverlayGroup.visible = rangeOverlayGroup.children.length > 0;
 }
 
-// --- 行動範囲の可視化（到達外の地面暗転＋3段階ライン＋AI選択重ねライン） ---
+// --- 行動範囲の可視化（到達外の地面暗転＋3段階直線ライン＋AI選択重ねライン） ---
 function updateReachableRangeVisual(force = false) {
   if (!subVoxelsMeta.length) {
     clearRangeOverlayLines();
@@ -1053,13 +1053,15 @@ function updateReachableRangeVisual(force = false) {
     : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
   const posture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
+  const insideId = (AE && AE.state && AE.state.insideBuildingId)
+    || ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || '');
   const aiPlan = (AE && AE.state) ? AE.state.lastAiMovePlan : null;
   const aiSig = (aiPlan && Array.isArray(aiPlan.points) && aiPlan.points.length >= 2)
-    ? `${aiPlan.points.length}:${aiPlan.points[0].x},${aiPlan.points[0].z}-${aiPlan.points[aiPlan.points.length - 1].x},${aiPlan.points[aiPlan.points.length - 1].z}`
+    ? `${aiPlan.isTargetRoute ? 'T' : 'D'}:${aiPlan.points.map(p => `${p.x},${p.y},${p.z}`).join('>')}`
     : 'none';
 
   const key = active
-    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${aiSig}|${subVoxelsMeta.length}`
+    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${insideId}|${aiSig}|${subVoxelsMeta.length}`
     : `OFF|${subVoxelsMeta.length}`;
 
   if (!force && key === lastRangeOverlayKey) return;
@@ -1097,7 +1099,7 @@ function updateReachableRangeVisual(force = false) {
   }
 }
 window.updateReachableRangeVisual = updateReachableRangeVisual;
-
+// --- 【world.js 前半 1/2 ここまで】 ---
 function rebuildTerrainAndItems() {
   const VW = window.VoxelWorld;
   if (!VW) return;
