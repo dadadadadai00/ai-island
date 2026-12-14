@@ -1,11 +1,12 @@
 // ============================================================================
-// 【新土台 5/6：world.js（行動範囲可視化・底抜けクリア落下演出・ステージ/宝石スコア表示）】
+// 【新土台 2/2：world.js（8方向＋天地3段階ライン・AI選択単色重ねライン・行動範囲可視化）】
 // ・交換所・保管庫を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
 // ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・開封後タップで横5枠表示
 // ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示)＋イベント＋睡眠/休憩
-// ・行動範囲の可視化トグルON時、今1ターンで到達できない地面ボクセルを暗転表示
+// ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地の3段階シンプルライン(緑/黄/赤)
+//   ＋AI(API)選択移動ルートの単色半透明ラインを重ね表示
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -396,6 +397,7 @@ window.playRobotTurnMotion = function(opts = {}) {
     startNextQueuedStep();
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true);
     return;
   }
 
@@ -611,7 +613,7 @@ window.WORLD_LIGHTING = {
 };
 
 // ============================================================================
-// 【単一ボクセル描画メッシュ＆行動範囲暗転可視化】
+// 【単一ボクセル描画メッシュ＆行動範囲ライン可視化】
 // ============================================================================
 const MAX_SUB_INSTANCES = 24000;
 const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
@@ -630,6 +632,23 @@ const translucentSubMesh = new THREE.InstancedMesh(subCubeGeo, translucentSubMat
 translucentSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 translucentSubMesh.visible = false;
 scene.add(translucentSubMesh);
+
+// 8方向＋天地3段階ライン＆AI選択単色重ねライン用グループ（共有ジオメトリ・マテリアル）
+const rangeOverlayGroup = new THREE.Group();
+rangeOverlayGroup.visible = false;
+rangeOverlayGroup.renderOrder = 8;
+scene.add(rangeOverlayGroup);
+
+const rangeLineUnitGeo = new THREE.BoxGeometry(1, 1, 1);
+const rangeTierMats = {
+  green: new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.92, depthWrite: false }),
+  yellow: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.94, depthWrite: false }),
+  red: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.94, depthWrite: false }),
+  ai: new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.70, depthWrite: false })
+};
+const rangeVecA = new THREE.Vector3();
+const rangeVecB = new THREE.Vector3();
+const rangeVecMid = new THREE.Vector3();
 
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
@@ -937,9 +956,92 @@ const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
 let lastRangeOverlayKey = '';
 
-// --- #9 行動範囲の可視化（到達できない地面ボクセルを暗転表示） ---
+// --- 行動範囲ライン描画ヘルパー（1本に繋がる3段階シンプルライン＋AI単色重ねライン） ---
+function clearRangeOverlayLines() {
+  while (rangeOverlayGroup.children.length) {
+    rangeOverlayGroup.remove(rangeOverlayGroup.children[0]);
+  }
+  rangeOverlayGroup.visible = false;
+}
+
+function pointToRangeWorldVec(pt, yLift, outVec) {
+  const VW = window.VoxelWorld;
+  const wx = VW ? VW.voxelToWorldX(pt.x) : 0;
+  const wz = VW ? VW.voxelToWorldZ(pt.z) : 0;
+  const wy = pt.inWater
+    ? (WATER_SURFACE_Y + yLift)
+    : ((VW ? VW.voxelToWorldY(pt.y) : 0) + yLift);
+  outVec.set(wx, wy, wz);
+  return outVec;
+}
+
+function addConnectedRangePolyline(points, opts = {}) {
+  if (!Array.isArray(points) || points.length < 2) return;
+  const width = Number(opts.width) || 0.044;
+  const height = Number(opts.height) || 0.014;
+  const yLift = Number(opts.yLift) || 0.022;
+  const fixedMat = opts.fixedMat || null;
+  const renderOrder = Number(opts.renderOrder) || 9;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const pA = points[i];
+    const pB = points[i + 1];
+    const mat = fixedMat || rangeTierMats[pB.tier || 'green'] || rangeTierMats.green;
+
+    pointToRangeWorldVec(pA, yLift, rangeVecA);
+    pointToRangeWorldVec(pB, yLift, rangeVecB);
+    const len = rangeVecA.distanceTo(rangeVecB);
+    if (len < 0.001) continue;
+
+    // 1本に繋がる線分（端を少し重ねて角の隙間をなくす）
+    rangeVecMid.addVectors(rangeVecA, rangeVecB).multiplyScalar(0.5);
+    const seg = new THREE.Mesh(rangeLineUnitGeo, mat);
+    seg.position.copy(rangeVecMid);
+    seg.lookAt(rangeVecB);
+    seg.scale.set(width, height, len + width * 0.65);
+    seg.renderOrder = renderOrder;
+    rangeOverlayGroup.add(seg);
+  }
+}
+
+function rebuildRangeOverlayLines(overlayData) {
+  clearRangeOverlayLines();
+  if (!overlayData) return;
+
+  // 1. キャラ物理移動ライン（8方向＋天＋地・体力100基準 緑/黄/赤）
+  const lines = Array.isArray(overlayData.lines) ? overlayData.lines : [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (!ln || !Array.isArray(ln.points) || ln.points.length < 2) continue;
+    addConnectedRangePolyline(ln.points, {
+      width: 0.042,
+      height: 0.014,
+      yLift: 0.022,
+      renderOrder: 9
+    });
+  }
+
+  // 2. AI(API)選択ライン（色分けなしの単色半透明ラインを上に重ね表示）
+  const aiLine = overlayData.aiLine;
+  if (aiLine && Array.isArray(aiLine.points) && aiLine.points.length >= 2) {
+    addConnectedRangePolyline(aiLine.points, {
+      width: 0.088,
+      height: 0.010,
+      yLift: 0.036,
+      fixedMat: rangeTierMats.ai,
+      renderOrder: 11
+    });
+  }
+
+  rangeOverlayGroup.visible = rangeOverlayGroup.children.length > 0;
+}
+
+// --- 行動範囲の可視化（到達外の地面暗転＋3段階ライン＋AI選択重ねライン） ---
 function updateReachableRangeVisual(force = false) {
-  if (!subVoxelsMeta.length) return;
+  if (!subVoxelsMeta.length) {
+    clearRangeOverlayLines();
+    return;
+  }
   const AE = window.ActionEngine;
   const overlaySettingOn = (typeof window.isRangeOverlayEnabled === 'function')
     ? window.isRangeOverlayEnabled()
@@ -951,20 +1053,26 @@ function updateReachableRangeVisual(force = false) {
     : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
   const posture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
+  const aiPlan = (AE && AE.state) ? AE.state.lastAiMovePlan : null;
+  const aiSig = (aiPlan && Array.isArray(aiPlan.points) && aiPlan.points.length >= 2)
+    ? `${aiPlan.points.length}:${aiPlan.points[0].x},${aiPlan.points[0].z}-${aiPlan.points[aiPlan.points.length - 1].x},${aiPlan.points[aiPlan.points.length - 1].z}`
+    : 'none';
+
   const key = active
-    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${subVoxelsMeta.length}`
+    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${aiSig}|${subVoxelsMeta.length}`
     : `OFF|${subVoxelsMeta.length}`;
 
   if (!force && key === lastRangeOverlayKey) return;
   lastRangeOverlayKey = key;
 
+  let overlayData = null;
   let cellKeySet = null;
   if (active) {
-    const res = AE.getReachableCellsForOverlay();
-    cellKeySet = (res && res.cellKeySet) ? res.cellKeySet : new Set();
+    overlayData = AE.getReachableCellsForOverlay();
+    cellKeySet = (overlayData && overlayData.cellKeySet) ? overlayData.cellKeySet : new Set();
   }
 
-  const DIM_FACTOR = 0.34;
+  const DIM_FACTOR = 0.42;
   for (let i = 0; i < subVoxelsMeta.length; i++) {
     const sv = subVoxelsMeta[i];
     if (!active) {
@@ -981,6 +1089,12 @@ function updateReachableRangeVisual(force = false) {
 
   if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
+
+  if (active) {
+    rebuildRangeOverlayLines(overlayData);
+  } else {
+    clearRangeOverlayLines();
+  }
 }
 window.updateReachableRangeVisual = updateReachableRangeVisual;
 
