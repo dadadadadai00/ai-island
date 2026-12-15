@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 2/2：world.js（#2〜#5反映：吹き出し最前面・斜めよけ動作・宝箱抱え表示）】
-// ・交換所・保管庫を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
+// 【新土台 2/2：world.js（#8反映：建物「家(🏠)」3D描画＆家の中睡眠💤吹き出し対応）】
+// ・交換所・保管庫・家を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
 // ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・確認済みタップで横5枠表示
 // ・空の宝箱を運搬中(carriedChest)はキャラが両手で宝箱を抱えた見た目＆専用ポーズで表示
-// ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示・ラインより常に最前面)
+// ・頭上吹き出し：AI思考宣言・睡眠💤/休憩🍵とも建物入室中も表示・ラインより常に最前面
 // ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地(上下斜め含む)ライン(緑/黄/赤)
 //   ＋AI(API)選択移動ルート(直線・分岐折れ線)の単色半透明ラインを重ね表示
 // ============================================================================
@@ -42,6 +42,12 @@ window.setHumanLabelsVisible = function(isVisible) {
       && manualCameraMode !== 'robot'
       && eventBubbleState.active
       && (performance.now() < eventBubbleState.expiresAt);
+  }
+  if (typeof statusBubbleSprite !== 'undefined' && statusBubbleSprite) {
+    statusBubbleSprite.visible = humanLabelsVisible
+      && manualCameraMode !== 'robot'
+      && currentStatusBubbleMode !== 'none'
+      && !(typeof eventBubbleSprite !== 'undefined' && eventBubbleSprite && eventBubbleSprite.visible);
   }
   if (typeof updateReachableRangeVisual === 'function') {
     updateReachableRangeVisual(true);
@@ -867,6 +873,59 @@ function buildStorageSpot() {
   storageSpotGroup.add(g);
 }
 
+// --- #8 家（🏠 1×1×1統一・赤い屋根＋小さな窓・底落ち時は非表示） ---
+const homeSpotGroup = new THREE.Group();
+scene.add(homeSpotGroup);
+
+function buildHomeSpot() {
+  while (homeSpotGroup.children.length) homeSpotGroup.remove(homeSpotGroup.children[0]);
+  const VW = window.VoxelWorld;
+  if (!VW || !VW.HOME_SPOT || VW.HOME_SPOT.fallenOut) return;
+  const hm = VW.HOME_SPOT;
+  const wx = VW.voxelToWorldX(hm.x);
+  const wy = VW.voxelToWorldY(Number.isFinite(hm.y) ? hm.y : (hm.baseY || 0));
+  const wz = VW.voxelToWorldZ(hm.z);
+
+  const g = new THREE.Group();
+  g.position.set(wx, wy, wz);
+
+  const wallMat   = new THREE.MeshLambertMaterial({ color: 0xfef3c7 });
+  const baseMat   = new THREE.MeshLambertMaterial({ color: 0xb45309 });
+  const roofMat   = new THREE.MeshLambertMaterial({ color: 0xdc2626 });
+  const roofTopMt = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
+  const winMat    = new THREE.MeshLambertMaterial({ color: 0x7dd3fc, emissive: 0x0284c7, emissiveIntensity: 0.25 });
+
+  const baseTrim = new THREE.Mesh(new THREE.BoxGeometry(0.198, 0.022, 0.198), baseMat);
+  baseTrim.position.y = 0.011;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.190, 0.136, 0.190), wallMat);
+  body.position.y = 0.090;
+  const roofLower = new THREE.Mesh(new THREE.BoxGeometry(0.214, 0.028, 0.214), roofMat);
+  roofLower.position.y = 0.172;
+  const roofUpper = new THREE.Mesh(new THREE.BoxGeometry(0.156, 0.024, 0.156), roofTopMt);
+  roofUpper.position.y = 0.196;
+
+  // 南・北の側面に小さな窓を配置
+  const winS = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.048, 0.008), winMat);
+  winS.position.set(0, 0.098, 0.096);
+  const winN = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.048, 0.008), winMat);
+  winN.position.set(0, 0.098, -0.096);
+
+  g.add(baseTrim, body, roofLower, roofUpper, winS, winN);
+
+  const faces = Array.isArray(hm.entrances) && hm.entrances.length ? hm.entrances : ['E'];
+  faces.forEach(faceKey => attachUnifiedEntrance(g, faceKey, 0xef4444));
+
+  const hitBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.28, 0.26, 0.28),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  hitBox.position.y = 0.13;
+  g.add(hitBox);
+
+  tagFacilityClickable(g, 'home');
+  homeSpotGroup.add(g);
+}
+
 // --- 宝箱・木箱グループ（地上1個＋地下1〜5層中央5個・1×1×1統一・指タップ対応） ---
 const chestGroup = new THREE.Group();
 scene.add(chestGroup);
@@ -1139,6 +1198,7 @@ function updateReachableRangeVisual(force = false) {
 }
 window.updateReachableRangeVisual = updateReachableRangeVisual;
 // --- 【world.js 前半 1/2 ここまで】 ---
+
 function rebuildTerrainAndItems() {
   const VW = window.VoxelWorld;
   if (!VW) return;
@@ -1248,6 +1308,7 @@ function rebuildTerrainAndItems() {
   buildPlacedSprings();
   buildExchangeSpot();
   buildStorageSpot();
+  buildHomeSpot();
   buildChests();
   buildSignBoard();
   lastRangeOverlayKey = '';
@@ -1337,7 +1398,7 @@ const robotPoseGroup = new THREE.Group();
 robotGroup.add(robotPoseGroup);
 scene.add(robotGroup);
 
-// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵・#2 常に最前面描画） ---
+// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵・#8 家の中入室中も屋根上へ表示するためscene直下配置） ---
 function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 128;
@@ -1376,7 +1437,7 @@ const statusBubbleSprite = new THREE.Sprite(statusBubbleMat);
 statusBubbleSprite.scale.set(0.32, 0.32, 1);
 statusBubbleSprite.visible = false;
 statusBubbleSprite.renderOrder = 998;
-robotGroup.add(statusBubbleSprite);
+scene.add(statusBubbleSprite);
 
 // --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・#2 ラインより常に最前面） ---
 function wrapBubbleLines(ctx, text, maxWidth, maxLines = 3) {
@@ -1545,10 +1606,14 @@ function updateRobotStatusBubble(t, sSpec) {
     statusBubbleMat.needsUpdate = true;
     currentStatusBubbleMode = nextMode;
   }
-  statusBubbleSprite.visible = humanLabelsVisible;
+  statusBubbleSprite.visible = humanLabelsVisible && manualCameraMode !== 'robot';
   const floatY = Math.sin(t * 2.6) * 0.035;
   const pulse = 0.30 + Math.sin(t * 2.2) * 0.025;
-  statusBubbleSprite.position.set(0, headTopY + floatY, 0);
+  statusBubbleSprite.position.set(
+    robotGroup.position.x,
+    robotGroup.position.y + headTopY + floatY,
+    robotGroup.position.z
+  );
   statusBubbleSprite.scale.set(pulse, pulse, 1);
 }
 
@@ -2264,7 +2329,7 @@ function tryOpenFacilityByTap(clientX, clientY) {
   facilityPointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   facilityRaycaster.setFromCamera(facilityPointerNdc, activeCamera);
 
-  const hits = facilityRaycaster.intersectObjects([exchangeSpotGroup, storageSpotGroup, chestGroup], true);
+  const hits = facilityRaycaster.intersectObjects([exchangeSpotGroup, storageSpotGroup, homeSpotGroup, chestGroup], true);
   for (let i = 0; i < hits.length; i++) {
     const ud = (hits[i].object && hits[i].object.userData) ? hits[i].object.userData : null;
     const kind = ud ? ud.facilityClick : null;
@@ -2274,6 +2339,12 @@ function tryOpenFacilityByTap(clientX, clientY) {
     }
     if (kind === 'storage' && typeof window.openStorageModal === 'function') {
       window.openStorageModal();
+      return true;
+    }
+    if (kind === 'home') {
+      if (typeof showToast === 'function') {
+        showToast('🏠 家：中に入って眠ると5ターンで体力・元気・充実が各+25回復するよ');
+      }
       return true;
     }
     if (kind === 'chest') {
@@ -2729,3 +2800,4 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   cameraDirty = true;
 });
+
