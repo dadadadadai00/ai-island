@@ -1,11 +1,12 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（3D視線遮蔽・埋蔵宝箱露出判定・斜め入室・宝箱名統一対応）】
+// 【新土台 1/6：voxel_world.js（宝箱の持ち上げ・再配置・自動閉蓋履歴対応）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
 // ・岩盤(BEDROCK)と外周保護壁(isWaterProtected)を全撤廃：地下1〜5層すべて掘削可能
 // ・地下1〜5層の各中央(2,-3,2 / 2,-8,2 / 2,-13,2 / 2,-18,2 / 2,-23,2)に宝箱各1個配置
 //   表示名はすべて「宝箱」統一／宝石価値：地下5層100点 / 4層80点 / 3層50点 / 2層30点 / 1層10点
 // ・hasLineOfSight を3Dセル遮蔽へ修正＋isChestExposed で埋蔵宝箱の透視を完全防止
 // ・建物共通ルール(entrances配列)：正面入口およびドア側斜め手前（1段低よじ登り含む）から入室可能
+// ・宝箱の持ち上げ(takeChestOut)／地面再配置(placeChestAt)＋開封確認履歴(inspected)を追加
 // ・底辺(y=-25)より下は完全な空間(VOID_Y=-26)：建物・宝箱・看板・アイテムも底抜け落下
 // ============================================================================
 (function initVoxelWorld() {
@@ -37,7 +38,7 @@
       GEM:        10, // 互換予約（宝石は宝箱配置へ統一）
       SPRING:     11, // 設置型1×1×1湧き水
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
-      CHEST:      13, // 宝箱・木箱グループ（1×1×1・6面外接アクセス・斜め禁止）
+      CHEST:      13, // 宝箱・木箱グループ（1×1×1・6面外接アクセス・よじ登り＆運搬対応）
       WET_4:      14  // 地下5層(y=-21..-25・掘削可能)
     },
     BLOCK_COLOR: {
@@ -135,6 +136,7 @@
         z: 2,
         facing: 'W',
         opened: false,
+        inspected: false,
         loot: [{ id: 'seed', count: 1, initial: true }]
       },
       {
@@ -150,6 +152,7 @@
         z: 2,
         facing: 'S',
         opened: false,
+        inspected: false,
         loot: [{ id: 'gem', count: 1, points: 10, initial: true }]
       },
       {
@@ -165,6 +168,7 @@
         z: 2,
         facing: 'S',
         opened: false,
+        inspected: false,
         loot: [{ id: 'gem', count: 1, points: 30, initial: true }]
       },
       {
@@ -180,6 +184,7 @@
         z: 2,
         facing: 'S',
         opened: false,
+        inspected: false,
         loot: [{ id: 'gem', count: 1, points: 50, initial: true }]
       },
       {
@@ -195,6 +200,7 @@
         z: 2,
         facing: 'S',
         opened: false,
+        inspected: false,
         loot: [{ id: 'gem', count: 1, points: 80, initial: true }]
       },
       {
@@ -210,6 +216,7 @@
         z: 2,
         facing: 'S',
         opened: false,
+        inspected: false,
         loot: [{ id: 'gem', count: 1, points: 100, initial: true }]
       }
     ];
@@ -425,6 +432,46 @@
 
   function findAdjacentChests6(x, y, z) {
     return getChests().filter(c => c && isFaceAdjacent6(x, y, z, c.x, c.y, c.z));
+  }
+
+  // 空の宝箱をワールドから持ち上げて取り外す
+  function takeChestOut(chestId) {
+    if (!chestId || !Array.isArray(VW.chests)) return null;
+    const idx = VW.chests.findIndex(c => c && c.id === chestId);
+    if (idx < 0) return null;
+    const ch = VW.chests[idx];
+    if (get(ch.x, ch.y, ch.z) === B.CHEST) {
+      set(ch.x, ch.y, ch.z, B.AIR);
+    }
+    VW.chests.splice(idx, 1);
+    return JSON.parse(JSON.stringify(ch));
+  }
+
+  // 抱えて運んだ宝箱を指定座標へ再配置する
+  function placeChestAt(chestData, x, y, z, facing = null) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    if (!inBounds(ix, iy, iz) || isSolid(ix, iy, iz)) return null;
+    if (!Array.isArray(VW.chests)) VW.chests = [];
+    const base = (chestData && typeof chestData === 'object') ? JSON.parse(JSON.stringify(chestData)) : {};
+    const placed = {
+      id: String(base.id || `chest_${Date.now()}`),
+      kind: String(base.kind || 'chest'),
+      group: 'container',
+      accessType: 'adjacent6',
+      icon: String(base.icon || '🧰'),
+      name: '宝箱',
+      layer: Number.isFinite(Number(base.layer)) ? Math.round(Number(base.layer)) : 0,
+      x: ix,
+      y: iy,
+      z: iz,
+      facing: String(facing || base.facing || 'W'),
+      opened: false,
+      inspected: Boolean(base.inspected || base.opened),
+      loot: Array.isArray(base.loot) ? base.loot : []
+    };
+    VW.chests.push(placed);
+    set(ix, iy, iz, B.CHEST);
+    return placed;
   }
 
   // 範囲外（底辺 y < -25 を含む）はすべて完全な空間(AIR)
@@ -950,7 +997,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 8,
+      v: 9,
       rle,
       buildings: BUILDINGS.map(b => ({
         id: b.id,
@@ -1011,6 +1058,7 @@
     if (Array.isArray(saved.chests)) {
       VW.chests = saved.chests.map(c => {
         const openedFlag = Boolean(c.opened);
+        const inspectedFlag = (c.inspected !== undefined) ? Boolean(c.inspected) : openedFlag;
         return {
           id: String(c.id || 'chest_ground_1'),
           kind: String(c.kind || 'chest'),
@@ -1024,12 +1072,13 @@
           z: Math.round(Number(c.z) || 2),
           facing: String(c.facing || 'W'),
           opened: openedFlag,
+          inspected: inspectedFlag,
           loot: Array.isArray(c.loot)
             ? c.loot.filter(l => l && l.id && Number(l.count) > 0).map(l => {
                 const out = {
                   id: String(l.id),
                   count: Math.floor(Number(l.count)),
-                  initial: (l.initial !== undefined) ? Boolean(l.initial) : !openedFlag
+                  initial: (l.initial !== undefined) ? Boolean(l.initial) : !inspectedFlag
                 };
                 if (Number.isFinite(Number(l.points)) && Number(l.points) > 0) {
                   out.points = Math.floor(Number(l.points));
@@ -1078,6 +1127,8 @@
   VW.getChestAt = getChestAt;
   VW.isChestExposed = isChestExposed;
   VW.findAdjacentChests6 = findAdjacentChests6;
+  VW.takeChestOut = takeChestOut;
+  VW.placeChestAt = placeChestAt;
   VW.get = get;
   VW.set = set;
   VW.isSolid = isSolid;
