@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（宝箱の持ち上げ・再配置・自動閉蓋履歴対応）】
+// 【新土台 1/6：voxel_world.js（#8反映：建物「家(HOME_SPOT)」追加）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
 // ・岩盤(BEDROCK)と外周保護壁(isWaterProtected)を全撤廃：地下1〜5層すべて掘削可能
 // ・地下1〜5層の各中央(2,-3,2 / 2,-8,2 / 2,-13,2 / 2,-18,2 / 2,-23,2)に宝箱各1個配置
 //   表示名はすべて「宝箱」統一／宝石価値：地下5層100点 / 4層80点 / 3層50点 / 2層30点 / 1層10点
 // ・hasLineOfSight を3Dセル遮蔽へ修正＋isChestExposed で埋蔵宝箱の透視を完全防止
-// ・建物共通ルール(entrances配列)：正面入口およびドア側斜め手前（1段低よじ登り含む）から入室可能
+// ・建物共通ルール(entrances配列)：交換所・保管庫・家（正面入口およびドア側斜め手前・1段低よじ登り入室対応）
 // ・宝箱の持ち上げ(takeChestOut)／地面再配置(placeChestAt)＋開封確認履歴(inspected)を追加
 // ・底辺(y=-25)より下は完全な空間(VOID_Y=-26)：建物・宝箱・看板・アイテムも底抜け落下
 // ============================================================================
@@ -34,7 +34,7 @@
       WET_3:      6,  // 地下4層(y=-16..-20)
       BEDROCK:    7,  // 互換予約（未使用）
       LOOSE_SOIL: 8,  // 掘って散らばった／積んだ土
-      BUILDING:   9,  // 建物グループ（交換所・保管庫・1×1×1・入室型）
+      BUILDING:   9,  // 建物グループ（交換所・保管庫・家・1×1×1・入室型）
       GEM:        10, // 互換予約（宝石は宝箱配置へ統一）
       SPRING:     11, // 設置型1×1×1湧き水
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
@@ -77,7 +77,8 @@
   const DEFAULT_SIGN_POS = { x: 2, y: 5, z: -8 };
   const DEFAULT_BUILDING_POS = {
     exchange: { x: -8, y: 0, z: 2 },
-    storage:  { x: -8, y: 0, z: 0 }
+    storage:  { x: -8, y: 0, z: 0 },
+    home:     { x: -8, y: 0, z: -2 }
   };
 
   const SIGN_SPOT = VW.SIGN_SPOT = { x: DEFAULT_SIGN_POS.x, y: DEFAULT_SIGN_POS.y, z: DEFAULT_SIGN_POS.z };
@@ -118,7 +119,24 @@
     fallenOut: false
   };
 
-  const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT];
+  const HOME_SPOT = VW.HOME_SPOT = {
+    id: 'home',
+    group: 'building',
+    accessType: 'enter',
+    icon: '🏠',
+    name: '家',
+    x: DEFAULT_BUILDING_POS.home.x,
+    y: DEFAULT_BUILDING_POS.home.y,
+    z: DEFAULT_BUILDING_POS.home.z,
+    wRank: 1,
+    baseY: DEFAULT_BUILDING_POS.home.y,
+    roofH: 1,
+    entrances: ['E'],
+    frontDir: 'E',
+    fallenOut: false
+  };
+
+  const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT, HOME_SPOT];
 
   // 宝箱グループ：地上テスト用1個 ＋ 地下1〜5層の中央各1個（名称はすべて「宝箱」へ統一）
   function createDefaultChests() {
@@ -922,6 +940,12 @@
     STORAGE_SPOT.baseY = DEFAULT_BUILDING_POS.storage.y;
     STORAGE_SPOT.z = DEFAULT_BUILDING_POS.storage.z;
     STORAGE_SPOT.fallenOut = false;
+
+    HOME_SPOT.x = DEFAULT_BUILDING_POS.home.x;
+    HOME_SPOT.y = DEFAULT_BUILDING_POS.home.y;
+    HOME_SPOT.baseY = DEFAULT_BUILDING_POS.home.y;
+    HOME_SPOT.z = DEFAULT_BUILDING_POS.home.z;
+    HOME_SPOT.fallenOut = false;
 
     SIGN_SPOT.x = DEFAULT_SIGN_POS.x;
     SIGN_SPOT.y = DEFAULT_SIGN_POS.y;
