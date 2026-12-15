@@ -1,12 +1,12 @@
 // ============================================================================
-// 【新土台：action_engine.js（#1〜#4・#6・#7反映：完全8方向・直線統一・降りて登る禁止・3方向退室・target最短移動）】
+// 【新土台：action_engine.js（#1〜#5反映：斜め15歩統一・宝箱よじ登り/運搬/自動閉蓋・建物1ターン退室）】
 // ・1×1×1極小・やせっちょ統一／1ターン移動上限15分割
 // ・完全8方向(45度刻み)のキャラ向き・相対認知・掘削・穴降り対応
-// ・斜め自動スライド迂回と通りすがり自動停止を撤廃し、指定どおりの直線移動へ統一
-// ・1ターン内で一度降りた後の上り段差侵入（降りて登るV字移動）を禁止（A案）
-// ・建物退室を正面＋障害物のないドア側斜め2本の計3方向へ拡張
-// ・moveのtarget指定で15歩圏内の最短折れ線ルート移動＆余り歩数での入室に対応（案1：n=1指定時は最大15歩）
-// ・getReachableCellsForOverlay() で「歩く直線ライン(緑/黄/赤)」＋「AI選択ライン(単色・分岐折れ線含む)」を返却
+// ・土・建物・宝箱すべて統一で斜めわき片側空きなら斜め15歩移動可＋障害物回避方向を返却
+// ・1ターン内で一度降りた後の上り段差侵入（降りて登るV字移動）を禁止
+// ・建物入室時に自動で出口(ドア)向きへ回転／退室はドア正面へ1歩出て1ターン消費
+// ・宝箱：出し入れ後に自動で蓋が閉じる／1段段差としてよじ登り可／空の宝箱のみ両手で抱えて運搬可
+// ・開いた宝箱へのplaceは収納意図がある時のみ収納し、通常の地面置きと明確に分離
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -115,6 +115,22 @@
     return best || { x: bld.x, z: bld.z };
   }
 
+  // #5 建物入室後に出口(ドア)方向を向くための角度を取得
+  function getBuildingExitRotY(bld) {
+    if (!bld) return Math.PI / 2;
+    const faces = (Array.isArray(bld.entrances) && bld.entrances.length) ? bld.entrances : [bld.frontDir || 'E'];
+    for (let i = 0; i < faces.length; i++) {
+      const off = ENTRANCE_FACE_OFFSETS[faces[i]];
+      if (off) return snapRotTo8Dir(Math.atan2(off.dx, off.dz));
+    }
+    return Math.PI / 2;
+  }
+
+  function worldVecToFacing4(dx, dz) {
+    if (Math.abs(dx) >= Math.abs(dz)) return dx >= 0 ? 'E' : 'W';
+    return dz >= 0 ? 'S' : 'N';
+  }
+
   function isChestVisibleExposed(ch) {
     const VW = window.VoxelWorld;
     if (!ch || !VW) return false;
@@ -140,7 +156,7 @@
     }
   }
 
-  // #4 完全8方向化（45度刻み）
+  // 完全8方向化（45度刻み）
   function snapRotTo8Dir(rotY) {
     const base = Number.isFinite(rotY) ? rotY : Math.PI;
     const step = Math.PI / 4;
@@ -193,6 +209,20 @@
     return Boolean(meta && Array.isArray(meta.tags) && meta.tags.includes(tag));
   }
 
+  function isChestTargetText(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    return s.includes('宝箱') || s.includes('箱') || s.includes('chest');
+  }
+
+  // #1 宝箱へ収納する意図があるtarget指定か判定
+  function isChestStoreIntent(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return false;
+    return s.includes('宝箱') || s.includes('箱へ') || s.includes('箱に') || s.includes('箱の')
+      || s.includes('しまう') || s.includes('入れ') || s.includes('収納') || s.includes('預')
+      || s.includes('store') || s.includes('chest');
+  }
+
   function resolveItemAlias(raw) {
     const t = String(raw || '').trim().toLowerCase();
     if (!t || t === 'none' || t === 'なし' || t === 'all' || t === 'すべて' || t === '全部' || t === 'まとめて') return '';
@@ -215,7 +245,7 @@
     const s = String(raw || '').trim();
     if (!s) return [];
     const cleaned = s
-      .replace(/取り出す|取り出し|預ける|預け入れ|しまう|入れる|すべて|全部|まとめて|take|store|all/gi, ' ')
+      .replace(/宝箱の中へ|宝箱の中に|宝箱へ|宝箱に|宝箱|箱の中へ|箱の中に|箱へ|箱に|取り出す|取り出し|預ける|預け入れ|しまう|入れる|収納|すべて|全部|まとめて|take|store|chest|all/gi, ' ')
       .trim();
     if (!cleaned) return [];
 
@@ -400,8 +430,8 @@
     return ch.loot.filter(e => e && e.id && Number(e.count) > 0);
   }
 
-  function isEmptyOpenedChest(ch) {
-    return Boolean(ch && ch.opened && getChestLootList(ch).length === 0);
+  function isKnownEmptyChest(ch) {
+    return Boolean(ch && (ch.inspected || ch.opened) && getChestLootList(ch).length === 0);
   }
 
   function getChestLootSummaryJa(ch) {
@@ -444,6 +474,7 @@
         { id: 'water_bottle', count: 5 }
       ],
       storage: {},
+      carriedChest: null,
       confirmedFacilities: {},
       learnedFacilities: {},
       justLearnedFacility: null,
@@ -469,6 +500,7 @@
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.sleepTurnsLeft = Math.max(0, Math.floor(Number(AE.state.sleepTurnsLeft) || 0));
       ROBOT.isResting = Boolean(AE.state.isResting);
+      ROBOT.carriedChest = AE.state.carriedChest || null;
       if (VW && typeof VW.getBuildingAt === 'function' && ROBOT.pos && !AE.state.inWater) {
         const b = VW.getBuildingAt(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z);
         AE.state.insideBuildingId = b ? b.id : null;
@@ -492,6 +524,9 @@
       AE.state.gemScore = Math.max(0, Math.floor(Number(saved.gemScore) || 0));
       AE.state.bag = normalizeBagArray(saved.bag);
       AE.state.storage = normalizeStorageObj(saved.storage);
+      AE.state.carriedChest = (saved.carriedChest && typeof saved.carriedChest === 'object')
+        ? JSON.parse(JSON.stringify(saved.carriedChest))
+        : null;
       if (!AE.state.confirmedFacilities || typeof AE.state.confirmedFacilities !== 'object') AE.state.confirmedFacilities = {};
       if (!AE.state.learnedFacilities || typeof AE.state.learnedFacilities !== 'object') AE.state.learnedFacilities = {};
       AE.state.justLearnedFacility = (saved.justLearnedFacility && typeof saved.justLearnedFacility === 'object' && saved.justLearnedFacility.name)
@@ -779,6 +814,29 @@
     return '';
   }
 
+  // #1 周囲8マスで本当に物を置ける空き地の方角を返す（箱・建物・看板・海・底なし穴を除外）
+  function findFirstEmptyGroundRelDir(pos, rotY, stats) {
+    const VW = window.VoxelWorld;
+    if (!VW || AE.state.inWater) return '';
+    const B = VW.CONST.BLOCK;
+    for (let i = 0; i < HORIZ_REL_DIRS_8.length; i++) {
+      const rel = HORIZ_REL_DIRS_8[i];
+      const wd = relativeDirToWorldDir(rel, rotY);
+      const tx = pos.x + wd.dx;
+      const tz = pos.z + wd.dz;
+      if (!VW.isLandXZ(tx, tz)) continue;
+      if (VW.isBuilding(tx, pos.y, tz)) continue;
+      if (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) continue;
+      if (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz)) continue;
+      const floorY = VW.findFloorBelowCell(tx, pos.y + (stats ? stats.digReach : 1) + 1, tz);
+      if (floorY < VW.CONST.MIN_Y || !VW.inBounds(tx, floorY, tz) || VW.isSolid(tx, floorY, tz)) continue;
+      const belowBlk = VW.get(tx, floorY - 1, tz);
+      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING) continue;
+      return rel;
+    }
+    return '';
+  }
+
   function findFirstLowerStepRelDir(pos, rotY) {
     const VW = window.VoxelWorld;
     if (!VW || AE.state.inWater) return '';
@@ -802,10 +860,16 @@
 
   function formatChestLabel(ch) {
     if (!ch) return '宝箱(閉)';
-    if (!ch.opened) return '宝箱(閉)';
     const loot = getChestLootList(ch);
-    if (loot.length > 0) return `宝箱(開・中に${getChestLootSummaryJa(ch)})`;
-    return '空の宝箱(開)';
+    if (ch.opened) {
+      if (loot.length > 0) return `宝箱(開・中に${getChestLootSummaryJa(ch)})`;
+      return '空の宝箱(開)';
+    }
+    if (ch.inspected) {
+      if (loot.length > 0) return `宝箱(閉・中に${getChestLootSummaryJa(ch)})`;
+      return '空の宝箱(閉)';
+    }
+    return '宝箱(閉)';
   }
 
   function isWithinChestOneCell(x, y, z, ch) {
@@ -834,7 +898,7 @@
     return null;
   }
 
-  // --- #7 建物3方向退室判定（ドア正面1本＋障害物のないドア側斜め2本） ---
+  // --- #5 建物退室判定（正面出口1歩のみ許可・1ターン消費で外へ出てから次ターンで自由に移動） ---
   function canExitBuildingStep(curX, curY, curZ, nextX, nextZ) {
     const VW = window.VoxelWorld;
     if (!VW) return { ok: false, isDiagonal: false, blockedOuter: false };
@@ -843,57 +907,27 @@
     if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || (dx === 0 && dz === 0)) {
       return { ok: false, isDiagonal: false, blockedOuter: false };
     }
-    const isDiagonal = (dx !== 0 && dz !== 0);
-    if (!isDiagonal) {
-      if (!VW.canExitBuildingTo(curX, curY, curZ, nextX, curY, nextZ)) {
-        return { ok: false, isDiagonal: false, blockedOuter: false };
-      }
-      if (VW.isWaterfallXZ(nextX, nextZ)) return { ok: false, isDiagonal: false, blockedOuter: true };
-      if (!VW.isSeaXZ(nextX, nextZ) && VW.isSolid(nextX, curY, nextZ)) {
-        return { ok: false, isDiagonal: false, blockedOuter: true };
-      }
-      return { ok: true, isDiagonal: false, blockedOuter: false };
-    }
-
-    // 斜め退室：直交2方向のうち少なくとも片方がドア正面であり、ドア正面と建物横・斜め先に障害物がないこと
-    const xIsDoor = VW.canExitBuildingTo(curX, curY, curZ, curX + dx, curY, curZ);
-    const zIsDoor = VW.canExitBuildingTo(curX, curY, curZ, curX, curY, curZ + dz);
-    if (!xIsDoor && !zIsDoor) {
+    if (dx !== 0 && dz !== 0) {
       return { ok: false, isDiagonal: true, blockedOuter: false };
     }
-
-    const checkPassable = (cx, cz) => {
-      if (VW.isWaterfallXZ(cx, cz)) return false;
-      if (VW.isSeaXZ(cx, cz)) return true;
-      if (!VW.isLandXZ(cx, cz)) return true;
-      return !VW.isSolid(cx, curY, cz);
-    };
-
-    const destClear = checkPassable(nextX, nextZ);
-    const cornerXClear = checkPassable(curX + dx, curZ);
-    const cornerZClear = checkPassable(curX, curZ + dz);
-
-    if (xIsDoor && cornerXClear && cornerZClear && destClear) {
-      return { ok: true, isDiagonal: true, blockedOuter: false };
+    if (!VW.canExitBuildingTo(curX, curY, curZ, nextX, curY, nextZ)) {
+      return { ok: false, isDiagonal: false, blockedOuter: false };
     }
-    if (zIsDoor && cornerZClear && cornerXClear && destClear) {
-      return { ok: true, isDiagonal: true, blockedOuter: false };
+    if (VW.isWaterfallXZ(nextX, nextZ)) return { ok: false, isDiagonal: false, blockedOuter: true };
+    if (!VW.isSeaXZ(nextX, nextZ) && VW.isSolid(nextX, curY, nextZ)) {
+      return { ok: false, isDiagonal: false, blockedOuter: true };
     }
-    return { ok: false, isDiagonal: true, blockedOuter: true };
+    return { ok: true, isDiagonal: false, blockedOuter: false };
   }
 
   function getAvailableBuildingExitRels(pos, rotY) {
     const frontExits = [];
-    const diagExits = [];
     HORIZ_REL_DIRS_8.forEach(rel => {
       const wd = relativeDirToWorldDir(rel, rotY);
       const res = canExitBuildingStep(pos.x, pos.y, pos.z, pos.x + wd.dx, pos.z + wd.dz);
-      if (res.ok) {
-        if (res.isDiagonal) diagExits.push(rel);
-        else frontExits.push(rel);
-      }
+      if (res.ok) frontExits.push(rel);
     });
-    return { frontExits, diagExits, allExits: [...frontExits, ...diagExits] };
+    return { frontExits, diagExits: [], allExits: frontExits };
   }
 
   // --- 重力落下＆キャラ位置補正 ---
@@ -1028,7 +1062,7 @@
 
     if (wantCategory === 'any' || wantCategory === 'interact') {
       (VW.getChests ? VW.getChests() : []).forEach(ch => {
-        if (!ch || !isChestVisibleExposed(ch) || isEmptyOpenedChest(ch) || VW.isFaceAdjacent6(pos.x, pos.y, pos.z, ch.x, ch.y, ch.z)) return;
+        if (!ch || !isChestVisibleExposed(ch) || isKnownEmptyChest(ch) || VW.isFaceAdjacent6(pos.x, pos.y, pos.z, ch.x, ch.y, ch.z)) return;
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, ch.x, ch.z, 1);
         if (dist > 15) return;
         if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, ch.x, ch.y + 0.5, ch.z, stats.wRank, 1)) return;
@@ -1079,7 +1113,7 @@
   }
 
   // ==========================================================================
-  // 【対象ごとの5パターン選択肢生成（ai_input.js専用・既存actionのみ）】
+  // 【対象ごとの5パターン選択肢生成（#1 空き地方向明示 / #4 宝箱運搬・自動閉蓋 / #5 退室1ターン）】
   // ==========================================================================
   function getContextualOptionSets() {
     const VW = window.VoxelWorld;
@@ -1092,9 +1126,31 @@
     const knowStorage  = Boolean(confirmed.storage  || AE.state.signRead);
     const diggableRel = findFirstDiggableSoilRelDir(pos, rotY, pos.y < 0);
     const lowerStepRel = findFirstLowerStepRelDir(pos, rotY);
+    const emptyGroundRel = findFirstEmptyGroundRelDir(pos, rotY, stats);
     const sets = [];
 
     if (!VW) return sets;
+
+    // #4 空の宝箱を両手で抱えて運んでいる間は、運搬専用選択肢を優先表示
+    if (AE.state.carriedChest) {
+      const dropHint = emptyGroundRel
+        ? `①${emptyGroundRel}の空き地へ宝箱を下ろす(place / dir:${emptyGroundRel} / target:宝箱)`
+        : '①宝箱を下ろせる空き地へ移動する(move)';
+      const stepDownHint = lowerStepRel
+        ? `③${lowerStepRel}の1段低い段差へ抱えたまま下りる(move / dir:${lowerStepRel} / n:1)`
+        : '③周囲を見渡して置き場所を探す(posture / target:観察)';
+      sets.push({
+        subject: '両手で抱えている空の宝箱',
+        options: [
+          dropHint,
+          '②平らな道を歩いて別の場所へ運ぶ(move)',
+          stepDownHint,
+          '④別の方向へ運んでみる(move)',
+          '⑤その場で周囲を見渡す(posture / target:観察)'
+        ]
+      });
+      return sets;
+    }
 
     const buildGroundSet = () => {
       const isUnder = pos.y < 0;
@@ -1124,10 +1180,8 @@
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     if (insideBld) {
       const exits = getAvailableBuildingExitRels(pos, rotY);
-      const exitRel = exits.frontExits[0] || exits.allExits[0] || '出口方向';
-      const exitDirHint = exits.allExits.length > 1
-        ? `${exits.allExits.join('/')}の出口から外へ出る(move / dir:${exitRel})`
-        : `${exitRel}の出口から外へ出る(move / dir:${exitRel})`;
+      const exitRel = exits.frontExits[0] || '前';
+      const exitDirHint = `${exitRel}の出口から外へ1歩出る(move / dir:${exitRel} / n:1)`;
 
       if (insideBld.id === 'exchange') {
         const depSoil = AE.state.exchangeSoilDeposited || 0;
@@ -1149,14 +1203,14 @@
         } else if (canDepositSoil) {
           exchangeOpts = [
             '①持っている土を交換所へ預ける(interact)',
-            `②${exitRel}の出口から外へ出て地面を掘って残りの土を集める(move / dir:${exitRel})`,
+            `②${exitDirHint}`,
             '③持ち物を飲食する(eat/drink)',
             '④室内でひと休みする(rest)',
             '⑤室内で気ままに遊ぶ(play)'
           ];
         } else {
           exchangeOpts = [
-            `①${exitRel}の出口から外へ出て地面を掘って土や宝石を集める(move / dir:${exitRel})`,
+            `①${exitDirHint}`,
             '②持ち物を飲食する(eat/drink)',
             '③室内でひと休みする(rest)',
             '④室内で気ままに遊ぶ(play)',
@@ -1214,44 +1268,75 @@
         const dy = ch.y - pos.y;
         const chDir = dy > 0 ? '上' : (dy < 0 ? '下' : worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY));
         const loot = getChestLootList(ch);
+        const bagMapChest = getBagCountsMap();
+        const samplePutId = ['seed', 'soil', 'gem', 'onigiri', 'water_bottle'].find(id => (bagMapChest[id] || 0) > 0);
+        const samplePutName = samplePutId ? (ITEM_TAGS[samplePutId]?.name || samplePutId) : '';
 
-        if (!ch.opened) {
+        if (!ch.opened && !ch.inspected) {
           sets.push({
             subject: `${chDir}の宝箱(閉)`,
             options: [
               `①開けて中身を見る(interact / dir:${chDir})`,
-              `②様子を観察する(posture / dir:${chDir} / target:観察)`,
-              `③押して動くか試す(push / dir:${chDir})`,
+              `②宝箱の上へよじ登る(move / dir:${chDir} / n:1)`,
+              `③様子を観察する(posture / dir:${chDir} / target:観察)`,
               '④今は開けず別の場所へ移動する(move)',
               '⑤近くで気ままに遊ぶ(play)'
             ]
           });
-        } else if (loot.length > 0) {
+        } else if (ch.opened && loot.length > 0) {
           const takeTarget = loot.length >= 2 ? 'すべて' : (ITEM_TAGS[loot[0].id]?.name || loot[0].id);
+          const putInOpt = samplePutName
+            ? `②宝箱の中に${samplePutName}を入れる(place / dir:${chDir} / target:宝箱へ${samplePutName})`
+            : '②そのままにして別の場所へ移動する(move)';
           sets.push({
             subject: `${chDir}の宝箱(開・中に${getChestLootSummaryJa(ch)})`,
             options: [
               `①中の${loot.length >= 2 ? '持ち物を一気に' : takeTarget + 'を'}取り出す(pickup / target:${takeTarget})`,
-              '②そのままにして別の場所へ移動する(move)',
+              putInOpt,
               `③もう一度中身を見る(interact / dir:${chDir})`,
-              '④周囲を見渡す(posture / target:観察)',
+              '④別の場所へ移動する(move)',
               '⑤ひと休みする(rest)'
             ]
           });
-        } else {
+        } else if (ch.opened && loot.length === 0) {
+          const putInOpt = samplePutName
+            ? `①宝箱の中に${samplePutName}を入れる(place / dir:${chDir} / target:宝箱へ${samplePutName})`
+            : '①別の場所へ移動して探索する(move)';
           const digOpt = diggableRel
-            ? `③周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})`
-            : '③掘れる場所を探して別の方向へ移動する(move)';
-          const fourthOpt = lowerStepRel
-            ? `④${lowerStepRel}の低い穴へ降りて下層を掘る(move / dir:${lowerStepRel} / n:1)`
-            : '④気ままに遊ぶ(play)';
+            ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})`
+            : '④周囲を見渡す(posture / target:観察)';
           sets.push({
             subject: `${chDir}の空の宝箱(開)`,
             options: [
-              '①別の場所へ移動して探索する(move)',
-              '②周囲を見渡す(posture / target:観察)',
+              putInOpt,
+              `②空の宝箱を両手で抱えて持ち上げる(pickup / dir:${chDir} / target:宝箱)`,
+              '③別の場所へ移動して探索する(move)',
               digOpt,
-              fourthOpt,
+              '⑤ひと休みする(rest)'
+            ]
+          });
+        } else if (!ch.opened && ch.inspected && loot.length === 0) {
+          const digOpt = diggableRel
+            ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})`
+            : '④周囲を見渡す(posture / target:観察)';
+          sets.push({
+            subject: `${chDir}の空の宝箱(閉)`,
+            options: [
+              `①空の宝箱を両手で抱えて持ち上げる(pickup / dir:${chDir} / target:宝箱)`,
+              `②宝箱の上へよじ登る(move / dir:${chDir} / n:1)`,
+              `③蓋を開けて中に物をしまう準備をする(interact / dir:${chDir})`,
+              digOpt,
+              '⑤別の場所へ移動して探索する(move)'
+            ]
+          });
+        } else {
+          sets.push({
+            subject: `${chDir}の${formatChestLabel(ch)}`,
+            options: [
+              `①蓋を開けて中身を見る(interact / dir:${chDir})`,
+              `②宝箱の上へよじ登る(move / dir:${chDir} / n:1)`,
+              '③別の場所へ移動して探索する(move)',
+              diggableRel ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})` : '④周囲を見渡す(posture / target:観察)',
               '⑤ひと休みする(rest)'
             ]
           });
@@ -1319,13 +1404,21 @@
         ? '保管庫へまとめてしまう(place / target:すべて ※保管庫内)'
         : '周囲を見渡して使い道を探す(posture / target:観察)';
 
+      // #1 隣の空き地方向を明示して宝箱方向への誤置きを防ぐ
+      const groundPlaceLabel = (name) => emptyGroundRel
+        ? `${emptyGroundRel}の空き地へ置く(place / dir:${emptyGroundRel} / target:${name})`
+        : `別の空き地を探して移動する(move)`;
+      const soilPlaceLabel = (name) => emptyGroundRel
+        ? `${emptyGroundRel}の空き地や凹みへ積む(place / dir:${emptyGroundRel} / target:${name})`
+        : `別の空き地を探して移動する(move)`;
+
       heldIds.slice(0, remainSlots).forEach(id => {
         const name = ITEM_TAGS[id]?.name || id;
         if (id === 'seed') {
           sets.push({
             subject: `持ち物の${name}`,
             options: [
-              `①隣の空き地へ置く(place / target:${name})`,
+              `①${groundPlaceLabel(name)}`,
               '②持ったまま別の場所へ運ぶ(move)',
               `③遠くや凹みへ投げる(throw / target:${name})`,
               `④食べられるか試す(eat / target:${name})`,
@@ -1338,7 +1431,7 @@
             options: [
               `①お腹が空いたら食べて満腹度を回復する(eat / target:${name})`,
               '②非常食として持ったまま移動する(move)',
-              `③隣の空き地へ置く(place / target:${name})`,
+              `③${groundPlaceLabel(name)}`,
               `④遠くや凹みへ投げる(throw / target:${name})`,
               `⑤${altStoreOrExplore}`
             ]
@@ -1349,7 +1442,7 @@
             options: [
               `①飲んで水分を回復する(drink / target:${name})`,
               '②持ったまま別の場所へ移動する(move)',
-              `③隣の空き地へ置く(place / target:${name})`,
+              `③${groundPlaceLabel(name)}`,
               `④遠くや凹みへ投げる(throw / target:${name})`,
               `⑤${altStoreOrExplore}`
             ]
@@ -1358,7 +1451,7 @@
           sets.push({
             subject: `持ち物の${name}`,
             options: [
-              `①隣の空き地や凹みへ積む(place / target:${name})`,
+              `①${soilPlaceLabel(name)}`,
               knowExchange ? '②交換所へ持ち込んで水やおにぎりと交換する(interact ※交換所内)' : '②使い道を探して移動する(move)',
               '③持ったまま別の場所へ運ぶ(move)',
               `④遠くや凹みへ投げ捨てる(throw / target:${name})`,
@@ -1371,7 +1464,7 @@
             options: [
               knowExchange ? '①交換所へ持ち込んで湧き水のもとと交換する(interact ※交換所内)' : '①使い道を探して移動する(move)',
               '②大切に持ったまま移動する(move)',
-              `③隣の空き地へ置く(place / target:${name})`,
+              `③${groundPlaceLabel(name)}`,
               `④遠くへ投げる(throw / target:${name})`,
               `⑤${altStoreOrExplore}`
             ]
@@ -1380,7 +1473,7 @@
           sets.push({
             subject: `持ち物の${name}`,
             options: [
-              `①隣の平らな地面に設置する(place / target:${name})`,
+              `①${emptyGroundRel ? `${emptyGroundRel}の平らな地面に設置する(place / dir:${emptyGroundRel} / target:${name})` : '設置できる平らな地面へ移動する(move)'}`,
               '②設置場所を探して移動する(move)',
               '③周囲を見渡す(posture / target:観察)',
               `④${altStoreOrExplore}`,
@@ -1391,7 +1484,7 @@
           sets.push({
             subject: `持ち物の${name}`,
             options: [
-              `①隣の空き地へ置く(place / target:${name})`,
+              `①${groundPlaceLabel(name)}`,
               '②持ったまま別の場所へ運ぶ(move)',
               `③遠くや凹みへ投げる(throw / target:${name})`,
               '④周囲を見渡す(posture / target:観察)',
@@ -1406,7 +1499,7 @@
   }
 
   // ==========================================================================
-  // 【360°相対視界＆接触感覚（完全8方向・3方向退室・室内からの既知施設案内）】
+  // 【360°相対視界＆接触感覚（完全8方向・建物1歩退室・宝箱運搬＆よじ登り表示）】
   // ==========================================================================
   function getRelativeSurroundings() {
     const VW = window.VoxelWorld;
@@ -1442,7 +1535,7 @@
         reachable.push(`室内:${insideBld.name}`);
       }
 
-      // #6 室内でも外の既知施設を案内（moveのtarget指定で退室→曲がり→入室が可能）
+      // 外にある既知施設（外へ1歩出てから次のターンで向かう）
       const distantFromInside = [];
       VW.getVitalFacilities().forEach(f => {
         if (!f || f.id === insideBld.id || f.fallenOut) return;
@@ -1454,13 +1547,13 @@
         distantFromInside.push(`${entRel}(${formatStepDistance(approxSteps)}):${label}`);
       });
 
-      // #4 & #7 8方向すべての出口・壁を正確に表示（ドア正面＋障害物のないドア側斜め2本）
+      // #5 室内からは正面出口のみ1歩で退室（1ターン消費）
       const adjLabels = [];
       HORIZ_REL_DIRS_8.forEach(rel => {
         const wd = relativeDirToWorldDir(rel, rotY);
         const exRes = canExitBuildingStep(pos.x, pos.y, pos.z, pos.x + wd.dx, pos.z + wd.dz);
         if (exRes.ok) {
-          adjLabels.push(`${rel}:${exRes.isDiagonal ? '斜め出口(moveで外へ)' : '出口のドア(moveで外へ)'}`);
+          adjLabels.push(`${rel}:出口のドア(moveで外へ1歩出る)`);
         } else {
           adjLabels.push(`${rel}:室内の壁`);
         }
@@ -1486,6 +1579,10 @@
 
     const reachable = [];
     const distant = [];
+
+    if (AE.state.carriedChest) {
+      reachable.push('両手:空の宝箱を抱えている(平らな歩行・下り・place/target:宝箱で下ろすのみ可)');
+    }
 
     VW.getVitalFacilities().forEach(f => {
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, f.x, f.z, f.wRank);
@@ -1547,14 +1644,17 @@
       if (adj6) {
         const posTag = (dy > 0) ? '上' : (dy < 0 ? '下' : relDir);
         const loot = getChestLootList(ch);
-        const hint = !ch.opened
-          ? 'interactで開けて中身を見る'
-          : (loot.length > 0 ? 'pickupで取り出せる' : '中身なし');
+        let hint;
+        if (!ch.opened && !ch.inspected) hint = 'interactで開けて中身を見る・moveで上へよじ登れる';
+        else if (ch.opened && loot.length > 0) hint = 'pickupで取り出せる・出し入れ後に自動で閉まる';
+        else if (ch.opened && loot.length === 0) hint = '空っぽ・place/target:宝箱へ●●で収納可・pickup/target:宝箱で運べる';
+        else if (!ch.opened && ch.inspected && loot.length === 0) hint = '空っぽ・pickup/target:宝箱で抱えて運べる・interactで開け直せる';
+        else hint = 'interactで開けて中身を見る';
         reachable.push(`${posTag}:${formatChestLabel(ch)}(${hint})`);
         return;
       }
 
-      if (isEmptyOpenedChest(ch)) return;
+      if (isKnownEmptyChest(ch)) return;
 
       const canSee = VW.hasLineOfSight(pos.x, eyeY, pos.z, ch.x, ch.y + 0.5, ch.z, stats.wRank, 1);
       if (!canSee) return;
@@ -1639,7 +1739,8 @@
         if (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) {
           const ch = VW.getChestAt(tx, pos.y, tz);
           if (ch && isChestVisibleExposed(ch)) {
-            adjLabels.push(`${rel}:${formatChestLabel(ch)}`);
+            const climbTag = (!AE.state.carriedChest && !VW.isSolid(tx, pos.y + 1, tz)) ? '(よじ登り可)' : '';
+            adjLabels.push(`${rel}:${formatChestLabel(ch)}${climbTag}`);
             return;
           }
         }
@@ -1734,7 +1835,7 @@
     };
   }
 
-  // --- 移動・斜め角すり抜け防止・ドア入室/3方向退室・底抜けクリア落下 ---
+  // --- #3 斜め移動統一ルール（土・建物・宝箱・看板すべて：わき2マスの両方塞がり時のみ不可／片側空きならよけて進める） ---
   function checkMidAirBlockAt(tx, tz, probeY) {
     const VW = window.VoxelWorld;
     const yCheck = Math.floor(probeY);
@@ -1742,40 +1843,48 @@
     return VW.isSolid(tx, yCheck, tz);
   }
 
-  function isDiagonalCornerBlocked(curX, curZ, nextX, nextZ, curY, destY) {
-    if (curX === nextX || curZ === nextZ) return false;
+  function isSingleCornerCellBlocked(cx, cz, curY, destY) {
     const VW = window.VoxelWorld;
-    const corners = [
-      { x: nextX, z: curZ },
-      { x: curX,  z: nextZ }
-    ];
+    if (VW.isWaterfallXZ(cx, cz)) return true;
+    if (!VW.isLandXZ(cx, cz)) return false;
     const topY = Math.max(curY, destY);
 
-    for (let i = 0; i < corners.length; i++) {
-      const cx = corners[i].x;
-      const cz = corners[i].z;
-      if (VW.isWaterfallXZ(cx, cz)) return true;
-      if (!VW.isLandXZ(cx, cz)) continue;
+    if (VW.isBuilding(cx, curY, cz) || VW.isBuilding(cx, destY, cz)) return true;
+    if (VW.isChestBlock && (VW.isChestBlock(cx, curY, cz) || VW.isChestBlock(cx, destY, cz))) return true;
+    if (VW.isSignBlock && (VW.isSignBlock(cx, curY, cz) || VW.isSignBlock(cx, destY, cz))) return true;
 
-      if (VW.isBuilding(cx, curY, cz) || VW.isBuilding(cx, destY, cz)) return true;
-      if (VW.isChestBlock && (VW.isChestBlock(cx, curY, cz) || VW.isChestBlock(cx, destY, cz))) return true;
-      if (VW.isSignBlock && (VW.isSignBlock(cx, curY, cz) || VW.isSignBlock(cx, destY, cz))) return true;
-
-      if (destY <= curY) {
-        if (VW.isSolid(cx, curY, cz)) return true;
-      } else {
-        if (VW.isSolid(cx, topY, cz)) return true;
-      }
+    if (destY <= curY) {
+      return VW.isSolid(cx, curY, cz);
     }
-    return false;
+    return VW.isSolid(cx, topY, cz);
+  }
+
+  function analyzeDiagonalCorners(curX, curZ, nextX, nextZ, curY, destY) {
+    if (curX === nextX || curZ === nextZ) {
+      return { blocked: false, dodgeCell: null };
+    }
+    const c1 = { x: nextX, z: curZ };
+    const c2 = { x: curX,  z: nextZ };
+    const b1 = isSingleCornerCellBlocked(c1.x, c1.z, curY, destY);
+    const b2 = isSingleCornerCellBlocked(c2.x, c2.z, curY, destY);
+
+    if (b1 && b2) return { blocked: true, dodgeCell: null };
+    if (b1 && !b2) return { blocked: false, dodgeCell: c2 };
+    if (!b1 && b2) return { blocked: false, dodgeCell: c1 };
+    return { blocked: false, dodgeCell: null };
+  }
+
+  function isDiagonalCornerBlocked(curX, curZ, nextX, nextZ, curY, destY) {
+    return analyzeDiagonalCorners(curX, curZ, nextX, nextZ, curY, destY).blocked;
   }
 
   function evaluateStepTarget(curX, curZ, nextX, nextZ, curY, curPosture, stats, extraClimb = 0, simInWater = null) {
     const VW = window.VoxelWorld;
     const inWaterNow = (simInWater !== null) ? Boolean(simInWater) : Boolean(AE.state.inWater);
+    const carryingChest = Boolean(AE.state.carriedChest);
     const isDiagonal = (curX !== nextX && curZ !== nextZ);
 
-    // #7 建物内からの3方向退室（正面＋障害物のないドア側斜め2本）
+    // #5 建物内からの退室（正面出口1歩のみ許可・1ターン消費）
     const curInsideBld = !inWaterNow ? VW.getBuildingAt(curX, curY, curZ) : null;
     if (curInsideBld) {
       const exitCheck = canExitBuildingStep(curX, curY, curZ, nextX, nextZ);
@@ -1784,7 +1893,7 @@
           ok: false,
           reason: exitCheck.blockedOuter
             ? '出口の外側に障害物があって出られなかった'
-            : `${curInsideBld.name}の壁にぶつかって外へ出られなかった（出口方向へ移動が必要）`
+            : `${curInsideBld.name}の壁にぶつかって外へ出られなかった（正面の出口方向へ1歩出る必要がある）`
         };
       }
       if (VW.isSeaXZ(nextX, nextZ)) {
@@ -1792,7 +1901,7 @@
         const diffSub = seaY - curY;
         return {
           ok: true, enterWater: true, enterSpring: false, onBuilding: false,
-          enterBuilding: null, exitBuilding: curInsideBld,
+          enterBuilding: null, exitBuilding: curInsideBld, dodgeCell: null,
           destY: seaY, nextPosture: 'swim', diffSub,
           stepKind: 'enter_water', splash: diffSub < 0
         };
@@ -1802,7 +1911,7 @@
         const clearY = (VW.CONST.VOID_Y || -26) - 6;
         return {
           ok: true, voidClearFall: true, enterWater: false, enterSpring: false, onBuilding: false,
-          enterBuilding: null, exitBuilding: curInsideBld,
+          enterBuilding: null, exitBuilding: curInsideBld, dodgeCell: null,
           destY: clearY, nextPosture: 'fall', diffSub: clearY - curY,
           stepKind: 'void_clear_fall', splash: false
         };
@@ -1811,29 +1920,33 @@
       const stepKind = (diffSub < -stats.safeDropH) ? 'high_drop' : 'exit_building';
       return {
         ok: true, enterWater: false, enterSpring: false, onBuilding: false,
-        enterBuilding: null, exitBuilding: curInsideBld,
+        enterBuilding: null, exitBuilding: curInsideBld, dodgeCell: null,
         destY: exitFloorY, nextPosture: 'stand', diffSub,
         stepKind, splash: false
       };
     }
 
     if (VW.isWaterfallXZ(nextX, nextZ)) {
-      if (isAdventureMax200()) {
-        return { ok: true, waterfallGameOver: true, destY: -25, nextPosture: 'fall', diffSub: -20, stepKind: 'waterfall_fall', splash: false };
+      if (!carryingChest && isAdventureMax200()) {
+        return { ok: true, waterfallGameOver: true, destY: -25, nextPosture: 'fall', diffSub: -20, stepKind: 'waterfall_fall', splash: false, dodgeCell: null };
       }
       return { ok: false, reason: '強い水流に押し戻されて進めなかった' };
     }
 
     if (VW.isSeaXZ(nextX, nextZ)) {
+      if (carryingChest) {
+        return { ok: false, reason: '宝箱を抱えたまま海には入れなかった（先に地面へ下ろす必要がある）' };
+      }
       const seaY = VW.CONST.SEA_SURFACE_Y - (inWaterNow ? (AE.state.diveDepth || 0) : 0);
-      if (isDiagonal && isDiagonalCornerBlocked(curX, curZ, nextX, nextZ, curY, seaY)) {
-        return { ok: false, reason: '角に建物や壁があり斜めには進めなかった' };
+      const diagInfo = isDiagonal ? analyzeDiagonalCorners(curX, curZ, nextX, nextZ, curY, seaY) : { blocked: false, dodgeCell: null };
+      if (diagInfo.blocked) {
+        return { ok: false, reason: '両わきが塞がっていて斜めには進めなかった' };
       }
       const diffSub = seaY - curY;
       const enteringSea = !inWaterNow;
       return {
         ok: true, enterWater: true, enterSpring: false, onBuilding: false,
-        enterBuilding: null, exitBuilding: null,
+        enterBuilding: null, exitBuilding: null, dodgeCell: diagInfo.dodgeCell,
         destY: seaY,
         nextPosture: (inWaterNow && (AE.state.diveDepth || 0) > 0) ? 'dive' : 'swim',
         diffSub,
@@ -1844,29 +1957,39 @@
 
     const enterBld = !inWaterNow ? VW.canEnterBuildingFrom(curX, curY, curZ, nextX, curY, nextZ) : null;
     if (enterBld) {
+      if (carryingChest) {
+        return { ok: false, reason: `宝箱を抱えたまま${enterBld.name}には入れなかった（先に外へ下ろす必要がある）` };
+      }
       const bldY = Number.isFinite(enterBld.y) ? enterBld.y : (enterBld.baseY || 0);
       return {
         ok: true, enterWater: false, enterSpring: false, onBuilding: false,
-        enterBuilding: enterBld, exitBuilding: null,
+        enterBuilding: enterBld, exitBuilding: null, dodgeCell: null,
         destY: bldY, nextPosture: 'stand', diffSub: bldY - curY,
         stepKind: 'enter_building', splash: false
       };
     }
 
-    const maxClimbUp = ((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb;
+    const maxClimbUp = carryingChest ? 0 : (((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb);
 
     if (VW.isSignBlock && VW.isSignBlock(nextX, curY, nextZ)) return { ok: false, reason: '目の前に木の板が立っていて進めなかった（interactで読める）' };
-    if (VW.isChestBlock && VW.isChestBlock(nextX, curY, nextZ)) {
-      const ch = VW.getChestAt(nextX, curY, nextZ);
-      const loot = getChestLootList(ch);
-      if (ch && ch.opened) {
-        return { ok: false, reason: loot.length > 0 ? '目の前に開いた宝箱があって進めなかった（中身はpickupで取れる）' : '目の前に空の宝箱があって進めなかった' };
-      }
-      return { ok: false, reason: '目の前に宝箱があって進めなかった（interactで開けて中身を見られる）' };
-    }
     if (VW.isBuilding(nextX, curY, nextZ)) {
       const bld = VW.getBuildingAt(nextX, curY, nextZ);
       return { ok: false, reason: `${bld ? bld.name : '建物'}の壁にぶつかって進めなかった（ドアのある面からなら入れる）` };
+    }
+
+    // #4 宝箱は土と同じ1段段差としてよじ登れる（箱を抱えている時や上が塞がっている時のみ通れない）
+    if (VW.isChestBlock && VW.isChestBlock(nextX, curY, nextZ)) {
+      if (carryingChest) {
+        return { ok: false, reason: '宝箱を抱えたまま目の前の宝箱には登れなかった' };
+      }
+      if (maxClimbUp < 1 || VW.isSolid(nextX, curY + 1, nextZ)) {
+        const ch = VW.getChestAt(nextX, curY, nextZ);
+        const loot = getChestLootList(ch);
+        if (ch && ch.opened) {
+          return { ok: false, reason: loot.length > 0 ? '目の前に開いた宝箱があって進めなかった（中身はpickupで取れる）' : '目の前に空の宝箱があって進めなかった' };
+        }
+        return { ok: false, reason: '目の前に宝箱があって進めなかった（interactで開けて中身を見られる）' };
+      }
     }
 
     let openY = null;
@@ -1877,9 +2000,11 @@
     if (openY === null) {
       return {
         ok: false,
-        reason: inWaterNow
-          ? '岸の段差が高くて上がれなかった（土をdigで削って低くすると上がれる）'
-          : (curPosture === 'crawl' ? 'しゃがみ姿勢では高くて登れなかった' : '段差が高くて登れなかった')
+        reason: carryingChest
+          ? '宝箱を抱えているため段差を登れなかった（平らな道か下り段差のみ進める）'
+          : (inWaterNow
+            ? '岸の段差が高くて上がれなかった（土をdigで削って低くすると上がれる）'
+            : (curPosture === 'crawl' ? 'しゃがみ姿勢では高くて登れなかった' : '段差が高くて登れなかった'))
       };
     }
 
@@ -1887,36 +2012,42 @@
       const bld = VW.getBuildingAt(nextX, openY - 1, nextZ);
       return { ok: false, reason: `${bld ? bld.name : '建物'}の壁にぶつかって登れなかった` };
     }
-    if (openY > curY && VW.isChestBlock && VW.isChestBlock(nextX, openY - 1, nextZ)) return { ok: false, reason: '宝箱には登れなかった' };
     if (openY > curY && VW.isSignBlock && VW.isSignBlock(nextX, openY - 1, nextZ)) return { ok: false, reason: '目の前に木の板があって登れなかった' };
 
     const destY = (openY === curY) ? VW.findFloorBelowCell(nextX, curY, nextZ) : openY;
 
     if (destY < VW.CONST.MIN_Y) {
-      if (isDiagonal && isDiagonalCornerBlocked(curX, curZ, nextX, nextZ, curY, curY)) {
-        return { ok: false, reason: '角に建物や段差があり斜めには進めなかった' };
+      const diagVoid = isDiagonal ? analyzeDiagonalCorners(curX, curZ, nextX, nextZ, curY, curY) : { blocked: false, dodgeCell: null };
+      if (diagVoid.blocked) {
+        return { ok: false, reason: '両わきが塞がっていて斜めには進めなかった' };
       }
       const clearY = (VW.CONST.VOID_Y || -26) - 6;
       return {
         ok: true, voidClearFall: true, enterWater: false, enterSpring: false, onBuilding: false,
-        enterBuilding: null, exitBuilding: null,
+        enterBuilding: null, exitBuilding: null, dodgeCell: diagVoid.dodgeCell,
         destY: clearY, nextPosture: 'fall', diffSub: clearY - curY,
         stepKind: 'void_clear_fall', splash: false
       };
     }
 
     const diffSub = destY - curY;
-    if (diffSub > maxClimbUp) return { ok: false, reason: '段差が急すぎて登れなかった' };
+    if (diffSub > maxClimbUp) {
+      return {
+        ok: false,
+        reason: carryingChest ? '宝箱を抱えているため段差を登れなかった' : '段差が急すぎて登れなかった'
+      };
+    }
 
-    if (isDiagonal && isDiagonalCornerBlocked(curX, curZ, nextX, nextZ, curY, destY)) {
-      return { ok: false, reason: '角に建物や段差があり斜めには進めなかった' };
+    const diagInfo = isDiagonal ? analyzeDiagonalCorners(curX, curZ, nextX, nextZ, curY, destY) : { blocked: false, dodgeCell: null };
+    if (diagInfo.blocked) {
+      return { ok: false, reason: '両わきが塞がっていて斜めには進めなかった' };
     }
 
     const clearance = VW.getCeilingClearance(nextX, destY, nextZ, stats.wRank);
     let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
     if (nextPosture === 'stand' && clearance < stats.standH) {
-      if (clearance >= stats.crawlH) nextPosture = 'crawl';
-      else return { ok: false, reason: '隙間が狭すぎて入れなかった' };
+      if (!carryingChest && clearance >= stats.crawlH) nextPosture = 'crawl';
+      else return { ok: false, reason: carryingChest ? '宝箱を抱えたままでは狭い隙間に入れなかった' : '隙間が狭すぎて入れなかった' };
     } else if (nextPosture === 'crawl' && clearance < stats.crawlH) {
       return { ok: false, reason: '隙間が狭すぎて入れなかった' };
     }
@@ -1929,7 +2060,7 @@
 
     return {
       ok: true, enterWater: false, enterSpring: false, onBuilding,
-      enterBuilding: null, exitBuilding: null,
+      enterBuilding: null, exitBuilding: null, dodgeCell: diagInfo.dodgeCell,
       destY, nextPosture, diffSub, stepKind, splash: false
     };
   }
@@ -1957,12 +2088,13 @@
       const curArcY = startY - firstDrop * (tCur * tCur);
 
       if (VW.isWaterfallXZ(tx, tz)) {
-        if (isAdventureMax200()) {
+        if (!AE.state.carriedChest && isAdventureMax200()) {
           best = { x: tx, z: tz, destY: -25, enterWater: true, enterSpring: false, onBuilding: false, nextPosture: 'fall', diffSub: -25 - startY, horizSteps: step, waterfallGameOver: true, voidClearFall: false };
         }
         break;
       }
       if (VW.isSeaXZ(tx, tz)) {
+        if (AE.state.carriedChest) break;
         const seaY = VW.CONST.SEA_SURFACE_Y;
         best = { x: tx, z: tz, destY: seaY, enterWater: true, enterSpring: false, onBuilding: false, nextPosture: 'swim', diffSub: seaY - startY, horizSteps: step, waterfallGameOver: false, voidClearFall: false };
         if (curArcY <= seaY) break;
@@ -1980,7 +2112,7 @@
       const clear = VW.getCeilingClearance(tx, landY, tz, stats.wRank);
       let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
       if (nextPosture === 'stand' && clear < stats.standH) {
-        if (clear >= stats.crawlH) nextPosture = 'crawl';
+        if (!AE.state.carriedChest && clear >= stats.crawlH) nextPosture = 'crawl';
         else break;
       } else if (nextPosture === 'crawl' && clear < stats.crawlH) break;
 
@@ -2004,7 +2136,7 @@
   }
 
   // ==========================================================================
-  // 【#6 目的地targetの解決＆15歩圏内 最短ルート探索（退室→曲がり→入室対応）】
+  // 【目的地targetの解決＆15歩圏内 最短ルート探索（建物退室時は1ターン消費で外へ出て停止）】
   // ==========================================================================
   function resolveMoveTargetGoal(targetRaw, pos, stats) {
     const VW = window.VoxelWorld;
@@ -2047,7 +2179,7 @@
     // 2. 宝箱
     if (raw.includes('宝') || raw.includes('箱') || low.includes('chest')) {
       const chests = (typeof VW.getChests === 'function') ? VW.getChests().filter(c => c && isChestVisibleExposed(c)) : [];
-      const nonEmpty = chests.filter(c => !isEmptyOpenedChest(c));
+      const nonEmpty = chests.filter(c => !isKnownEmptyChest(c));
       const pool = nonEmpty.length ? nonEmpty : chests;
       let bestCh = null, bestDist = 9999;
       pool.forEach(ch => {
@@ -2209,7 +2341,7 @@
           if (goal.kind !== 'building' || !goal.building || ev.enterBuilding.id !== goal.building.id) continue;
         }
 
-        // #3 A案：1ターン中に一度でも降りたら上り段差は不可
+        // 1ターン中に一度でも降りたら上り段差は不可
         if (cur.hasDescended && (ev.diffSub || 0) > 0) continue;
 
         // 移動途中の陸→海は避ける（最初の一歩で海へ入る場合のみ許可）
@@ -2225,9 +2357,11 @@
         if (!classifyFallTierAtHp100(nextDamage)) continue;
 
         const nextHasDescended = cur.hasDescended || ((ev.diffSub || 0) < 0);
+        // #5 建物を出た歩(exitBuilding)は1ターン消費で必ず停止（1段上りscramble_climbは連続歩行可）
         const turnEndsHere = Boolean(
           ev.enterBuilding
-          || ['enter_water', 'scramble_climb', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)
+          || ev.exitBuilding
+          || ['enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)
         );
 
         const nextNode = {
@@ -2259,7 +2393,7 @@
 
         const pDist = distToAnchor(nextNode);
         const pScore = nextNode.damage * 1000 + pDist * 20 + nextNode.steps;
-        if (pDist < startAnchorDist && pScore < bestPartialScore) {
+        if ((pDist < startAnchorDist || ev.exitBuilding) && pScore < bestPartialScore) {
           bestPartialScore = pScore;
           bestPartialNode = nextNode;
         }
@@ -2289,7 +2423,7 @@
   }
 
   // ==========================================================================
-  // 【行動範囲可視化用：歩く直線ライン(緑/黄/赤)＋AI選択ライン(単色・分岐含む)】
+  // 【行動範囲可視化用：8方向＋天・地(上下斜め含む)歩けるライン＋AI選択ライン】
   // ==========================================================================
   function classifyFallTierAtHp100(damage) {
     const dmg = Math.max(0, Math.round(Number(damage) || 0));
@@ -2300,7 +2434,7 @@
     return 'red';                        // ダメージあり残存体力1〜29：赤色
   }
 
-  // #1(直線統一)・#2(通りすがり停止撤廃)・#3(A案：降りて登る禁止)・#7(3方向退室) 反映済み
+  // #3(斜め片側空き統一)・#4(宝箱よじ登り＆運搬制限)・#5(退室1歩停止・1段上下斜め連続15歩) 反映済み
   function simulateDirectionRay(startPos, startPosture, inWaterStart, dx, dz, maxSteps, stats) {
     const VW = window.VoxelWorld;
     const pts = [];
@@ -2319,11 +2453,11 @@
       if (!ev.ok) break;
       if (s > 0 && !simInWater && ev.enterWater) break;
 
-      // #3 A案：1ターン内で一度でも降りた後は上り段差で手前停止
+      // 1ターン内で一度でも降りた後は上り段差で手前停止
       if (hasDescended && (ev.diffSub || 0) > 0) break;
 
       let arcUsed = false;
-      if (!simInWater && !ev.waterfallGameOver && !ev.voidClearFall && !ev.enterBuilding && (ev.diffSub <= -3)) {
+      if (!simInWater && !ev.waterfallGameOver && !ev.voidClearFall && !ev.enterBuilding && !ev.exitBuilding && (ev.diffSub <= -3)) {
         const arcRes = resolveArcFallLanding(curX, curZ, curY, dx, dz, ev, curPosture, stats);
         nx = arcRes.x; nz = arcRes.z;
         arcUsed = (arcRes.horizSteps || 1) >= 2;
@@ -2364,8 +2498,9 @@
         isBuilding: Boolean(ev.enterBuilding)
       });
 
-      if (ev.enterBuilding) break;
-      if (arcUsed || ['enter_building', 'enter_water', 'scramble_climb', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)) break;
+      // #5 建物入室・退室はそこで停止（1段の上り下りは連続15歩ラインを伸ばす）
+      if (ev.enterBuilding || ev.exitBuilding) break;
+      if (arcUsed || ['enter_building', 'exit_building', 'enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)) break;
     }
 
     return pts;
@@ -2398,6 +2533,8 @@
       }
       return vLines;
     }
+
+    if (AE.state.carriedChest) return vLines;
 
     const upY = startPos.y + 1;
     const canGoUp = Boolean(
@@ -2465,7 +2602,7 @@
     const startPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
     const maxStepAllowed = AE.state.inWater ? Math.min(3, stats.moveStep) : stats.moveStep;
 
-    // 1. 歩く移動ライン：水平8方向のシンプルな直線ライン（緑・黄・赤）
+    // 1. 歩く移動ライン：水平8方向＋上下斜め(1段上り下り含む)の15歩ライン（緑・黄・赤）
     HORIZ_WORLD_DIRS_8.forEach(({ key, dx, dz }) => {
       const rayPts = simulateDirectionRay(
         pos, startPosture, Boolean(AE.state.inWater),
@@ -2480,7 +2617,7 @@
       }
     });
 
-    // 2. 天・地ライン（物理移動可能な上下のみ）
+    // 2. 天・地ライン（物理移動可能な真上・真下のみ）
     const vertLines = simulateVerticalLines(pos, Boolean(AE.state.inWater));
     vertLines.forEach(vl => {
       vl.points.forEach(pt => registerCell(pt.x, pt.y, pt.z, pt));
@@ -2497,19 +2634,7 @@
         targetName: plan.targetName || ''
       };
     }
-
-    const cellKeySet = new Set(cellsMap.keys());
-    return {
-      cells: Array.from(cellsMap.values()),
-      cellKeySet,
-      xzReachableSet,
-      lines,
-      aiLine
-    };
-  }
-// --- 【action_engine.js 前半 1/2 ここまで】 ---
-
-   function buildDigCandidates(mode, px, py, pz, dx, dz, stats) {
+  function buildDigCandidates(mode, px, py, pz, dx, dz, stats) {
     const VW = window.VoxelWorld;
     const list = [];
     const seen = new Set();
@@ -2776,24 +2901,26 @@
     const loot = getChestLootList(chest);
     const summary = getChestLootSummaryJa(chest);
     const wasOpened = Boolean(chest.opened);
+    const wasInspected = Boolean(chest.inspected);
     chest.opened = true;
+    chest.inspected = true;
     saveState();
 
     if (!wasOpened) {
       if (loot.length > 0) {
         return {
-          ok: true, energyCost: 1, fulfillmentGain: 4, motionHint: 'look',
+          ok: true, energyCost: 1, fulfillmentGain: wasInspected ? 0 : 4, noExpGain: wasInspected, motionHint: 'look',
           openChestAutoModal: chest.id || 'chest_ground_1',
-          importantMemo: `宝箱を開けると中に${summary}が入っていた（pickupで取り出せる）`,
+          importantMemo: wasInspected ? '' : `宝箱を開けると中に${summary}が入っていた（pickupで取り出せる）`,
           actionLabel: `🧰 宝箱を開けて中身を確認した（${summary}）`,
           physicalResult: `宝箱の蓋がパカッと開いた！中をのぞくと${summary}が入っている（取り出すにはpickupが必要）`
         };
       }
       return {
-        ok: true, energyCost: 1, fulfillmentGain: 4, motionHint: 'look',
+        ok: true, energyCost: 1, fulfillmentGain: wasInspected ? 0 : 4, noExpGain: wasInspected, motionHint: 'look',
         openChestAutoModal: chest.id || 'chest_ground_1',
-        actionLabel: '🧰 宝箱を開けたが中は空だった',
-        physicalResult: '宝箱の蓋を開けて中を見たが、空っぽだった'
+        actionLabel: '🧰 宝箱を開けた（中は空っぽ）',
+        physicalResult: '宝箱の蓋を開けて中を見たが、空っぽだった（place/target:宝箱へ●●で収納、またはpickup/target:宝箱で抱えて運べる）'
       };
     }
 
@@ -2810,10 +2937,11 @@
       ok: false, energyCost: 0, motionHint: 'look',
       openChestAutoModal: chest.id || 'chest_ground_1',
       actionLabel: '🧰 空の宝箱で何も入っていなかった',
-      physicalResult: '宝箱はすでに蓋が開いていて空っぽだった（これ以上中身はない）'
+      physicalResult: '宝箱はすでに蓋が開いていて空っぽだった（pickup/target:宝箱で抱えて運べる）'
     };
   }
 
+  // #4 宝箱から取り出したあと自動で蓋が閉じる
   function runPickupFromOpenChest(chest, pos, stats, targetRaw, reqN) {
     const VW = window.VoxelWorld;
     if (typeof ROBOT !== 'undefined' && ROBOT && (chest.x !== pos.x || chest.z !== pos.z)) {
@@ -2877,6 +3005,10 @@
       return null;
     }
 
+    // #4 アイテムを取り出したあと自動で蓋が閉じる
+    chest.opened = false;
+    chest.inspected = true;
+
     if (totalGemPoints > 0) {
       AE.state.gemScore = (AE.state.gemScore || 0) + totalGemPoints;
     }
@@ -2884,7 +3016,7 @@
 
     const summaryTxt = takenIds.map(id => `${ITEM_TAGS[id]?.name || id}×${takenSummaryMap[id]}`).join('・');
     const restLoot = getChestLootList(chest);
-    const restNote = restLoot.length > 0 ? `（箱の残り:${getChestLootSummaryJa(chest)}）` : '（宝箱は空になった）';
+    const restNote = restLoot.length > 0 ? `（蓋は閉じた・箱の残り:${getChestLootSummaryJa(chest)}）` : '（宝箱は空になり蓋が閉じた）';
     const ptNote = totalGemPoints > 0 ? `（宝石価値 +${totalGemPoints}点 / 合計${AE.state.gemScore}点）` : '';
 
     return {
@@ -3063,6 +3195,24 @@
       ROBOT.rotY = snapRotTo8Dir(dir.rot);
     }
 
+    // #4 両手で空の宝箱を抱えている間の行動制限（案A：平らな歩行・下り・下ろす・観察のみ可）
+    if (AE.state.carriedChest) {
+      const tLowCarry = target.toLowerCase();
+      const allowPosture = (action === 'posture') && (
+        !tLowCarry || tLowCarry === 'なし' || tLowCarry === 'none'
+        || tLowCarry.includes('観察') || tLowCarry.includes('見') || tLowCarry === 'look'
+        || tLowCarry.includes('立') || tLowCarry === 'stand'
+      );
+      if (action !== 'move' && action !== 'place' && !allowPosture) {
+        saveState();
+        return {
+          ok: false, motionHint: 'carry',
+          actionLabel: '🧰 宝箱を抱えていてできなかった',
+          physicalResult: '両手で宝箱を抱えているためその行動はできなかった（先に空き地へplace / target:宝箱で下ろす必要がある）'
+        };
+      }
+    }
+
     const fumble = checkConditionFumble(action, target, lifeObj);
     if (fumble) {
       saveState();
@@ -3117,9 +3267,12 @@
 
       if (!AE.state.inWater && dir.dy !== 0) {
         const ny = pos.y + dir.dy;
-        const enterVert = VW.canEnterBuildingFrom(pos.x, pos.y, pos.z, pos.x, ny, pos.z);
+        const enterVert = !AE.state.carriedChest ? VW.canEnterBuildingFrom(pos.x, pos.y, pos.z, pos.x, ny, pos.z) : null;
         if (enterVert) {
           markFacilityLearnedOnEnter(enterVert);
+          if (typeof ROBOT !== 'undefined' && ROBOT) {
+            ROBOT.rotY = getBuildingExitRotY(enterVert);
+          }
           AE.state.lastAiMovePlan = {
             points: [
               { x: pos.x, y: pos.y, z: pos.z, inWater: false },
@@ -3148,7 +3301,7 @@
         }
       }
 
-      // 1-B. #6 target指定による15歩圏内・最短折れ線ルート移動（案1：n<=1は最大15歩圏内、n>=2はn歩上限）
+      // 1-B. target指定による15歩圏内・最短折れ線ルート移動（建物退室時は1歩出てターン終了）
       const moveGoal = resolveMoveTargetGoal(target, pos, stats);
       if (moveGoal) {
         const startPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
@@ -3212,7 +3365,8 @@
             stepPath.push({
               x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
               posture: curPosture, inWater: Boolean(AE.state.inWater), inSpring: false,
-              rotY: stepRotY, stepKind: ev.stepKind, diffSub: ev.diffSub, horizSteps: 1, splash: isSplashHere
+              rotY: stepRotY, stepKind: ev.stepKind, diffSub: ev.diffSub, horizSteps: 1,
+              splash: isSplashHere, dodgeCell: ev.dodgeCell || null
             });
           }
 
@@ -3223,12 +3377,17 @@
           };
 
           if (typeof ROBOT !== 'undefined' && ROBOT && stepPath.length > 0) {
-            let finalRot = snapRotTo8Dir(stepPath[stepPath.length - 1].rotY);
-            if (!enteredBuilding && pathRes.reachedGoal && (moveGoal.anchorX !== curX || moveGoal.anchorZ !== curZ)) {
-              finalRot = snapRotTo8Dir(VW.getAngleBetween(curX, curZ, stats.wRank, moveGoal.anchorX, moveGoal.anchorZ, 1));
+            if (enteredBuilding) {
+              // #5 建物に入ったら自動で出口(ドア)側を向く
+              ROBOT.rotY = getBuildingExitRotY(enteredBuilding);
+            } else {
+              let finalRot = snapRotTo8Dir(stepPath[stepPath.length - 1].rotY);
+              if (pathRes.reachedGoal && (moveGoal.anchorX !== curX || moveGoal.anchorZ !== curZ)) {
+                finalRot = snapRotTo8Dir(VW.getAngleBetween(curX, curZ, stats.wRank, moveGoal.anchorX, moveGoal.anchorZ, 1));
+              }
+              ROBOT.rotY = finalRot;
+              stepPath[stepPath.length - 1].rotY = finalRot;
             }
-            ROBOT.rotY = finalRot;
-            stepPath[stepPath.length - 1].rotY = finalRot;
           }
 
           applyPosToRobot(curX, curY, curZ, curPosture);
@@ -3243,22 +3402,19 @@
 
           if (enteredBuilding) {
             const climbWord = enteredBuildingClimb ? '入口をよじ登って' : '入口から';
-            const exitPrefix = exitedBuilding ? `${exitedBuilding.name}から外へ出て、` : '';
-            labelText = exitedBuilding
-              ? `🚪 ${exitedBuilding.name}を出て${enteredBuilding.name}の中に入った`
-              : `🚪 ${enteredBuilding.name}の中に入った`;
+            labelText = `🚪 ${enteredBuilding.name}の中に入った`;
             if (enteredBuilding.id === 'exchange') {
-              resultText = `${exitPrefix}${climbWord}交換所の中に入った（計${moved}歩・預け土:${AE.state.exchangeSoilDeposited || 0}/${enteredBuilding.needSoil || 5}）`;
+              resultText = `${climbWord}交換所の中に入った（計${moved}歩・預け土:${AE.state.exchangeSoilDeposited || 0}/${enteredBuilding.needSoil || 5}）`;
               importantMemo = `外の地面を掘って集めた土×${enteredBuilding.needSoil || 5}を交換所へ持ち込むと水かおにぎり、宝石×1で湧き水と交換できる`;
             } else if (enteredBuilding.id === 'storage') {
-              resultText = `${exitPrefix}${climbWord}保管庫の中に入った（計${moved}歩・中身:${getStorageSummaryJa()}）`;
+              resultText = `${climbWord}保管庫の中に入った（計${moved}歩・中身:${getStorageSummaryJa()}）`;
               importantMemo = '保管庫の中では複数種類や「すべて」を1回でまとめて預けたり取り出したりできる';
             } else {
-              resultText = `${exitPrefix}${climbWord}${enteredBuilding.name}の中に入った（計${moved}歩）`;
+              resultText = `${climbWord}${enteredBuilding.name}の中に入った（計${moved}歩）`;
             }
           } else if (exitedBuilding) {
-            labelText = `🚪 ${exitedBuilding.name}から出て${moveGoal.name}へ向かった`;
-            resultText = `${exitedBuilding.name}から外へ出て${moveGoal.name}へ向かって${moved}歩ぶん進んだ${dmgText}${discText}`;
+            labelText = `🚪 ${exitedBuilding.name}から外へ出た`;
+            resultText = `${exitedBuilding.name}の入口から外へ1歩出た`;
           } else if (pathRes.reachedGoal) {
             labelText = chestDiscovered ? '🧰 宝箱を発見した！' : `👣 ${moveGoal.name}の近くへ着いた${dmgText}`;
             resultText = `${moveGoal.name}へ向かって${moved}歩ぶん進み、手の届く位置に着いた${dmgText}${discText}`;
@@ -3279,7 +3435,7 @@
           return {
             ok: true, moved: true, stepPath, fallDamage: fallDamageTotal, fulfillmentGain: diveFulfillGain,
             energyCost: moveEnergyCost, thirstCost: moveExtraDrinkFood, hungerCost: moveExtraDrinkFood,
-            motionHint: AE.state.inWater ? 'swim' : (chestDiscovered ? 'surprise' : (enteredBuilding ? 'normal' : lastKind)),
+            motionHint: AE.state.inWater ? 'swim' : (AE.state.carriedChest ? 'carry' : (chestDiscovered ? 'surprise' : (enteredBuilding ? 'normal' : lastKind))),
             chestDiscovered,
             importantMemo,
             actionLabel: labelText,
@@ -3298,7 +3454,7 @@
         }
       }
 
-      // 1-C. 通常の直線移動（#1 斜め迂回なし・#2 通りすがり停止撤廃・#3 A案：降りて登る禁止・#7 3方向退室）
+      // 1-C. 通常の直線移動（#3 斜め片側空き統一＆よけ動作・#4 宝箱よじ登り/運搬・#5 建物退室1ターン消費）
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
         saveState();
@@ -3326,14 +3482,14 @@
           break;
         }
 
-        // #3 A案：1ターン中に一度でも降りたら、同じ高さや下りへは直進可・上り段差で手前停止
+        // 1ターン中に一度でも降りたら、同じ高さや下りへは直進可・上り段差で手前停止
         if (hasDescended && (ev.diffSub || 0) > 0) {
           stopReason = '穴の底から登る段差の手前で立ち止まった';
           break;
         }
 
         let arcUsed = false, horizSteps = 1;
-        if (!AE.state.inWater && !ev.waterfallGameOver && !ev.voidClearFall && !ev.enterBuilding && (ev.diffSub <= -3)) {
+        if (!AE.state.inWater && !ev.waterfallGameOver && !ev.voidClearFall && !ev.enterBuilding && !ev.exitBuilding && (ev.diffSub <= -3)) {
           const arcRes = resolveArcFallLanding(curX, curZ, curY, dx, dz, ev, curPosture, stats);
           nx = arcRes.x; nz = arcRes.z;
           horizSteps = arcRes.horizSteps || 1;
@@ -3342,7 +3498,7 @@
             ok: true, waterfallGameOver: Boolean(arcRes.waterfallGameOver),
             voidClearFall: Boolean(arcRes.voidClearFall),
             enterWater: Boolean(arcRes.enterWater), enterSpring: false,
-            onBuilding: Boolean(arcRes.onBuilding), enterBuilding: null, exitBuilding: null,
+            onBuilding: Boolean(arcRes.onBuilding), enterBuilding: null, exitBuilding: null, dodgeCell: null,
             destY: arcRes.destY, nextPosture: arcRes.nextPosture, diffSub: arcRes.diffSub,
             stepKind: arcRes.stepKind, splash: Boolean(arcRes.splash)
           };
@@ -3354,7 +3510,8 @@
           stepPath.push({
             x: nx, y: ev.destY, z: nz, absX: nx, absZ: nz, subY: ev.destY,
             posture: 'fall', inWater: false, inSpring: false,
-            rotY: stepRotY, stepKind: 'void_clear_fall', diffSub: ev.diffSub, horizSteps, splash: false
+            rotY: stepRotY, stepKind: 'void_clear_fall', diffSub: ev.diffSub, horizSteps, splash: false,
+            dodgeCell: ev.dodgeCell || null
           });
           AE.state.onBuilding = false;
           applyPosToRobot(nx, ev.destY, nz, 'fall');
@@ -3369,7 +3526,7 @@
         }
 
         if (ev.waterfallGameOver) {
-          stepPath.push({ x: nx, y: ev.destY, z: nz, absX: nx, absZ: nz, subY: ev.destY, posture: 'fall', inWater: true, inSpring: false, rotY: stepRotY, stepKind: 'waterfall_fall', diffSub: ev.diffSub, horizSteps, splash: false });
+          stepPath.push({ x: nx, y: ev.destY, z: nz, absX: nx, absZ: nz, subY: ev.destY, posture: 'fall', inWater: true, inSpring: false, rotY: stepRotY, stepKind: 'waterfall_fall', diffSub: ev.diffSub, horizSteps, splash: false, dodgeCell: null });
           AE.state.onBuilding = false;
           applyPosToRobot(nx, ev.destY, nz, 'fall');
           saveState();
@@ -3415,10 +3572,13 @@
         stepPath.push({
           x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
           posture: curPosture, inWater: Boolean(AE.state.inWater), inSpring: false,
-          rotY: stepRotY, stepKind: ev.stepKind, diffSub: ev.diffSub, horizSteps, splash: isSplashHere
+          rotY: stepRotY, stepKind: ev.stepKind, diffSub: ev.diffSub, horizSteps, splash: isSplashHere,
+          dodgeCell: ev.dodgeCell || null
         });
 
-        if (arcUsed || ['enter_building', 'enter_water', 'scramble_climb', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)) break;
+        // #5 建物入室・退室は1ターン消費で停止（1段の上り下りは15歩ラインに合わせて連続移動）
+        if (ev.enterBuilding || ev.exitBuilding) break;
+        if (arcUsed || ['enter_building', 'exit_building', 'enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind)) break;
       }
 
       if (moved > 0) {
@@ -3430,9 +3590,14 @@
           };
         }
         if (typeof ROBOT !== 'undefined' && ROBOT && stepPath.length > 0) {
-          const finalRot = snapRotTo8Dir(stepPath[stepPath.length - 1].rotY);
-          ROBOT.rotY = finalRot;
-          stepPath[stepPath.length - 1].rotY = finalRot;
+          if (enteredBuilding) {
+            // #5 建物に入ったら自動で出口(ドア)側を向く
+            ROBOT.rotY = getBuildingExitRotY(enteredBuilding);
+          } else {
+            const finalRot = snapRotTo8Dir(stepPath[stepPath.length - 1].rotY);
+            ROBOT.rotY = finalRot;
+            stepPath[stepPath.length - 1].rotY = finalRot;
+          }
         }
         applyPosToRobot(curX, curY, curZ, curPosture);
         const chestDiscovered = checkChestDiscoveryAt({ x: curX, y: curY, z: curZ });
@@ -3441,8 +3606,10 @@
         const dmgText = fallDamageTotal > 0 ? '（衝撃で少し痛かった）' : '';
         const stopText = stopReason ? `。途中で${stopReason}` : '';
         const discText = chestDiscovered ? '。目の前で宝箱を発見した！' : '';
-        let labelText = chestDiscovered ? '🧰 宝箱を発見した！' : `👣 ${dir.rel}へ進んだ${dmgText}`;
-        let resultText = `${dir.rel}へ${moved}歩ぶん進んだ${dmgText}${stopText}${discText}`;
+        let labelText = chestDiscovered ? '🧰 宝箱を発見した！' : (AE.state.carriedChest ? `🧰 宝箱を抱えて${dir.rel}へ運んだ${dmgText}` : `👣 ${dir.rel}へ進んだ${dmgText}`);
+        let resultText = AE.state.carriedChest
+          ? `空の宝箱を抱えて${dir.rel}へ${moved}歩ぶん運んだ${dmgText}${stopText}${discText}`
+          : `${dir.rel}へ${moved}歩ぶん進んだ${dmgText}${stopText}${discText}`;
         let importantMemo = '';
 
         if (enteredBuilding) {
@@ -3459,7 +3626,7 @@
           }
         } else if (exitedBuilding) {
           labelText = `🚪 ${exitedBuilding.name}から外へ出た`;
-          resultText = `${exitedBuilding.name}から${dir.rel}へ外へ出た${moved > 1 ? `（計${moved}歩進んだ）` : ''}${stopText}`;
+          resultText = `${exitedBuilding.name}の入口から${dir.rel}へ外へ出た`;
         } else if (didEnterSea && didSplashDive) {
           labelText = `💦 ${dir.rel}の海へ飛び込んだ${dmgText}`;
           resultText = `${dir.rel}の海へ飛び込んで水しぶきが上がった${dmgText}`;
@@ -3483,7 +3650,7 @@
         return {
           ok: true, moved: true, stepPath, fallDamage: fallDamageTotal, fulfillmentGain: diveFulfillGain,
           energyCost: moveEnergyCost, thirstCost: moveExtraDrinkFood, hungerCost: moveExtraDrinkFood,
-          motionHint: AE.state.inWater ? 'swim' : (chestDiscovered ? 'surprise' : (enteredBuilding ? 'normal' : lastKind)),
+          motionHint: AE.state.inWater ? 'swim' : (AE.state.carriedChest ? 'carry' : (chestDiscovered ? 'surprise' : (enteredBuilding ? 'normal' : lastKind))),
           chestDiscovered,
           importantMemo,
           actionLabel: labelText,
@@ -3526,7 +3693,7 @@
         }
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.posture = 'stand';
         saveState();
-        return { ok: true, energyCost: 1, motionHint: 'stand', actionLabel: '🧍 立ち上がった', physicalResult: '立ち上がった' };
+        return { ok: true, energyCost: 1, motionHint: AE.state.carriedChest ? 'carry' : 'stand', actionLabel: '🧍 立ち上がった', physicalResult: '立ち上がった' };
       }
       if (tLow.includes('座') || tLow === 'sit') {
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.posture = 'sit';
@@ -3557,7 +3724,7 @@
               return {
                 ok: true, moved: true, fallDamage: 0,
                 stageClear: true, gameClear: true, clearedStage: AE.state.stage || 1,
-                stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: 'fall', inWater: false, inSpring: false, rotY: jRot, stepKind: 'void_clear_fall', diffSub: ev.destY - pos.y, horizSteps: 1, splash: false }],
+                stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: 'fall', inWater: false, inSpring: false, rotY: jRot, stepKind: 'void_clear_fall', diffSub: ev.destY - pos.y, horizSteps: 1, splash: false, dodgeCell: ev.dodgeCell || null }],
                 energyCost: 0, motionHint: 'joy',
                 actionLabel: `🎉 ステージ${AE.state.stage || 1}クリア！底を突き抜けた！`,
                 physicalResult: `地下5層の底辺へ飛び降り、ステージ${AE.state.stage || 1}をクリアした！（宝石スコア:${AE.state.gemScore || 0}点）`
@@ -3572,7 +3739,7 @@
             saveState();
             return {
               ok: true, moved: true, fallDamage: jDmg, fulfillmentGain: jSplash ? 1 : 0,
-              stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: false, rotY: jRot, stepKind: ev.enterWater ? 'enter_water' : 'jump_step', diffSub: jDiff, horizSteps: 1, splash: jSplash }],
+              stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: false, rotY: jRot, stepKind: ev.enterWater ? 'enter_water' : 'jump_step', diffSub: jDiff, horizSteps: 1, splash: jSplash, dodgeCell: ev.dodgeCell || null }],
               energyCost: 5, thirstCost: 1, motionHint: 'jump',
               actionLabel: jSplash ? `💦 ${dir.rel}の海へ跳び込んだ` : `🦘 ${dir.rel}へジャンプした`,
               physicalResult: jSplash ? `${dir.rel}の海へジャンプして飛び込んだ` : `${dir.rel}へジャンプした`
@@ -3583,10 +3750,10 @@
         return { ok: true, energyCost: 4, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場でぴょんとジャンプした' };
       }
       saveState();
-      return { ok: true, energyCost: 0, motionHint: 'look', actionLabel: `👀 ${dir.rel}を見渡した`, physicalResult: `${dir.rel}のあたりをじっくり観察した` };
+      return { ok: true, energyCost: 0, motionHint: AE.state.carriedChest ? 'carry' : 'look', actionLabel: `👀 ${dir.rel}を見渡した`, physicalResult: `${dir.rel}のあたりをじっくり観察した` };
     }
 
-    // 3. dig（#4 斜め掘り時も完全8方向で掘った方向を向く）
+    // 3. dig（完全8方向で掘った方向を向く）
     if (action === 'dig') {
       if (dir.dy < 0 || target.includes('下') || target.toLowerCase() === 'under') {
         saveState();
@@ -3761,8 +3928,70 @@
       };
     }
 
-    // 4. place
+    // 4. place（#1 宝箱収納と地面置きの分離 / #4 自動閉蓋・抱えた宝箱の下ろし）
     if (action === 'place') {
+      // #4 両手で抱えている空の宝箱を地面へ下ろす
+      if (AE.state.carriedChest) {
+        const otherItemReq = resolveItemAlias(target);
+        if (otherItemReq && !isChestTargetText(target)) {
+          saveState();
+          return {
+            ok: false, motionHint: 'carry',
+            actionLabel: '🧰 宝箱を抱えていて他の物は置けなかった',
+            physicalResult: '両手で宝箱を抱えているため他の物は置けなかった（先に空き地へplace / target:宝箱で宝箱を下ろす必要がある）'
+          };
+        }
+        if (insideBldNow || AE.state.inWater) {
+          saveState();
+          return {
+            ok: false, motionHint: 'carry',
+            actionLabel: '🧰 ここには宝箱を下ろせなかった',
+            physicalResult: '室内や水中では宝箱を下ろせなかった（外の空き地へ下ろす必要がある）'
+          };
+        }
+        const dxC = Math.sign(dir.dx || 0), dzC = Math.sign(dir.dz || 0);
+        const useDirC = (dxC === 0 && dzC === 0 && dir.dy === 0) ? relativeDirToWorldDir('前', baseRotY) : dir;
+        const txC = pos.x + useDirC.dx, tzC = pos.z + useDirC.dz;
+        if (txC === pos.x && tzC === pos.z) {
+          saveState();
+          return { ok: false, motionHint: 'carry', actionLabel: '🚫 自分の足元には下ろせなかった', physicalResult: '自分の足元や真下には宝箱を下ろせなかった（周囲8マスの空き地へ下ろす必要がある）' };
+        }
+        if (!VW.isLandXZ(txC, tzC)) {
+          saveState();
+          return { ok: false, motionHint: 'carry', actionLabel: `🧰 ${useDirC.rel}は海の上で下ろせなかった`, physicalResult: `${useDirC.rel}は海の上なので宝箱を下ろせなかった` };
+        }
+        if (VW.isBuilding(txC, pos.y, tzC) || (VW.isChestBlock && VW.isChestBlock(txC, pos.y, tzC)) || (VW.isSignBlock && VW.isSignBlock(txC, pos.y, tzC))) {
+          saveState();
+          return { ok: false, motionHint: 'carry', actionLabel: `🧰 ${useDirC.rel}は塞がっていて下ろせなかった`, physicalResult: `${useDirC.rel}には障害物があり宝箱を下ろせなかった` };
+        }
+        const floorYC = VW.findFloorBelowCell(txC, pos.y + stats.digReach + 1, tzC);
+        if (floorYC < VW.CONST.MIN_Y || !VW.inBounds(txC, floorYC, tzC) || VW.isSolid(txC, floorYC, tzC)) {
+          saveState();
+          return { ok: false, motionHint: 'carry', actionLabel: `🧰 ${useDirC.rel}には宝箱を下ろせなかった`, physicalResult: `${useDirC.rel}には足場がないか塞がっていて宝箱を下ろせなかった` };
+        }
+        const belowBlkC = VW.get(txC, floorYC - 1, tzC);
+        if (belowBlkC === B.BUILDING || belowBlkC === B.CHEST || belowBlkC === B.SIGN || belowBlkC === B.SPRING) {
+          saveState();
+          return { ok: false, motionHint: 'carry', actionLabel: '🧰 建物や箱・湧き水の上には下ろせなかった', physicalResult: '建物や箱・湧き水の上には宝箱を下ろせなかった' };
+        }
+        const faceStr = worldVecToFacing4(-useDirC.dx, -useDirC.dz);
+        const placedCh = (typeof VW.placeChestAt === 'function')
+          ? VW.placeChestAt(AE.state.carriedChest, txC, floorYC, tzC, faceStr)
+          : null;
+        if (!placedCh) {
+          saveState();
+          return { ok: false, motionHint: 'carry', actionLabel: '🧰 宝箱を下ろせなかった', physicalResult: '宝箱を地面へ下ろせなかった' };
+        }
+        AE.state.carriedChest = null;
+        settleWorldGravity();
+        saveState();
+        return {
+          ok: true, energyCost: 2, motionHint: 'place',
+          actionLabel: `🧰 ${useDirC.rel}の地面へ宝箱を下ろした`,
+          physicalResult: `抱えていた空の宝箱を${useDirC.rel}の地面へ下ろした`
+        };
+      }
+
       if (insideBldNow) {
         if (insideBldNow.id === 'storage') {
           return runInsideStorage(pos, stats, target, reqN, true);
@@ -3775,15 +4004,27 @@
       const useDir = (dx === 0 && dz === 0 && dir.dy === 0) ? relativeDirToWorldDir('前', baseRotY) : dir;
       const tx = pos.x + useDir.dx, ty = pos.y + (useDir.dy || 0), tz = pos.z + useDir.dz;
 
+      // #1 宝箱方向へのplace：収納意図(target:宝箱へ●● 等)がある時のみ収納し、普通の地面置きは失敗にする
       if (!AE.state.inWater && VW.getChestAt) {
         const targetChest = VW.getChestAt(tx, ty, tz);
         if (targetChest && isChestVisibleExposed(targetChest)) {
+          const storeIntent = isChestStoreIntent(target);
           if (!targetChest.opened) {
             saveState();
             return {
               ok: false, motionHint: 'idle',
-              actionLabel: '🧰 閉じた宝箱には入れられなかった',
-              physicalResult: '宝箱は蓋が閉じていて入れられなかった（先にinteractで開ける必要がある）'
+              actionLabel: storeIntent ? '🧰 閉じた宝箱には入れられなかった' : `🚫 ${useDir.rel}は宝箱があり地面に置けなかった`,
+              physicalResult: storeIntent
+                ? '宝箱は蓋が閉じていて入れられなかった（先にinteractで開ける必要がある）'
+                : `${useDir.rel}には宝箱があるため地面には置けなかった（別の空き地方向へ置くか、宝箱へ入れる時は先にinteractで開けてからtarget:宝箱へ●●で指定する）`
+            };
+          }
+          if (!storeIntent) {
+            saveState();
+            return {
+              ok: false, motionHint: 'idle',
+              actionLabel: `🚫 ${useDir.rel}は宝箱があり地面に置けなかった`,
+              physicalResult: `${useDir.rel}には宝箱があるため地面の土には置けなかった（隣の空き地方向へ置くか、宝箱の中へ入れるならtarget:宝箱へ●●と指定する必要がある）`
             };
           }
           const wantAllChest = isWantAllText(target);
@@ -3825,13 +4066,17 @@
               physicalResult: '宝箱に入れられる持ち物がなかった'
             };
           }
+
+          // #4 宝箱へ収納したあと自動で蓋が閉じる
+          targetChest.opened = false;
+          targetChest.inspected = true;
           saveState();
           const sumTxt = putChestList.map(p => `${p.name}×${p.count}`).join('・');
           return {
             ok: true, energyCost: 1, fulfillmentGain: 0, noExpGain: true, motionHint: 'place',
             openChestAutoModal: targetChest.id || 'chest_ground_1',
-            actionLabel: `🧰 宝箱へ${sumTxt}を入れた`,
-            physicalResult: `開いた宝箱へ${sumTxt}をしまった（中身:${getChestLootSummaryJa(targetChest)}）`
+            actionLabel: `🧰 宝箱の中へ${sumTxt}を入れて蓋を閉めた`,
+            physicalResult: `宝箱の中へ${sumTxt}を入れ、蓋が閉じた（中身:${getChestLootSummaryJa(targetChest)}）`
           };
         }
       }
@@ -3953,7 +4198,7 @@
       };
     }
 
-    // 5. pickup
+    // 5. pickup（#4 取り出し後自動閉蓋・空の宝箱を両手で抱えて運ぶ）
     if (action === 'pickup') {
       if (AE.state.inWater) {
         saveState();
@@ -3969,6 +4214,50 @@
 
       if (typeof VW.findAdjacentChests6 === 'function') {
         const adjChests = VW.findAdjacentChests6(pos.x, pos.y, pos.z).filter(isChestVisibleExposed);
+        const wantLiftChest = isChestTargetText(target) && resolveItemAliases(target).length === 0 && !isWantAllText(target);
+
+        // #4 空の宝箱を両手で抱えて持ち上げる（中身ありはB案で不可）
+        if (wantLiftChest && adjChests.length > 0) {
+          let targetCh = null;
+          if (dir && (dir.dx !== 0 || dir.dy !== 0 || dir.dz !== 0)) {
+            targetCh = adjChests.find(c => c.x === pos.x + dir.dx && c.y === pos.y + dir.dy && c.z === pos.z + dir.dz) || null;
+          }
+          if (!targetCh) targetCh = adjChests[0];
+          const lootNow = getChestLootList(targetCh);
+          if (lootNow.length > 0) {
+            saveState();
+            return {
+              ok: false, motionHint: 'struggle',
+              actionLabel: '🧰 中身が入っていて宝箱を持ち上げられなかった',
+              physicalResult: '宝箱は中身が入っていて重く、持ち上げられなかった（空っぽの宝箱だけ抱えて運べる）'
+            };
+          }
+          const lifted = (typeof VW.takeChestOut === 'function') ? VW.takeChestOut(targetCh.id) : null;
+          if (!lifted) {
+            saveState();
+            return { ok: false, motionHint: 'idle', actionLabel: '🧰 宝箱を持ち上げられなかった', physicalResult: '宝箱を持ち上げられなかった' };
+          }
+          lifted.opened = false;
+          lifted.inspected = true;
+          AE.state.carriedChest = lifted;
+          if (typeof ROBOT !== 'undefined' && ROBOT && (targetCh.x !== pos.x || targetCh.z !== pos.z)) {
+            ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, targetCh.x, targetCh.z, 1));
+          }
+          VW.checkAndCollapseSprings();
+          const gravRes = settleWorldGravity();
+          const stepPath = [];
+          const robGrav = resolveRobotAfterGravity(pos, stats, stepPath);
+          const fallNotes = formatGravityFallNotes(gravRes);
+          saveState();
+          return {
+            ok: true, moved: robGrav.digDropSub > 0, stepPath, fallDamage: robGrav.underFallDmg,
+            energyCost: 2, motionHint: 'carry',
+            importantMemo: '空の宝箱はpickup(target:宝箱)で両手で抱えて運び、空き地でplace(target:宝箱)で下ろせる',
+            actionLabel: '🧰 空の宝箱を両手で抱え上げた',
+            physicalResult: `空の宝箱を両手で抱えて持ち上げた（平らな移動・下り・空き地へplace/target:宝箱で下ろせる）${fallNotes.length ? '。' + fallNotes.join('、') : ''}`
+          };
+        }
+
         const openWithLoot = adjChests.find(c => c && c.opened && getChestLootList(c).length > 0);
         if (openWithLoot) {
           const takeRes = runPickupFromOpenChest(openWithLoot, pos, stats, target, reqN);
@@ -4148,7 +4437,7 @@
         return {
           ok: false, energyCost: 2, motionHint: 'push',
           actionLabel: '🦵 宝箱を押したが重くて動かなかった',
-          physicalResult: '宝箱を押してみたが重くてビクともしなかった'
+          physicalResult: '宝箱を押してみたが重くてビクともしなかった（空の宝箱ならpickup/target:宝箱で抱えて運べる）'
         };
       }
       let targetY = null;
@@ -4496,9 +4785,11 @@
       robotObj.sleepTurnsLeft = 0;
       robotObj.isResting = false;
       robotObj.insideBuildingId = null;
+      robotObj.carriedChest = null;
       robotObj.pos = { x: 2, y: 0, z: 2 };
     }
 
+    AE.state.carriedChest = null;
     AE.state.inWater = false;
     AE.state.inSpring = false;
     AE.state.onBuilding = false;
@@ -4528,11 +4819,13 @@
       robotObj.sleepTurnsLeft = 0;
       robotObj.isResting = false;
       robotObj.insideBuildingId = null;
+      robotObj.carriedChest = null;
       const VW = window.VoxelWorld;
       let spawnY = VW ? VW.findFloorBelowCell(2, 24, 2) : 0;
       if (VW && spawnY < VW.CONST.MIN_Y) spawnY = 0;
       robotObj.pos = { x: 2, y: spawnY, z: 2 };
     }
+    AE.state.carriedChest = null;
     AE.state.inWater = false; AE.state.inSpring = false; AE.state.onBuilding = false;
     AE.state.insideBuildingId = null;
     AE.state.justLearnedFacility = null;
@@ -4579,3 +4872,14 @@
   AE.handleStageClearAdvance = handleStageClearAdvance;
   AE.handleGameOverReset = handleGameOverReset;
 })();
+
+    const cellKeySet = new Set(cellsMap.keys());
+    return {
+      cells: Array.from(cellsMap.values()),
+      cellKeySet,
+      xzReachableSet,
+      lines,
+      aiLine
+    };
+  }
+// --- 【action_engine.js 前半 1/2 ここまで】 ---
