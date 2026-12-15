@@ -1,11 +1,12 @@
 // ============================================================================
-// 【新土台 2/2：world.js（#6・#7対応：直線ライン＋AI分岐折れ線重ね表示・全頂点キャッシュ）】
+// 【新土台 2/2：world.js（#2〜#5反映：吹き出し最前面・斜めよけ動作・宝箱抱え表示）】
 // ・交換所・保管庫を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
 // ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
 // ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
-// ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・開封後タップで横5枠表示
-// ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示)＋イベント＋睡眠/休憩
-// ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地の3段階シンプル直線ライン(緑/黄/赤)
+// ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・確認済みタップで横5枠表示
+// ・空の宝箱を運搬中(carriedChest)はキャラが両手で宝箱を抱えた見た目＆専用ポーズで表示
+// ・頭上吹き出し：AI思考宣言(複数行折り返し・建物入室中も表示・ラインより常に最前面)
+// ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地(上下斜め含む)ライン(緑/黄/赤)
 //   ＋AI(API)選択移動ルート(直線・分岐折れ線)の単色半透明ラインを重ね表示
 // ============================================================================
 const container = document.getElementById('canvas-container');
@@ -65,6 +66,13 @@ let lastAnimElapsedTime = null;
 function smooth01(x) {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
+}
+
+// #4 空の宝箱を両手で抱えて運んでいるか判定
+function isRobotCarryingChest() {
+  if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.carriedChest) return true;
+  if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.carriedChest) return true;
+  return false;
 }
 
 // キャラが建物内（非表示対象）にいるかを判定
@@ -343,6 +351,8 @@ function startNextQueuedStep() {
   activeStep = {
     sx, sy, sz,
     ex: next.x, ey: next.y, ez: next.z,
+    dodgeWX: Number.isFinite(next.dodgeWX) ? next.dodgeWX : null,
+    dodgeWZ: Number.isFinite(next.dodgeWZ) ? next.dodgeWZ : null,
     rotY: next.rotY, posture: next.posture,
     inWater: next.inWater,
     stepKind: kind, diffSub, horizSteps,
@@ -378,8 +388,15 @@ window.playRobotTurnMotion = function(opts = {}) {
       const gz = Number.isFinite(st.z) ? st.z : st.absZ;
       const rect = VW.getFootprintRect(gx, gz, stats.wRank);
       const wy = st.inWater ? (gy * 0.20 - 0.10) : (gy * 0.20);
+      let dodgeWX = null, dodgeWZ = null;
+      if (st.dodgeCell && Number.isFinite(st.dodgeCell.x) && Number.isFinite(st.dodgeCell.z)) {
+        const dRect = VW.getFootprintRect(st.dodgeCell.x, st.dodgeCell.z, stats.wRank);
+        dodgeWX = dRect.centerWX;
+        dodgeWZ = dRect.centerWZ;
+      }
       return {
         x: rect.centerWX, y: wy, z: rect.centerWZ,
+        dodgeWX, dodgeWZ,
         rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
         posture: st.posture || 'stand',
         inWater: Boolean(st.inWater),
@@ -414,9 +431,24 @@ window.playRobotTurnMotion = function(opts = {}) {
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
 };
 
+// #3 正面の障害物を少しよけて斜め前方へ進むための曲線オフセット
+function getDiagonalDodgeOffset(st, u) {
+  if (!st || !Number.isFinite(st.dodgeWX) || !Number.isFinite(st.dodgeWZ)) {
+    return { ox: 0, oz: 0 };
+  }
+  const midX = (st.sx + st.ex) * 0.5;
+  const midZ = (st.sz + st.ez) * 0.5;
+  const bulge = Math.sin(Math.max(0, Math.min(1, u)) * Math.PI) * 0.58;
+  return {
+    ox: (st.dodgeWX - midX) * bulge,
+    oz: (st.dodgeWZ - midZ) * bulge
+  };
+}
+
 function evaluateActiveStepTrajectory(st, u, scaleY) {
   const { sx, sy, sz, ex, ey, ez, stepKind, diffSub, horizSteps } = st;
   const dx = ex - sx, dy = ey - sy, dz = ez - sz;
+  const dodge = getDiagonalDodgeOffset(st, u);
 
   if (stepKind === 'void_clear_fall') {
     const hT = Math.min(1, u * 2.5);
@@ -432,7 +464,14 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
 
   if (stepKind === 'flat' || stepKind === 'swim' || stepKind === 'enter_building' || stepKind === 'exit_building') {
     const waterBlend = (st.inWater || st.posture === 'crawl' || st.posture === 'swim' || st.posture === 'dive') ? 1 : 0;
-    return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend, phaseTag: (stepKind === 'swim' ? 'swim' : 'flat'), localU: u };
+    return {
+      x: sx + dx * u + dodge.ox,
+      y: sy + dy * u,
+      z: sz + dz * u + dodge.oz,
+      waterBlend,
+      phaseTag: (stepKind === 'swim' ? 'swim' : 'flat'),
+      localU: u
+    };
   }
 
   if (stepKind === 'arc_fall') {
@@ -449,17 +488,17 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
   if (stepKind === 'stairs_up') {
     if (u < 0.48) {
       const p = smooth01(u / 0.48);
-      return { x: sx + dx * (0.24 * p), y: sy + dy * p + Math.sin(p * Math.PI) * Math.min(0.05, 0.03 + scaleY * 0.03), z: sz + dz * (0.24 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'stairs_lift', localU: p };
+      return { x: sx + dx * (0.24 * p) + dodge.ox * 0.6, y: sy + dy * p + Math.sin(p * Math.PI) * Math.min(0.05, 0.03 + scaleY * 0.03), z: sz + dz * (0.24 * p) + dodge.oz * 0.6, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'stairs_lift', localU: p };
     }
     const p = smooth01((u - 0.48) / 0.52);
-    return { x: sx + dx * (0.24 + 0.76 * p), y: ey, z: sz + dz * (0.24 + 0.76 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'stairs_step', localU: p };
+    return { x: sx + dx * (0.24 + 0.76 * p) + dodge.ox * 0.6, y: ey, z: sz + dz * (0.24 + 0.76 * p) + dodge.oz * 0.6, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'stairs_step', localU: p };
   }
 
   if (stepKind === 'scramble_climb') {
-    if (u < 0.18) { const p = smooth01(u / 0.18); return { x: sx + dx * (0.16 * p), y: sy, z: sz + dz * (0.16 * p), waterBlend: 0, phaseTag: 'climb_approach', localU: p }; }
-    if (u < 0.76) { const p = smooth01((u - 0.18) / 0.58); return { x: sx + dx * (0.16 + 0.08 * p), y: sy + dy * p, z: sz + dz * (0.16 + 0.08 * p), waterBlend: 0, phaseTag: 'climb_pull', localU: p }; }
+    if (u < 0.18) { const p = smooth01(u / 0.18); return { x: sx + dx * (0.16 * p) + dodge.ox * 0.5, y: sy, z: sz + dz * (0.16 * p) + dodge.oz * 0.5, waterBlend: 0, phaseTag: 'climb_approach', localU: p }; }
+    if (u < 0.76) { const p = smooth01((u - 0.18) / 0.58); return { x: sx + dx * (0.16 + 0.08 * p) + dodge.ox * 0.5, y: sy + dy * p, z: sz + dz * (0.16 + 0.08 * p) + dodge.oz * 0.5, waterBlend: 0, phaseTag: 'climb_pull', localU: p }; }
     const p = smooth01((u - 0.76) / 0.24);
-    return { x: sx + dx * (0.24 + 0.76 * p), y: ey + Math.sin(p * Math.PI) * 0.025, z: sz + dz * (0.24 + 0.76 * p), waterBlend: st.posture === 'crawl' ? p : 0, phaseTag: 'climb_mantle', localU: p };
+    return { x: sx + dx * (0.24 + 0.76 * p) + dodge.ox * 0.4, y: ey + Math.sin(p * Math.PI) * 0.025, z: sz + dz * (0.24 + 0.76 * p) + dodge.oz * 0.4, waterBlend: st.posture === 'crawl' ? p : 0, phaseTag: 'climb_mantle', localU: p };
   }
 
   if (stepKind === 'land_from_water') {
@@ -476,11 +515,11 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     const fallEnd = isHigh ? 0.74 : 0.80;
     if (u < stepOutEnd) {
       const p = smooth01(u / Math.max(0.01, stepOutEnd));
-      return { x: sx + dx * (0.74 * p), y: sy + (isVerticalOnly ? 0 : Math.sin(p * Math.PI) * Math.min(0.05, 0.025 + scaleY * 0.02)), z: sz + dz * (0.74 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'drop_stepout', localU: p };
+      return { x: sx + dx * (0.74 * p) + dodge.ox * 0.5, y: sy + (isVerticalOnly ? 0 : Math.sin(p * Math.PI) * Math.min(0.05, 0.025 + scaleY * 0.02)), z: sz + dz * (0.74 * p) + dodge.oz * 0.5, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: 'drop_stepout', localU: p };
     }
     if (u < fallEnd) {
       const p = (u - stepOutEnd) / (fallEnd - stepOutEnd);
-      return { x: sx + dx * (0.74 + 0.26 * p), y: sy + dy * (p * p), z: sz + dz * (0.74 + 0.26 * p), waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_fall_high' : 'drop_fall', localU: p };
+      return { x: sx + dx * (0.74 + 0.26 * p) + dodge.ox * 0.3, y: sy + dy * (p * p), z: sz + dz * (0.74 + 0.26 * p) + dodge.oz * 0.3, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_fall_high' : 'drop_fall', localU: p };
     }
     return { x: ex, y: ey, z: ez, waterBlend: st.posture === 'crawl' ? 1 : 0, phaseTag: isHigh ? 'drop_land_high' : 'drop_land', localU: (u - fallEnd) / (1 - fallEnd) };
   }
@@ -520,7 +559,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
       const hT = (diffSub > 0) ? Math.pow(p, 1.35) : p;
       const apex = Math.max(sy, ey) + Math.max(0.14, 0.10 + scaleY * 0.14);
       const arc = 4 * p * (1 - p) * Math.max(0.08, apex - Math.max(sy, ey));
-      return { x: sx + dx * hT, y: sy + dy * smooth01(p) + arc, z: sz + dz * hT, waterBlend: st.inWater ? p : 0, phaseTag: 'jump_air', localU: p };
+      return { x: sx + dx * hT + dodge.ox * 0.4, y: sy + dy * smooth01(p) + arc, z: sz + dz * hT + dodge.oz * 0.4, waterBlend: st.inWater ? p : 0, phaseTag: 'jump_air', localU: p };
     }
     return { x: ex, y: ey, z: ez, waterBlend: st.inWater ? 1 : 0, phaseTag: 'drop_land', localU: (u - landStart) / (1 - landStart) };
   }
@@ -530,7 +569,7 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     return { x: sx + dx * hT, y: sy + dy * (u * u), z: sz + dz * hT, waterBlend: 0.4, phaseTag: 'drop_fall_high', localU: u };
   }
 
-  return { x: sx + dx * u, y: sy + dy * u, z: sz + dz * u, waterBlend: st.inWater ? 1 : 0, phaseTag: 'flat', localU: u };
+  return { x: sx + dx * u + dodge.ox, y: sy + dy * u, z: sz + dz * u + dodge.oz, waterBlend: st.inWater ? 1 : 0, phaseTag: 'flat', localU: u };
 }
 
 function getFpvZoomBoundsSafe() {
@@ -633,10 +672,9 @@ translucentSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 translucentSubMesh.visible = false;
 scene.add(translucentSubMesh);
 
-// 8方向＋天地3段階ライン＆AI選択単色重ねライン用グループ（共有ジオメトリ・マテリアル）
+// #2 親グループのrenderOrderは0のままにし、吹き出し(renderOrder:999)が常に最前面に来るようにする
 const rangeOverlayGroup = new THREE.Group();
 rangeOverlayGroup.visible = false;
-rangeOverlayGroup.renderOrder = 8;
 scene.add(rangeOverlayGroup);
 
 const rangeLineUnitGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -1008,7 +1046,7 @@ function rebuildRangeOverlayLines(overlayData) {
   clearRangeOverlayLines();
   if (!overlayData) return;
 
-  // 1. 歩く移動ライン（8方向＋天＋地のシンプルな直線ライン・体力100基準 緑/黄/赤）
+  // 1. 歩く移動ライン（8方向＋天・地・上下斜め含む歩けるライン・体力100基準 緑/黄/赤）
   const lines = Array.isArray(overlayData.lines) ? overlayData.lines : [];
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
@@ -1055,13 +1093,14 @@ function updateReachableRangeVisual(force = false) {
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
   const insideId = (AE && AE.state && AE.state.insideBuildingId)
     || ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || '');
+  const carrying = isRobotCarryingChest();
   const aiPlan = (AE && AE.state) ? AE.state.lastAiMovePlan : null;
   const aiSig = (aiPlan && Array.isArray(aiPlan.points) && aiPlan.points.length >= 2)
     ? `${aiPlan.isTargetRoute ? 'T' : 'D'}:${aiPlan.points.map(p => `${p.x},${p.y},${p.z}`).join('>')}`
     : 'none';
 
   const key = active
-    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${insideId}|${aiSig}|${subVoxelsMeta.length}`
+    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${subVoxelsMeta.length}`
     : `OFF|${subVoxelsMeta.length}`;
 
   if (!force && key === lastRangeOverlayKey) return;
@@ -1298,7 +1337,7 @@ const robotPoseGroup = new THREE.Group();
 robotGroup.add(robotPoseGroup);
 scene.add(robotGroup);
 
-// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵） ---
+// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵・#2 常に最前面描画） ---
 function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 128;
@@ -1327,14 +1366,19 @@ function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
 
 const sleepBubbleTex = makeStatusBubbleTexture('💤', '#6366f1', 'rgba(238, 242, 255, 0.96)');
 const restBubbleTex  = makeStatusBubbleTexture('🍵', '#16a34a', 'rgba(240, 253, 244, 0.96)');
-const statusBubbleMat = new THREE.SpriteMaterial({ map: sleepBubbleTex, transparent: true, depthTest: false });
+const statusBubbleMat = new THREE.SpriteMaterial({
+  map: sleepBubbleTex,
+  transparent: true,
+  depthTest: false,
+  depthWrite: false
+});
 const statusBubbleSprite = new THREE.Sprite(statusBubbleMat);
 statusBubbleSprite.scale.set(0.32, 0.32, 1);
 statusBubbleSprite.visible = false;
-statusBubbleSprite.renderOrder = 20;
+statusBubbleSprite.renderOrder = 998;
 robotGroup.add(statusBubbleSprite);
 
-// --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・scene直下で入室中も表示） ---
+// --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・#2 ラインより常に最前面） ---
 function wrapBubbleLines(ctx, text, maxWidth, maxLines = 3) {
   const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
   if (!chars.length) return ['……'];
@@ -1370,16 +1414,16 @@ function makeSpeechBubbleTexture(labelText, borderHex = '#d97706', bgHex = 'rgba
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, c.width, c.height);
 
-  const fontSize = 30;
+  const fontSize = 28;
   ctx.font = `bold ${fontSize}px sans-serif`;
-  const maxTextW = 436;
+  const maxTextW = 452;
   const lines = wrapBubbleLines(ctx, labelText, maxTextW, 3);
-  const lineH = 38;
+  const lineH = 36;
   const textBlockH = lines.length * lineH;
 
-  const rx = 18;
-  const rw = c.width - 36;
-  const rh = Math.max(76, textBlockH + 34);
+  const rx = 14;
+  const rw = c.width - 28;
+  const rh = Math.max(74, textBlockH + 32);
   const tailH = 24;
   const ry = Math.max(8, c.height - tailH - rh - 8);
   const r = 24;
@@ -1417,11 +1461,16 @@ function makeSpeechBubbleTexture(labelText, borderHex = '#d97706', bgHex = 'rgba
   return tex;
 }
 
-const eventBubbleMat = new THREE.SpriteMaterial({ map: makeSpeechBubbleTexture('🧰 宝箱発見！'), transparent: true, depthTest: false });
+const eventBubbleMat = new THREE.SpriteMaterial({
+  map: makeSpeechBubbleTexture('🧰 宝箱発見！'),
+  transparent: true,
+  depthTest: false,
+  depthWrite: false
+});
 const eventBubbleSprite = new THREE.Sprite(eventBubbleMat);
 eventBubbleSprite.scale.set(1.38, 0.52, 1);
 eventBubbleSprite.visible = false;
-eventBubbleSprite.renderOrder = 25;
+eventBubbleSprite.renderOrder = 999;
 scene.add(eventBubbleSprite);
 
 const eventBubbleState = { active: false, expiresAt: 0, cacheKey: '' };
@@ -1656,6 +1705,38 @@ SB.ankleR = new THREE.Group(); SB.ankleR.position.set(0, -0.16, 0); SB.kneeR.add
 SB.ankleR.add(makeSphereJoint(0.034));
 const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matStickFrame); stickFootR.position.set(0, -0.02, 0.03); SB.ankleR.add(stickFootR);
 
+// C. 🧰 両手で抱えて運ぶ空の宝箱ビジュアル（#4 キャラ胸前へ表示）
+const carriedChestRig = new THREE.Group();
+{
+  const cWoodMat = new THREE.MeshLambertMaterial({ color: 0x92400e });
+  const cLidMat  = new THREE.MeshLambertMaterial({ color: 0xb45309 });
+  const cGoldMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+
+  const cBase = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.30, 0.42), cWoodMat);
+  cBase.position.y = 0.15;
+  const cLid = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.15, 0.44), cLidMat);
+  cLid.position.y = 0.375;
+  const cBandL = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.46, 0.45), cGoldMat);
+  cBandL.position.set(-0.18, 0.23, 0);
+  const cBandR = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.46, 0.45), cGoldMat);
+  cBandR.position.set(0.18, 0.23, 0);
+  const cClasp = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.105, 0.045), cGoldMat);
+  cClasp.position.set(0, 0.28, 0.225);
+
+  carriedChestRig.add(cBase, cLid, cBandL, cBandR, cClasp);
+  carriedChestRig.position.set(0, 0.25, 0.36);
+  carriedChestRig.visible = false;
+  robotPoseGroup.add(carriedChestRig);
+}
+
+function updateCarriedChestVisual(bobY = 0) {
+  const carrying = isRobotCarryingChest();
+  carriedChestRig.visible = carrying;
+  if (carrying) {
+    carriedChestRig.position.set(0, 0.25 + bobY, 0.36);
+  }
+}
+
 function getTargetCharacterWorldPos() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
@@ -1702,6 +1783,7 @@ function syncRobot3DPosition(instant = false) {
   stickRigGroup.visible = isStick;
   boxRigGroup.visible = !isStick;
   robotPoseGroup.scale.set(bSpec.scaleX, sSpec.scaleY, bSpec.scaleZ);
+  updateCarriedChestVisual(0);
 
   if (!isWalkingSteps) {
     applyRobotPoseGroupTransform(ROBOT.posture, target.inWater, sSpec);
@@ -1716,11 +1798,13 @@ function applyActiveStepRigPose(t, st, traj) {
   const lu = traj.localU;
   const isStick = (ROBOT.rigType === 'stick');
   const hFactor = Math.max(0.75, 1.35 - (st.hRank || 1) * 0.12);
+  const carrying = isRobotCarryingChest();
 
   boxTool.visible = false;
   stickTool.visible = false;
 
   if (phaseTag === 'swim' || phaseTag === 'land_approach' || phaseTag === 'water_settle') {
+    updateCarriedChestVisual(0);
     const sw = Math.sin(t * 7.8);
     if (!isStick) {
       boxRigGroup.position.set(0, Math.sin(t * 3.5) * 0.025, 0);
@@ -1743,6 +1827,7 @@ function applyActiveStepRigPose(t, st, traj) {
   }
 
   if (phaseTag === 'water_dive_out' || phaseTag === 'water_splash') {
+    updateCarriedChestVisual(0);
     const reach = phaseTag === 'water_dive_out' ? smooth01(lu) : 1.0;
     if (!isStick) {
       boxRigGroup.position.set(0, 0, 0); boxRigGroup.rotation.set(0.18 * reach, 0, 0);
@@ -1761,6 +1846,7 @@ function applyActiveStepRigPose(t, st, traj) {
   }
 
   if (phaseTag === 'climb_approach' || phaseTag === 'climb_pull' || phaseTag === 'climb_mantle') {
+    updateCarriedChestVisual(0);
     const cyc = Math.sin(t * (9.5 + hFactor * 2.5));
     const isPull = (phaseTag === 'climb_pull');
     const isMantle = (phaseTag === 'climb_mantle');
@@ -1792,6 +1878,7 @@ function applyActiveStepRigPose(t, st, traj) {
   }
 
   if (phaseTag === 'stairs_lift' || phaseTag === 'stairs_step') {
+    updateCarriedChestVisual(0);
     const liftAmt = (phaseTag === 'stairs_lift' ? Math.sin(lu * Math.PI * 0.5) : (1 - lu)) * Math.min(1.0, 0.65 * hFactor);
     if (!isStick) {
       boxRigGroup.position.set(0, liftAmt * 0.03, 0); boxRigGroup.rotation.set(0.12, 0, liftAmt * 0.04);
@@ -1817,43 +1904,64 @@ function applyActiveStepRigPose(t, st, traj) {
 
     if (isLand) {
       const squat = Math.sin(lu * Math.PI) * (isHigh ? 1.0 : 0.55);
+      updateCarriedChestVisual(-0.07 * squat);
       if (!isStick) {
         boxRigGroup.position.set(0, -0.09 * squat, 0);
         boxRigGroup.rotation.set(0.26 * squat, 0, isHigh ? Math.sin(lu * Math.PI * 2) * 0.08 : 0);
         boxHeadPivot.rotation.set(-0.12 * squat, 0, 0);
-        boxArmLPivot.rotation.set(-0.45 * squat, 0, 0.35 * squat); boxArmRPivot.rotation.set(-0.45 * squat, 0, -0.35 * squat);
+        if (carrying) {
+          boxArmLPivot.rotation.set(-1.35, 0, -0.14); boxArmRPivot.rotation.set(-1.35, 0, 0.14);
+        } else {
+          boxArmLPivot.rotation.set(-0.45 * squat, 0, 0.35 * squat); boxArmRPivot.rotation.set(-0.45 * squat, 0, -0.35 * squat);
+        }
         boxLegLPivot.rotation.set(-0.55 * squat, 0, 0); boxLegRPivot.rotation.set(-0.55 * squat, 0, 0);
         return;
       }
       SB.pelvis.position.set(0, 0.38 - 0.11 * squat, 0);
       SB.pelvis.rotation.set(0.12 * squat, 0, isHigh ? Math.sin(lu * Math.PI * 2) * 0.06 : 0);
       SB.chest.rotation.set(0.28 * squat, 0, 0); SB.neck.rotation.set(-0.12 * squat, 0, 0); SB.head.rotation.set(-0.14 * squat, 0, 0);
-      SB.shoulderL.rotation.set(-0.40 * squat, 0, 0.25 + 0.35 * squat); SB.elbowL.rotation.set(-0.55 * squat, 0, 0); SB.wristL.rotation.set(0, 0, 0);
-      SB.shoulderR.rotation.set(-0.40 * squat, 0, -0.25 - 0.35 * squat); SB.elbowR.rotation.set(-0.55 * squat, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+      if (carrying) {
+        SB.shoulderL.rotation.set(-1.15, 0, -0.10); SB.elbowL.rotation.set(-0.55, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+        SB.shoulderR.rotation.set(-1.15, 0, 0.10); SB.elbowR.rotation.set(-0.55, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+      } else {
+        SB.shoulderL.rotation.set(-0.40 * squat, 0, 0.25 + 0.35 * squat); SB.elbowL.rotation.set(-0.55 * squat, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+        SB.shoulderR.rotation.set(-0.40 * squat, 0, -0.25 - 0.35 * squat); SB.elbowR.rotation.set(-0.55 * squat, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+      }
       SB.hipL.rotation.set(-0.85 * squat, 0, 0); SB.kneeL.rotation.set(1.45 * squat, 0, 0); SB.ankleL.rotation.set(-0.55 * squat, 0, 0);
       SB.hipR.rotation.set(-0.85 * squat, 0, 0); SB.kneeR.rotation.set(1.45 * squat, 0, 0); SB.ankleR.rotation.set(-0.55 * squat, 0, 0);
       return;
     }
 
+    updateCarriedChestVisual(0);
     const spread = isAir ? (isHigh ? 1.05 : 0.72) : (0.35 * lu);
     const flail = (isHigh && isAir) ? Math.sin(t * 18) * 0.28 : 0;
     if (!isStick) {
       boxRigGroup.position.set(0, 0, 0); boxRigGroup.rotation.set(isAir ? -0.06 : 0.10, 0, flail * 0.25);
       boxHeadPivot.rotation.set(isAir ? 0.14 : 0.06, 0, 0);
-      boxArmLPivot.rotation.set(-0.45 * spread + flail, 0, 0.75 * spread); boxArmRPivot.rotation.set(-0.45 * spread - flail, 0, -0.75 * spread);
+      if (carrying) {
+        boxArmLPivot.rotation.set(-1.35, 0, -0.14); boxArmRPivot.rotation.set(-1.35, 0, 0.14);
+      } else {
+        boxArmLPivot.rotation.set(-0.45 * spread + flail, 0, 0.75 * spread); boxArmRPivot.rotation.set(-0.45 * spread - flail, 0, -0.75 * spread);
+      }
       boxLegLPivot.rotation.set(-0.32 * spread + flail * 0.5, 0, 0); boxLegRPivot.rotation.set(0.24 * spread - flail * 0.5, 0, 0);
       return;
     }
     SB.pelvis.position.set(0, 0.38, 0); SB.pelvis.rotation.set(isAir ? -0.05 : 0.08, 0, flail * 0.2);
     SB.chest.rotation.set(isAir ? 0.06 : 0.14, 0, 0); SB.neck.rotation.set(0.08, 0, 0); SB.head.rotation.set(0.14, 0, 0);
-    SB.shoulderL.rotation.set(-0.45 * spread + flail, 0, 0.85 * spread); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
-    SB.shoulderR.rotation.set(-0.45 * spread - flail, 0, -0.85 * spread); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    if (carrying) {
+      SB.shoulderL.rotation.set(-1.15, 0, -0.10); SB.elbowL.rotation.set(-0.55, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+      SB.shoulderR.rotation.set(-1.15, 0, 0.10); SB.elbowR.rotation.set(-0.55, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    } else {
+      SB.shoulderL.rotation.set(-0.45 * spread + flail, 0, 0.85 * spread); SB.elbowL.rotation.set(-0.35, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+      SB.shoulderR.rotation.set(-0.45 * spread - flail, 0, -0.85 * spread); SB.elbowR.rotation.set(-0.35, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    }
     SB.hipL.rotation.set(-0.45 * spread + flail * 0.4, 0, 0); SB.kneeL.rotation.set(0.55 * spread, 0, 0); SB.ankleL.rotation.set(0.15, 0, 0);
     SB.hipR.rotation.set(0.18 * spread - flail * 0.4, 0, 0); SB.kneeR.rotation.set(0.35 * spread, 0, 0); SB.ankleR.rotation.set(0.15, 0, 0);
     return;
   }
 
   if (st.posture === 'crawl') {
+    updateCarriedChestVisual(0);
     const cw = Math.sin(t * 5.8);
     if (!isStick) {
       boxRigGroup.position.set(0, cw * 0.015, 0); boxRigGroup.rotation.set(0, cw * 0.08, 0);
@@ -1876,18 +1984,30 @@ function applyActiveStepRigPose(t, st, traj) {
   const wBounce = Math.abs(wSin) * 0.018;
   const armSwing = wSin * 0.28;
   const legSwing = wSin * 0.40;
+  updateCarriedChestVisual(wBounce);
 
   if (!isStick) {
-    boxRigGroup.position.set(0, wBounce, 0); boxRigGroup.rotation.set(0.05, 0, wSin * 0.035);
+    boxRigGroup.position.set(0, wBounce, 0); boxRigGroup.rotation.set(carrying ? 0.08 : 0.05, 0, wSin * 0.035);
     boxHeadPivot.rotation.set(-0.02, 0, -wSin * 0.025);
-    boxArmLPivot.rotation.set(-armSwing, 0, 0.05); boxArmRPivot.rotation.set(armSwing, 0, -0.05);
+    if (carrying) {
+      boxArmLPivot.rotation.set(-1.35, 0, -0.14);
+      boxArmRPivot.rotation.set(-1.35, 0, 0.14);
+    } else {
+      boxArmLPivot.rotation.set(-armSwing, 0, 0.05);
+      boxArmRPivot.rotation.set(armSwing, 0, -0.05);
+    }
     boxLegLPivot.rotation.set(legSwing, 0, 0); boxLegRPivot.rotation.set(-legSwing, 0, 0);
     return;
   }
   SB.pelvis.position.set(0, 0.38 + wBounce, 0); SB.pelvis.rotation.set(0, wSin * 0.04, wSin * 0.03);
-  SB.chest.rotation.set(0.06, -wSin * 0.05, -wSin * 0.02); SB.neck.rotation.set(-0.02, 0, 0); SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
-  SB.shoulderL.rotation.set(-armSwing, 0, 0.06); SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0); SB.wristL.rotation.set(0, 0, 0);
-  SB.shoulderR.rotation.set(armSwing, 0, -0.06); SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+  SB.chest.rotation.set(carrying ? 0.08 : 0.06, -wSin * 0.05, -wSin * 0.02); SB.neck.rotation.set(-0.02, 0, 0); SB.head.rotation.set(-0.02, 0, -wSin * 0.02);
+  if (carrying) {
+    SB.shoulderL.rotation.set(-1.15, 0, -0.10); SB.elbowL.rotation.set(-0.55, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-1.15, 0, 0.10); SB.elbowR.rotation.set(-0.55, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+  } else {
+    SB.shoulderL.rotation.set(-armSwing, 0, 0.06); SB.elbowL.rotation.set(-0.22 - Math.max(0, armSwing) * 0.18, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(armSwing, 0, -0.06); SB.elbowR.rotation.set(-0.22 - Math.max(0, -armSwing) * 0.18, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+  }
   const kL = 0.10 + Math.max(0, -wSin) * 0.34;
   const kR = 0.10 + Math.max(0, wSin) * 0.34;
   SB.hipL.rotation.set(legSwing - 0.06, 0, 0); SB.kneeL.rotation.set(kL, 0, 0); SB.ankleL.rotation.set(-kL * 0.35, 0, 0);
@@ -1960,6 +2080,7 @@ function updateRobotUnifiedAnimation(t) {
   const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
   const isCrawl = (ROBOT.posture === 'crawl');
   const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
+  const carrying = isRobotCarryingChest();
 
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
@@ -2018,8 +2139,10 @@ function updateRobotUnifiedAnimation(t) {
     armLDX = wave * 0.95 * powFactor; armRDX = cosW * 0.95 * powFactor; legLDX = cosW * 0.85; legRDX = -wave * 0.85;
   }
 
+  updateCarriedChestVisual(carrying ? Math.max(-0.04, dy) : 0);
+
   if (ROBOT.rigType !== 'stick') {
-    boxTool.visible = Boolean(eSpec.tool);
+    boxTool.visible = !carrying && Boolean(eSpec.tool);
     boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
     if (isSwim) {
       const sw = Math.sin(t * 4.5);
@@ -2047,16 +2170,21 @@ function updateRobotUnifiedAnimation(t) {
       return;
     }
     boxRigGroup.position.set(0, Math.max(-0.09, dy), 0);
-    boxRigGroup.rotation.set(bodyRotX * 0.5, bodyRotY, bodyRotZ);
+    boxRigGroup.rotation.set(carrying ? 0.05 : (bodyRotX * 0.5), bodyRotY, bodyRotZ);
     boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
-    boxArmLPivot.rotation.set(p.shLX + armLDX, 0, p.shLZ);
-    boxArmRPivot.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ);
+    if (carrying) {
+      boxArmLPivot.rotation.set(-1.35, 0, -0.14);
+      boxArmRPivot.rotation.set(-1.35, 0, 0.14);
+    } else {
+      boxArmLPivot.rotation.set(p.shLX + armLDX, 0, p.shLZ);
+      boxArmRPivot.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ);
+    }
     boxLegLPivot.rotation.set(p.mode === 'stomp' ? legLDX : (p.hipX * 0.7 + legLDX), 0, 0);
     boxLegRPivot.rotation.set(p.mode === 'stomp' ? legRDX : (p.hipX * 0.7 + legRDX), 0, 0);
     return;
   }
 
-  stickTool.visible = Boolean(eSpec.tool);
+  stickTool.visible = !carrying && Boolean(eSpec.tool);
   if (isSwim) {
     const sw = Math.sin(t * 4.5);
     SB.pelvis.position.set(0, 0.38 + Math.sin(t * 2.6) * 0.03, 0);
@@ -2098,10 +2226,15 @@ function updateRobotUnifiedAnimation(t) {
 
   SB.pelvis.position.set(0, 0.38 + dy, 0);
   SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
-  SB.chest.rotation.set(bodyRotX, bodyRotY * 0.6, bodyRotZ * 0.5);
+  SB.chest.rotation.set(carrying ? 0.06 : bodyRotX, bodyRotY * 0.6, bodyRotZ * 0.5);
   SB.neck.rotation.set(headRotX * 0.4, 0, 0); SB.head.rotation.set(headRotX * 0.6, headRotY, headRotZ);
-  SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ); SB.elbowL.rotation.set(p.elLX, 0, 0); SB.wristL.rotation.set(0, 0, 0);
-  SB.shoulderR.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ); SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0); SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
+  if (carrying) {
+    SB.shoulderL.rotation.set(-1.15, 0, -0.10); SB.elbowL.rotation.set(-0.55, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-1.15, 0, 0.10); SB.elbowR.rotation.set(-0.55, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+  } else {
+    SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ); SB.elbowL.rotation.set(p.elLX, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ); SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0); SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
+  }
 
   const hL = (p.mode === 'stomp' ? legLDX : (p.hipX + legLDX));
   const hR = (p.mode === 'stomp' ? legRDX : (p.hipX + legRDX));
@@ -2148,7 +2281,8 @@ function tryOpenFacilityByTap(clientX, clientY) {
       const chestId = ud.chestId || 'chest_ground_1';
       const ch = (VW && typeof VW.getChests === 'function')
         ? VW.getChests().find(c => c && c.id === chestId) : null;
-      if (ch && ch.opened) {
+      // #4 自動閉蓋後も、一度確認済み(inspected)の宝箱ならタップで中身を見返せる
+      if (ch && (ch.opened || ch.inspected)) {
         if (typeof window.openChestModal === 'function') {
           window.openChestModal(ch.id);
         }
