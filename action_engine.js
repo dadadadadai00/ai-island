@@ -2634,6 +2634,18 @@
         targetName: plan.targetName || ''
       };
     }
+
+    const cellKeySet = new Set(cellsMap.keys());
+    return {
+      cells: Array.from(cellsMap.values()),
+      cellKeySet,
+      xzReachableSet,
+      lines,
+      aiLine
+    };
+  }
+// --- 【action_engine.js 前半 1/2 ここまで】 ---
+
   function buildDigCandidates(mode, px, py, pz, dx, dz, stats) {
     const VW = window.VoxelWorld;
     const list = [];
@@ -4873,13 +4885,4 @@
   AE.handleGameOverReset = handleGameOverReset;
 })();
 
-    const cellKeySet = new Set(cellsMap.keys());
-    return {
-      cells: Array.from(cellsMap.values()),
-      cellKeySet,
-      xzReachableSet,
-      lines,
-      aiLine
-    };
-  }
-// --- 【action_engine.js 前半 1/2 ここまで】 ---
+ 
