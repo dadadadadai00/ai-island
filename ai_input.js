@@ -1,10 +1,9 @@
 // ============================================================================
-// 【新土台 6/6：ai_input.js（#2/#7/#8反映：6ゲージ制限撤廃・新ルール・家＆睡眠限定）】
+// 【新土台 6/6：ai_input.js（#7/#8/#9反映：番号ID化・家/施設分類・30%未満連動消費）】
 // ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
-// ・6ゲージのしきい値制限を全撤廃し、新消費・回復ルールをもとにAI判断へ完全委譲(#7)
-// ・建物「家」の現在地表示と「家の中限定・5ターン睡眠」を反映(#8)
-// ・placeは「持ち物にある物のみ可」を明記(#2)
-// ・thoughtは1人きりの独り言として「〜しよう」「〜してみる」「〜かな」「〜へ向かう」で統一
+// ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・宝箱([C1]〜)・持ち物([I1]〜)へ番号IDを付与(#7/#8)
+// ・6ゲージ30%未満の連動消費(水分/満腹/元気/充実が30未満ごとに体力-1)を明記(#9)
+// ・thoughtに[H1]等の番号が混ざった場合は自動除去し、1人きりの自然な独り言を保つ
 // ・ネタバレゼロ（未発見要素・UNAVAILABLE・計算式・東西南北・絶対座標・過去thoughtなし）
 // ============================================================================
 (function initAiInputModule() {
@@ -33,21 +32,21 @@
 
     REL_DIRS: ['前', '右前', '右', '右後', '後', '左後', '左', '左前', '上', '下', 'なし'],
 
-    // 全行動を「行動ID(効果 / 使える条件)」で統一（6ゲージのしきい値制限は撤廃）
+    // 全行動を「行動ID(効果 / 使える条件)」で統一
     ACTIONS: [
-      'move(移動・ドア入室・退室 / target:なし時はdir方向へ最大n=15歩の直線移動・斜めわき片側が空いていれば斜め15歩可 / 遠くに見える対象をtarget指定すると15歩圏内の最短ルートで向かい、建物は入口到達後に歩数が余っていればそのまま入室可 / 建物内からは正面の出口方向へ1歩外へ出て1ターン消費する)',
+      'move(移動・ドア入室・退室 / target:なし時はdir方向へ最大n=15歩の直線移動・斜めわき片側が空いていれば斜め15歩可 / 遠くに見える対象をtargetに番号または名前で指定すると15歩圏内の最短ルートで向かい、家・施設は入口到達後に歩数が余っていればそのまま入室可 / 室内からは正面の出口方向へ1歩外へ出て1ターン消費・海への着水や段差よじ登りはそこで1ターン終了)',
       'interact(調べる・使う / 手が届く対象のみ・宝箱は蓋を開けて中身確認・保管庫内はtarget:取り出す 土・種 や 取り出す すべて で複数まとめて取り出し可)',
       'dig(掘る / 周囲8マス隣1マスの(土)と表示された方向のみ・斜めも可・(土)がない方向(低い(-1)等)や真下dir:下は空振り・持ち物に空きがあれば回収)',
-      'place(置く・積む・しまう / 持ち物にある物のみ可・地面置きは箱や建物のない空き地方向へtarget:対象名で置く・開いた宝箱の中へ入れる時はtarget:宝箱へ●●を指定・保管庫内はtarget:土・種 や すべて で収納可・抱えている空の宝箱は空き地方向へtarget:宝箱で下ろす・真下は不可)',
-      'pickup(拾う・取り出す・持ち上げる / 開いた宝箱の中身はtarget:すべて等でまとめて取り出し可・空の宝箱を両手で抱えて運ぶ時はtarget:宝箱を指定・足元や周囲8マスの落ち物はtargetに対象名を指定して拾う)',
-      'eat(食べる / 持ち物か周囲8マスに食べ物がある時・空腹+50)',
+      'place(置く・積む・しまう / 持ち物にある物のみ可・地面置きは箱や建物のない空き地方向へtarget:番号または名前で置く・開いた宝箱の中へ入れる時はtarget:宝箱へ●●を指定・保管庫内はtarget:土・種 や すべて で収納可・抱えている空の宝箱は空き地方向へtarget:宝箱で下ろす・真下は不可)',
+      'pickup(拾う・取り出す・持ち上げる / 開いた宝箱の中身はtarget:すべて等でまとめて取り出し可・空の宝箱を両手で抱えて運ぶ時はtarget:宝箱を指定・足元や周囲8マスの落ち物はtargetに番号または名前を指定して拾う)',
+      'eat(食べる / 持ち物か周囲8マスに食べ物がある時・満腹度+50)',
       'drink(飲む / 水ボトルか周囲8マスの湧き水がある時・水ボトル水分+50・湧き水水分+100)',
       'posture(姿勢変更・観察 / targetに立ち・しゃがみ・座り・ジャンプ・観察のいずれか)',
       'throw(投げる / 持ち物をdir方向や凹み・穴空間へ投げ捨てる)',
       'push(押す / 隣1マスの積まれた土や箱など)',
       'play(遊ぶ / いつでも可・充実+1)',
-      'rest(休憩 / 陸地のみ・1ターン消費で体力・元気・充実を各+1回復・マイナス消費なし)',
-      'sleep(眠る / 家の中でのみ可・5ターン固定消費で体力・元気・充実を各+25回復・マイナス消費なし)'
+      'rest(休憩 / 陸地のみ・1ターン消費で体力・元気・充実を各+1回復・基本消費なし)',
+      'sleep(眠る / [H1]自分の家の中でのみ可・5ターン固定消費で体力・元気・充実を各+25回復・基本消費なし)'
     ],
 
     EMOTIONS: ['normal', 'joy', 'anger', 'sad', 'surprise'],
@@ -65,20 +64,53 @@
       wood:         '木',
       oil:          'オイル',
       grass:        '草'
+    },
+
+    ITEM_CODES: {
+      onigiri:      'I1',
+      water_bottle: 'I2',
+      soil:         'I3',
+      gem:          'I4',
+      spring_item:  'I5',
+      seed:         'I6',
+      apple:        'I7',
+      flower:       'I8',
+      stone:        'I9',
+      wood:         'I10',
+      oil:          'I11',
+      grass:        'I12'
+    },
+
+    BUILDING_META: {
+      exchange: { code: 'F1', category: '施設', name: '交換所' },
+      storage:  { code: 'F2', category: '施設', name: '保管庫' },
+      home:     { code: 'H1', category: '家',   name: '自分の家' }
     }
   };
 
   function buildSystemPrompt() {
     return [
       '今の状態・周囲の状況・対象ごとの選択肢(5パターン)・記憶レポートを分析して次の1行動を決め、JSONオブジェクト1個のみ出力する。',
-      '消費・回復ルール: 通常行動は体力・水分・満腹度・元気・充実が各-2、移動は基本-1＋1歩ごとに-1。休憩は1ターンで体力・元気・充実が各+1、睡眠は家の中限定で5ターン固定消費し体力・元気・充実が各+25（休憩・睡眠中はマイナス消費なし）。',
-      '物理ルール: 「遠くに見える」対象にはinteractやpickupが届かないため先にmoveで向かう。moveでtargetに対象名(交換所・保管庫・家・宝箱など)を指定すると15歩圏内の最短ルートで移動し、建物は入口到達後に歩数が余っていればそのまま入室できる（好きな方向へ指定歩数だけ移動したい時はtarget:なしでdirとnを指定する）。斜め移動はわき2マスのうち片側が空いていれば土・建物・宝箱すべて統一で斜め15歩まで進める。段差よじ登りは1段登った時点で1ターン終了する。建物は正面入口やドア側斜め手前から建物方向へmoveすると中に入れ（入室時は自動で出口側を向く）、建物から外へ出る時は正面の出口方向へmoveで1歩出て1ターン消費する（外へ出てから次のターンで自由に移動する）。宝箱はinteractで蓋を開けて中身確認し、pickupでまとめて取り出せる。宝箱は中身を出し入れすると自動で蓋が閉じる。宝箱の上は土の段差と同じようにmoveでよじ登れる。空っぽの宝箱だけはpickup(target:宝箱)で両手で抱えて運べ、抱えている間は平らな歩行・下り・空き地へplace(target:宝箱)で下ろす・観察のみできる。placeは持ち物にある物のみ可（落ちている物は先にpickupで拾う）。宝箱がある方向へ通常の地面置きはできないため、地面に置く時は箱のない空き地方向を選ぶ（開いた宝箱の中へしまう時だけtarget:宝箱へ●●を指定する）。土は周囲8マス(前/右前/右/右後/後/左後/左/左前)で(土)が付いている地面や段差のみdigで掘れる。(土)が付いていない方向(低い(-1)や空の箱など)をdigしても空振りになる。自分の真下はdigもplaceも不可。1段掘った穴(低い(-1))へmoveで降りて周囲8マスの(土)を掘れば、2段目以降も階段状に掘り進めて戻れる（1ターン内で降りた後にそのまま上り段差へ登ることはできず、穴の底で止まる）。保管庫ではtargetに複数名(例:土・種)や「すべて」を指定して1回でまとめて出し入れできる。同じ失敗や、同じ行動・物の出し入れ・往復を繰り返さない。',
+      '建物の分類と番号: 建物は「家（住む・眠る場所：[H1]自分の家）」と「施設（お店や利用する場所：[F1]交換所・[F2]保管庫）」に分かれる。家・施設・宝箱([C1]等)・持ち物([I1]等)には番号が付く。targetには番号(例:H1・F2・I1)でも正確な名前(例:自分の家・保管庫・おにぎり)でも指定できる。',
+      '消費・回復ルール: 通常行動は体力・水分・満腹度・元気・充実が各-2、移動は基本-1＋1歩ごとに-1。さらに水分・満腹度・元気・充実のうち30未満(29以下)の項目が1つあるごとに毎ターン体力が追加で-1（最大-4）減る。休憩は1ターンで体力・元気・充実が各+1、睡眠は[H1]自分の家の中限定で5ターン固定消費し体力・元気・充実が各+25（休憩・睡眠中の基本消費はなし。30未満連動の体力-1は発生する）。',
+      '物理ルール: 「遠くに見える」対象にはinteractやpickupが届かないため先にmoveで向かう。moveでtargetに対象の番号や名前([F1]交換所・[F2]保管庫・[H1]自分の家・[C1]宝箱など)を指定すると15歩圏内の最短ルートで移動し、家・施設は入口到達後に歩数が余っていればそのまま入室できる（好きな方向へ指定歩数だけ移動したい時はtarget:なしでdirとnを指定する）。斜め移動はわき2マスのうち片側が空いていれば土・家・施設・宝箱すべて統一で斜め15歩まで進める。段差よじ登りや海への着水はそこで1ターン終了する。家・施設は正面入口やドア側斜め手前から入口方向へmoveすると中に入れ（入室時は自動で出口側を向く）、室内から外へ出る時は正面の出口方向へmoveで1歩出て1ターン消費する（外へ出てから次のターンで目的地へ移動する。出た直後に理由なく同じ室内へ戻らない）。宝箱はinteractで蓋を開けて中身確認し、pickupでまとめて取り出せる。宝箱は中身を出し入れすると自動で蓋が閉じる。宝箱の上は土の段差と同じようにmoveでよじ登れる。空っぽの宝箱だけはpickup(target:宝箱)で両手で抱えて運べ、抱えている間は平らな歩行・下り・空き地へplace(target:宝箱)で下ろす・観察のみできる。placeは持ち物にある物のみ可（落ちている物は先にpickupで拾う）。宝箱がある方向へ通常の地面置きはできないため、地面に置く時は箱のない空き地方向を選ぶ（開いた宝箱の中へしまう時だけtarget:宝箱へ●●を指定する）。土は周囲8マスで(土)が付いている地面や段差のみdigで掘れる。(土)が付いていない方向(低い(-1)や空の箱など)をdigしても空振りになる。自分の真下はdigもplaceも不可。1段掘った穴(低い(-1))へmoveで降りて周囲8マスの(土)を掘れば、2段目以降も階段状に掘り進めて戻れる（1ターン内で降りた後にそのまま上り段差へ登ることはできず、穴の底で止まる）。[F2]保管庫の中ではtargetに複数名(例:土・種)や「すべて」を指定して1回でまとめて出し入れできる。同じ失敗や、同じ行動・物の出し入れ・往復を繰り返さない。',
       '方角はすべて自分から見た相対方向（前/右前/右/右後/後/左後/左/左前/上/下/なし）で選ぶ。',
       '使えるaction: ' + INPUT_CONFIG.ACTIONS.join(' / '),
       'emotionは5種から選ぶ: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)',
-      'thoughtの書き方: 40文字以内のシンプルな日本語で、島に1人きりの自分の独り言（心のつぶやき）として書く。行動前のつぶやきなので「〜しよう」「〜してみる」「〜かな」「〜へ向かう」で書き、完了形（「〜した」）は使わない。誰かに話しかけたり誘ったりする語尾（「〜ね」「〜よ」「〜だよ」「〜しようね」「〜入ろうよ」）は禁止。歩数（「1歩」「2歩」「11歩」など）は書かない。建物名や持ち物の名前（交換所・保管庫・家・宝箱・おにぎり・水ボトル・種・土など）は別の言葉（「貯蔵庫」など）に言い換えず、そのまま使う。「リソース」「アイテム」「収集」「効率」などの硬い言葉やカタカナ語も使わない。宝箱の中へ物を入れる時は「宝箱の中に●●を入れてみる」のように書く（宝箱がある方向を「前の土に置く」と書かない）。良い例：「右前の種を拾ってみる」「左へ進んで保管庫へ向かう」「家に入って眠ろうかな」「右前の土を掘ってみよう」「宝箱の中におにぎりを入れてみる」。[いま覚えたこと]がある時は先頭に「●●のルールを覚えた！」や「●●の商品を覚えた！」を短く繋げる。休憩は「ひと休みして元気をととのえよう」、睡眠は「家でぐっすり眠ろう」、食事は「お腹をみたそう」、飲水は「のどをうるおそう」、交換は「集めた土を交換所へ持って行こう」と書く。',
-      '出力JSON形式: {"action":"行動ID","dir":"相対方向","n":1,"target":"対象名またはなし","emotion":"normal","thought":"40文字以内の短い独り言のみ"}'
+      'thoughtの書き方: 40文字以内のシンプルな日本語で、島に1人きりの自分の独り言（心のつぶやき）として書く。行動前のつぶやきなので「〜しよう」「〜してみる」「〜かな」「〜へ向かう」で書き、完了形（「〜した」）は使わない。誰かに話しかけたり誘ったりする語尾（「〜ね」「〜よ」「〜だよ」「〜しようね」「〜入ろうよ」）は禁止。歩数（「1歩」「2歩」「11歩」など）や番号（「[H1]」「[F2]」「[I1]」など）は書かない。家・施設・持ち物の名前（自分の家・交換所・保管庫・宝箱・おにぎり・水ボトル・種・土など）は別の言葉（「貯蔵庫」など）に言い換えず、正確な名前をそのまま使う。「リソース」「アイテム」「収集」「効率」などの硬い言葉やカタカナ語も使わない。宝箱の中へ物を入れる時は「宝箱の中に●●を入れてみる」のように書く（宝箱がある方向を「前の土に置く」と書かない）。良い例：「右前の種を拾ってみる」「左へ進んで保管庫へ向かう」「自分の家に入って眠ろうかな」「右前の土を掘ってみよう」「宝箱の中におにぎりを入れてみる」。[いま覚えたこと]がある時は先頭に「●●のルールを覚えた！」や「●●の商品を覚えた！」を短く繋げる。休憩は「ひと休みして元気をととのえよう」、睡眠は「自分の家でぐっすり眠ろう」、食事は「お腹をみたそう」、飲水は「のどをうるおそう」、交換は「集めた土を交換所へ持って行こう」と書く。',
+      '出力JSON形式: {"action":"行動ID","dir":"相対方向","n":1,"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40文字以内の短い独り言のみ"}'
     ].join('\n');
+  }
+
+  function resolveBuildingDisplayLabel(insideId) {
+    const fallback = INPUT_CONFIG.BUILDING_META[insideId] || { code: '', category: '建物', name: '建物' };
+    const vwBld = (window.VoxelWorld && Array.isArray(window.VoxelWorld.BUILDINGS))
+      ? window.VoxelWorld.BUILDINGS.find(b => b && b.id === insideId)
+      : null;
+    const code = (vwBld && vwBld.code) ? vwBld.code : fallback.code;
+    const category = (vwBld && vwBld.category) ? vwBld.category : fallback.category;
+    const name = (vwBld && vwBld.name) ? vwBld.name : fallback.name;
+    return code ? `${category}[${code}]${name}` : `${category}${name}`;
   }
 
   function getTimeAndPostureLine() {
@@ -105,13 +137,7 @@
     const insideId = (aeSt && aeSt.insideBuildingId) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
     let placeSuffix = '';
     if (insideId) {
-      const vwBld = (window.VoxelWorld && Array.isArray(window.VoxelWorld.BUILDINGS))
-        ? window.VoxelWorld.BUILDINGS.find(b => b && b.id === insideId)
-        : null;
-      const bName = (vwBld && vwBld.name)
-        ? vwBld.name
-        : (insideId === 'exchange' ? '交換所' : (insideId === 'storage' ? '保管庫' : (insideId === 'home' ? '家' : '建物')));
-      placeSuffix = ` / 場所:${bName}の中`;
+      placeSuffix = ` / 場所:${resolveBuildingDisplayLabel(insideId)}の中`;
     }
     const carrySuffix = (aeSt && aeSt.carriedChest) ? ' / 両手:空の宝箱を抱えている' : '';
     return `[時間と姿勢] ${day}日目 ${slotName} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
@@ -132,13 +158,20 @@
     const g = (typeof life !== 'undefined' && life) ? life : {};
     const L = INPUT_CONFIG.GAUGE_LABELS;
     const v = (val, defVal) => Math.max(0, Math.min(100, Math.round(Number.isFinite(Number(val)) ? Number(val) : defVal)));
+    const health = v(g.health, 100);
+    const thirst = v(g.thirst, 100);
+    const hunger = v(g.hunger, 100);
+    const energy = v(g.energy, 100);
+    const fulfillment = v(g.fulfillment, 60);
+    const lowCount = [thirst, hunger, energy, fulfillment].filter(x => x < 30).length;
+    const drainNote = lowCount > 0 ? ` (※30未満×${lowCount}で毎ターン体力追加-${lowCount})` : '';
     return [
       '[体の状態]',
-      `${L.health}:${v(g.health, 100)}`,
-      `${L.thirst}:${v(g.thirst, 100)}`,
-      `${L.hunger}:${v(g.hunger, 100)}`,
-      `${L.energy}:${v(g.energy, 100)}`,
-      `${L.fulfillment}:${v(g.fulfillment, 60)}`
+      `${L.health}:${health}`,
+      `${L.thirst}:${thirst}`,
+      `${L.hunger}:${hunger}`,
+      `${L.energy}:${energy}`,
+      `${L.fulfillment}:${fulfillment}${drainNote}`
     ].join(' ');
   }
 
@@ -168,7 +201,8 @@
     });
     const entries = Object.keys(totals).map(id => {
       const name = INPUT_CONFIG.ITEM_LABELS[id] || id;
-      return `${name}×${totals[id]}`;
+      const code = INPUT_CONFIG.ITEM_CODES[id];
+      return code ? `[${code}]${name}×${totals[id]}` : `${name}×${totals[id]}`;
     });
     return `[持ち物] ${entries.length ? entries.join(', ') : 'なし'}`;
   }
@@ -351,6 +385,15 @@
     return jpMap[String(rawEmotion || '').trim()] || 'normal';
   }
 
+  function sanitizeThoughtText(rawThought) {
+    const cleaned = String(rawThought || '')
+      .replace(/\[[A-Za-z]\d+\]\s*/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
+    return cleaned || '……';
+  }
+
   function normalizeDecision(raw) {
     const obj = (raw && typeof raw === 'object') ? raw : {};
     const action = normalizeAction(obj.action);
@@ -360,7 +403,7 @@
     const n = Number.isFinite(rawN) ? Math.max(1, Math.min(maxN, Math.round(rawN))) : 1;
     const target = String(obj.target || 'なし').trim() || 'なし';
     const emotion = normalizeEmotion(obj.emotion);
-    const thought = String(obj.thought || '').replace(/\s+/g, ' ').trim().slice(0, 60) || '……';
+    const thought = sanitizeThoughtText(obj.thought);
     return { action, dir, n, target, emotion, thought };
   }
 
