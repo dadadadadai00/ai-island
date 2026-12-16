@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（#7/#8反映：番号ID化・家/施設分類・データ一元化）】
-// ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列）
-// ・大分類を「家([H1]自分の家)」と「施設([F1]交換所・[F2]保管庫)」へ整理し定義を一元化(#8)
-// ・家・施設([H1]/[F1]/[F2])・宝箱([C1]〜[C6])・持ち物([I1]〜[I12])へ番号IDを統一付与(#7)
-// ・岩盤と外周保護壁なし：地下1〜5層すべて掘削可能／底辺(y=-25)より下は底抜け空間(VOID_Y=-26)
-// ・地下1〜5層の各中央に宝箱各1個配置（宝石価値：5層100 / 4層80 / 3層50 / 2層30 / 1層10点）
-// ・hasLineOfSight を3Dセル遮蔽＋isChestExposed で埋蔵宝箱の透視を防止
+// 【新土台 1/6：voxel_world.js（#1/#3反映：宝箱横4方向判定・気球[V1]追加）】
+// ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列：計31,250個）
+// ・地上エリア第1層(y:0..24 / 15,625個) ＋ 地下エリア第1層(y:-25..-1 / 15,625個)
+// ・大分類を「家([H1]自分の家)」「施設([F1]交換所・[F2]保管庫)」「乗り物([V1]気球)」で一元管理
+// ・気球([V1])は1×1×1の入室移動型(noGravity:true)・moveBuildingToで第1層全域を空中移動可能(#3)
+// ・宝箱操作用の横4方向(同高度)判定 isHorizAdjacent4 / findAdjacentChests4 を追加(#1)
+// ・岩盤と外周保護壁なし：底辺(y=-25)より下は底抜け空間(VOID_Y=-26)
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -13,7 +13,7 @@
   const CONST = VW.CONST = {
     SUB_SIZE: 0.20,
     MIN_X: -10, MAX_X: 14, // 25分割（5×5大ブロック）
-    MIN_Y: -25, MAX_Y: 24, // 50分割（地下5層 -25..-1 / 地上5段 0..24）
+    MIN_Y: -25, MAX_Y: 24, // 50分割（地下第1層 -25..-1 / 地上第1層 0..24）
     MIN_Z: -10, MAX_Z: 14, // 25分割（5×5大ブロック）
     VOID_Y: -26,           // 底辺(-25)を突き抜けた先の底抜け空間
     SIZE_X: 25,
@@ -24,20 +24,20 @@
     SEA_SURFACE_Y: -2,
     BLOCK: {
       AIR:        0,
-      GRASS_TOP:  1,  // 地下1層(y=-1)
-      GRASS_MID:  2,  // 地下1層(y=-2)
-      SOIL:       3,  // 地下1層(y=-3..-5)
-      WET_1:      4,  // 地下2層(y=-6..-10)
-      WET_2:      5,  // 地下3層(y=-11..-15)
-      WET_3:      6,  // 地下4層(y=-16..-20)
+      GRASS_TOP:  1,  // 地下1段目(y=-1)
+      GRASS_MID:  2,  // 地下1段目(y=-2)
+      SOIL:       3,  // 地下1段目(y=-3..-5)
+      WET_1:      4,  // 地下2段目(y=-6..-10)
+      WET_2:      5,  // 地下3段目(y=-11..-15)
+      WET_3:      6,  // 地下4段目(y=-16..-20)
       BEDROCK:    7,  // 互換予約（未使用）
       LOOSE_SOIL: 8,  // 掘って散らばった／積んだ土
-      BUILDING:   9,  // 建物（家・施設・1×1×1・入室型）
+      BUILDING:   9,  // 建物（家・施設・乗り物・1×1×1・入室型）
       GEM:        10, // 互換予約（宝石は宝箱配置へ統一）
       SPRING:     11, // 設置型1×1×1湧き水
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
-      CHEST:      13, // 宝箱グループ（1×1×1・6面外接アクセス・よじ登り＆運搬対応）
-      WET_4:      14  // 地下5層(y=-21..-25・掘削可能)
+      CHEST:      13, // 宝箱グループ（1×1×1・よじ登り＆運搬対応・操作は横4方向）
+      WET_4:      14  // 地下5段目(y=-21..-25・掘削可能)
     },
     BLOCK_COLOR: {
       1:  0xa7f3d0,
@@ -57,7 +57,7 @@
     }
   };
 
-  // #7 アイテム番号・名称の一元カタログ（ai_input.js / action_engine.js 共通参照）
+  // アイテム番号・名称の一元カタログ（ai_input.js / action_engine.js 共通参照）
   const ITEM_CATALOG = VW.ITEM_CATALOG = [
     { id: 'onigiri',      code: 'I1',  name: 'おにぎり' },
     { id: 'water_bottle', code: 'I2',  name: '水ボトル' },
@@ -92,18 +92,21 @@
   const DEFAULT_BUILDING_POS = {
     exchange: { x: -8, y: 0, z: 2 },
     storage:  { x: -8, y: 0, z: 0 },
-    home:     { x: -8, y: 0, z: -2 }
+    home:     { x: -8, y: 0, z: -2 },
+    balloon:  { x: -2, y: 0, z: 2 }
   };
 
   const SIGN_SPOT = VW.SIGN_SPOT = { x: DEFAULT_SIGN_POS.x, y: DEFAULT_SIGN_POS.y, z: DEFAULT_SIGN_POS.z };
 
-  // #7/#8 建物定義（大分類：施設[F#] / 家[H#]・1×1×1統一・entrances配列で出入口面を共通定義）
+  // 建物定義（大分類：施設[F#] / 家[H#] / 乗り物[V#]・1×1×1統一）
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
     code: 'F1',
     category: '施設',
     group: 'building',
     accessType: 'enter',
+    isVehicle: false,
+    noGravity: false,
     icon: '🏪',
     name: '交換所',
     aliases: ['交換所', 'お店', 'F1'],
@@ -125,6 +128,8 @@
     category: '施設',
     group: 'building',
     accessType: 'enter',
+    isVehicle: false,
+    noGravity: false,
     icon: '📦',
     name: '保管庫',
     aliases: ['保管庫', '倉庫', '貯蔵庫', 'F2'],
@@ -145,6 +150,8 @@
     category: '家',
     group: 'building',
     accessType: 'enter',
+    isVehicle: false,
+    noGravity: false,
     icon: '🏠',
     name: '自分の家',
     aliases: ['自分の家', '家', '自宅', 'おうち', 'H1'],
@@ -159,7 +166,30 @@
     fallenOut: false
   };
 
-  const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT, HOME_SPOT];
+  // #3 テスト用「気球」（1×1×1・建物同様の入室移動型・空中浮遊するため重力落下なし）
+  const BALLOON_SPOT = VW.BALLOON_SPOT = {
+    id: 'balloon',
+    code: 'V1',
+    category: '乗り物',
+    group: 'building',
+    accessType: 'enter',
+    isVehicle: true,
+    noGravity: true,
+    icon: '🎈',
+    name: '気球',
+    aliases: ['気球', 'バルーン', 'V1'],
+    x: DEFAULT_BUILDING_POS.balloon.x,
+    y: DEFAULT_BUILDING_POS.balloon.y,
+    z: DEFAULT_BUILDING_POS.balloon.z,
+    wRank: 1,
+    baseY: DEFAULT_BUILDING_POS.balloon.y,
+    roofH: 1,
+    entrances: ['E'],
+    frontDir: 'E',
+    fallenOut: false
+  };
+
+  const BUILDINGS = VW.BUILDINGS = [EXCHANGE_SPOT, STORAGE_SPOT, HOME_SPOT, BALLOON_SPOT];
 
   const DEFAULT_CHEST_CODES = {
     chest_ground_1: 'C1',
@@ -170,7 +200,7 @@
     chest_ug_5: 'C6'
   };
 
-  // 宝箱グループ：地上テスト用1個([C1]) ＋ 地下1〜5層の中央各1個([C2]〜[C6])
+  // 宝箱グループ：地上テスト用1個([C1]) ＋ 地下1〜5段の中央各1個([C2]〜[C6])
   function createDefaultChests() {
     return [
       {
@@ -178,7 +208,7 @@
         code: 'C1',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent6',
+        accessType: 'adjacent4',
         icon: '🧰',
         name: '宝箱',
         layer: 0,
@@ -195,7 +225,7 @@
         code: 'C2',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent6',
+        accessType: 'adjacent4',
         icon: '🧰',
         name: '宝箱',
         layer: 1,
@@ -212,7 +242,7 @@
         code: 'C3',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent6',
+        accessType: 'adjacent4',
         icon: '🧰',
         name: '宝箱',
         layer: 2,
@@ -229,7 +259,7 @@
         code: 'C4',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent6',
+        accessType: 'adjacent4',
         icon: '🧰',
         name: '宝箱',
         layer: 3,
@@ -246,7 +276,7 @@
         code: 'C5',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent6',
+        accessType: 'adjacent4',
         icon: '🧰',
         name: '宝箱',
         layer: 4,
@@ -263,7 +293,7 @@
         code: 'C6',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent6',
+        accessType: 'adjacent4',
         icon: '🧰',
         name: '宝箱',
         layer: 5,
@@ -281,7 +311,7 @@
   VW.items = [];
   VW.chests = createDefaultChests();
 
-  // --- #7/#8 番号ID・名称の共通検索＆表記ヘルパー ---
+  // --- 番号ID・名称の共通検索＆表記ヘルパー ---
   function normalizeCodeToken(raw) {
     return String(raw || '').trim().replace(/^\[|\]$/g, '').toUpperCase();
   }
@@ -324,7 +354,6 @@
     const raw = String(rawTarget || '').trim();
     if (!raw || raw === 'なし') return null;
     const upper = raw.toUpperCase();
-    // 1. 番号コード完全/ブラケット一致を最優先
     for (let i = 0; i < BUILDINGS.length; i++) {
       const b = BUILDINGS[i];
       if (!b || b.fallenOut) continue;
@@ -333,7 +362,6 @@
         return b;
       }
     }
-    // 2. 正確な名前・エイリアス一致
     for (let i = 0; i < BUILDINGS.length; i++) {
       const b = BUILDINGS[i];
       if (!b || b.fallenOut) continue;
@@ -472,7 +500,7 @@
     };
   }
 
-  // --- 6面隣接判定（東西南北・上下のみ許可、斜め禁止） ---
+  // --- 隣接判定（6面＝上下左右前後 ／ 横4面＝同じ高さの前後左右のみ） ---
   function isFaceAdjacent6(ax, ay, az, bx, by, bz) {
     const d = Math.abs(Math.round(ax) - Math.round(bx))
       + Math.abs(Math.round(ay) - Math.round(by))
@@ -480,7 +508,15 @@
     return d === 1;
   }
 
-  // --- 建物（家・施設・入室型）の座標・ドア面判定ヘルパー ---
+  // #1 宝箱操作用：同じ高さの横4方向（前後左右）のみ許可（真上・真下は不可）
+  function isHorizAdjacent4(ax, ay, az, bx, by, bz) {
+    if (Math.round(ay) !== Math.round(by)) return false;
+    const d = Math.abs(Math.round(ax) - Math.round(bx))
+      + Math.abs(Math.round(az) - Math.round(bz));
+    return d === 1;
+  }
+
+  // --- 建物（家・施設・乗り物）の座標・ドア面判定＆移動ヘルパー ---
   function getBuildingAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     for (let i = 0; i < BUILDINGS.length; i++) {
@@ -496,6 +532,25 @@
     const b = getBuildingAt(x, y, z);
     if (!b) return false;
     return spot ? (b.id === spot.id) : true;
+  }
+
+  // #3 移動可能な建物（気球など）を第1層全域の空きセルへ移動させる
+  function moveBuildingTo(bld, nx, ny, nz) {
+    if (!bld || bld.fallenOut) return false;
+    const ix = Math.round(nx), iy = Math.round(ny), iz = Math.round(nz);
+    if (!inBounds(ix, iy, iz)) return false;
+    const ox = Math.round(bld.x);
+    const oy = Math.round(Number.isFinite(bld.y) ? bld.y : (bld.baseY || 0));
+    const oz = Math.round(bld.z);
+    if (ix === ox && iy === oy && iz === oz) return true;
+    if (isSolid(ix, iy, iz)) return false;
+    if (get(ox, oy, oz) === B.BUILDING) set(ox, oy, oz, B.AIR);
+    bld.x = ix;
+    bld.y = iy;
+    bld.baseY = iy;
+    bld.z = iz;
+    set(ix, iy, iz, B.BUILDING);
+    return true;
   }
 
   function isAtBuildingEntrance(x, y, z, spot) {
@@ -580,6 +635,11 @@
     return getChests().filter(c => c && isFaceAdjacent6(x, y, z, c.x, c.y, c.z));
   }
 
+  // #1 同じ高さの横4方向にある宝箱のみ取得（開閉・入出庫・持ち上げ専用）
+  function findAdjacentChests4(x, y, z) {
+    return getChests().filter(c => c && isHorizAdjacent4(x, y, z, c.x, c.y, c.z));
+  }
+
   function takeChestOut(chestId) {
     if (!chestId || !Array.isArray(VW.chests)) return null;
     const idx = VW.chests.findIndex(c => c && c.id === chestId);
@@ -602,7 +662,7 @@
       code: base.code || DEFAULT_CHEST_CODES[base.id] || `C${VW.chests.length + 1}`,
       kind: String(base.kind || 'chest'),
       group: 'container',
-      accessType: 'adjacent6',
+      accessType: 'adjacent4',
       icon: String(base.icon || '🧰'),
       name: '宝箱',
       layer: Number.isFinite(Number(base.layer)) ? Math.round(Number(base.layer)) : 0,
@@ -745,7 +805,8 @@
 
       for (let i = 0; i < BUILDINGS.length; i++) {
         const b = BUILDINGS[i];
-        if (!b || b.fallenOut) continue;
+        // 気球など noGravity:true の乗り物は空中で浮遊を維持する
+        if (!b || b.fallenOut || b.noGravity) continue;
         const curY = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
         if (curY >= CONST.MIN_Y && !isSolid(b.x, curY - 1, b.z)) {
           if (!bStartY.has(b.id)) bStartY.set(b.id, curY);
@@ -968,6 +1029,8 @@
         category: b.category,
         group: b.group,
         accessType: b.accessType,
+        isVehicle: Boolean(b.isVehicle),
+        noGravity: Boolean(b.noGravity),
         icon: b.icon,
         name: b.name,
         x: b.x,
@@ -1039,6 +1102,7 @@
     VW.chests.forEach((c, idx) => {
       if (!c) return;
       c.name = '宝箱';
+      c.accessType = 'adjacent4';
       ensureChestCode(c, idx);
       c.y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(c.y) || 0)));
       set(c.x, c.y, c.z, B.CHEST);
@@ -1063,6 +1127,12 @@
     HOME_SPOT.baseY = DEFAULT_BUILDING_POS.home.y;
     HOME_SPOT.z = DEFAULT_BUILDING_POS.home.z;
     HOME_SPOT.fallenOut = false;
+
+    BALLOON_SPOT.x = DEFAULT_BUILDING_POS.balloon.x;
+    BALLOON_SPOT.y = DEFAULT_BUILDING_POS.balloon.y;
+    BALLOON_SPOT.baseY = DEFAULT_BUILDING_POS.balloon.y;
+    BALLOON_SPOT.z = DEFAULT_BUILDING_POS.balloon.z;
+    BALLOON_SPOT.fallenOut = false;
 
     SIGN_SPOT.x = DEFAULT_SIGN_POS.x;
     SIGN_SPOT.y = DEFAULT_SIGN_POS.y;
@@ -1134,7 +1204,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 10,
+      v: 11,
       rle,
       buildings: BUILDINGS.map(b => ({
         id: b.id,
@@ -1202,7 +1272,7 @@
           code: c.code || DEFAULT_CHEST_CODES[c.id] || `C${idx + 1}`,
           kind: String(c.kind || 'chest'),
           group: 'container',
-          accessType: 'adjacent6',
+          accessType: 'adjacent4',
           icon: String(c.icon || '🧰'),
           name: '宝箱',
           layer: Number.isFinite(Number(c.layer)) ? Math.round(Number(c.layer)) : 0,
@@ -1265,8 +1335,10 @@
   VW.getDirNameBetween = getDirNameBetween;
   VW.getFrontEdgeOffset = getFrontEdgeOffset;
   VW.isFaceAdjacent6 = isFaceAdjacent6;
+  VW.isHorizAdjacent4 = isHorizAdjacent4;
   VW.getBuildingAt = getBuildingAt;
   VW.isInsideBuilding = isInsideBuilding;
+  VW.moveBuildingTo = moveBuildingTo;
   VW.isAtBuildingEntrance = isAtBuildingEntrance;
   VW.isAtBuildingDiagonalEntrance = isAtBuildingDiagonalEntrance;
   VW.isAtFacilityFront = isAtFacilityFront;
@@ -1276,6 +1348,7 @@
   VW.getChestAt = getChestAt;
   VW.isChestExposed = isChestExposed;
   VW.findAdjacentChests6 = findAdjacentChests6;
+  VW.findAdjacentChests4 = findAdjacentChests4;
   VW.takeChestOut = takeChestOut;
   VW.placeChestAt = placeChestAt;
   VW.get = get;
