@@ -1,13 +1,10 @@
 // ============================================================================
-// 【新土台 2/2：world.js（#8反映：建物「家(🏠)」3D描画＆家の中睡眠💤吹き出し対応）】
-// ・交換所・保管庫・家を1×1×1サイズへ統一し、底落ち(fallenOut)時は3D描画を非表示
-// ・6面対応の統一ドアデザイン(attachUnifiedEntrance)でentrances配列どおりに自動描画
-// ・建物グループ入室中(insideBuildingId)はキャラを非表示（退室で再表示）
-// ・宝箱(1×1×1)：地上1個＋地下1〜5層中央5個を座標連動描画・確認済みタップで横5枠表示
-// ・空の宝箱を運搬中(carriedChest)はキャラが両手で宝箱を抱えた見た目＆専用ポーズで表示
-// ・頭上吹き出し：AI思考宣言・睡眠💤/休憩🍵とも建物入室中も表示・ラインより常に最前面
-// ・行動範囲の可視化トグルON時：到達外の地面暗転＋8方向/天地(上下斜め含む)ライン(緑/黄/赤)
-//   ＋AI(API)選択移動ルート(直線・分岐折れ線)の単色半透明ラインを重ね表示
+// 【新土台 2/2：world.js（#2/#3/#5/#8反映：室内キューブ・全範囲デバッグ・用語統一）】
+// ・施設(交換所・保管庫)と家(自分の家)を1×1×1サイズへ統一し、底落ち時は非表示
+// ・キャラ視点で入室中は該当外観を隠し、シンプルなキューブ室内＋四角い出入口を表示(#2)
+// ・1ターン15歩の全到達範囲＆移動不可範囲のデバッグ視覚化を設定ページへ追加(デフォルトOFF/#5)
+// ・既存の2ライン(安全緑/注意黄/危険赤＋AI選択ルート)はそのまま維持(#3)
+// ・頭上吹き出し(AI思考・睡眠💤/休憩🍵)は入室中も屋根上へ最前面表示
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -28,6 +25,20 @@ let fpvYawOffset = 0, fpvPitch = -0.04, fpvZoomFactor = 1.0;
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let healthFlashTimer = null;
+
+// #5 1ターン全範囲＋移動不可デバッグ表示フラグ（デフォルトOFF）
+let fullRangeDebugEnabled = false;
+window.isFullRangeDebugEnabled = function() {
+  return Boolean(fullRangeDebugEnabled);
+};
+window.setFullRangeDebugEnabled = function(flag) {
+  fullRangeDebugEnabled = Boolean(flag);
+  const cb = document.getElementById('setting-debug-full-range');
+  if (cb && cb.checked !== fullRangeDebugEnabled) cb.checked = fullRangeDebugEnabled;
+  if (typeof updateReachableRangeVisual === 'function') {
+    updateReachableRangeVisual(true);
+  }
+};
 
 // 人間用3Dラベル管理（AIカメラ撮影時のみ非表示にする）
 let humanLabelSprites = [];
@@ -74,22 +85,36 @@ function smooth01(x) {
   return t * t * (3 - 2 * t);
 }
 
-// #4 空の宝箱を両手で抱えて運んでいるか判定
 function isRobotCarryingChest() {
   if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.carriedChest) return true;
   if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.carriedChest) return true;
   return false;
 }
 
-// キャラが建物内（非表示対象）にいるかを判定
+function getCurrentInsideBuildingId() {
+  if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.insideBuildingId) {
+    return window.ActionEngine.state.insideBuildingId;
+  }
+  if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) {
+    return ROBOT.insideBuildingId;
+  }
+  if (window.VoxelWorld && typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos
+      && !(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater)) {
+    const b = (typeof window.VoxelWorld.getBuildingAt === 'function')
+      ? window.VoxelWorld.getBuildingAt(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z)
+      : null;
+    if (b && b.id) return b.id;
+  }
+  return null;
+}
+
 function isRobotHiddenInsideBuilding(stepObj = null, stepU = 1) {
   if (stepObj) {
     if (stepObj.stepKind === 'enter_building') return stepU >= 0.72;
     if (stepObj.stepKind === 'exit_building') return stepU < 0.25;
     return false;
   }
-  if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) return true;
-  if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.insideBuildingId) return true;
+  if (getCurrentInsideBuildingId()) return true;
   if (window.VoxelWorld && typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos
       && !(window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater)) {
     return Boolean(window.VoxelWorld.isInsideBuilding(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z));
@@ -340,6 +365,7 @@ function startNextQueuedStep() {
       scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
     }
     if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true);
+    cameraDirty = true;
     return false;
   }
 
@@ -437,7 +463,6 @@ window.playRobotTurnMotion = function(opts = {}) {
   scheduleEmotionRevertToNormal(holdMs, keepEmotion);
 };
 
-// #3 正面の障害物を少しよけて斜め前方へ進むための曲線オフセット
 function getDiagonalDodgeOffset(st, u) {
   if (!st || !Number.isFinite(st.dodgeWX) || !Number.isFinite(st.dodgeWZ)) {
     return { ox: 0, oz: 0 };
@@ -658,7 +683,7 @@ window.WORLD_LIGHTING = {
 };
 
 // ============================================================================
-// 【単一ボクセル描画メッシュ＆行動範囲ライン可視化】
+// 【単一ボクセル描画メッシュ＆行動範囲・デバッグ可視化】
 // ============================================================================
 const MAX_SUB_INSTANCES = 24000;
 const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
@@ -678,17 +703,20 @@ translucentSubMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 translucentSubMesh.visible = false;
 scene.add(translucentSubMesh);
 
-// #2 親グループのrenderOrderは0のままにし、吹き出し(renderOrder:999)が常に最前面に来るようにする
 const rangeOverlayGroup = new THREE.Group();
 rangeOverlayGroup.visible = false;
 scene.add(rangeOverlayGroup);
 
 const rangeLineUnitGeo = new THREE.BoxGeometry(1, 1, 1);
+const rangeTileUnitGeo = new THREE.BoxGeometry(0.175, 0.008, 0.175);
 const rangeTierMats = {
-  green: new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.92, depthWrite: false }),
+  green:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.92, depthWrite: false }),
   yellow: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.94, depthWrite: false }),
-  red: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.94, depthWrite: false }),
-  ai: new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.70, depthWrite: false })
+  red:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.94, depthWrite: false }),
+  ai:     new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.72, depthWrite: false }),
+  debugReachWater: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.62, depthWrite: false }),
+  debugReachLand:  new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.36, depthWrite: false }),
+  debugBlocked:    new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.64, depthWrite: false })
 };
 const rangeVecA = new THREE.Vector3();
 const rangeVecB = new THREE.Vector3();
@@ -799,7 +827,7 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 交換所（1×1×1統一・底落ち時は非表示） ---
+// --- 施設：交換所（1×1×1統一・底落ち時は非表示） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
@@ -835,7 +863,7 @@ function buildExchangeSpot() {
   exchangeSpotGroup.add(g);
 }
 
-// --- 保管庫（1×1×1統一・底落ち時は非表示） ---
+// --- 施設：保管庫（1×1×1統一・底落ち時は非表示） ---
 const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
@@ -873,7 +901,7 @@ function buildStorageSpot() {
   storageSpotGroup.add(g);
 }
 
-// --- #8 家（🏠 1×1×1統一・赤い屋根＋小さな窓・底落ち時は非表示） ---
+// --- 家：自分の家（🏠 1×1×1統一・赤い屋根＋小さな窓・底落ち時は非表示） ---
 const homeSpotGroup = new THREE.Group();
 scene.add(homeSpotGroup);
 
@@ -904,7 +932,6 @@ function buildHomeSpot() {
   const roofUpper = new THREE.Mesh(new THREE.BoxGeometry(0.156, 0.024, 0.156), roofTopMt);
   roofUpper.position.y = 0.196;
 
-  // 南・北の側面に小さな窓を配置
   const winS = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.048, 0.008), winMat);
   winS.position.set(0, 0.098, 0.096);
   const winN = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.048, 0.008), winMat);
@@ -924,6 +951,90 @@ function buildHomeSpot() {
 
   tagFacilityClickable(g, 'home');
   homeSpotGroup.add(g);
+}
+
+// --- #2 キャラ視点用のシンプル・キューブ室内（屋根めり込み・片面透過バグを完全解消） ---
+const interiorRoomGroup = new THREE.Group();
+interiorRoomGroup.visible = false;
+scene.add(interiorRoomGroup);
+
+const INTERIOR_THEMES = {
+  exchange: { wall: 0xffedd5, ceil: 0xfed7aa, floor: 0xb45309, frame: 0x78350f },
+  storage:  { wall: 0xe2e8f0, ceil: 0xcbd5e1, floor: 0x475569, frame: 0x334155 },
+  home:     { wall: 0xfef9c3, ceil: 0xfde68a, floor: 0xa16207, frame: 0x713f12 }
+};
+const interiorWallMat  = new THREE.MeshLambertMaterial({ color: 0xfef9c3 });
+const interiorCeilMat  = new THREE.MeshLambertMaterial({ color: 0xfde68a });
+const interiorFloorMat = new THREE.MeshLambertMaterial({ color: 0xa16207 });
+const interiorFrameMat = new THREE.MeshLambertMaterial({ color: 0x713f12 });
+
+{
+  // ローカルサイズ 0.198×0.198×0.198（+Z方向を四角い出入口として開口）
+  const t = 0.006;
+  const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, t, 0.20), interiorFloorMat);
+  floorMesh.position.set(0, t * 0.5, 0);
+  const ceilMesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, t, 0.20), interiorCeilMat);
+  ceilMesh.position.set(0, 0.20 - t * 0.5, 0);
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.20, t), interiorWallMat);
+  backWall.position.set(0, 0.10, -0.10 + t * 0.5);
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(t, 0.20, 0.20), interiorWallMat);
+  leftWall.position.set(-0.10 + t * 0.5, 0.10, 0);
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(t, 0.20, 0.20), interiorWallMat);
+  rightWall.position.set(0.10 - t * 0.5, 0.10, 0);
+
+  // 正面出口側(+Z)：中央に幅0.092×高さ0.128の四角い出入口を開け、左右の袖壁＋上壁＋枠で構成
+  const frontLeft = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.20, t), interiorWallMat);
+  frontLeft.position.set(-0.073, 0.10, 0.10 - t * 0.5);
+  const frontRight = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.20, t), interiorWallMat);
+  frontRight.position.set(0.073, 0.10, 0.10 - t * 0.5);
+  const frontTop = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.068, t), interiorWallMat);
+  frontTop.position.set(0, 0.166, 0.10 - t * 0.5);
+
+  const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.132, 0.010), interiorFrameMat);
+  frameL.position.set(-0.046, 0.066, 0.097);
+  const frameR = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.132, 0.010), interiorFrameMat);
+  frameR.position.set(0.046, 0.066, 0.097);
+  const frameT = new THREE.Mesh(new THREE.BoxGeometry(0.100, 0.008, 0.010), interiorFrameMat);
+  frameT.position.set(0, 0.132, 0.097);
+
+  interiorRoomGroup.add(
+    floorMesh, ceilMesh, backWall, leftWall, rightWall,
+    frontLeft, frontRight, frontTop, frameL, frameR, frameT
+  );
+}
+
+function syncInteriorRoomVisual(isRobotFpv, insideId) {
+  const VW = window.VoxelWorld;
+  exchangeSpotGroup.visible = true;
+  storageSpotGroup.visible = true;
+  homeSpotGroup.visible = true;
+  interiorRoomGroup.visible = false;
+
+  if (!isRobotFpv || !insideId || !VW || !Array.isArray(VW.BUILDINGS)) return null;
+  const bld = VW.BUILDINGS.find(b => b && b.id === insideId && !b.fallenOut);
+  if (!bld) return null;
+
+  if (insideId === 'exchange') exchangeSpotGroup.visible = false;
+  else if (insideId === 'storage') storageSpotGroup.visible = false;
+  else if (insideId === 'home') homeSpotGroup.visible = false;
+
+  const theme = INTERIOR_THEMES[insideId] || INTERIOR_THEMES.home;
+  interiorWallMat.color.setHex(theme.wall);
+  interiorCeilMat.color.setHex(theme.ceil);
+  interiorFloorMat.color.setHex(theme.floor);
+  interiorFrameMat.color.setHex(theme.frame);
+
+  const wx = VW.voxelToWorldX(bld.x);
+  const wy = VW.voxelToWorldY(Number.isFinite(bld.y) ? bld.y : (bld.baseY || 0));
+  const wz = VW.voxelToWorldZ(bld.z);
+  const faceKey = (Array.isArray(bld.entrances) && bld.entrances.length) ? bld.entrances[0] : 'E';
+  const rotMap = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 };
+
+  interiorRoomGroup.position.set(wx, wy, wz);
+  interiorRoomGroup.rotation.y = rotMap[faceKey] ?? (Math.PI / 2);
+  interiorRoomGroup.visible = true;
+
+  return { wx, wy, wz };
 }
 
 // --- 宝箱・木箱グループ（地上1個＋地下1〜5層中央5個・1×1×1統一・指タップ対応） ---
@@ -1053,7 +1164,7 @@ const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
 let lastRangeOverlayKey = '';
 
-// --- 行動範囲ライン描画ヘルパー（1本に繋がる3段階シンプル直線ライン＋AI単色重ねライン） ---
+// --- 行動範囲ライン＆デバッグタイル描画ヘルパー ---
 function clearRangeOverlayLines() {
   while (rangeOverlayGroup.children.length) {
     rangeOverlayGroup.remove(rangeOverlayGroup.children[0]);
@@ -1090,7 +1201,6 @@ function addConnectedRangePolyline(points, opts = {}) {
     const len = rangeVecA.distanceTo(rangeVecB);
     if (len < 0.001) continue;
 
-    // 1本に繋がる線分（端を少し重ねて折れ角の隙間をなくす）
     rangeVecMid.addVectors(rangeVecA, rangeVecB).multiplyScalar(0.5);
     const seg = new THREE.Mesh(rangeLineUnitGeo, mat);
     seg.position.copy(rangeVecMid);
@@ -1101,85 +1211,146 @@ function addConnectedRangePolyline(points, opts = {}) {
   }
 }
 
-function rebuildRangeOverlayLines(overlayData) {
-  clearRangeOverlayLines();
-  if (!overlayData) return;
+function addDebugRangeTiles(markers, mat, yLift = 0.014, renderOrder = 6) {
+  if (!Array.isArray(markers) || !markers.length) return;
+  for (let i = 0; i < markers.length; i++) {
+    const m = markers[i];
+    if (!m) continue;
+    pointToRangeWorldVec(m, yLift, rangeVecA);
+    const tile = new THREE.Mesh(rangeTileUnitGeo, mat);
+    tile.position.copy(rangeVecA);
+    tile.renderOrder = renderOrder;
+    rangeOverlayGroup.add(tile);
+  }
+}
 
-  // 1. 歩く移動ライン（8方向＋天・地・上下斜め含む歩けるライン・体力100基準 緑/黄/赤）
-  const lines = Array.isArray(overlayData.lines) ? overlayData.lines : [];
-  for (let i = 0; i < lines.length; i++) {
-    const ln = lines[i];
-    if (!ln || !Array.isArray(ln.points) || ln.points.length < 2) continue;
-    addConnectedRangePolyline(ln.points, {
-      width: 0.042,
-      height: 0.014,
-      yLift: 0.022,
-      renderOrder: 9
-    });
+function rebuildRangeOverlayLines(overlayData, debugData, showLines, showFullDebug) {
+  clearRangeOverlayLines();
+
+  // #5 デバッグ視覚化（海面着水点・空中/制限ブロックのタイル表示）
+  if (showFullDebug && debugData) {
+    if (Array.isArray(debugData.waterReachMarkers) && debugData.waterReachMarkers.length) {
+      addDebugRangeTiles(debugData.waterReachMarkers, rangeTierMats.debugReachWater, 0.014, 5);
+    }
+    if (Array.isArray(debugData.blockedMarkers) && debugData.blockedMarkers.length) {
+      addDebugRangeTiles(debugData.blockedMarkers, rangeTierMats.debugBlocked, 0.016, 6);
+    }
   }
 
-  // 2. AI(API)選択ライン（直線・target分岐折れ線とも単色半透明ラインで上に重ね表示）
-  const aiLine = overlayData.aiLine;
-  if (aiLine && Array.isArray(aiLine.points) && aiLine.points.length >= 2) {
-    addConnectedRangePolyline(aiLine.points, {
-      width: 0.088,
-      height: 0.010,
-      yLift: 0.036,
-      fixedMat: rangeTierMats.ai,
-      renderOrder: 11
-    });
+  // 既存2ライン（1. 8方向・天地ライン［緑/黄/赤］ / 2. AI選択ルート単色重ねライン）
+  if (showLines && overlayData) {
+    const lines = Array.isArray(overlayData.lines) ? overlayData.lines : [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (!ln || !Array.isArray(ln.points) || ln.points.length < 2) continue;
+      addConnectedRangePolyline(ln.points, {
+        width: 0.042,
+        height: 0.014,
+        yLift: 0.024,
+        renderOrder: 9
+      });
+    }
+
+    const aiLine = overlayData.aiLine;
+    if (aiLine && Array.isArray(aiLine.points) && aiLine.points.length >= 2) {
+      addConnectedRangePolyline(aiLine.points, {
+        width: 0.088,
+        height: 0.010,
+        yLift: 0.038,
+        fixedMat: rangeTierMats.ai,
+        renderOrder: 11
+      });
+    }
   }
 
   rangeOverlayGroup.visible = rangeOverlayGroup.children.length > 0;
 }
 
-// --- 行動範囲の可視化（到達外の地面暗転＋3段階直線ライン＋AI選択重ねライン） ---
+// --- 行動範囲の可視化（既存2ライン＋#5 1ターン全範囲/移動不可デバッグ表示） ---
 function updateReachableRangeVisual(force = false) {
   if (!subVoxelsMeta.length) {
     clearRangeOverlayLines();
     return;
   }
   const AE = window.ActionEngine;
-  const overlaySettingOn = (typeof window.isRangeOverlayEnabled === 'function')
+  const lineSettingOn = (typeof window.isRangeOverlayEnabled === 'function')
     ? window.isRangeOverlayEnabled()
     : false;
-  const active = Boolean(overlaySettingOn && humanLabelsVisible && AE && typeof AE.getReachableCellsForOverlay === 'function');
+  const fullDebugOn = Boolean(fullRangeDebugEnabled);
+  const canQuery = Boolean(humanLabelsVisible && AE && typeof AE.getReachableCellsForOverlay === 'function');
+  const activeLines = Boolean(lineSettingOn && canQuery);
+  const activeDebug = Boolean(fullDebugOn && canQuery);
+  const anyActive = activeLines || activeDebug;
 
   const pos = (AE && typeof AE.getRobotPos === 'function')
     ? AE.getRobotPos()
     : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
   const posture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
-  const insideId = (AE && AE.state && AE.state.insideBuildingId)
-    || ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || '');
+  const insideId = getCurrentInsideBuildingId() || '';
   const carrying = isRobotCarryingChest();
   const aiPlan = (AE && AE.state) ? AE.state.lastAiMovePlan : null;
   const aiSig = (aiPlan && Array.isArray(aiPlan.points) && aiPlan.points.length >= 2)
     ? `${aiPlan.isTargetRoute ? 'T' : 'D'}:${aiPlan.points.map(p => `${p.x},${p.y},${p.z}`).join('>')}`
     : 'none';
 
-  const key = active
-    ? `ON|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${subVoxelsMeta.length}`
+  const key = anyActive
+    ? `L${activeLines ? 1 : 0}D${activeDebug ? 1 : 0}|${pos.x},${pos.y},${pos.z}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${subVoxelsMeta.length}`
     : `OFF|${subVoxelsMeta.length}`;
 
   if (!force && key === lastRangeOverlayKey) return;
   lastRangeOverlayKey = key;
 
   let overlayData = null;
-  let cellKeySet = null;
-  if (active) {
+  let debugData = null;
+  let lineKeySet = null;
+  let fullReachSet = null;
+  let blockedSet = null;
+
+  if (activeLines) {
     overlayData = AE.getReachableCellsForOverlay();
-    cellKeySet = (overlayData && overlayData.cellKeySet) ? overlayData.cellKeySet : new Set();
+    lineKeySet = (overlayData && overlayData.cellKeySet) ? overlayData.cellKeySet : new Set();
+  }
+  if (activeDebug) {
+    if (typeof AE.getFullTurnRangeDebugData === 'function') {
+      debugData = AE.getFullTurnRangeDebugData();
+    } else if (overlayData) {
+      debugData = { reachableKeySet: overlayData.cellKeySet, blockedKeySet: new Set() };
+    } else {
+      const fb = AE.getReachableCellsForOverlay();
+      debugData = { reachableKeySet: (fb && fb.cellKeySet) || new Set(), blockedKeySet: new Set() };
+    }
+    fullReachSet = (debugData && debugData.reachableKeySet) ? debugData.reachableKeySet : new Set();
+    blockedSet   = (debugData && debugData.blockedKeySet)   ? debugData.blockedKeySet   : new Set();
   }
 
   const DIM_FACTOR = 0.42;
   for (let i = 0; i < subVoxelsMeta.length; i++) {
     const sv = subVoxelsMeta[i];
-    if (!active) {
+    if (!anyActive) {
       tempColor.setRGB(sv.baseR, sv.baseG, sv.baseB);
+    } else if (activeDebug) {
+      const standKey = `${sv.x},${sv.y + 1},${sv.z}`;
+      if (fullReachSet.has(standKey)) {
+        // 1ターン15歩で通常移動できる範囲（明るく＋わずかに緑シアン寄り）
+        tempColor.setRGB(
+          Math.min(1, sv.baseR * 0.96),
+          Math.min(1, sv.baseG * 1.12 + 0.06),
+          Math.min(1, sv.baseB * 1.04 + 0.04)
+        );
+      } else if (blockedSet.has(standKey)) {
+        // 15歩圏内なのに制限・バグで移動できない範囲（はっきり分かる赤系）
+        tempColor.setRGB(
+          Math.min(1, sv.baseR * 0.65 + 0.46),
+          sv.baseG * 0.24,
+          sv.baseB * 0.30
+        );
+      } else {
+        tempColor.setRGB(sv.baseR * DIM_FACTOR, sv.baseG * DIM_FACTOR, sv.baseB * DIM_FACTOR);
+      }
     } else {
       const standKey = `${sv.x},${sv.y + 1},${sv.z}`;
-      const isReachableFloor = cellKeySet.has(standKey);
+      const isReachableFloor = lineKeySet.has(standKey);
       const mul = isReachableFloor ? 1.0 : DIM_FACTOR;
       tempColor.setRGB(sv.baseR * mul, sv.baseG * mul, sv.baseB * mul);
     }
@@ -1190,8 +1361,8 @@ function updateReachableRangeVisual(force = false) {
   if (opaqueSubMesh.instanceColor) opaqueSubMesh.instanceColor.needsUpdate = true;
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
 
-  if (active) {
-    rebuildRangeOverlayLines(overlayData);
+  if (anyActive) {
+    rebuildRangeOverlayLines(overlayData, debugData, activeLines, activeDebug);
   } else {
     clearRangeOverlayLines();
   }
@@ -1398,7 +1569,7 @@ const robotPoseGroup = new THREE.Group();
 robotGroup.add(robotPoseGroup);
 scene.add(robotGroup);
 
-// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵・#8 家の中入室中も屋根上へ表示するためscene直下配置） ---
+// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵・入室中も屋根上へ表示するためscene直下配置） ---
 function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 128;
@@ -1439,7 +1610,7 @@ statusBubbleSprite.visible = false;
 statusBubbleSprite.renderOrder = 998;
 scene.add(statusBubbleSprite);
 
-// --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・#2 ラインより常に最前面） ---
+// --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・常に最前面） ---
 function wrapBubbleLines(ctx, text, maxWidth, maxLines = 3) {
   const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
   if (!chars.length) return ['……'];
@@ -1770,7 +1941,7 @@ SB.ankleR = new THREE.Group(); SB.ankleR.position.set(0, -0.16, 0); SB.kneeR.add
 SB.ankleR.add(makeSphereJoint(0.034));
 const stickFootR = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.15), matStickFrame); stickFootR.position.set(0, -0.02, 0.03); SB.ankleR.add(stickFootR);
 
-// C. 🧰 両手で抱えて運ぶ空の宝箱ビジュアル（#4 キャラ胸前へ表示）
+// C. 🧰 両手で抱えて運ぶ空の宝箱ビジュアル
 const carriedChestRig = new THREE.Group();
 {
   const cWoodMat = new THREE.MeshLambertMaterial({ color: 0x92400e });
@@ -1856,6 +2027,7 @@ function syncRobot3DPosition(instant = false) {
     updateReachableRangeVisual(false);
   }
   applyRobotBulbColor();
+  cameraDirty = true;
 }
 
 function applyActiveStepRigPose(t, st, traj) {
@@ -2310,7 +2482,7 @@ function updateRobotUnifiedAnimation(t) {
 }
 
 // ============================================================================
-// 【カメラ描画制御・建物＆宝箱タップ】
+// 【カメラ描画制御・施設/家/宝箱タップ】
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
@@ -2343,7 +2515,7 @@ function tryOpenFacilityByTap(clientX, clientY) {
     }
     if (kind === 'home') {
       if (typeof showToast === 'function') {
-        showToast('🏠 家：中に入って眠ると5ターンで体力・元気・充実が各+25回復するよ');
+        showToast('🏠 自分の家：中に入って眠ると5ターンで体力・元気・充実が各+25回復するよ');
       }
       return true;
     }
@@ -2352,7 +2524,6 @@ function tryOpenFacilityByTap(clientX, clientY) {
       const chestId = ud.chestId || 'chest_ground_1';
       const ch = (VW && typeof VW.getChests === 'function')
         ? VW.getChests().find(c => c && c.id === chestId) : null;
-      // #4 自動閉蓋後も、一度確認済み(inspected)の宝箱ならタップで中身を見返せる
       if (ch && (ch.opened || ch.inspected)) {
         if (typeof window.openChestModal === 'function') {
           window.openChestModal(ch.id);
@@ -2440,14 +2611,19 @@ function updateAllCamerasTransform() {
 
   if (manualCameraMode === 'robot') {
     robotGroup.visible = false;
+    const insideId = getCurrentInsideBuildingId();
+    const roomCenter = syncInteriorRoomVisual(true, insideId);
+
     const zb = getFpvZoomBoundsSafe();
     fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor));
     const curAspect = window.innerWidth / Math.max(1, window.innerHeight);
     const camMod = (window.AI_SYS && window.AI_SYS.camera) ? window.AI_SYS.camera : null;
 
-    const baseFov = (camMod && typeof camMod.getUnifiedFpvBaseVFov === 'function')
-      ? camMod.getUnifiedFpvBaseVFov(curAspect, ROBOT.posture)
-      : (ROBOT.posture === 'crawl' ? 84 : 112);
+    const baseFov = roomCenter
+      ? 92
+      : ((camMod && typeof camMod.getUnifiedFpvBaseVFov === 'function')
+          ? camMod.getUnifiedFpvBaseVFov(curAspect, ROBOT.posture)
+          : (ROBOT.posture === 'crawl' ? 84 : 112));
     const nextFov = Math.max(45, Math.min(130, baseFov * fpvZoomFactor));
     if (Math.abs(innerRobotCam.fov - nextFov) > 0.05) {
       innerRobotCam.fov = nextFov;
@@ -2458,7 +2634,12 @@ function updateAllCamerasTransform() {
     const lookDirX = Math.sin(lookYaw), lookDirZ = Math.cos(lookYaw);
 
     let eyeX, eyeY, eyeZ;
-    if (camMod && typeof camMod.getSafeEyePosition === 'function') {
+    if (roomCenter) {
+      // #2 シンプル・キューブ室内の中央高さへ固定（屋根めり込み防止）
+      eyeX = roomCenter.wx;
+      eyeY = roomCenter.wy + 0.095;
+      eyeZ = roomCenter.wz;
+    } else if (camMod && typeof camMod.getSafeEyePosition === 'function') {
       const eye = camMod.getSafeEyePosition(robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
       eyeX = eye.eyeX; eyeY = eye.eyeY; eyeZ = eye.eyeZ;
     } else {
@@ -2479,6 +2660,7 @@ function updateAllCamerasTransform() {
     updateTransparencyAndOcclusion('robot_fpv', innerRobotCam.position, robotGroup.position.x, robotGroup.position.y, robotGroup.position.z);
 
   } else if (manualCameraMode === 'ground') {
+    syncInteriorRoomVisual(false, null);
     syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
     const fixedDist = 14.8, centerTargetY = 0.8;
@@ -2492,6 +2674,7 @@ function updateAllCamerasTransform() {
     updateTransparencyAndOcclusion('ground_fixed', outerGroundCam.position, 0, centerTargetY, 0);
 
   } else if (manualCameraMode === 'underground') {
+    syncInteriorRoomVisual(false, null);
     syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
     const fixedUGDist = 13.5, ugCenterY = -2.6;
@@ -2506,6 +2689,7 @@ function updateAllCamerasTransform() {
     updateTransparencyAndOcclusion('underground_fixed', outerUnderCam.position, 0, -2.7, 0);
 
   } else {
+    syncInteriorRoomVisual(false, null);
     syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
     const followDist = Math.max(4.5, Math.min(12.5, camRadius * 0.72));
@@ -2599,7 +2783,51 @@ function updateEnvironmentAndUI() {
   }
 }
 
-// --- ボタン・カメラ操作＆建物・宝箱タップ ---
+// --- #5 設定モーダルへ「1ターン全範囲＋移動不可チェック（デフォルトOFF）」を自動追加 ---
+function ensureFullRangeDebugToggleUI() {
+  if (document.getElementById('setting-debug-full-range')) return;
+  const modal = document.getElementById('modal-settings');
+  if (!modal) return;
+
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;margin:8px 0;background:rgba(15,23,42,0.06);border:1px solid rgba(148,163,184,0.35);border-radius:10px;';
+
+  const labelWrap = document.createElement('div');
+  labelWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
+  const title = document.createElement('span');
+  title.textContent = '🧭 1ターン15歩 全範囲＆移動不可チェック';
+  title.style.cssText = 'font-size:13px;font-weight:700;color:#0f172a;';
+  const desc = document.createElement('span');
+  desc.textContent = '緑:移動可 / 水色:海着水 / 赤:15歩圏内で制限・移動不可（テスト用）';
+  desc.style.cssText = 'font-size:11px;color:#475569;';
+  labelWrap.appendChild(title);
+  labelWrap.appendChild(desc);
+
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.id = 'setting-debug-full-range';
+  cb.checked = false;
+  cb.style.cssText = 'width:20px;height:20px;cursor:pointer;flex-shrink:0;';
+  cb.addEventListener('change', () => {
+    window.setFullRangeDebugEnabled(cb.checked);
+    if (typeof showToast === 'function') {
+      showToast(cb.checked ? '🧭 1ターン全範囲＋移動不可チェック ON' : '🧭 全範囲チェック OFF');
+    }
+  });
+
+  row.appendChild(labelWrap);
+  row.appendChild(cb);
+
+  const anchor = modal.querySelector('#setting-range-overlay, #setting-show-range, input[type="checkbox"]');
+  if (anchor && anchor.parentElement && anchor.parentElement.parentElement) {
+    anchor.parentElement.parentElement.insertBefore(row, anchor.parentElement.nextSibling);
+    return;
+  }
+  const body = modal.querySelector('.modal-body, .modal-content') || modal;
+  body.appendChild(row);
+}
+
+// --- ボタン・カメラ操作＆施設/家/宝箱タップ ---
 document.getElementById('cam-ground-btn').onclick = () => {
   manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
   camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
@@ -2744,7 +2972,10 @@ domElem.addEventListener('wheel', e => {
 const fanWrapper = document.getElementById('fan-menu-wrapper');
 document.getElementById('plus-main-btn').onclick = () => { fanWrapper.classList.toggle('open'); };
 document.getElementById('diary-btn').onclick = () => openModal('modal-diary');
-document.getElementById('btn-settings').onclick = () => openModal('modal-settings');
+document.getElementById('btn-settings').onclick = () => {
+  ensureFullRangeDebugToggleUI();
+  openModal('modal-settings');
+};
 document.getElementById('btn-action').onclick = () => { if (typeof executeTurn === 'function') executeTurn(); };
 
 const sizeSelEl = document.getElementById('setting-size-level');
@@ -2753,6 +2984,8 @@ const bodySelEl = document.getElementById('setting-body-type');
 if (bodySelEl) { bodySelEl.value = 'slim1'; bodySelEl.disabled = true; }
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
+
+ensureFullRangeDebugToggleUI();
 
 if (window.ActionEngine && typeof window.ActionEngine.loadState === 'function') {
   window.ActionEngine.loadState();
@@ -2800,4 +3033,3 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   cameraDirty = true;
 });
-
