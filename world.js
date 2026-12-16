@@ -1,13 +1,13 @@
 // ============================================================================
-// 【新土台 2/2：world.js（#2/#3/#4/#5反映：気球・採掘3色・空中3色・落下弧・手動パッド）】
+// 【新土台 2/2：world.js（手動パッドへ「1手戻る・記憶・記憶へ」追加）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
 // ・キャラ視点で入室中は該当外観を隠し、シンプルなキューブ室内＋四角い出入口を表示
 // ・デバッグ可視化4種を設定ページへ集約(すべてデフォルトOFF)：
 //   1) 1ターン15歩 全範囲＆移動不可チェック
-//   2) 1ターン採掘範囲3色チェック(#2)
-//   3) 気球・空中移動3色チェック(#3)
-//   4) 落下弧ライン＆着地点ブロックチェック(#5)
-// ・AI誘導ゼロで高空・落下テストできるデバッグ手動操作パッドを追加(デフォルトOFF/#4)
+//   2) 1ターン採掘範囲3色チェック
+//   3) 気球・空中移動3色チェック
+//   4) 落下弧ライン＆着地点ブロックチェック
+// ・デバッグ手動操作パッド(デフォルトOFF)下部へ「1手戻る(最大20回)」「記憶」「記憶へ」を追加
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -773,7 +773,6 @@ const rangeTierMats = {
   debugReachWater: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.62, depthWrite: false }),
   debugReachLand:  new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.36, depthWrite: false }),
   debugBlocked:    new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.64, depthWrite: false }),
-  // #2 採掘3色・#3 空中3色・#5 落下弧着地点用
   digGreen:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.36, depthWrite: false }),
   digYellow: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.44, depthWrite: false }),
   digRed:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.34, depthWrite: false }),
@@ -1022,7 +1021,7 @@ function buildHomeSpot() {
   homeSpotGroup.add(g);
 }
 
-// --- #3 乗り物：気球（🎈 1×1×1統一・入室移動型・ゴンドラ＋風船球体） ---
+// --- 乗り物：気球（🎈 1×1×1統一・入室移動型・ゴンドラ＋風船球体） ---
 const balloonSpotGroup = new THREE.Group();
 scene.add(balloonSpotGroup);
 let balloonMeshRoot = null;
@@ -1046,14 +1045,12 @@ function buildBalloonSpot() {
   const bagMatA   = new THREE.MeshLambertMaterial({ color: 0x0ea5e9 });
   const bagMatB   = new THREE.MeshLambertMaterial({ color: 0xf43f5e });
 
-  // 下部ゴンドラ（1×1×1枠の下半分）
   const basket = new THREE.Mesh(new THREE.BoxGeometry(0.172, 0.088, 0.172), basketMat);
   basket.position.y = 0.044;
   const basketRim = new THREE.Mesh(new THREE.BoxGeometry(0.184, 0.016, 0.184), rimMat);
   basketRim.position.y = 0.092;
   g.add(basket, basketRim);
 
-  // 4本ロープ
   const ropeOffsets = [[-0.064, -0.064], [0.064, -0.064], [-0.064, 0.064], [0.064, 0.064]];
   ropeOffsets.forEach(([rx, rz]) => {
     const rope = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.056, 0.010), ropeMat);
@@ -1061,7 +1058,6 @@ function buildBalloonSpot() {
     g.add(rope);
   });
 
-  // 上部気球バルーン（1×1×1内に収まる見やすい2色球体）
   const dome = new THREE.Mesh(new THREE.SphereGeometry(0.088, 14, 12), bagMatA);
   dome.scale.set(1.06, 0.96, 1.06);
   dome.position.y = 0.184;
@@ -1310,7 +1306,7 @@ const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
 let lastRangeOverlayKey = '';
 
-// --- 行動範囲ライン＆デバッグ可視化（#2採掘3色 / #3空中3色 / #5落下弧＆着地点） ---
+// --- 行動範囲ライン＆デバッグ可視化（採掘3色 / 空中3色 / 落下弧＆着地点） ---
 function clearRangeOverlayLines() {
   while (rangeOverlayGroup.children.length) {
     rangeOverlayGroup.remove(rangeOverlayGroup.children[0]);
@@ -1370,7 +1366,6 @@ function addDebugRangeTiles(markers, mat, yLift = 0.014, renderOrder = 6) {
   }
 }
 
-// #2 採掘3色キューブ描画
 function addDigDebugCubes(digData) {
   const VW = window.VoxelWorld;
   if (!VW || !digData || !Array.isArray(digData.cells)) return;
@@ -1397,7 +1392,6 @@ function addDigDebugCubes(digData) {
   });
 }
 
-// #3 空中移動3色ライン＆選択不可/制限マーカー描画
 function addAirDebugVisuals(airData) {
   const VW = window.VoxelWorld;
   if (!VW || !airData) return;
@@ -1440,7 +1434,6 @@ function addAirDebugVisuals(airData) {
   drawMarkerBox(airData.redMarkers,    rangeTierMats.airRed,    rangeTierMats.wireRed);
 }
 
-// #5 弧を描く落下ライン（緑/黄/赤の1本ライン）＆着地点分割ブロック描画
 function addFallArcVisuals(fallData) {
   const VW = window.VoxelWorld;
   if (!VW || !fallData || !Array.isArray(fallData.arcs)) return;
@@ -1480,7 +1473,6 @@ function addFallArcVisuals(fallData) {
 function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, flags) {
   clearRangeOverlayLines();
 
-  // 1ターン全範囲デバッグ（海着水・制限タイル）
   if (flags.showFullDebug && debugData) {
     if (Array.isArray(debugData.waterReachMarkers) && debugData.waterReachMarkers.length) {
       addDebugRangeTiles(debugData.waterReachMarkers, rangeTierMats.debugReachWater, 0.014, 5);
@@ -1490,7 +1482,6 @@ function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fall
     }
   }
 
-  // 既存2ライン（1. 8方向・天地ライン［緑/黄/赤］ / 2. AI選択ルート単色重ねライン）
   if (flags.showLines && overlayData) {
     const lines = Array.isArray(overlayData.lines) ? overlayData.lines : [];
     for (let i = 0; i < lines.length; i++) {
@@ -1516,17 +1507,13 @@ function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fall
     }
   }
 
-  // #2 採掘3色チェック
   if (flags.showDigDebug && digData) addDigDebugCubes(digData);
-  // #3 気球・空中移動3色チェック
   if (flags.showAirDebug && airData) addAirDebugVisuals(airData);
-  // #5 落下弧ライン＆着地点チェック
   if (flags.showFallArc && fallData) addFallArcVisuals(fallData);
 
   rangeOverlayGroup.visible = rangeOverlayGroup.children.length > 0;
 }
 
-// --- 行動範囲の可視化（既存2ライン＋デバッグ4種すべて統合管理） ---
 function updateReachableRangeVisual(force = false) {
   if (!subVoxelsMeta.length) {
     clearRangeOverlayLines();
@@ -1836,7 +1823,6 @@ const robotPoseGroup = new THREE.Group();
 robotGroup.add(robotPoseGroup);
 scene.add(robotGroup);
 
-// --- 頭上吹き出し（睡眠:💤 / 休憩:🍵・入室中も屋根上へ表示するためscene直下配置） ---
 function makeStatusBubbleTexture(emojiText, borderHex, bgHex) {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 128;
@@ -1877,7 +1863,6 @@ statusBubbleSprite.visible = false;
 statusBubbleSprite.renderOrder = 998;
 scene.add(statusBubbleSprite);
 
-// --- 頭上テキスト吹き出し（AI思考宣言・複数行折り返し／イベント通知対応・常に最前面） ---
 function wrapBubbleLines(ctx, text, maxWidth, maxLines = 3) {
   const chars = Array.from(String(text || '').replace(/\s+/g, ' ').trim());
   if (!chars.length) return ['……'];
@@ -3135,8 +3120,8 @@ function ensureDebugSettingsUI() {
 
   block.appendChild(createDebugSettingRow(
     'setting-debug-manual-pad',
-    '🎮 デバッグ手動操作パッド（高空・落下テスト用）',
-    'AI通信とは完全分離。気球昇降・空中降車・落下挙動を人間が直接テスト',
+    '🎮 デバッグ手動操作パッド（高空・落下・地下テスト用）',
+    'AI通信とは完全分離。1手戻る・記憶・記憶へで繰り返しテスト可能',
     debugPadEnabled,
     (v) => { window.setDebugPadEnabled(v); if (typeof showToast === 'function') showToast(v ? '🎮 手動操作パッド ON' : '🎮 手動操作パッド OFF'); }
   ));
@@ -3150,23 +3135,141 @@ function ensureDebugSettingsUI() {
   body.appendChild(block);
 }
 
-// --- #4 デバッグ手動操作パッド（初期 display:none / 3D画面の上に小さく重ねる） ---
+// --- デバッグ手動操作パッド（初期 display:none / 1手戻る・記憶・記憶へ対応） ---
 let debugPadStepN = 1;
+const DEBUG_PAD_MAX_UNDO = 20;
+const debugPadUndoStack = [];
+let debugPadCheckpoint = null;
+
+function captureDebugSnapshot() {
+  const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
+  const snap = {
+    voxelState: (VW && typeof VW.exportState === 'function') ? VW.exportState() : null,
+    actionState: (AE && typeof AE.exportState === 'function') ? AE.exportState() : null,
+    robot: null,
+    life: null
+  };
+  if (typeof ROBOT !== 'undefined' && ROBOT) {
+    snap.robot = {
+      pos: ROBOT.pos ? { x: ROBOT.pos.x, y: ROBOT.pos.y, z: ROBOT.pos.z } : { x: 2, y: 0, z: 2 },
+      rotY: Number.isFinite(ROBOT.rotY) ? ROBOT.rotY : Math.PI,
+      posture: ROBOT.posture || 'stand',
+      emotion: ROBOT.emotion || 'normal',
+      bulbEmotion: ROBOT.bulbEmotion || null,
+      sleepTurnsLeft: Number(ROBOT.sleepTurnsLeft) || 0,
+      isResting: Boolean(ROBOT.isResting),
+      insideBuildingId: ROBOT.insideBuildingId || null,
+      carriedChest: ROBOT.carriedChest ? JSON.parse(JSON.stringify(ROBOT.carriedChest)) : null
+    };
+  }
+  if (typeof life !== 'undefined' && life) {
+    snap.life = {
+      health: Number(life.health),
+      thirst: Number(life.thirst),
+      hunger: Number(life.hunger),
+      energy: Number(life.energy),
+      fulfillment: Number(life.fulfillment),
+      expConfirmed: Number(life.expConfirmed) || 0,
+      expToday: Number(life.expToday) || 0,
+      isZone: Boolean(life.isZone)
+    };
+  }
+  return snap;
+}
+
+function pushDebugUndoSnapshot(snap) {
+  if (!snap) return;
+  debugPadUndoStack.push(snap);
+  while (debugPadUndoStack.length > DEBUG_PAD_MAX_UNDO) {
+    debugPadUndoStack.shift();
+  }
+}
+
+function restoreDebugSnapshot(snap, toastMsg = '') {
+  if (!snap) return false;
+  const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
+
+  clearWalkAnimationState();
+  clearEmotionRevertTimer();
+
+  if (snap.voxelState && VW && typeof VW.importState === 'function') {
+    VW.importState(snap.voxelState);
+  }
+  if (snap.robot && typeof ROBOT !== 'undefined' && ROBOT) {
+    ROBOT.pos = { x: snap.robot.pos.x, y: snap.robot.pos.y, z: snap.robot.pos.z };
+    ROBOT.rotY = snap.robot.rotY;
+    ROBOT.posture = snap.robot.posture;
+    ROBOT.emotion = snap.robot.emotion;
+    ROBOT.bulbEmotion = snap.robot.bulbEmotion;
+    ROBOT.sleepTurnsLeft = snap.robot.sleepTurnsLeft;
+    ROBOT.isResting = snap.robot.isResting;
+    ROBOT.insideBuildingId = snap.robot.insideBuildingId;
+    ROBOT.carriedChest = snap.robot.carriedChest ? JSON.parse(JSON.stringify(snap.robot.carriedChest)) : null;
+  }
+  if (snap.actionState && AE && typeof AE.importState === 'function') {
+    AE.importState(snap.actionState);
+    if (typeof AE.saveState === 'function') AE.saveState();
+  }
+  if (snap.life && typeof life !== 'undefined' && life) {
+    if (Number.isFinite(snap.life.health)) life.health = snap.life.health;
+    if (Number.isFinite(snap.life.thirst)) life.thirst = snap.life.thirst;
+    if (Number.isFinite(snap.life.hunger)) life.hunger = snap.life.hunger;
+    if (Number.isFinite(snap.life.energy)) life.energy = snap.life.energy;
+    if (Number.isFinite(snap.life.fulfillment)) life.fulfillment = snap.life.fulfillment;
+    life.expConfirmed = snap.life.expConfirmed || 0;
+    life.expToday = snap.life.expToday || 0;
+    life.isZone = Boolean(snap.life.isZone);
+  }
+
+  rebuildTerrainAndItems();
+  syncRobot3DPosition(true);
+  updateEnvironmentAndUI();
+  updateReachableRangeVisual(true);
+  updateDebugManualPadStatus();
+
+  if (toastMsg && typeof showToast === 'function') {
+    showToast(toastMsg);
+  }
+  return true;
+}
 
 function updateDebugManualPadStatus() {
   const stEl = document.getElementById('debug-pad-status');
-  if (!stEl) return;
   const AE = window.ActionEngine;
-  const pos = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: 0, y: 0, z: 0 };
-  const insideId = getCurrentInsideBuildingId();
-  const locText = insideId === 'balloon' ? '🎈気球中'
-    : (insideId === 'home' ? '🏠家' : (insideId === 'exchange' ? '🏪交換所' : (insideId === 'storage' ? '📦保管庫' : (AE && AE.state && AE.state.inWater ? '🌊海' : '🏝️地上'))));
-  stEl.textContent = `${locText} (${pos.x}, y:${pos.y}, ${pos.z}) / ${debugPadStepN}歩`;
+  if (stEl) {
+    const pos = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: 0, y: 0, z: 0 };
+    const insideId = getCurrentInsideBuildingId();
+    const locText = insideId === 'balloon' ? '🎈気球中'
+      : (insideId === 'home' ? '🏠家' : (insideId === 'exchange' ? '🏪交換所' : (insideId === 'storage' ? '📦保管庫' : (AE && AE.state && AE.state.inWater ? '🌊海' : '🏝️地上'))));
+    stEl.textContent = `${locText} (${pos.x}, y:${pos.y}, ${pos.z}) / ${debugPadStepN}歩`;
+  }
+
+  const undoBtn = document.getElementById('debug-pad-undo-btn');
+  if (undoBtn) {
+    const cnt = debugPadUndoStack.length;
+    undoBtn.textContent = cnt > 0 ? `↩️戻(${cnt})` : '↩️ 1手戻る';
+    undoBtn.style.opacity = cnt > 0 ? '1' : '0.45';
+  }
+  const saveBtn = document.getElementById('debug-pad-save-btn');
+  if (saveBtn) {
+    saveBtn.textContent = debugPadCheckpoint ? '📌記憶済' : '📌 記憶';
+    saveBtn.style.background = debugPadCheckpoint ? '#0d9488' : '#475569';
+  }
+  const loadBtn = document.getElementById('debug-pad-load-btn');
+  if (loadBtn) {
+    loadBtn.style.opacity = debugPadCheckpoint ? '1' : '0.45';
+  }
 }
 
 function runDebugManualCommand(cmd) {
   const AE = window.ActionEngine;
   if (!AE || typeof AE.executeAction !== 'function') return;
+
+  const beforeSnap = captureDebugSnapshot();
+  pushDebugUndoSnapshot(beforeSnap);
+
   const res = AE.executeAction(Object.assign({ n: debugPadStepN, lifeObj: (typeof life !== 'undefined' ? life : null) }, cmd));
   rebuildTerrainAndItems();
   if (res && Array.isArray(res.stepPath) && res.stepPath.length > 0 && typeof window.playRobotTurnMotion === 'function') {
@@ -3193,9 +3296,9 @@ function ensureDebugManualPadUI() {
     'left:10px;',
     'bottom:96px;',
     'z-index:1200;',
-    'width:214px;',
+    'width:222px;',
     'padding:8px;',
-    'background:rgba(15,23,42,0.86);',
+    'background:rgba(15,23,42,0.88);',
     'color:#f8fafc;',
     'border:1px solid rgba(125,211,252,0.55);',
     'border-radius:12px;',
@@ -3218,9 +3321,10 @@ function ensureDebugManualPadUI() {
   head.append(st, closeBtn);
   pad.appendChild(head);
 
-  const mkBtn = (label, bg, onClick) => {
+  const mkBtn = (label, bg, onClick, id = '') => {
     const b = document.createElement('button');
     b.type = 'button';
+    if (id) b.id = id;
     b.textContent = label;
     b.style.cssText = `background:${bg};color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:7px;padding:5px 2px;font-size:11px;font-weight:700;cursor:pointer;`;
     b.onclick = onClick;
@@ -3259,21 +3363,54 @@ function ensureDebugManualPadUI() {
   });
   pad.appendChild(dirGrid);
 
-  // 天・地（上昇・下降）＋気球乗降・採掘
+  // 天・地（上昇・下降）
   const actRow1 = document.createElement('div');
   actRow1.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin-bottom:4px;';
   actRow1.appendChild(mkBtn('⬆️ 上へ(天)', '#0ea5e9', () => runDebugManualCommand({ action: 'move', dir: '上', target: 'なし' })));
   actRow1.appendChild(mkBtn('⬇️ 下へ(地)', '#0369a1', () => runDebugManualCommand({ action: 'move', dir: '下', target: 'なし' })));
   pad.appendChild(actRow1);
 
+  // 気球乗降・採掘
   const actRow2 = document.createElement('div');
-  actRow2.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;';
+  actRow2.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:5px;';
   actRow2.appendChild(mkBtn('🎈気球へ', '#db2777', () => runDebugManualCommand({ action: 'move', dir: '前', target: 'V1', n: 15 })));
   actRow2.appendChild(mkBtn('🚪降りる', '#d97706', () => runDebugManualCommand({ action: 'move', dir: '前', target: '降りる', n: 1 })));
   actRow2.appendChild(mkBtn('⛏️前掘る', '#16a34a', () => runDebugManualCommand({ action: 'dig', dir: '前', target: 'なし', n: 1 })));
   pad.appendChild(actRow2);
 
+  // 下部：巻き戻し＆繰り返しテスト行（1手戻る・記憶・記憶へ）
+  const histRow = document.createElement('div');
+  histRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.35);';
+
+  histRow.appendChild(mkBtn('↩️ 1手戻る', '#6366f1', () => {
+    if (!debugPadUndoStack.length) {
+      if (typeof showToast === 'function') showToast('↩️ これ以上戻せる履歴がありません');
+      return;
+    }
+    const prevSnap = debugPadUndoStack.pop();
+    restoreDebugSnapshot(prevSnap, `↩️ 1手前へ戻しました（残り${debugPadUndoStack.length}回）`);
+  }, 'debug-pad-undo-btn'));
+
+  histRow.appendChild(mkBtn('📌 記憶', '#475569', () => {
+    debugPadCheckpoint = captureDebugSnapshot();
+    updateDebugManualPadStatus();
+    const AE = window.ActionEngine;
+    const p = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: 0, y: 0, z: 0 };
+    if (typeof showToast === 'function') showToast(`📌 今の状態(${p.x}, y:${p.y}, ${p.z})を記憶しました`);
+  }, 'debug-pad-save-btn'));
+
+  histRow.appendChild(mkBtn('🔁 記憶へ', '#0f766e', () => {
+    if (!debugPadCheckpoint) {
+      if (typeof showToast === 'function') showToast('📌 先に「記憶」ボタンで開始点を保存してください');
+      return;
+    }
+    pushDebugUndoSnapshot(captureDebugSnapshot());
+    restoreDebugSnapshot(debugPadCheckpoint, '🔁 記憶したテスト地点へ戻しました');
+  }, 'debug-pad-load-btn'));
+
+  pad.appendChild(histRow);
   document.body.appendChild(pad);
+  updateDebugManualPadStatus();
 }
 
 function syncDebugManualPadVisibility() {
