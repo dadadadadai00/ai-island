@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 2/9：ai_api.js】
+// 【新土台 2/9：ai_api.js（#8反映：推論上限3000・reasoning_effort:low・思考消費ログ）】
 // ・Groq API実通信専用（ダミー行動・オフライン偽回復・自動モデル切替なし）
 // ・システム指示文は ai_input.js から受け取り、通信とJSON解析のみを担当
 // ・MODEL_CONFIGS で3モデルの上限・推論設定・temperature(0.80)を一元管理
+// ・HTTP 200 途中切れ時に思考消費文字数・トークン数を詳細出力
 // ============================================================================
 (function initAiApiModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -11,21 +12,21 @@
     'openai/gpt-oss-120b': {
       id: 'openai/gpt-oss-120b',
       label: 'openai/gpt-oss-120b（主人公向き）',
-      maxTokens: 1800,
-      reasoningEffort: 'medium',
+      maxTokens: 3000,
+      reasoningEffort: 'low',
       temperature: 0.80
     },
     'openai/gpt-oss-20b': {
       id: 'openai/gpt-oss-20b',
       label: 'openai/gpt-oss-20b（シンプルキャラ・敵向き）',
-      maxTokens: 1800,
-      reasoningEffort: 'medium',
+      maxTokens: 3000,
+      reasoningEffort: 'low',
       temperature: 0.80
     },
     'qwen/qwen3.8-27b': {
       id: 'qwen/qwen3.8-27b',
       label: 'qwen/qwen3.8-27b（会話・住人・店員向き）',
-      maxTokens: 500,
+      maxTokens: 800,
       reasoningEffort: null,
       temperature: 0.80
     }
@@ -56,7 +57,8 @@
       systemText: '', promptText: '', rawResponse: '', parsedJson: null,
       actionId: '-', dirName: '-', nVal: 1, targetVal: '-',
       emotionId: '-', motionLabel: '-', thoughtText: '',
-      actionLabel: '-', physicalResult: '-', error: ''
+      actionLabel: '-', physicalResult: '-', error: '',
+      usageSummary: ''
     }
   };
 
@@ -102,6 +104,25 @@
     try { return JSON.parse(match[0]); } catch (e) { return null; }
   }
 
+  function buildUsageSummary(choice, usage, cfg) {
+    const msg = (choice && choice.message) ? choice.message : {};
+    const reasoningText = String(msg.reasoning || msg.reasoning_content || '');
+    const contentText = String(msg.content || '');
+    const parts = [];
+    if (usage && typeof usage === 'object') {
+      if (Number.isFinite(usage.prompt_tokens)) parts.push(`入力:${usage.prompt_tokens}tok`);
+      if (Number.isFinite(usage.completion_tokens)) {
+        parts.push(`出力:${usage.completion_tokens}/${cfg.maxTokens}tok`);
+      }
+      const rTok = usage.completion_tokens_details && usage.completion_tokens_details.reasoning_tokens;
+      if (Number.isFinite(rTok)) parts.push(`思考:${rTok}tok`);
+    }
+    if (reasoningText.length > 0) parts.push(`思考文字:${reasoningText.length}字`);
+    parts.push(`返答文字:${contentText.length}字`);
+    if (choice && choice.finish_reason) parts.push(`終了:${choice.finish_reason}`);
+    return parts.join(' / ');
+  }
+
   async function callGroqApi(key, cfg, systemText, promptText, sendImageUrl, useJsonFormat, allowReasoning) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CONST.TIMEOUT_MS);
@@ -143,30 +164,32 @@
       if (!res.ok) {
         let errDetail = '';
         try { const ej = await res.json(); errDetail = ej?.error?.message || ''; } catch (e) {}
-        return { ok: false, status: res.status, detail: errDetail };
+        return { ok: false, status: res.status, detail: errDetail, usageSummary: '' };
       }
 
       const data = await res.json();
       const choice = data.choices?.[0] || {};
       const raw = choice.message?.content || '';
       const finishReason = choice.finish_reason || '';
+      const usageSummary = buildUsageSummary(choice, data.usage, cfg);
       const parsed = extractJsonFromText(raw);
       if (!parsed || typeof parsed !== 'object') {
-        const detail = finishReason === 'length'
+        const baseDetail = finishReason === 'length'
           ? `通信200成功・返答JSONが出力上限(${cfg.maxTokens})で途中切れ`
           : '通信200成功・JSON解析失敗';
-        return { ok: false, status: 200, detail, raw };
+        const detail = usageSummary ? `${baseDetail} [${usageSummary}]` : baseDetail;
+        return { ok: false, status: 200, detail, raw, usageSummary };
       }
-      return { ok: true, data: parsed, raw, modelId: cfg.id };
+      return { ok: true, data: parsed, raw, modelId: cfg.id, usageSummary };
     } catch (e) {
       clearTimeout(timer);
-      return { ok: false, status: 0, detail: e.name === 'AbortError' ? 'タイムアウト' : (e.message || '通信エラー') };
+      return { ok: false, status: 0, detail: e.name === 'AbortError' ? 'タイムアウト' : (e.message || '通信エラー'), usageSummary: '' };
     }
   }
 
   async function requestDecision(payload) {
     const key = (typeof safeStorage !== 'undefined') ? (safeStorage.getItem('api_groq') || '').trim() : '';
-    if (!key) return { ok: false, reason: 'Groq APIキー未設定' };
+    if (!key) return { ok: false, reason: 'Groq APIキー未設定', usageSummary: '' };
 
     const wantVision = Boolean(payload && payload.mode === 'image' && payload.sendImageUrl);
     const cfg = getModelConfig(getTargetModelId());
@@ -184,7 +207,8 @@
       ok: false,
       reason: `[${cfg.id}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`,
       lastRaw: res.raw || '',
-      lastModelId: cfg.id
+      lastModelId: cfg.id,
+      usageSummary: res.usageSummary || ''
     };
   }
 
