@@ -1,11 +1,13 @@
 // ============================================================================
-// 【新土台 5/5：ai_core.js（方式B：2段階演出 ＋ 底抜けステージクリア＆次ステージ移行）】
+// 【新土台 7/9：ai_core.js（#2/#4/#8/#9反映：範囲切替保留・睡眠ガード・思考消費ログ・気球発見）】
 // ・1回の「⚡ 今すぐ考える」内で以下を2段階分離して実行
 //   第1段階：状況整理 → API通信 → 吹き出し＆コメント枠で思考宣言（数値・物理はまだ未反映）
 //   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を一括反映
-// ・最下層(y=-25)を掘り抜いて落下した際、ステージクリア演出後に次ステージ(S2,S3...)へ自動移行
-// ・待機中にタイムマシン操作／通信OFFが入った場合は世代トークンで安全にキャンセル
-// ・タイムマシン(◀ / ■ / ▶)・睡眠中APIスキップ・記憶レポート10件・3秒点滅連動を維持
+// ・#2 移動・入室ステップがある時は rebuildTerrainAndItems 前に範囲表示更新を保留
+// ・#4 睡眠継続ターンの自動スキップ時に canSleep 室内かを検証し屋外睡眠をガード
+// ・#8 思考消費量・トークン情報(usageSummary)を答え合わせレポート・履歴へ保存
+// ・#9 気球発見(balloonDiscovered)の吹き出し表示＋通信失敗時の発見フラグ巻き戻し
+// ・タイムマシン(◀ / ■ / ▶)・記憶レポート10件・3秒点滅連動・底抜けステージクリアを維持
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -54,6 +56,9 @@
     if (gameOverTimerId) {
       clearTimeout(gameOverTimerId);
       gameOverTimerId = null;
+    }
+    if (typeof window.setDeferRangeVisual === 'function') {
+      window.setDeferRangeVisual(false);
     }
     if (typeof window.hideRobotSpeechBubble === 'function') {
       window.hideRobotSpeechBubble();
@@ -154,6 +159,7 @@
       sleepTurnsLeft: Math.max(0, Math.floor(Number(ROBOT.sleepTurnsLeft) || 0)),
       isResting: Boolean(ROBOT.isResting),
       insideBuildingId: ROBOT.insideBuildingId || null,
+      carriedChest: ROBOT.carriedChest ? deepClone(ROBOT.carriedChest) : null,
       sizeLevel: 'tiny',
       bodyType: 'slim1',
       rigType: ROBOT.rigType || 'box',
@@ -243,11 +249,13 @@
       if (typeof window.ActionEngine.saveState === 'function') window.ActionEngine.saveState();
     }
 
+    if (typeof window.setDeferRangeVisual === 'function') window.setDeferRangeVisual(false);
     if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
     if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    if (typeof window.updateReachableRangeVisual === 'function') window.updateReachableRangeVisual(true, true);
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
     return true;
@@ -303,6 +311,7 @@
     ST.lastTurnWasMoving = false;
     ST.turnSequenceNo = 0;
     ST.lastTurnAudit.hasData = false;
+    ST.lastTurnAudit.usageSummary = '';
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.diaryPages = [];
       ROBOT.memoryReport = { recent: [], important: [], outcomes: [] };
@@ -572,22 +581,22 @@
   function applySleepAutoTurn(beforeSnapshot, payload, isReplay = false) {
     const AE = window.ActionEngine;
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
-    advanceTurnClock();
 
     const actionRes = (AE && typeof AE.stepSleepTurn === 'function')
       ? AE.stepSleepTurn(life)
-      : { ok: true, isSleepingTurn: true, skippedApi: true, energyGain: 10, healthGain: 2, actionLabel: '💤 眠っている', physicalResult: 'ぐっすり眠って休んだ' };
+      : null;
 
     if (!actionRes) return { ok: false };
 
+    advanceTurnClock();
     if (AE) AE.updateSixGaugesAndExp(life, actionRes);
 
     const stillSleeping = Boolean(AE && AE.state && AE.state.sleepTurnsLeft > 0);
     const finalEmo = stillSleeping ? 'sleep' : 'normal';
     const keepEmotion = stillSleeping || Boolean(actionRes.gameOver);
     const thoughtText = stillSleeping
-      ? `💤 すやすや眠っているよ…（あと${AE.state.sleepTurnsLeft}ターン・通信お休み中）`
-      : '☀️ よく眠れたよ！目が覚めた！';
+      ? `💤 すやすや眠っている…（あと${AE.state.sleepTurnsLeft}ターン・通信お休み中）`
+      : '☀️ よく眠れた！目が覚めた！';
 
     recordTurnMemoryReport('眠る', actionRes);
     DIARY_LOGS.push(`${isReplay ? '🔁' : '💤'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
@@ -637,7 +646,8 @@
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
       thoughtText,
       actionLabel: `${isReplay ? '■[再テスト] ' : ''}${actionRes.actionLabel}`,
-      physicalResult: actionRes.physicalResult, error: ''
+      physicalResult: actionRes.physicalResult, error: '',
+      usageSummary: ''
     };
 
     if (!isReplay && beforeSnapshot) {
@@ -652,7 +662,7 @@
         beforeSnapshot,
         afterSnapshot,
         decision: { action: 'sleep', dir: 'なし', n: 1, target: 'なし', emotion: 'normal', thought: thoughtText },
-        resMeta: { modelId: '睡眠中（API通信スキップ）', raw: '-' },
+        resMeta: { modelId: '睡眠中（API通信スキップ）', raw: '-', usageSummary: '' },
         systemText: '',
         promptText: ST.lastTurnAudit.promptText,
         auditLite
@@ -720,9 +730,15 @@
 
     const onArrivalEvents = () => {
       if (isStageClear) return;
-      if (actionRes && actionRes.chestDiscovered && typeof window.showRobotSpeechBubble === 'function') {
-        const cName = actionRes.chestDiscovered.name || '宝箱';
-        window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200, { kind: 'event' });
+      if (typeof window.showRobotSpeechBubble === 'function') {
+        if (actionRes && actionRes.balloonDiscovered && actionRes.chestDiscovered) {
+          window.showRobotSpeechBubble('🎈 気球発見! / 🧰 宝箱発見！', 3200, { kind: 'event' });
+        } else if (actionRes && actionRes.balloonDiscovered) {
+          window.showRobotSpeechBubble('🎈 気球発見!', 3200, { kind: 'event' });
+        } else if (actionRes && actionRes.chestDiscovered) {
+          const cName = actionRes.chestDiscovered.name || '宝箱';
+          window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200, { kind: 'event' });
+        }
       }
       if (actionRes && actionRes.openChestAutoModal && typeof window.openChestModal === 'function') {
         window.openChestModal(actionRes.openChestAutoModal, { autoCloseMs: 3000 });
@@ -735,6 +751,10 @@
       }
     };
 
+    // #2 移動・入室アニメーションがある時は再構築時の即時範囲更新を保留し、到着完了後に切り替える
+    if (typeof window.setDeferRangeVisual === 'function') {
+      window.setDeferRangeVisual(stepPath.length > 0);
+    }
     if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
     if (typeof window.playRobotTurnMotion === 'function') {
       window.playRobotTurnMotion({
@@ -745,8 +765,10 @@
         onArrival: onArrivalEvents
       });
     } else {
+      if (typeof window.setDeferRangeVisual === 'function') window.setDeferRangeVisual(false);
       ROBOT.emotion = finalEmo;
       ROBOT.bulbEmotion = null;
+      if (typeof window.updateReachableRangeVisual === 'function') window.updateReachableRangeVisual(true, true);
       onArrivalEvents();
     }
     if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition();
@@ -761,6 +783,7 @@
       : null;
     const facingAfter = CAM.rotToShortDirName(ROBOT.rotY || 0);
     const auditNowTime = new Date().toLocaleTimeString('ja-JP');
+    const usageSummary = (resMeta && resMeta.usageSummary) ? String(resMeta.usageSummary) : '';
 
     ST.lastTurnAudit = {
       hasData: true, turnNo: ST.turnSequenceNo, time: auditNowTime,
@@ -778,7 +801,8 @@
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
       thoughtText,
       actionLabel: `${replayPrefix}${actionRes.actionLabel || ''}`,
-      physicalResult: actionRes.physicalResult, error: ''
+      physicalResult: actionRes.physicalResult, error: '',
+      usageSummary
     };
 
     if (!isReplay && beforeSnapshot) {
@@ -793,7 +817,7 @@
         beforeSnapshot,
         afterSnapshot,
         decision: deepClone(dec),
-        resMeta: { modelId: resMeta.modelId || '-', raw: resMeta.raw || JSON.stringify(dec) },
+        resMeta: { modelId: resMeta.modelId || '-', raw: resMeta.raw || JSON.stringify(dec), usageSummary },
         systemText: payload.systemText || '',
         promptText: payload.promptText || '',
         auditLite
@@ -935,7 +959,7 @@
     const dec = (SYS.input && typeof SYS.input.normalizeDecision === 'function')
       ? SYS.input.normalizeDecision(deepClone(entry.decision))
       : deepClone(entry.decision);
-    const resMeta = entry.resMeta || { modelId: '-', raw: JSON.stringify(dec) };
+    const resMeta = entry.resMeta || { modelId: '-', raw: JSON.stringify(dec), usageSummary: '' };
     const btn = document.getElementById('btn-action');
     if (btn) btn.disabled = true;
 
@@ -982,14 +1006,24 @@
       const isMovingBefore = Boolean(ST.lastTurnWasMoving);
       const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
       const AE = window.ActionEngine;
+      const VW = window.VoxelWorld;
 
-      const isAutoSleeping = Boolean(
-        AE && AE.state && !AE.state.inWater && (AE.state.sleepTurnsLeft > 0)
-      );
-      if (isAutoSleeping) {
-        const sleepPayload = buildPerceptionPayload('text', false);
-        applySleepAutoTurn(beforeSnapshot, sleepPayload, false);
-        return;
+      // #4 自動睡眠スキップは canSleep:true の室内限定。屋外や他建物内ならフラグを解除して通常ターンへ
+      if (AE && AE.state && (AE.state.sleepTurnsLeft > 0)) {
+        const curPos = (typeof AE.getRobotPos === 'function')
+          ? AE.getRobotPos()
+          : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+        const curBld = (!AE.state.inWater && VW && typeof VW.getBuildingAt === 'function')
+          ? VW.getBuildingAt(curPos.x, curPos.y, curPos.z)
+          : null;
+        if (!AE.state.inWater && curBld && curBld.canSleep) {
+          const sleepPayload = buildPerceptionPayload('text', false);
+          const sleepOut = applySleepAutoTurn(beforeSnapshot, sleepPayload, false);
+          if (sleepOut && sleepOut.ok) return;
+        }
+        AE.state.sleepTurnsLeft = 0;
+        if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.sleepTurnsLeft = 0;
+        if (typeof AE.saveState === 'function') AE.saveState();
       }
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
@@ -1006,6 +1040,11 @@
       if (mySeq !== turnRunSeq) return;
 
       if (!res.ok) {
+        // #9 通信失敗時は気球初見フラグを開始前状態へ戻し、次の成功ターンで発見反応を維持する
+        if (AE && AE.state && beforeSnapshot && beforeSnapshot.actionState) {
+          AE.state.discoveredBalloon = Boolean(beforeSnapshot.actionState.discoveredBalloon);
+          AE.state.justDiscoveredBalloon = Boolean(beforeSnapshot.actionState.justDiscoveredBalloon);
+        }
         resetRobotMotionOnStop();
         ST.lastTurnAudit = {
           hasData: true, turnNo: ST.turnSequenceNo + 1, time: new Date().toLocaleTimeString('ja-JP'),
@@ -1019,7 +1058,8 @@
           actionId: '-', dirName: '-', nVal: 1, targetVal: '-',
           emotionId: 'normal', motionLabel: getMotionDisplayName('normal'),
           thoughtText: '', actionLabel: '❌ 通信エラーで輪っか停止（回復なし）',
-          physicalResult: '通信失敗のため行動・回復ともに停止', error: res.reason
+          physicalResult: '通信失敗のため行動・回復ともに停止', error: res.reason,
+          usageSummary: res.usageSummary || ''
         };
         if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
           SYS.ui.setTrueLoopState('error', `❌ 通信エラーで停止：${res.reason}`);
@@ -1048,7 +1088,7 @@
       // 第2段階：キャラ演技＆物理結果を反映
       applyDecisionToWorld(
         normalizedDec,
-        { modelId: res.modelId || '-', raw: res.raw || '-' },
+        { modelId: res.modelId || '-', raw: res.raw || '-', usageSummary: res.usageSummary || '' },
         payload,
         beforeSnapshot,
         false
@@ -1071,7 +1111,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '10.1-all15625-stageclear',
+    version: '10.2-all15625-stageclear',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
