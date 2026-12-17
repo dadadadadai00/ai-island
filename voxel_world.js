@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 1/9：voxel_world.js（#1/#4/#5/#9/#10反映）】
+// 【新土台 1/6：voxel_world.js（#4 interiorType共通化・#8 気球向きfacingYaw保存対応）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列：計31,250個）
-// ・#1 [I13]空の水ボトルをカタログへ追加
-// ・#4 建物データへ canSleep フラグ導入（[H1]自分の家のみ true）
-// ・#5 気球・乗り物の乗降共通フラグ化（同高度側面8方向のみ可・上下不可・到着後搭乗）
-// ・#9 未訪問建物用の仮番号([B1]〜[B3])と検索対応
-// ・#10 気球着陸の1分割ブロック間隔チェック(isBalloonLandingForbidden)を建物・宝箱で統一
+// ・[I13]空の水ボトルをカタログへ追加済み
+// ・建物データへ canSleep / interiorType('room' | 'open_basket') / facingYaw を一元定義
+// ・気球・乗り物の乗降共通フラグ化（同高度側面8方向のみ可・上下不可・到着後搭乗）
+// ・未訪問建物用の仮番号([B1]〜[B3])と検索対応
+// ・気球着陸の1分割ブロック間隔チェック(isBalloonLandingForbidden)を建物・宝箱で統一
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -96,6 +96,7 @@
     home:     { x: -8, y: 0, z: -2 },
     balloon:  { x: -2, y: 0, z: 2 }
   };
+  const DEFAULT_BALLOON_YAW = Math.PI / 2;
 
   const SIGN_SPOT = VW.SIGN_SPOT = { x: DEFAULT_SIGN_POS.x, y: DEFAULT_SIGN_POS.y, z: DEFAULT_SIGN_POS.z };
 
@@ -107,6 +108,7 @@
     category: '施設',
     group: 'building',
     accessType: 'enter',
+    interiorType: 'room',
     isVehicle: false,
     noGravity: false,
     canSleep: false,
@@ -137,6 +139,7 @@
     category: '施設',
     group: 'building',
     accessType: 'enter',
+    interiorType: 'room',
     isVehicle: false,
     noGravity: false,
     canSleep: false,
@@ -166,6 +169,7 @@
     category: '家',
     group: 'building',
     accessType: 'enter',
+    interiorType: 'room',
     isVehicle: false,
     noGravity: false,
     canSleep: true,
@@ -188,7 +192,7 @@
     fallenOut: false
   };
 
-  // テスト用「気球」（1×1×1・同高度側面8方向乗降・上下不可・到着と搭乗を別ターン分離）
+  // テスト用「気球」（1×1×1・同高度側面8方向乗降・上下不可・オープンゴンドラ視点）
   const BALLOON_SPOT = VW.BALLOON_SPOT = {
     id: 'balloon',
     code: 'V1',
@@ -196,6 +200,7 @@
     category: '乗り物',
     group: 'building',
     accessType: 'enter',
+    interiorType: 'open_basket',
     isVehicle: true,
     noGravity: true,
     canSleep: false,
@@ -215,6 +220,7 @@
     roofH: 1,
     entrances: ['E'],
     frontDir: 'E',
+    facingYaw: DEFAULT_BALLOON_YAW,
     fallenOut: false
   };
 
@@ -355,7 +361,6 @@
       const it = ITEM_CATALOG[i];
       if (it.id === raw || it.code === codeKey || it.name === raw) return it;
     }
-    // 名称部分一致は長い名前（空の水ボトル等）を優先して誤爆を防ぐ
     const sorted = ITEM_CATALOG.slice().sort((a, b) => b.name.length - a.name.length);
     for (let i = 0; i < sorted.length; i++) {
       const it = sorted[i];
@@ -555,7 +560,6 @@
     return d === 1;
   }
 
-  // 宝箱操作用：同じ高さの横4方向（前後左右）のみ許可（真上・真下は不可）
   function isHorizAdjacent4(ax, ay, az, bx, by, bz) {
     if (Math.round(ay) !== Math.round(by)) return false;
     const d = Math.abs(Math.round(ax) - Math.round(bx))
@@ -581,7 +585,6 @@
     return spot ? (b.id === spot.id) : true;
   }
 
-  // 移動可能な建物（気球など）を第1層全域の空きセルへ移動させる
   function moveBuildingTo(bld, nx, ny, nz) {
     if (!bld || bld.fallenOut) return false;
     const ix = Math.round(nx), iy = Math.round(ny), iz = Math.round(nz);
@@ -600,7 +603,6 @@
     return true;
   }
 
-  // #5 乗降位置判定（気球・乗り物は同高度の周囲8方向のみ許可／上下8方向・真上真下は禁止）
   function isAtBuildingEntrance(x, y, z, spot) {
     if (!spot || spot.fallenOut) return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
@@ -627,7 +629,6 @@
 
   function isAtBuildingDiagonalEntrance(x, y, z, spot) {
     if (!spot || spot.fallenOut) return false;
-    // horiz8 乗り物は isAtBuildingEntrance 側で同高度8方向を厳密管理する
     if (spot.boardFaces === 'horiz8') return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     const by = Number.isFinite(spot.y) ? spot.y : (spot.baseY || 0);
@@ -686,7 +687,7 @@
     return isAtBuildingEntrance(ix, iy, iz, b);
   }
 
-  // #10 気球着陸禁止判定：建物・宝箱から1分割ブロック間（周囲8方向＋真上）を空けないと着陸不可
+  // 気球着陸禁止判定：建物・宝箱から1分割ブロック間（周囲8方向＋真上）を空けないと着陸不可
   function isBalloonLandingForbidden(x, y, z, ignoreBuildingId = 'balloon') {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
 
@@ -734,7 +735,6 @@
     return getChests().filter(c => c && isFaceAdjacent6(x, y, z, c.x, c.y, c.z));
   }
 
-  // 同じ高さの横4方向にある宝箱のみ取得（開閉・入出庫・持ち上げ専用）
   function findAdjacentChests4(x, y, z) {
     return getChests().filter(c => c && isHorizAdjacent4(x, y, z, c.x, c.y, c.z));
   }
@@ -1128,6 +1128,7 @@
         category: b.category,
         group: b.group,
         accessType: b.accessType,
+        interiorType: b.interiorType || 'room',
         isVehicle: Boolean(b.isVehicle),
         noGravity: Boolean(b.noGravity),
         canSleep: Boolean(b.canSleep),
@@ -1136,6 +1137,7 @@
         allowVerticalBoard: Boolean(b.allowVerticalBoard),
         allowVerticalExit: Boolean(b.allowVerticalExit),
         requireStopBeforeBoard: Boolean(b.requireStopBeforeBoard),
+        facingYaw: Number.isFinite(b.facingYaw) ? b.facingYaw : null,
         icon: b.icon,
         name: b.name,
         x: b.x,
@@ -1237,6 +1239,7 @@
     BALLOON_SPOT.y = DEFAULT_BUILDING_POS.balloon.y;
     BALLOON_SPOT.baseY = DEFAULT_BUILDING_POS.balloon.y;
     BALLOON_SPOT.z = DEFAULT_BUILDING_POS.balloon.z;
+    BALLOON_SPOT.facingYaw = DEFAULT_BALLOON_YAW;
     BALLOON_SPOT.fallenOut = false;
 
     SIGN_SPOT.x = DEFAULT_SIGN_POS.x;
@@ -1309,16 +1312,20 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 12,
+      v: 13,
       rle,
-      buildings: BUILDINGS.map(b => ({
-        id: b.id,
-        code: b.code,
-        x: b.x,
-        y: Number.isFinite(b.y) ? b.y : (b.baseY || 0),
-        z: b.z,
-        fallenOut: Boolean(b.fallenOut)
-      })),
+      buildings: BUILDINGS.map(b => {
+        const out = {
+          id: b.id,
+          code: b.code,
+          x: b.x,
+          y: Number.isFinite(b.y) ? b.y : (b.baseY || 0),
+          z: b.z,
+          fallenOut: Boolean(b.fallenOut)
+        };
+        if (Number.isFinite(b.facingYaw)) out.facingYaw = b.facingYaw;
+        return out;
+      }),
       items: JSON.parse(JSON.stringify(VW.items || [])),
       chests: JSON.parse(JSON.stringify(VW.chests || []))
     };
@@ -1354,6 +1361,7 @@
           target.baseY = target.y;
         }
         if (Number.isFinite(Number(sb.z))) target.z = Math.round(Number(sb.z));
+        if (Number.isFinite(Number(sb.facingYaw))) target.facingYaw = Number(sb.facingYaw);
         target.fallenOut = Boolean(sb.fallenOut);
       });
     }
