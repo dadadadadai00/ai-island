@@ -1,11 +1,11 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（#1/#3反映：宝箱横4方向判定・気球[V1]追加）】
+// 【新土台 1/9：voxel_world.js（#1/#4/#5/#9/#10反映）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列：計31,250個）
-// ・地上エリア第1層(y:0..24 / 15,625個) ＋ 地下エリア第1層(y:-25..-1 / 15,625個)
-// ・大分類を「家([H1]自分の家)」「施設([F1]交換所・[F2]保管庫)」「乗り物([V1]気球)」で一元管理
-// ・気球([V1])は1×1×1の入室移動型(noGravity:true)・moveBuildingToで第1層全域を空中移動可能(#3)
-// ・宝箱操作用の横4方向(同高度)判定 isHorizAdjacent4 / findAdjacentChests4 を追加(#1)
-// ・岩盤と外周保護壁なし：底辺(y=-25)より下は底抜け空間(VOID_Y=-26)
+// ・#1 [I13]空の水ボトルをカタログへ追加
+// ・#4 建物データへ canSleep フラグ導入（[H1]自分の家のみ true）
+// ・#5 気球・乗り物の乗降共通フラグ化（同高度側面8方向のみ可・上下不可・到着後搭乗）
+// ・#9 未訪問建物用の仮番号([B1]〜[B3])と検索対応
+// ・#10 気球着陸の1分割ブロック間隔チェック(isBalloonLandingForbidden)を建物・宝箱で統一
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -59,18 +59,19 @@
 
   // アイテム番号・名称の一元カタログ（ai_input.js / action_engine.js 共通参照）
   const ITEM_CATALOG = VW.ITEM_CATALOG = [
-    { id: 'onigiri',      code: 'I1',  name: 'おにぎり' },
-    { id: 'water_bottle', code: 'I2',  name: '水ボトル' },
-    { id: 'soil',         code: 'I3',  name: '土' },
-    { id: 'gem',          code: 'I4',  name: '宝石' },
-    { id: 'spring_item',  code: 'I5',  name: '湧き水のもと' },
-    { id: 'seed',         code: 'I6',  name: '種' },
-    { id: 'apple',        code: 'I7',  name: 'リンゴ' },
-    { id: 'flower',       code: 'I8',  name: '花' },
-    { id: 'stone',        code: 'I9',  name: '石' },
-    { id: 'wood',         code: 'I10', name: '木' },
-    { id: 'oil',          code: 'I11', name: 'オイル' },
-    { id: 'grass',        code: 'I12', name: '草' }
+    { id: 'onigiri',            code: 'I1',  name: 'おにぎり' },
+    { id: 'water_bottle',       code: 'I2',  name: '水ボトル' },
+    { id: 'soil',               code: 'I3',  name: '土' },
+    { id: 'gem',                code: 'I4',  name: '宝石' },
+    { id: 'spring_item',        code: 'I5',  name: '湧き水のもと' },
+    { id: 'seed',               code: 'I6',  name: '種' },
+    { id: 'apple',              code: 'I7',  name: 'リンゴ' },
+    { id: 'flower',             code: 'I8',  name: '花' },
+    { id: 'stone',              code: 'I9',  name: '石' },
+    { id: 'wood',               code: 'I10', name: '木' },
+    { id: 'oil',                code: 'I11', name: 'オイル' },
+    { id: 'grass',              code: 'I12', name: '草' },
+    { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル' }
   ];
 
   // 6面（東西南北・天地）の共通ベクトル定義
@@ -102,14 +103,21 @@
   const EXCHANGE_SPOT = VW.EXCHANGE_SPOT = {
     id: 'exchange',
     code: 'F1',
+    unvisitedCode: 'B1',
     category: '施設',
     group: 'building',
     accessType: 'enter',
     isVehicle: false,
     noGravity: false,
+    canSleep: false,
+    boardFaces: 'entrance',
+    exitFaces: 'entrance',
+    allowVerticalBoard: false,
+    allowVerticalExit: false,
+    requireStopBeforeBoard: false,
     icon: '🏪',
     name: '交換所',
-    aliases: ['交換所', 'お店', 'F1'],
+    aliases: ['交換所', 'お店', 'F1', 'B1'],
     x: DEFAULT_BUILDING_POS.exchange.x,
     y: DEFAULT_BUILDING_POS.exchange.y,
     z: DEFAULT_BUILDING_POS.exchange.z,
@@ -125,14 +133,21 @@
   const STORAGE_SPOT = VW.STORAGE_SPOT = {
     id: 'storage',
     code: 'F2',
+    unvisitedCode: 'B2',
     category: '施設',
     group: 'building',
     accessType: 'enter',
     isVehicle: false,
     noGravity: false,
+    canSleep: false,
+    boardFaces: 'entrance',
+    exitFaces: 'entrance',
+    allowVerticalBoard: false,
+    allowVerticalExit: false,
+    requireStopBeforeBoard: false,
     icon: '📦',
     name: '保管庫',
-    aliases: ['保管庫', '倉庫', '貯蔵庫', 'F2'],
+    aliases: ['保管庫', '倉庫', '貯蔵庫', 'F2', 'B2'],
     x: DEFAULT_BUILDING_POS.storage.x,
     y: DEFAULT_BUILDING_POS.storage.y,
     z: DEFAULT_BUILDING_POS.storage.z,
@@ -147,14 +162,21 @@
   const HOME_SPOT = VW.HOME_SPOT = {
     id: 'home',
     code: 'H1',
+    unvisitedCode: 'B3',
     category: '家',
     group: 'building',
     accessType: 'enter',
     isVehicle: false,
     noGravity: false,
+    canSleep: true,
+    boardFaces: 'entrance',
+    exitFaces: 'entrance',
+    allowVerticalBoard: false,
+    allowVerticalExit: false,
+    requireStopBeforeBoard: false,
     icon: '🏠',
     name: '自分の家',
-    aliases: ['自分の家', '家', '自宅', 'おうち', 'H1'],
+    aliases: ['自分の家', '家', '自宅', 'おうち', 'H1', 'B3'],
     x: DEFAULT_BUILDING_POS.home.x,
     y: DEFAULT_BUILDING_POS.home.y,
     z: DEFAULT_BUILDING_POS.home.z,
@@ -166,15 +188,22 @@
     fallenOut: false
   };
 
-  // #3 テスト用「気球」（1×1×1・建物同様の入室移動型・空中浮遊するため重力落下なし）
+  // テスト用「気球」（1×1×1・同高度側面8方向乗降・上下不可・到着と搭乗を別ターン分離）
   const BALLOON_SPOT = VW.BALLOON_SPOT = {
     id: 'balloon',
     code: 'V1',
+    unvisitedCode: null,
     category: '乗り物',
     group: 'building',
     accessType: 'enter',
     isVehicle: true,
     noGravity: true,
+    canSleep: false,
+    boardFaces: 'horiz8',
+    exitFaces: 'horiz8',
+    allowVerticalBoard: false,
+    allowVerticalExit: false,
+    requireStopBeforeBoard: true,
     icon: '🎈',
     name: '気球',
     aliases: ['気球', 'バルーン', 'V1'],
@@ -326,8 +355,10 @@
       const it = ITEM_CATALOG[i];
       if (it.id === raw || it.code === codeKey || it.name === raw) return it;
     }
-    for (let i = 0; i < ITEM_CATALOG.length; i++) {
-      const it = ITEM_CATALOG[i];
+    // 名称部分一致は長い名前（空の水ボトル等）を優先して誤爆を防ぐ
+    const sorted = ITEM_CATALOG.slice().sort((a, b) => b.name.length - a.name.length);
+    for (let i = 0; i < sorted.length; i++) {
+      const it = sorted[i];
       if (raw.includes(it.name) || upper.includes(`[${it.code}]`)) return it;
     }
     return null;
@@ -339,6 +370,14 @@
     return withCode ? `[${meta.code}]${meta.name}` : meta.name;
   }
 
+  function getBuildingUnvisitedCode(b) {
+    if (!b || b.isVehicle) return '';
+    if (b.unvisitedCode) return String(b.unvisitedCode).toUpperCase();
+    const nonVehicles = BUILDINGS.filter(x => x && !x.isVehicle);
+    const idx = nonVehicles.findIndex(x => x.id === b.id);
+    return `B${idx >= 0 ? (idx + 1) : 1}`;
+  }
+
   function getBuildingById(id) {
     if (!id) return null;
     return BUILDINGS.find(b => b && b.id === id) || null;
@@ -347,7 +386,12 @@
   function getBuildingByCode(code) {
     const key = normalizeCodeToken(code);
     if (!key) return null;
-    return BUILDINGS.find(b => b && b.code && b.code.toUpperCase() === key) || null;
+    return BUILDINGS.find(b => {
+      if (!b) return false;
+      if (b.code && b.code.toUpperCase() === key) return true;
+      const uCode = getBuildingUnvisitedCode(b);
+      return Boolean(uCode && uCode === key);
+    }) || null;
   }
 
   function findBuildingByTarget(rawTarget) {
@@ -357,9 +401,12 @@
     for (let i = 0; i < BUILDINGS.length; i++) {
       const b = BUILDINGS[i];
       if (!b || b.fallenOut) continue;
-      const code = String(b.code || '').toUpperCase();
-      if (code && (upper === code || upper.includes(`[${code}]`) || new RegExp(`(^|[^A-Z0-9])${code}([^A-Z0-9]|$)`).test(upper))) {
-        return b;
+      const codes = [String(b.code || '').toUpperCase(), getBuildingUnvisitedCode(b)].filter(Boolean);
+      for (let c = 0; c < codes.length; c++) {
+        const code = codes[c];
+        if (upper === code || upper.includes(`[${code}]`) || new RegExp(`(^|[^A-Z0-9])${code}([^A-Z0-9]|$)`).test(upper)) {
+          return b;
+        }
       }
     }
     for (let i = 0; i < BUILDINGS.length; i++) {
@@ -508,7 +555,7 @@
     return d === 1;
   }
 
-  // #1 宝箱操作用：同じ高さの横4方向（前後左右）のみ許可（真上・真下は不可）
+  // 宝箱操作用：同じ高さの横4方向（前後左右）のみ許可（真上・真下は不可）
   function isHorizAdjacent4(ax, ay, az, bx, by, bz) {
     if (Math.round(ay) !== Math.round(by)) return false;
     const d = Math.abs(Math.round(ax) - Math.round(bx))
@@ -516,7 +563,7 @@
     return d === 1;
   }
 
-  // --- 建物（家・施設・乗り物）の座標・ドア面判定＆移動ヘルパー ---
+  // --- 建物（家・施設・乗り物）の座標・乗降面判定＆移動ヘルパー ---
   function getBuildingAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     for (let i = 0; i < BUILDINGS.length; i++) {
@@ -534,7 +581,7 @@
     return spot ? (b.id === spot.id) : true;
   }
 
-  // #3 移動可能な建物（気球など）を第1層全域の空きセルへ移動させる
+  // 移動可能な建物（気球など）を第1層全域の空きセルへ移動させる
   function moveBuildingTo(bld, nx, ny, nz) {
     if (!bld || bld.fallenOut) return false;
     const ix = Math.round(nx), iy = Math.round(ny), iz = Math.round(nz);
@@ -553,10 +600,20 @@
     return true;
   }
 
+  // #5 乗降位置判定（気球・乗り物は同高度の周囲8方向のみ許可／上下8方向・真上真下は禁止）
   function isAtBuildingEntrance(x, y, z, spot) {
     if (!spot || spot.fallenOut) return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     const by = Number.isFinite(spot.y) ? spot.y : (spot.baseY || 0);
+
+    if (spot.boardFaces === 'horiz8') {
+      const dx = Math.abs(ix - spot.x);
+      const dz = Math.abs(iz - spot.z);
+      if (dx > 1 || dz > 1 || (dx === 0 && dz === 0)) return false;
+      if (iy === by) return true;
+      return Boolean(spot.allowVerticalBoard && Math.abs(iy - by) <= 1);
+    }
+
     const faces = Array.isArray(spot.entrances) && spot.entrances.length ? spot.entrances : [spot.frontDir || 'E'];
     for (let i = 0; i < faces.length; i++) {
       const v = FACE_VECTORS[faces[i]];
@@ -570,6 +627,8 @@
 
   function isAtBuildingDiagonalEntrance(x, y, z, spot) {
     if (!spot || spot.fallenOut) return false;
+    // horiz8 乗り物は isAtBuildingEntrance 側で同高度8方向を厳密管理する
+    if (spot.boardFaces === 'horiz8') return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     const by = Number.isFinite(spot.y) ? spot.y : (spot.baseY || 0);
     if (iy !== by && iy !== by - 1) return false;
@@ -599,7 +658,10 @@
     const fx = Math.round(fromX), fy = Math.round(fromY), fz = Math.round(fromZ);
     let b = getBuildingAt(ix, iy, iz);
     if (!b && iy === fy && (ix !== fx || iz !== fz)) {
-      b = getBuildingAt(ix, iy + 1, iz);
+      const upperB = getBuildingAt(ix, iy + 1, iz);
+      if (upperB && !(upperB.boardFaces === 'horiz8' && !upperB.allowVerticalBoard)) {
+        b = upperB;
+      }
     }
     if (!b || b.accessType !== 'enter') return null;
     if (isAtBuildingEntrance(fx, fy, fz, b)) return b;
@@ -610,7 +672,44 @@
   function canExitBuildingTo(fromX, fromY, fromZ, toX, toY, toZ) {
     const b = getBuildingAt(fromX, fromY, fromZ);
     if (!b || b.accessType !== 'enter') return true;
-    return isAtBuildingEntrance(toX, toY, toZ, b);
+    const ix = Math.round(toX), iy = Math.round(toY), iz = Math.round(toZ);
+    const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
+
+    if (b.exitFaces === 'horiz8') {
+      const dx = Math.abs(ix - b.x);
+      const dz = Math.abs(iz - b.z);
+      if (dx > 1 || dz > 1 || (dx === 0 && dz === 0)) return false;
+      if (iy === by) return true;
+      return Boolean(b.allowVerticalExit && Math.abs(iy - by) <= 1);
+    }
+
+    return isAtBuildingEntrance(ix, iy, iz, b);
+  }
+
+  // #10 気球着陸禁止判定：建物・宝箱から1分割ブロック間（周囲8方向＋真上）を空けないと着陸不可
+  function isBalloonLandingForbidden(x, y, z, ignoreBuildingId = 'balloon') {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+
+    for (let i = 0; i < BUILDINGS.length; i++) {
+      const b = BUILDINGS[i];
+      if (!b || b.fallenOut || (ignoreBuildingId && b.id === ignoreBuildingId)) continue;
+      const by = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
+      if (Math.abs(ix - b.x) <= 1 && Math.abs(iz - b.z) <= 1 && (iy === by || iy === by + 1)) {
+        return true;
+      }
+    }
+
+    const chests = getChests();
+    for (let i = 0; i < chests.length; i++) {
+      const c = chests[i];
+      if (!c) continue;
+      const cy = Math.round(Number(c.y) || 0);
+      if (Math.abs(ix - c.x) <= 1 && Math.abs(iz - c.z) <= 1 && (iy === cy || iy === cy + 1)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   // --- 宝箱グループ ---
@@ -635,7 +734,7 @@
     return getChests().filter(c => c && isFaceAdjacent6(x, y, z, c.x, c.y, c.z));
   }
 
-  // #1 同じ高さの横4方向にある宝箱のみ取得（開閉・入出庫・持ち上げ専用）
+  // 同じ高さの横4方向にある宝箱のみ取得（開閉・入出庫・持ち上げ専用）
   function findAdjacentChests4(x, y, z) {
     return getChests().filter(c => c && isHorizAdjacent4(x, y, z, c.x, c.y, c.z));
   }
@@ -805,7 +904,6 @@
 
       for (let i = 0; i < BUILDINGS.length; i++) {
         const b = BUILDINGS[i];
-        // 気球など noGravity:true の乗り物は空中で浮遊を維持する
         if (!b || b.fallenOut || b.noGravity) continue;
         const curY = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
         if (curY >= CONST.MIN_Y && !isSolid(b.x, curY - 1, b.z)) {
@@ -1026,11 +1124,18 @@
       return {
         id: b.id,
         code: b.code,
+        unvisitedCode: getBuildingUnvisitedCode(b),
         category: b.category,
         group: b.group,
         accessType: b.accessType,
         isVehicle: Boolean(b.isVehicle),
         noGravity: Boolean(b.noGravity),
+        canSleep: Boolean(b.canSleep),
+        boardFaces: b.boardFaces || 'entrance',
+        exitFaces: b.exitFaces || 'entrance',
+        allowVerticalBoard: Boolean(b.allowVerticalBoard),
+        allowVerticalExit: Boolean(b.allowVerticalExit),
+        requireStopBeforeBoard: Boolean(b.requireStopBeforeBoard),
         icon: b.icon,
         name: b.name,
         x: b.x,
@@ -1204,7 +1309,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 11,
+      v: 12,
       rle,
       buildings: BUILDINGS.map(b => ({
         id: b.id,
@@ -1313,6 +1418,7 @@
 
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;
+  VW.getBuildingUnvisitedCode = getBuildingUnvisitedCode;
   VW.getBuildingById = getBuildingById;
   VW.getBuildingByCode = getBuildingByCode;
   VW.findBuildingByTarget = findBuildingByTarget;
@@ -1344,6 +1450,7 @@
   VW.isAtFacilityFront = isAtFacilityFront;
   VW.canEnterBuildingFrom = canEnterBuildingFrom;
   VW.canExitBuildingTo = canExitBuildingTo;
+  VW.isBalloonLandingForbidden = isBalloonLandingForbidden;
   VW.getChests = getChests;
   VW.getChestAt = getChestAt;
   VW.isChestExposed = isChestExposed;
