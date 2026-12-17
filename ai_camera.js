@@ -1,7 +1,8 @@
 // ============================================================================
-// 【新土台 7/9：ai_camera.js】
+// 【新土台 6/6：ai_camera.js（#4/#7/#8 キャラ視点ゴンドラ＆室内完全同期・真上真下画角最適化）】
 // ・キャラ視点カメラ（world.js）の画角・目線・ズーム仕様を完全維持
-// ・AI視点カメラ：撮影時のみ人間用3Dラベルを非表示にし、前方180°(左/正面/右)＋真上・真下を生成
+// ・#7 撮影時に建物・気球内の表示をキャラ視点（箱型室内／360度オープンゴンドラ）へ同期
+// ・#7/#8 気球内プレビューで前方180°・真上(玉と▲向き印と空)・真下(籠底と直下の地形)を最適化
 // ・プレビュー表記は相対方向のみ（東西南北なし・将来のVision生画像送信にも対応）
 // ============================================================================
 (function initAiCameraModule() {
@@ -12,7 +13,7 @@
   const WIDTH_RANK_MAP  = { slim1: 1, slim2: 2, normal3: 3, fat4: 4, fat5: 5 };
 
   const aiPanoramaCam = (typeof THREE !== 'undefined')
-    ? new THREE.PerspectiveCamera(64, 1, 0.02, 180)
+    ? new THREE.PerspectiveCamera(64, 1, 0.015, 180)
     : null;
 
   function getBodyRanks(sizeKey, bodyKey) {
@@ -130,10 +131,10 @@
   function calcVFovDegForHFov(halfHFovRad, srcAspect, panelAspect) {
     const effAspect = Math.min(srcAspect, panelAspect);
     const vFovRad = 2 * Math.atan(Math.tan(halfHFovRad) / Math.max(0.1, effAspect));
-    return Math.max(25, Math.min(135, (vFovRad * 180) / Math.PI));
+    return Math.max(25, Math.min(144, (vFovRad * 180) / Math.PI));
   }
 
-  // AI視点撮影（前方180°＋将来用 真上・真下プレビュー／人間用3Dラベル非表示）
+  // AI視点撮影（前方180°＋真上・真下5面／キャラ視点の室内・気球ゴンドラと完全同期）
   function capturePanorama(options = {}) {
     if (typeof renderer === 'undefined' || typeof scene === 'undefined' || !aiPanoramaCam) return null;
 
@@ -147,7 +148,6 @@
     try {
       const face = getFaceLookOffsets();
       const baseRot = (ROBOT.rotY || 0) + face.yawOff;
-      const pitch = face.pitch;
 
       const lp = getLogicalRobotWorldPos();
       const rx = useLogicalPos ? lp.rx : ((typeof robotGroup !== 'undefined') ? robotGroup.position.x : lp.rx);
@@ -163,9 +163,27 @@
         window.setHumanLabelsVisible(false);
       }
 
-      const eye = getSafeEyePosition(rx, ry, rz);
+      // #7 建物・気球内にいる時は外観モデルを隠し、キャラ視点と同じ室内／ゴンドラ表示へ同期
+      const insideId = (typeof window.getCurrentInsideBuildingId === 'function')
+        ? window.getCurrentInsideBuildingId()
+        : ((window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state.insideBuildingId : null);
+      const roomInfo = (insideId && typeof window.syncInteriorRoomVisual === 'function')
+        ? window.syncInteriorRoomVisual(true, insideId, { useLogicalPos })
+        : null;
+      const isOpenBasket = Boolean(roomInfo && roomInfo.interiorType === 'open_basket');
+
+      const eye = roomInfo
+        ? {
+            eyeX: roomInfo.wx,
+            eyeY: Number.isFinite(roomInfo.eyeY) ? roomInfo.eyeY : (roomInfo.wy + 0.095),
+            eyeZ: roomInfo.wz
+          }
+        : getSafeEyePosition(rx, ry, rz);
+
+      const pitch = isOpenBasket ? -0.05 : face.pitch;
+
       if (typeof updateTransparencyAndOcclusion === 'function') {
-        updateTransparencyAndOcclusion('robot_fpv', { x: eye.eyeX, y: eye.eyeY, z: eye.eyeZ }, rx, ry, rz, gridY);
+        updateTransparencyAndOcclusion('robot_fpv', { x: eye.eyeX, y: eye.eyeY, z: eye.eyeZ }, eye.eyeX, ry, eye.eyeZ, gridY);
       }
 
       const panelW = 240;
@@ -225,13 +243,14 @@
         ctx.stroke();
       });
 
-      // --- 下段（将来用）：真上・真下（左右反転しないようup軸を正面基準へ設定） ---
+      // --- 下段：真上・真下（左右反転しないようup軸を正面基準へ設定） ---
       if (includeTopBottom) {
         const tbW = outW / 2; // 360
         const tbY = headerH + panelH + tbGap;
         const tbAspect = tbW / tbH;
         const tc = calcCropRect(srcW, srcH, tbAspect);
-        aiPanoramaCam.fov = calcVFovDegForHFov(Math.PI / 4, tc.srcAspect, tbAspect); // 横90°相当
+        const halfTbH = isOpenBasket ? (Math.PI / 3.6) : (Math.PI / 4); // ゴンドラ内は広角100°で玉＆直下地形を捉える
+        aiPanoramaCam.fov = calcVFovDegForHFov(halfTbH, tc.srcAspect, tbAspect);
         aiPanoramaCam.aspect = tc.srcAspect;
         aiPanoramaCam.updateProjectionMatrix();
 
@@ -246,9 +265,11 @@
         ctx.drawImage(renderer.domElement, tc.cropX, tc.cropY, tc.cropW, tc.cropH, 0, tbY, tbW, tbH);
 
         // 真下：頭を前へ傾けた自然な向き（up = +forward）
+        // 気球ゴンドラ内は籠の少し上から見下ろし、籠底＋直下の地面・建物・宝箱・海を同時に判別可能にする
+        const downCamY = isOpenBasket ? (roomInfo.wy + 0.255) : eye.eyeY;
         aiPanoramaCam.up.set(fwdX, 0, fwdZ);
-        aiPanoramaCam.position.set(eye.eyeX, eye.eyeY, eye.eyeZ);
-        aiPanoramaCam.lookAt(eye.eyeX, eye.eyeY - 20, eye.eyeZ);
+        aiPanoramaCam.position.set(eye.eyeX, downCamY, eye.eyeZ);
+        aiPanoramaCam.lookAt(eye.eyeX, downCamY - 20, eye.eyeZ);
         renderer.render(scene, aiPanoramaCam);
         ctx.drawImage(renderer.domElement, tc.cropX, tc.cropY, tc.cropW, tc.cropH, tbW, tbY, tbW, tbH);
 
@@ -262,7 +283,9 @@
         ctx.stroke();
 
         if (showLabels) {
-          ['真上（頭上・空）', '真下（足元・地面）'].forEach((lbl, idx) => {
+          const topLabel = isOpenBasket ? '真上（気球の玉・空）' : '真上（頭上・空）';
+          const botLabel = isOpenBasket ? '真下（籠底・直下の地形）' : '真下（足元・地面）';
+          [topLabel, botLabel].forEach((lbl, idx) => {
             ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
             ctx.fillRect(idx * tbW + 8, tbY + tbH - 22, tbW - 16, 17);
             ctx.fillStyle = '#fef08a';
@@ -276,13 +299,14 @@
 
       if (showLabels) {
         const { sLabel, bLabel } = getBodyRanks();
+        const modeTag = isOpenBasket ? '気球ゴンドラ' : (roomInfo ? '室内' : `${sLabel}×${bLabel}`);
         ctx.fillStyle = '#0c4a6e';
         ctx.fillRect(0, 0, outW, headerH);
         ctx.fillStyle = '#f8fafc';
         ctx.font = 'bold 12px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`AI視点プレビュー（前方180°＋真上・真下 ／ ${sLabel}×${bLabel}）`, outW / 2, headerH / 2);
+        ctx.fillText(`AI視点プレビュー（前方180°＋真上・真下 ／ ${modeTag}）`, outW / 2, headerH / 2);
       }
 
       return outCanvas.toDataURL('image/jpeg', 0.80);
@@ -295,7 +319,11 @@
         window.setHumanLabelsVisible(true);
       }
       if (typeof robotGroup !== 'undefined') robotGroup.visible = prevRobotVisible;
-      if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
+      if (typeof updateAllCamerasTransform === 'function') {
+        updateAllCamerasTransform();
+      } else if (typeof window.syncInteriorRoomVisual === 'function') {
+        window.syncInteriorRoomVisual(false, null);
+      }
       if (typeof activeCamera !== 'undefined' && typeof renderer !== 'undefined' && typeof scene !== 'undefined') {
         renderer.render(scene, activeCamera);
       }
