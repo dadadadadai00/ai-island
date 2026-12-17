@@ -1,12 +1,12 @@
 // ============================================================================
-// 【新土台 7/9：ai_core.js（#2/#4/#8/#9反映：範囲切替保留・睡眠ガード・思考消費ログ・気球発見）】
+// 【新土台 4/6：ai_core.js（#1宝箱発見フラグ保護＆統一・#2範囲保留・#4睡眠ガード・#8思考消費ログ）】
 // ・1回の「⚡ 今すぐ考える」内で以下を2段階分離して実行
 //   第1段階：状況整理 → API通信 → 吹き出し＆コメント枠で思考宣言（数値・物理はまだ未反映）
 //   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を一括反映
+// ・#1 宝箱初見発見(chestDiscovered)の吹き出し統一＋通信失敗時の発見フラグ巻き戻し
 // ・#2 移動・入室ステップがある時は rebuildTerrainAndItems 前に範囲表示更新を保留
 // ・#4 睡眠継続ターンの自動スキップ時に canSleep 室内かを検証し屋外睡眠をガード
 // ・#8 思考消費量・トークン情報(usageSummary)を答え合わせレポート・履歴へ保存
-// ・#9 気球発見(balloonDiscovered)の吹き出し表示＋通信失敗時の発見フラグ巻き戻し
 // ・タイムマシン(◀ / ■ / ▶)・記憶レポート10件・3秒点滅連動・底抜けステージクリアを維持
 // ============================================================================
 (function initAiCoreModule() {
@@ -732,12 +732,11 @@
       if (isStageClear) return;
       if (typeof window.showRobotSpeechBubble === 'function') {
         if (actionRes && actionRes.balloonDiscovered && actionRes.chestDiscovered) {
-          window.showRobotSpeechBubble('🎈 気球発見! / 🧰 宝箱発見！', 3200, { kind: 'event' });
+          window.showRobotSpeechBubble('🎈 気球発見! / 🧰 宝箱発見!', 3200, { kind: 'event' });
         } else if (actionRes && actionRes.balloonDiscovered) {
           window.showRobotSpeechBubble('🎈 気球発見!', 3200, { kind: 'event' });
         } else if (actionRes && actionRes.chestDiscovered) {
-          const cName = actionRes.chestDiscovered.name || '宝箱';
-          window.showRobotSpeechBubble(`🧰 ${cName}発見！`, 3200, { kind: 'event' });
+          window.showRobotSpeechBubble('🧰 宝箱発見!', 3200, { kind: 'event' });
         }
       }
       if (actionRes && actionRes.openChestAutoModal && typeof window.openChestModal === 'function') {
@@ -1008,7 +1007,7 @@
       const AE = window.ActionEngine;
       const VW = window.VoxelWorld;
 
-      // #4 自動睡眠スキップは canSleep:true の室内限定。屋外や他建物内ならフラグを解除して通常ターンへ
+      // 自動睡眠スキップは canSleep:true の室内限定。屋外や他建物内ならフラグを解除して通常ターンへ
       if (AE && AE.state && (AE.state.sleepTurnsLeft > 0)) {
         const curPos = (typeof AE.getRobotPos === 'function')
           ? AE.getRobotPos()
@@ -1040,10 +1039,12 @@
       if (mySeq !== turnRunSeq) return;
 
       if (!res.ok) {
-        // #9 通信失敗時は気球初見フラグを開始前状態へ戻し、次の成功ターンで発見反応を維持する
+        // #1/#9 通信失敗時は気球・宝箱の初見発見フラグを開始前へ巻き戻し、次の成功ターンで発見反応を維持する
         if (AE && AE.state && beforeSnapshot && beforeSnapshot.actionState) {
           AE.state.discoveredBalloon = Boolean(beforeSnapshot.actionState.discoveredBalloon);
           AE.state.justDiscoveredBalloon = Boolean(beforeSnapshot.actionState.justDiscoveredBalloon);
+          AE.state.discoveredChests = deepClone(beforeSnapshot.actionState.discoveredChests) || {};
+          AE.state.justDiscoveredChest = deepClone(beforeSnapshot.actionState.justDiscoveredChest) || null;
         }
         resetRobotMotionOnStop();
         ST.lastTurnAudit = {
@@ -1111,7 +1112,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '10.2-all15625-stageclear',
+    version: '10.3-balloon-arc-chest-sync',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
