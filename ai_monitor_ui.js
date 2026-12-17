@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 4/4：ai_monitor_ui.js（自動ボタン停止・暗転 ＋ 2段階表示 ＋ タイムマシン）】
+// 【新土台 8/9：ai_monitor_ui.js（#3入出庫検算連動・#8思考消費ログ表示対応）】
 // ・自動思考ボタン(▶ 自動)および自動実行間隔を一時停止・暗転(AUTO_PLAY_LOCKED = true)
 // ・輪っかビジュアライザーを「① 周囲・状態 ➡ ② 思考・宣言 ➡ ③ 演技・反映」へ統一
-// ・「通信レポート」モーダル：固定ヘッダー（タイトル＋2タブ）／固定フッター（コピペ＋閉じる）
+// ・#8 推論モデルのトークン・思考文字消費ログ(usageSummary)を画面＆コピペへ表示
+// ・#3 入出庫バグチェックON時、通信レポート＆コピペへ直近の検算1行バーを連動表示
 // ・タイムマシン操作「◀（戻す）」「■（再テスト）」「▶（進む）」・記憶バッジ・ピンチズームを維持
 // ============================================================================
 (function initAiMonitorUiModule() {
@@ -46,6 +47,15 @@
     }
     const fallback = Array.isArray(ROBOT.diaryPages) ? Math.min(lim.RECENT, ROBOT.diaryPages.length) : 0;
     return { count: fallback, maxTotal };
+  }
+
+  function getActiveTransferAuditSafe() {
+    if (typeof window.isTransferAuditDebugEnabled !== 'function' || !window.isTransferAuditDebugEnabled()) {
+      return null;
+    }
+    const AE = window.ActionEngine;
+    if (!AE || typeof AE.getLastTransferAudit !== 'function') return null;
+    return AE.getLastTransferAudit() || null;
   }
 
   function getAutoIntervalMs() {
@@ -367,7 +377,7 @@
     return CORE.buildPerceptionPayload('text', Boolean(ST.lastTurnWasMoving));
   }
 
-  // コピペ中身：system指示文＋日本語送信データ全文（選択肢・記憶レポート含む）＋生返答JSON＋物理結果
+  // コピペ中身：system指示文＋日本語送信データ全文＋トークン/思考消費＋生返答JSON＋物理結果＋(#3検算)
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
     if (!a.hasData) {
@@ -383,6 +393,9 @@
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
       `使用モデル: ${a.modelId}`
     ];
+    if (a.usageSummary) {
+      lines.push(`トークン・思考消費: ${a.usageSummary}`);
+    }
 
     if (a.skippedSleep) {
       lines.push('', '--- [1] API通信 ---', '睡眠中のためAPI通信をスキップしました。');
@@ -401,7 +414,13 @@
       lines.push(`行動 / 相対方向 / 回数・対象: ${a.actionId} / ${a.dirName} / n:${a.nVal ?? 1} / target:${a.targetVal || 'なし'}`);
       lines.push(`モーション: ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
     }
-    lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`, '================================================');
+    lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`);
+
+    const transferAudit = getActiveTransferAuditSafe();
+    if (transferAudit && transferAudit.barText) {
+      lines.push(`入出庫検算: ${transferAudit.barText}`);
+    }
+    lines.push('================================================');
     return lines.join('\n');
   }
 
@@ -587,21 +606,35 @@
     const a = ST.lastTurnAudit;
 
     if (rSumEl) {
+      const transferAudit = getActiveTransferAuditSafe();
+      const auditLineHtml = (transferAudit && transferAudit.barText)
+        ? `<div class="transfer-audit-bar ${transferAudit.status === 'red' ? 'audit-red' : (transferAudit.status === 'yellow' ? 'audit-yellow' : 'audit-green')}" style="margin-top:4px;">${API.escapeHtml(transferAudit.barText)}</div>`
+        : '';
+
       if (!a.hasData) {
-        rSumEl.innerHTML = '<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>';
+        rSumEl.innerHTML = `<div style="color:#64748b;">まだ「⚡ 今すぐ考える」が実行されていません</div>${auditLineHtml}`;
       } else if (a.error) {
-        rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>`;
+        const usageHtml = a.usageSummary
+          ? `<div style="font-size:10px;color:#7f1d1d;margin-top:3px;">📊 ${API.escapeHtml(a.usageSummary)}</div>`
+          : '';
+        rSumEl.innerHTML = `<div style="color:#dc2626;font-weight:900;">❌ 通信エラー（輪っか停止）：${API.escapeHtml(a.error).replace(/\n/g, '<br>')}</div>${usageHtml}${auditLineHtml}`;
       } else if (a.skippedSleep) {
         rSumEl.innerHTML = [
           `<div style="color:#3730a3;font-weight:900;">💤 睡眠中（API通信スキップ）</div>`,
-          `<div>${API.escapeHtml(a.thoughtText)}</div>`
+          `<div>${API.escapeHtml(a.thoughtText)}</div>`,
+          auditLineHtml
         ].join('');
       } else {
         const extra = (a.targetVal && a.targetVal !== 'なし' && a.targetVal !== '-') ? ` / 対象:${API.escapeHtml(a.targetVal)}` : '';
+        const usageHtml = a.usageSummary
+          ? `<div style="font-size:10px;color:#0369a1;margin-top:2px;"><strong>📊 消費：</strong>${API.escapeHtml(a.usageSummary)}</div>`
+          : '';
         rSumEl.innerHTML = [
           `<div><strong>💬 気持ち：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
           `<div><strong>🧭 行動：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ 相対方向:<strong>${API.escapeHtml(a.dirName)}</strong> ／ n:${API.escapeHtml(String(a.nVal ?? 1))}${extra}</div>`,
-          `<div><strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`
+          `<div><strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`,
+          usageHtml,
+          auditLineHtml
         ].join('');
       }
     }
