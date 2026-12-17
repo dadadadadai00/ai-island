@@ -1,13 +1,12 @@
 // ============================================================================
-// 【新土台 2/5：brain.js（初期化漏れ完全修正・行動範囲可視化トグル対応版）】
+// 【新土台 5/9：brain.js（#1空の水ボトル・#3入出庫バグチェック視覚化対応版）】
 // ・20種モーション・新6ゲージ5段階管理・統合ローカルセーブ基盤（v4）
-// ・行動範囲の可視化トグル（デフォルトOFF・ONで今1ターンの到達外地面を暗転）
-// ・resetGameDirectly() で v7 含むアクション・ワールド・タイムマシンキーを動的・完全消去
+// ・#1 [I13]空の水ボトルのアイコン定義を追加
+// ・#3 入出庫バグチェック（デフォルトOFF・設定でON/OFF）による
+//   1行検算バー(緑/黄/赤)＋マス色枠・増減バッジ・反対側所持数表示を共通化
+// ・resetGameDirectly() でアクション・ワールド・タイムマシンキーを動的・完全消去
 //   （Groq APIキー・モデル選択・通信ON/OFFは保持）
-// ・日記帳3タブ（レポート：記憶10件＋行動日記 / 今の状態 / キャラの特徴：暗転停止）
-// ・宝箱ウィンドウ（横並び5枠・AI確認時は3秒自動閉じ／指タップ時は下部閉じるボタン）
-// ・交換所テキスト簡略化（土／水／湧き水・「差し出すもの」削除）＆取引・入出庫3秒点滅
-// ・キャラ体格を極小(tiny)×やせっちょ(slim1)の1×1×1へ固定
+// ・日記帳3タブ・宝箱ウィンドウ・交換所＆保管庫3秒点滅連動を維持
 // ============================================================================
 const DEFAULT_EXPRESSIONS = [
   { key: 'normal',   icon: '🙂', label: '通常',           bulb: 0xfacc15 },
@@ -79,6 +78,7 @@ const TURNS_PER_DAY = 25;
 const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
 const RANGE_OVERLAY_STORAGE_KEY = 'ais_island_range_overlay_v1';
+const TRANSFER_AUDIT_STORAGE_KEY = 'ais_island_transfer_audit_v1';
 
 const MEMORY_LIMITS = window.MEMORY_LIMITS = {
   RECENT: 5,
@@ -185,10 +185,33 @@ window.toggleRangeOverlay = function(isOn) {
   safeStorage.setItem(RANGE_OVERLAY_STORAGE_KEY, on ? '1' : '0');
   syncRangeOverlayToggleUI();
   if (typeof window.updateReachableRangeVisual === 'function') {
-    window.updateReachableRangeVisual();
+    window.updateReachableRangeVisual(true);
   }
   if (typeof showToast === 'function') {
     showToast(on ? '🗺️ 行動範囲の可視化をONにしました' : '🗺️ 行動範囲の可視化をOFFにしました');
+  }
+};
+
+// #3 入出庫バグチェック（デフォルトOFF・設定でON/OFF）
+function isTransferAuditDebugEnabled() {
+  return safeStorage.getItem(TRANSFER_AUDIT_STORAGE_KEY) === '1';
+}
+window.isTransferAuditDebugEnabled = isTransferAuditDebugEnabled;
+
+function syncTransferAuditToggleUI() {
+  const on = isTransferAuditDebugEnabled();
+  const cb = document.getElementById('setting-debug-transfer-audit');
+  if (cb && cb.checked !== on) cb.checked = on;
+}
+window.syncTransferAuditToggleUI = syncTransferAuditToggleUI;
+
+window.setTransferAuditDebugEnabled = function(flag) {
+  const on = Boolean(flag);
+  safeStorage.setItem(TRANSFER_AUDIT_STORAGE_KEY, on ? '1' : '0');
+  syncTransferAuditToggleUI();
+  syncRobotBagUI();
+  if (typeof window.updateReachableRangeVisual === 'function') {
+    window.updateReachableRangeVisual(true);
   }
 };
 
@@ -563,20 +586,22 @@ async function executeTurn() {
 }
 
 // ============================================================================
-// 🎒 持ち物・🧰 宝箱（横並び5枠）・🏪 交換所・📦 保管庫 UI共通描画＆3秒点滅
+// 🎒 持ち物・🧰 宝箱（横並び5枠）・🏪 交換所・📦 保管庫 UI共通描画＆#3検算バー
 // ============================================================================
 const BAG_ICON_MAP = {
-  soil:         { icon: '🟫', label: '土' },
-  water_bottle: { icon: '💧', label: '水' },
-  onigiri:      { icon: '🍙', label: 'おにぎり' },
-  gem:          { icon: '💎', label: '宝石' },
-  spring_item:  { icon: '⛲', label: '湧き水' },
-  seed:         { icon: '🌱', label: '種' },
-  flower:       { icon: '🌸', label: 'パステル花' },
-  stone:        { icon: '🪨', label: '丸い石' },
-  wood:         { icon: '🪵', label: '流木' },
-  oil:          { icon: '🛢️', label: 'オイル' },
-  grass:        { icon: '🌿', label: '草ブロック' }
+  soil:               { icon: '🟫', label: '土' },
+  water_bottle:       { icon: '💧', label: '水' },
+  empty_water_bottle: { icon: '🧴', label: '空の水ボトル' },
+  onigiri:            { icon: '🍙', label: 'おにぎり' },
+  gem:                { icon: '💎', label: '宝石' },
+  spring_item:        { icon: '⛲', label: '湧き水' },
+  seed:               { icon: '🌱', label: '種' },
+  apple:              { icon: '🍎', label: 'リンゴ' },
+  flower:             { icon: '🌸', label: 'パステル花' },
+  stone:              { icon: '🪨', label: '丸い石' },
+  wood:               { icon: '🪵', label: '流木' },
+  oil:                { icon: '🛢️', label: 'オイル' },
+  grass:              { icon: '🌿', label: '草ブロック' }
 };
 
 let currentChestModalId = null;
@@ -661,6 +686,81 @@ function findChestObjById(chestId) {
   return list[0];
 }
 
+// #3 共通1行検算バー描画（モーダル内に要素がなければ自動生成して先頭ヘッダー直下へ挿入）
+function getActiveTransferAudit() {
+  if (!isTransferAuditDebugEnabled()) return null;
+  const AE = window.ActionEngine;
+  return (AE && typeof AE.getLastTransferAudit === 'function') ? AE.getLastTransferAudit() : null;
+}
+
+function ensureTransferAuditBar(modalId, barId) {
+  let bar = document.getElementById(barId);
+  if (bar) return bar;
+  const modal = document.getElementById(modalId);
+  if (!modal) return null;
+  const content = modal.querySelector('.modal-content');
+  const header = modal.querySelector('.mini-modal-header');
+  if (!content || !header) return null;
+  bar = document.createElement('div');
+  bar.id = barId;
+  bar.className = 'transfer-audit-bar';
+  bar.style.display = 'none';
+  header.insertAdjacentElement('afterend', bar);
+  return bar;
+}
+
+function renderTransferAuditBar(modalId, barId, containerType, containerId = null) {
+  const bar = ensureTransferAuditBar(modalId, barId);
+  if (!bar) return null;
+  if (!isTransferAuditDebugEnabled()) {
+    bar.style.display = 'none';
+    return null;
+  }
+  const audit = getActiveTransferAudit();
+  bar.style.display = 'block';
+  bar.classList.remove('audit-green', 'audit-yellow', 'audit-red', 'audit-idle');
+
+  if (!audit) {
+    bar.classList.add('audit-idle');
+    bar.textContent = '🟢 検算待機中｜入出庫を実行すると位置・向き・増減・API一致を自動表示';
+    return null;
+  }
+
+  const matched = (containerType === 'bag')
+    || (audit.containerType === containerType && (!containerId || audit.containerId === containerId));
+  const statusCls = audit.status === 'red' ? 'audit-red' : (audit.status === 'yellow' ? 'audit-yellow' : 'audit-green');
+  bar.classList.add(matched ? statusCls : 'audit-idle');
+  bar.textContent = matched
+    ? audit.barText
+    : `ℹ️ 直前の入出庫(${audit.containerName}): ${audit.barText}`;
+  return matched ? audit : null;
+}
+
+function decorateSlotWithAudit(slotEl, itemId, audit, viewSide) {
+  if (!slotEl || !itemId || !audit || !Array.isArray(audit.movedItems)) return;
+  const hit = audit.movedItems.find(m => m && m.id === itemId);
+  if (!hit) return;
+  const cls = audit.status === 'red' ? 'audit-slot-red' : (audit.status === 'yellow' ? 'audit-slot-yellow' : 'audit-slot-green');
+  slotEl.classList.add(cls);
+
+  const delta = (viewSide === 'bag') ? hit.deltaBag : hit.deltaContainer;
+  if (delta !== 0) {
+    const badge = document.createElement('span');
+    badge.className = 'slot-audit-delta ' + (delta > 0 ? 'plus' : 'minus');
+    badge.textContent = delta > 0 ? `+${delta}` : `${delta}`;
+    slotEl.appendChild(badge);
+  }
+
+  const oppPrefix = (viewSide === 'bag')
+    ? (audit.containerType === 'chest' ? '箱' : (audit.containerType === 'exchange' ? '交' : '庫'))
+    : '袋';
+  const oppVal = (viewSide === 'bag') ? hit.containerAfter : hit.bagAfter;
+  const oppTag = document.createElement('span');
+  oppTag.className = 'slot-audit-opp';
+  oppTag.textContent = `${oppPrefix}:${oppVal}`;
+  slotEl.appendChild(oppTag);
+}
+
 function renderChestModal(chestId = currentChestModalId) {
   const chest = findChestObjById(chestId);
   const titleEl = document.getElementById('chest-modal-title');
@@ -668,9 +768,11 @@ function renderChestModal(chestId = currentChestModalId) {
   const gridEl  = document.getElementById('chest-modal-grid');
   if (!gridEl) return;
 
+  const audit = renderTransferAuditBar('modal-chest', 'audit-bar-chest', 'chest', chest ? chest.id : null);
+
   const CHEST_SLOTS = 5;
   const rawLoot = (chest && Array.isArray(chest.loot)) ? chest.loot.filter(e => e && e.id && Number(e.count) > 0) : [];
-  if (titleEl) titleEl.innerText = `🧰 ${(chest && chest.name) ? chest.name : '宝箱'}の中身`;
+  if (titleEl) titleEl.innerText = `🧰 ${(chest && chest.code) ? `[${chest.code}]` : ''}${(chest && chest.name) ? chest.name : '宝箱'}の中身`;
   if (badgeEl) badgeEl.innerText = `${Math.min(CHEST_SLOTS, rawLoot.length)} / ${CHEST_SLOTS}枠`;
 
   gridEl.innerHTML = '';
@@ -682,6 +784,7 @@ function renderChestModal(chestId = currentChestModalId) {
     if (entry && info) {
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${Math.floor(Number(entry.count))}</span>`;
       slotEl.title = `${info.label} ×${Math.floor(Number(entry.count))}`;
+      if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'container');
     }
     gridEl.appendChild(slotEl);
   }
@@ -753,7 +856,7 @@ function getBagSlotCapacity() {
   return 10;
 }
 
-function renderBagGridInto(gridEl) {
+function renderBagGridInto(gridEl, audit = null) {
   if (!gridEl) return;
   const slots = getNormalizedBagSlots();
   const cap = getBagSlotCapacity();
@@ -769,17 +872,19 @@ function renderBagGridInto(gridEl) {
     if (entry && info) {
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
       slotEl.title = `${info.label} ×${entry.count}`;
+      if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'bag');
     }
     gridEl.appendChild(slotEl);
   }
 }
 
 function renderRobotBagModal() {
+  const audit = renderTransferAuditBar('modal-bag', 'audit-bar-bag', 'bag', null);
   const slots = getNormalizedBagSlots();
   const cap = getBagSlotCapacity();
   const cntEl = document.getElementById('bag-modal-count');
   if (cntEl) cntEl.innerText = `${slots.length} / ${cap}枠`;
-  renderBagGridInto(document.getElementById('bag-modal-grid'));
+  renderBagGridInto(document.getElementById('bag-modal-grid'), audit);
 }
 
 function formatShortExchangeLabel(name) {
@@ -791,6 +896,7 @@ function formatShortExchangeLabel(name) {
 }
 
 function renderExchangeModal() {
+  renderTransferAuditBar('modal-exchange', 'audit-bar-exchange', 'exchange', 'exchange');
   const listEl = document.getElementById('exchange-trade-list');
   const badgeEl = document.getElementById('exchange-deposit-badge');
   const dep = (window.ActionEngine && window.ActionEngine.state && Number.isFinite(window.ActionEngine.state.exchangeSoilDeposited))
@@ -811,7 +917,7 @@ function renderExchangeModal() {
     : [
         { id: 'water',   giveIcon: '🟫', giveName: '土',   giveQty: needSoil, getIcon: '💧', getName: '水',       getQty: 1, desc: '水分 +50 回復' },
         { id: 'onigiri', giveIcon: '🟫', giveName: '土',   giveQty: needSoil, getIcon: '🍙', getName: 'おにぎり', getQty: 1, desc: '空腹 +50 回復' },
-        { id: 'spring',  giveIcon: '💎', giveName: '宝石', giveQty: 1,        getIcon: '⛲', getName: '湧き水',   getQty: 1, desc: '1×1×1設置・水分+100(何度でも可)' }
+        { id: 'spring',  giveIcon: '💎', giveName: '宝石', giveQty: 1,        getIcon: '⛲', getName: '湧き水',   getQty: 1, desc: '1×1×1設置・水分+50(何度でも可)' }
       ];
 
   listEl.innerHTML = trades.map(tr => {
@@ -834,6 +940,7 @@ function renderExchangeModal() {
 }
 
 function renderStorageModal() {
+  const audit = renderTransferAuditBar('modal-storage', 'audit-bar-storage', 'storage', null);
   const gridEl = document.getElementById('storage-modal-grid');
   const sumEl = document.getElementById('storage-modal-summary');
   if (!gridEl) return;
@@ -875,6 +982,7 @@ function renderStorageModal() {
       slotEl.dataset.itemId = entry.id;
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
       slotEl.title = `${info.label} ×${entry.count}（上限なし）`;
+      if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'container');
     }
     gridEl.appendChild(slotEl);
   }
@@ -1071,6 +1179,7 @@ function openModal(id) {
     syncGroqModelSelectUI();
     syncZoneFeatureToggleUI();
     syncRangeOverlayToggleUI();
+    syncTransferAuditToggleUI();
     const sizeSel = document.getElementById('setting-size-level');
     if (sizeSel) { sizeSel.value = 'tiny'; sizeSel.disabled = true; }
     const bodySel = document.getElementById('setting-body-type');
@@ -1161,9 +1270,9 @@ function renderDiaryModal() {
       `<div class="diary-six-cell">🎓 経験：${st.totalExp}<span class="diary-six-sub">確定${st.expConfirmed}＋当日${st.expToday}</span></div>`
     ].join('');
   }
-  renderBagGridInto(document.getElementById('bag-grid'));
+  renderBagGridInto(document.getElementById('bag-grid'), getActiveTransferAudit());
 
-  // タブ3：キャラの特徴（暗転・停止表示）
+  // タブ3：キャラの特徴（暗転・使用停止中）
   const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
   ['adventure', 'art', 'power', 'kindness', 'wisdom'].forEach(k => {
     const sl = document.getElementById(`param-${k}`);
@@ -1192,6 +1301,11 @@ function saveSettings() {
     safeStorage.setItem(RANGE_OVERLAY_STORAGE_KEY, rangeChk.checked ? '1' : '0');
     syncRangeOverlayToggleUI();
   }
+  const auditChk = document.getElementById('setting-debug-transfer-audit');
+  if (auditChk) {
+    safeStorage.setItem(TRANSFER_AUDIT_STORAGE_KEY, auditChk.checked ? '1' : '0');
+    syncTransferAuditToggleUI();
+  }
   ROBOT.sizeLevel = 'tiny';
   ROBOT.bodyType = 'slim1';
   syncPostureForCurrentCell();
@@ -1202,7 +1316,7 @@ function saveSettings() {
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;
   if (typeof updateAllCamerasTransform === 'function') updateAllCamerasTransform();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
-  if (typeof window.updateReachableRangeVisual === 'function') window.updateReachableRangeVisual();
+  if (typeof window.updateReachableRangeVisual === 'function') window.updateReachableRangeVisual(true);
   syncRobotBagUI();
   saveWorldState();
   closeModal('modal-settings');
@@ -1219,3 +1333,4 @@ function showToast(msg) {
 
 syncZoneFeatureToggleUI();
 syncRangeOverlayToggleUI();
+syncTransferAuditToggleUI();
