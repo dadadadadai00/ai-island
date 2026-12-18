@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 3/3：world.js（#4空間記憶マップ霧デバッグ・#5腕差しポーズ対応・前半 1/2）】
+// 【新土台 3/3：world.js（#5 地上/地下プレイ用・制作用選択＆ゆっくり点滅可視化・前半 1/2）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
 // ・#4 31,250マス空間記憶マップ表示（見たマス＝通常色 / 未確認＝暗霧 ＋ 記憶座標マーカー）
-// ・#5(方式A) 腕差し確認(point)アクション用の右腕前伸ばしポーズ演出を統合
-// ・気球target曲線飛行・気球内360度ゴンドラ視点・デバッグ可視化＆手動パッドを維持
+// ・#5(案1) 地上/地下カメラの「プレイ用 / 制作用」切替＋AI認識対象の3色ゆっくり点滅可視化
+// ・気球target曲線飛行・360度ゴンドラ視点・腕差しポーズ・デバッグ可視化＆手動パッドを維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -19,6 +19,7 @@ const innerRobotCam  = new THREE.PerspectiveCamera(108, aspect, 0.02, 180);
 
 let activeCamera = followCam;
 let manualCameraMode = null; // null(追従) | 'ground' | 'underground' | 'robot'
+let cameraViewVariant = 'play'; // 'play'(プレイ用) | 'production'(制作用)
 let fpvYawOffset = 0, fpvPitch = -0.04, fpvZoomFactor = 1.0;
 
 let currentVisualPos = new THREE.Vector3(0, 0, 0);
@@ -81,7 +82,15 @@ window.setDebugPadEnabled = function(flag) {
   if (typeof syncDebugManualPadVisibility === 'function') syncDebugManualPadVisibility();
 };
 
-// --- #5 腕差し確認ポーズ演出タイマー ---
+function isProductionCameraActive() {
+  return Boolean(
+    cameraViewVariant === 'production'
+    && (manualCameraMode === 'ground' || manualCameraMode === 'underground')
+  );
+}
+window.isProductionCameraActive = isProductionCameraActive;
+
+// --- 発見確認時の腕差しポーズ演出タイマー（フェーズ1初回のみ発火） ---
 const armPointAnim = { active: false, startedAt: 0, durationMs: 2400 };
 window.triggerRobotArmPoint = function(durationMs = 2400) {
   armPointAnim.active = true;
@@ -883,11 +892,31 @@ const rangeTierMats = {
   landRed:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.90, depthWrite: false }),
   memFill:    new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.38, depthWrite: false }),
   memWire:    new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.98 }),
-  memPillar:  new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.86, depthWrite: false })
+  memPillar:  new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.86, depthWrite: false }),
+  // #5 制作用カメラ専用・ゆっくり点滅マテリアル（緑:1ターン到達&アクセスOK / 黄:未達 / 赤:ズレ・透視バグ）
+  prodGreenFill:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.45, depthWrite: false }),
+  prodGreenWire:  new THREE.LineBasicMaterial({ color: 0x86efac, transparent: true, opacity: 0.95 }),
+  prodYellowFill: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.45, depthWrite: false }),
+  prodYellowWire: new THREE.LineBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 }),
+  prodRedFill:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.52, depthWrite: false }),
+  prodRedWire:    new THREE.LineBasicMaterial({ color: 0xfca5a5, transparent: true, opacity: 0.98 })
 };
 const rangeVecA = new THREE.Vector3();
 const rangeVecB = new THREE.Vector3();
 const rangeVecMid = new THREE.Vector3();
+
+function updateProductionBlinkAnimation(t) {
+  if (!isProductionCameraActive()) return;
+  const wave = 0.5 + 0.5 * Math.sin(t * 2.4); // ゆっくり明滅（周期 約2.6秒）
+  const fillOp = 0.14 + wave * 0.48;
+  const wireOp = 0.32 + wave * 0.66;
+  rangeTierMats.prodGreenFill.opacity  = fillOp;
+  rangeTierMats.prodGreenWire.opacity  = wireOp;
+  rangeTierMats.prodYellowFill.opacity = fillOp;
+  rangeTierMats.prodYellowWire.opacity = wireOp;
+  rangeTierMats.prodRedFill.opacity    = Math.min(0.75, fillOp + 0.10);
+  rangeTierMats.prodRedWire.opacity    = Math.min(1.0, wireOp + 0.08);
+}
 
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
@@ -1702,7 +1731,7 @@ const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
 let lastRangeOverlayKey = '';
 
-// --- 行動範囲ライン＆デバッグ可視化（採掘3色 / 空中26方向 / 落下弧 / 入出庫 / 空間記憶マップ） ---
+// --- 行動範囲ライン＆デバッグ可視化（採掘 / 空中 / 落下弧 / 入出庫 / 空間記憶 / 制作用カメラ） ---
 function clearRangeOverlayLines() {
   while (rangeOverlayGroup.children.length) {
     rangeOverlayGroup.remove(rangeOverlayGroup.children[0]);
@@ -1877,7 +1906,6 @@ function addFallArcVisuals(fallData) {
   });
 }
 
-// #4 空間記憶座標(spatialPlaces)を紫の枠＆目印柱で3D可視化
 function addSpatialMemoryVisuals(memData) {
   const VW = window.VoxelWorld;
   if (!VW || !memData || !Array.isArray(memData.places)) return;
@@ -1910,6 +1938,50 @@ function addSpatialMemoryVisuals(memData) {
       fixedMat: rangeTierMats.memPillar,
       renderOrder: 18
     });
+  });
+}
+
+// #5 制作用カメラ（地上/地下）：AI認識済み対象を緑/黄/赤の3色でゆっくり点滅表示
+function addProductionAuditVisuals(prodData) {
+  const VW = window.VoxelWorld;
+  if (!VW || !prodData || !Array.isArray(prodData.entries)) return;
+
+  const fillMap = {
+    green:  rangeTierMats.prodGreenFill,
+    yellow: rangeTierMats.prodYellowFill,
+    red:    rangeTierMats.prodRedFill
+  };
+  const wireMap = {
+    green:  rangeTierMats.prodGreenWire,
+    yellow: rangeTierMats.prodYellowWire,
+    red:    rangeTierMats.prodRedWire
+  };
+
+  prodData.entries.forEach(e => {
+    if (!e) return;
+    const wx = VW.voxelToWorldX(e.x);
+    const wy = VW.voxelToWorldY(e.y) + 0.10;
+    const wz = VW.voxelToWorldZ(e.z);
+    const fillMat = fillMap[e.status] || rangeTierMats.prodYellowFill;
+    const wireMat = wireMap[e.status] || rangeTierMats.prodYellowWire;
+
+    const isTall = (e.id === 'balloon');
+    const sx = 1.18;
+    const sy = isTall ? 1.65 : 1.18;
+    const sz = 1.18;
+    const centerY = isTall ? (wy + 0.055) : wy;
+
+    const box = new THREE.Mesh(debugCubeUnitGeo, fillMat);
+    box.position.set(wx, centerY, wz);
+    box.scale.set(sx, sy, sz);
+    box.renderOrder = 20;
+    rangeOverlayGroup.add(box);
+
+    const wire = new THREE.LineSegments(debugWireGeo, wireMat);
+    wire.position.set(wx, centerY, wz);
+    wire.scale.set(sx + 0.04, sy + 0.04, sz + 0.04);
+    wire.renderOrder = 21;
+    rangeOverlayGroup.add(wire);
   });
 }
 
@@ -1965,7 +2037,7 @@ function addTransferAuditVisuals(audit) {
   rangeOverlayGroup.add(wire);
 }
 
-function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, spatialMemData, flags) {
+function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, spatialMemData, prodAuditData, flags) {
   clearRangeOverlayLines();
 
   if (flags.showFullDebug && debugData) {
@@ -2009,6 +2081,7 @@ function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fall
   if (flags.showAirDebug && airData) addAirDebugVisuals(airData);
   if (flags.showFallArc && fallData) addFallArcVisuals(fallData);
   if (flags.showSpatialMemory && spatialMemData) addSpatialMemoryVisuals(spatialMemData);
+  if (flags.showProductionAudit && prodAuditData) addProductionAuditVisuals(prodAuditData);
   if (flags.showTransferAudit && transferAuditData) addTransferAuditVisuals(transferAuditData);
 
   rangeOverlayGroup.visible = rangeOverlayGroup.children.length > 0;
@@ -2031,17 +2104,19 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
     ? window.isTransferAuditDebugEnabled()
     : false;
   const canQuery = Boolean(humanLabelsVisible && AE && typeof AE.getReachableCellsForOverlay === 'function');
+  const prodCamOn = Boolean(isProductionCameraActive() && canQuery && typeof AE.getProductionCameraAuditData === 'function');
 
   const flags = {
-    showLines:         Boolean(lineSettingOn && canQuery),
-    showFullDebug:     Boolean(fullRangeDebugEnabled && canQuery),
-    showDigDebug:      Boolean(digRangeDebugEnabled && canQuery && typeof AE.getDigRangeDebugData === 'function'),
-    showAirDebug:      Boolean(airRangeDebugEnabled && canQuery && typeof AE.getAirRangeDebugData === 'function'),
-    showFallArc:       Boolean(fallArcDebugEnabled && canQuery && typeof AE.getFallArcDebugData === 'function'),
-    showSpatialMemory: Boolean(spatialMemoryDebugEnabled && canQuery && typeof AE.getSpatialMemoryDebugData === 'function'),
-    showTransferAudit: Boolean(transferAuditOn && canQuery && typeof AE.getLastTransferAudit === 'function')
+    showLines:           Boolean(lineSettingOn && canQuery),
+    showFullDebug:       Boolean(fullRangeDebugEnabled && canQuery),
+    showDigDebug:        Boolean(digRangeDebugEnabled && canQuery && typeof AE.getDigRangeDebugData === 'function'),
+    showAirDebug:        Boolean(airRangeDebugEnabled && canQuery && typeof AE.getAirRangeDebugData === 'function'),
+    showFallArc:         Boolean(fallArcDebugEnabled && canQuery && typeof AE.getFallArcDebugData === 'function'),
+    showSpatialMemory:   Boolean(spatialMemoryDebugEnabled && canQuery && typeof AE.getSpatialMemoryDebugData === 'function'),
+    showProductionAudit: prodCamOn,
+    showTransferAudit:   Boolean(transferAuditOn && canQuery && typeof AE.getLastTransferAudit === 'function')
   };
-  const anyOverlay = flags.showLines || flags.showFullDebug || flags.showDigDebug || flags.showAirDebug || flags.showFallArc || flags.showSpatialMemory || flags.showTransferAudit;
+  const anyOverlay = flags.showLines || flags.showFullDebug || flags.showDigDebug || flags.showAirDebug || flags.showFallArc || flags.showSpatialMemory || flags.showProductionAudit || flags.showTransferAudit;
   const tintGround = flags.showLines || flags.showFullDebug || flags.showSpatialMemory;
 
   const pos = (AE && typeof AE.getRobotPos === 'function')
@@ -2060,9 +2135,13 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
   const auditSig = transferAuditData ? `${transferAuditData.timestamp}_${transferAuditData.status}` : 'none';
   const spatialMemData = flags.showSpatialMemory ? AE.getSpatialMemoryDebugData() : null;
   const memSig = spatialMemData ? `${spatialMemData.seenCount}_${spatialMemData.places.length}` : 'none';
+  const prodAuditData = flags.showProductionAudit ? AE.getProductionCameraAuditData(manualCameraMode) : null;
+  const prodSig = prodAuditData
+    ? `${manualCameraMode}:${prodAuditData.entries.map(e => `${e.id}:${e.status}:${e.x},${e.y},${e.z}`).join('|')}`
+    : 'none';
 
   const key = anyOverlay
-    ? `L${flags.showLines?1:0}F${flags.showFullDebug?1:0}D${flags.showDigDebug?1:0}A${flags.showAirDebug?1:0}P${flags.showFallArc?1:0}M${flags.showSpatialMemory?1:0}T${flags.showTransferAudit?1:0}|${pos.x},${pos.y},${pos.z}|r${rotKey}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${auditSig}|${memSig}|${subVoxelsMeta.length}`
+    ? `L${flags.showLines?1:0}F${flags.showFullDebug?1:0}D${flags.showDigDebug?1:0}A${flags.showAirDebug?1:0}P${flags.showFallArc?1:0}M${flags.showSpatialMemory?1:0}V${flags.showProductionAudit?1:0}T${flags.showTransferAudit?1:0}|${pos.x},${pos.y},${pos.z}|r${rotKey}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${auditSig}|${memSig}|${prodSig}|${subVoxelsMeta.length}`
     : `OFF|${subVoxelsMeta.length}`;
 
   if (!force && key === lastRangeOverlayKey) return;
@@ -2102,7 +2181,6 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
     if (!tintGround) {
       tempColor.setRGB(sv.baseR, sv.baseG, sv.baseB);
     } else if (flags.showSpatialMemory && checkSeenFn) {
-      // #4 空間記憶マップ表示：AIが一度でも視界に入れたマス＝通常色／未確認マス＝濃い暗霧
       const seen = checkSeenFn(sv.x, sv.y, sv.z);
       const mul = seen ? 1.0 : FOG_FACTOR;
       tempColor.setRGB(sv.baseR * mul, sv.baseG * mul, sv.baseB * mul);
@@ -2137,7 +2215,7 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
 
   if (anyOverlay) {
-    rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, spatialMemData, flags);
+    rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, spatialMemData, prodAuditData, flags);
   } else {
     clearRangeOverlayLines();
   }
@@ -3116,7 +3194,7 @@ function updateRobotUnifiedAnimation(t) {
   const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
   const carrying = isRobotCarryingChest();
 
-  // #5 腕差し確認ポーズの再生判定（時間経過で自然体へ戻す）
+  // 発見確認時の腕差しポーズ（フェーズ1初回のみ発火・時間経過で自然体へ戻す）
   let isArmPointing = false;
   if (armPointAnim.active) {
     if ((performance.now() - armPointAnim.startedAt) < armPointAnim.durationMs) {
@@ -3321,15 +3399,139 @@ function updateRobotUnifiedAnimation(t) {
 }
 
 // ============================================================================
-// 【カメラ描画制御・施設/家/気球/宝箱タップ】
+// 【カメラ描画制御・#5 地上/地下プレイ用＆制作用選択モーダル・施設タップ】
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
 let prevPinchDist = null;
+let pendingCameraModalTarget = 'ground'; // 'ground' | 'underground'
 
 const facilityRaycaster = new THREE.Raycaster();
 const facilityPointerNdc = new THREE.Vector2();
 let tapCandidate = null;
+
+function ensureCameraModeModalUI() {
+  if (document.getElementById('modal-camera-variant')) return;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'modal-camera-variant';
+  overlay.style.cssText = [
+    'display:none;',
+    'position:fixed;',
+    'inset:0;',
+    'z-index:2200;',
+    'background:rgba(15,23,42,0.58);',
+    'align-items:center;',
+    'justify-content:center;',
+    'padding:16px;',
+    'box-sizing:border-box;',
+    'font-family:sans-serif;'
+  ].join('');
+
+  const card = document.createElement('div');
+  card.style.cssText = [
+    'width:100%;',
+    'max-width:300px;',
+    'background:#ffffff;',
+    'color:#0f172a;',
+    'border-radius:16px;',
+    'padding:18px 16px 14px;',
+    'box-shadow:0 16px 40px rgba(0,0,0,0.35);',
+    'display:flex;',
+    'flex-direction:column;',
+    'gap:10px;',
+    'box-sizing:border-box;'
+  ].join('');
+
+  // 右上の閉じるボタンは付けない仕様
+  const titleEl = document.createElement('div');
+  titleEl.id = 'camera-variant-title';
+  titleEl.style.cssText = 'font-size:15px;font-weight:800;text-align:center;color:#0f172a;';
+  titleEl.textContent = '地上カメラの表示モード';
+
+  const descEl = document.createElement('div');
+  descEl.id = 'camera-variant-desc';
+  descEl.style.cssText = 'font-size:11.5px;color:#475569;text-align:center;line-height:1.45;';
+  descEl.textContent = '制作用はAI認識済みの対象をゆっくり点滅（緑:1ターン到達&アクセス可 / 黄:未達 / 赤:ズレ・透視異常）';
+
+  const playBtn = document.createElement('button');
+  playBtn.type = 'button';
+  playBtn.id = 'camera-variant-play-btn';
+  playBtn.textContent = '🎮 プレイ用（通常表示）';
+  playBtn.style.cssText = 'width:100%;padding:12px 10px;border:none;border-radius:11px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:700;cursor:pointer;';
+  playBtn.onclick = () => applyCameraModeSelection(pendingCameraModalTarget, 'play');
+
+  const prodBtn = document.createElement('button');
+  prodBtn.type = 'button';
+  prodBtn.id = 'camera-variant-prod-btn';
+  prodBtn.textContent = '🛠️ 制作用（AI認識・3色点滅）';
+  prodBtn.style.cssText = 'width:100%;padding:12px 10px;border:none;border-radius:11px;background:#0f766e;color:#ffffff;font-size:14px;font-weight:700;cursor:pointer;';
+  prodBtn.onclick = () => applyCameraModeSelection(pendingCameraModalTarget, 'production');
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.id = 'camera-variant-close-btn';
+  closeBtn.textContent = '閉じる';
+  closeBtn.style.cssText = 'width:100%;margin-top:4px;padding:10px;border:1px solid #cbd5e1;border-radius:10px;background:#f1f5f9;color:#334155;font-size:13px;font-weight:700;cursor:pointer;';
+  closeBtn.onclick = () => closeCameraModeModal();
+
+  card.append(titleEl, descEl, playBtn, prodBtn, closeBtn);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+}
+
+function openCameraModeModal(targetCam) {
+  ensureCameraModeModalUI();
+  pendingCameraModalTarget = (targetCam === 'underground') ? 'underground' : 'ground';
+  const titleEl = document.getElementById('camera-variant-title');
+  if (titleEl) {
+    titleEl.textContent = (pendingCameraModalTarget === 'underground')
+      ? '⛏️ 地下カメラの表示モード'
+      : '🌌 地上カメラの表示モード';
+  }
+  const overlay = document.getElementById('modal-camera-variant');
+  if (overlay) overlay.style.display = 'flex';
+}
+
+function closeCameraModeModal() {
+  const overlay = document.getElementById('modal-camera-variant');
+  if (overlay) overlay.style.display = 'none';
+}
+
+function applyCameraModeSelection(nextMode, variant = 'play') {
+  closeCameraModeModal();
+  manualCameraMode = nextMode;
+  cameraViewVariant = (nextMode === 'ground' || nextMode === 'underground') ? variant : 'play';
+  if (nextMode === 'ground') camPhi = 0.88;
+  else if (nextMode === 'underground') camPhi = 1.45;
+  else camPhi = 0.95;
+
+  activePointers.clear();
+  isDragging = false;
+  tapCandidate = null;
+
+  updateReachableRangeVisual(true, true);
+  cameraDirty = true;
+  updateEnvironmentAndUI();
+
+  if (typeof showToast === 'function') {
+    if (!nextMode) {
+      showToast('🤖 追従カメラに戻しました');
+    } else if (cameraViewVariant === 'production') {
+      const AE = window.ActionEngine;
+      const audit = (AE && typeof AE.getProductionCameraAuditData === 'function')
+        ? AE.getProductionCameraAuditData(nextMode) : null;
+      const list = (audit && Array.isArray(audit.entries)) ? audit.entries : [];
+      const gCnt = list.filter(e => e.status === 'green').length;
+      const yCnt = list.filter(e => e.status === 'yellow').length;
+      const rCnt = list.filter(e => e.status === 'red').length;
+      const label = nextMode === 'underground' ? '⛏️ 地下カメラ（制作用）' : '🌌 地上カメラ（制作用）';
+      showToast(`${label} 🟢${gCnt} 🟡${yCnt} 🔴${rCnt}`);
+    } else {
+      showToast(nextMode === 'underground' ? '⛏️ 地下カメラ（プレイ用）' : '🌌 地上カメラ（プレイ用）');
+    }
+  }
+}
 
 function tryOpenFacilityByTap(clientX, clientY) {
   if (!activeCamera || !renderer) return false;
@@ -3679,7 +3881,6 @@ function ensureDebugSettingsUI() {
   block.id = 'debug-settings-block';
   block.style.cssText = 'margin:10px 0;';
 
-  // #4 31,250マス空間記憶マップ（霧デバッグ表示）
   block.appendChild(createDebugSettingRow(
     'setting-debug-spatial-memory',
     '🧠 AIの空間記憶マップ表示（見た＝明 / 未確認＝暗霧）',
@@ -3894,7 +4095,10 @@ function runDebugManualCommand(cmd) {
   const beforeSnap = captureDebugSnapshot();
   pushDebugUndoSnapshot(beforeSnap);
 
-  const res = AE.executeAction(Object.assign({ n: debugPadStepN, lifeObj: (typeof life !== 'undefined' ? life : null) }, cmd));
+  const res = AE.executeAction(Object.assign(
+    { n: debugPadStepN, lifeObj: (typeof life !== 'undefined' ? life : null), isManualDebug: true, skipGoalSwitch: true },
+    cmd
+  ));
   const hasSteps = Boolean(res && Array.isArray(res.stepPath) && res.stepPath.length > 0);
   const isPointMotion = Boolean(res && (res.motionHint === 'point' || res.pointDiscovery));
   if (hasSteps) deferRangeVisualUntilArrival = true;
@@ -3913,7 +4117,7 @@ function runDebugManualCommand(cmd) {
     if (isPointMotion) {
       window.triggerRobotArmPoint(2400);
       if (res.pointDiscovery && typeof showRobotSpeechBubble === 'function') {
-        showRobotSpeechBubble(`👉 ${res.pointDiscovery.discoverWord} ${res.pointDiscovery.label}`, 2600);
+        showRobotSpeechBubble(`✨ ${res.pointDiscovery.discoverWord} ${res.pointDiscovery.label}`, 2600);
       }
     }
     updateReachableRangeVisual(true, true);
@@ -3971,7 +4175,6 @@ function ensureDebugManualPadUI() {
     return b;
   };
 
-  // マス数切替行（1 / 5 / 15）
   const stepRow = document.createElement('div');
   stepRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:5px;';
   const stepBtns = [];
@@ -3986,7 +4189,6 @@ function ensureDebugManualPadUI() {
   });
   pad.appendChild(stepRow);
 
-  // 8方向＋中央（観察）3×3グリッド
   const dirGrid = document.createElement('div');
   dirGrid.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:5px;';
   const dirs = [
@@ -4003,7 +4205,6 @@ function ensureDebugManualPadUI() {
   });
   pad.appendChild(dirGrid);
 
-  // 上昇・下降・斜め上昇・斜め下降（気球26方向テスト対応）
   const actRow1 = document.createElement('div');
   actRow1.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:4px;';
   actRow1.appendChild(mkBtn('⬆️上', '#0ea5e9', () => runDebugManualCommand({ action: 'move', dir: '上', target: 'なし' })));
@@ -4012,16 +4213,14 @@ function ensureDebugManualPadUI() {
   actRow1.appendChild(mkBtn('↘前下', '#0f766e', () => runDebugManualCommand({ action: 'move', dir: '前下', target: 'なし' })));
   pad.appendChild(actRow1);
 
-  // 気球乗降・採掘・腕差し確認
   const actRow2 = document.createElement('div');
   actRow2.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;';
   actRow2.appendChild(mkBtn('🎈気球', '#db2777', () => runDebugManualCommand({ action: 'move', dir: '前', target: 'V1', n: 15 })));
   actRow2.appendChild(mkBtn('🚪降車', '#d97706', () => runDebugManualCommand({ action: 'move', dir: 'なし', target: '降りる', n: 1 })));
   actRow2.appendChild(mkBtn('⛏️掘る', '#16a34a', () => runDebugManualCommand({ action: 'dig', dir: '前', target: 'なし', n: 1 })));
-  actRow2.appendChild(mkBtn('👉腕差', '#7c3aed', () => runDebugManualCommand({ action: 'point', dir: '前', target: 'なし', n: 1 })));
+  actRow2.appendChild(mkBtn('✨確認', '#7c3aed', () => runDebugManualCommand({ action: 'point', dir: '前', target: 'なし', n: 1 })));
   pad.appendChild(actRow2);
 
-  // 下部：巻き戻し＆繰り返しテスト行（1手戻る・記憶・記憶へ）
   const histRow = document.createElement('div');
   histRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.35);';
 
@@ -4064,25 +4263,27 @@ function syncDebugManualPadVisibility() {
   if (debugPadEnabled) updateDebugManualPadStatus();
 }
 
-// --- ボタン・カメラ操作＆施設/家/気球/宝箱タップ ---
+// --- #5(案1) カメラボタン操作：未選択時は選択小窓、同カメラ再押下で追従復帰 ---
 document.getElementById('cam-ground-btn').onclick = () => {
-  manualCameraMode = (manualCameraMode === 'ground') ? null : 'ground';
-  camPhi = (manualCameraMode === 'ground') ? 0.88 : 0.95;
-  activePointers.clear(); isDragging = false; tapCandidate = null;
-  showToast(manualCameraMode ? '🌌 外カメラ（地上固定）' : '🤖 追従カメラに戻しました');
-  cameraDirty = true; updateEnvironmentAndUI();
+  if (manualCameraMode === 'ground') {
+    applyCameraModeSelection(null, 'play');
+    return;
+  }
+  openCameraModeModal('ground');
 };
 
 document.getElementById('cam-ug-btn').onclick = () => {
-  manualCameraMode = (manualCameraMode === 'underground') ? null : 'underground';
-  camPhi = (manualCameraMode === 'underground') ? 1.45 : 0.95;
-  activePointers.clear(); isDragging = false; tapCandidate = null;
-  showToast(manualCameraMode ? '⛏️ 外カメラ（地下固定）' : '🤖 追従カメラに戻しました');
-  cameraDirty = true; updateEnvironmentAndUI();
+  if (manualCameraMode === 'underground') {
+    applyCameraModeSelection(null, 'play');
+    return;
+  }
+  openCameraModeModal('underground');
 };
 
 document.getElementById('cam-fpv-btn').onclick = () => {
+  closeCameraModeModal();
   manualCameraMode = (manualCameraMode === 'robot') ? null : 'robot';
+  cameraViewVariant = 'play';
   activePointers.clear(); isDragging = false; tapCandidate = null;
   if (manualCameraMode === 'robot') {
     resetFpvToRobotFront();
@@ -4091,6 +4292,7 @@ document.getElementById('cam-fpv-btn').onclick = () => {
     camPhi = 0.95;
     showToast('🤖 追従カメラに戻しました');
   }
+  updateReachableRangeVisual(true, true);
   cameraDirty = true; updateEnvironmentAndUI();
 };
 
@@ -4222,6 +4424,7 @@ if (bodySelEl) { bodySelEl.value = 'slim1'; bodySelEl.disabled = true; }
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 
+ensureCameraModeModalUI();
 ensureDebugSettingsUI();
 ensureDebugManualPadUI();
 
@@ -4240,6 +4443,7 @@ function animate() {
   const t = clock.getElapsedTime();
 
   updateRobotUnifiedAnimation(t);
+  updateProductionBlinkAnimation(t);
 
   if (cameraDirty) {
     updateAllCamerasTransform();
