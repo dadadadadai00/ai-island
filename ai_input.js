@@ -1,11 +1,10 @@
 // ============================================================================
-// 【新土台 1/3：ai_input.js（#1〜#5 統合版）】
-// ・AI(API)へ渡す「システム指示文・感覚テキスト・行動定義・JSON正規化」を一元管理
-// ・#1 移動消費ルール改定（通常・気球一律-2 / 徒歩のみ長距離で体力・元気追加消費）
-// ・#2 気球のtarget指定ルート飛行対応を明記
-// ・#3 thoughtの宝箱番号([C1]宝箱)抜けをプロンプト＆出力補正で防止
-// ・#4 1マス=1m・小学生平均の距離基準を追加＋メートル/m等の混入禁止を明記
-// ・#5 walkMaxStep / balloonMaxStep をActionEngineから動的取得し全表記を自動連動
+// 【新土台 1/3：ai_input.js（#1〜#5 空間記憶マップ・腕差し確認・壁透視廃止 統合版）】
+// ・AI(API)へ渡す「システム指示文・視界テキスト・空間記憶・行動定義・JSON正規化」を一元管理
+// ・#1 閉じた建物内からの壁透視を完全廃止（気球内のみ360°視界を維持）
+// ・#3 thoughtの[C#]宝箱・[V1]気球の番号抜けを自動補完
+// ・#4 [いま見えている周囲] と [空間記憶(所定アクション実行済みの場所)] を分離送信
+// ・#5(方式A) 腕差し確認アクション(point / 1ターン消費)を追加＋posture腕差しも自動正規化
 // ============================================================================
 (function initAiInputModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -81,7 +80,6 @@
     }
   };
 
-  // #5 歩行上限・気球上限をActionEngineから一元取得
   function getMoveLimits() {
     const AE = window.ActionEngine;
     if (AE && typeof AE.getMoveLimits === 'function') {
@@ -101,6 +99,7 @@
     const bMax = lims.balloonMaxStep;
     return [
       `move(移動・入退室・気球操縦 / targetに番号や名前指定で歩行は最大${wMax}マス圏内・気球は最大${bMax}マス圏内の最短ルート移動 / target:なし時はdir方向へ移動・気球搭乗中は水平8・斜め上8(前上等)・斜め下8(前下等)・上下の26方向へ飛行可、降りる時は空き側面dir＋target:降りる)`,
+      'point(腕差し確認 / 初めて視界に入った建物・気球・宝箱の方向へ腕を差して発見を認識する・1ターン消費・dirに対象方向とtargetに対象番号を指定)',
       'interact(調べる・使う / 手が届く対象のみ・宝箱は横4方向＋宝箱方向dir指定で開閉・湧き水そばで空の水ボトルに水入れ・保管庫内はtarget:取り出す 土・種 や 取り出す すべて)',
       'dig(掘る / 周囲8マス隣1マスの(土)表示方向のみ・斜め可・真下dir:下は不可)',
       'place(置く・積む・しまう / 持ち物のみ可・地面置きは空き地方向へtarget指定・開いた宝箱へ入れる時は横4方向＋宝箱方向dir＋target:宝箱へ●●・保管庫内はtarget:土・種 や すべて・抱えた空の宝箱は空き地へtarget:宝箱・真下不可)',
@@ -133,15 +132,16 @@
       : `距離の基準と移動数n: 1マス＝1m（小学生の歩行基準）。目の前(1m)=1 / すぐ近く(2〜3m)=2〜3 / 近い(4〜${topMax}m)=4〜${topMax} を目安にn(徒歩最大${wMax}・気球最大${bMax})を自分で決める。目的地へ向かう時はtargetに番号や名前を指定すると最短ルートで一気に近づける。`;
 
     return [
-      '今の状態・周囲・選択肢・記憶レポートから次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+      '今の状態・いま見えている周囲・空間記憶・選択肢・記憶レポートから次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+      '視界・発見・空間記憶のルール: 閉じた建物(家・交換所・保管庫)の中では壁に囲まれて外の様子は見えないため、外へ行く時はまず出口のドア方向へmoveして外へ出てから周囲を確認する（気球の中は壁がなく360°外が見える）。初めて視界に入った未確認の建物・気球・宝箱を見つけたら、腕差し確認(point)で1ターンかけて発見を認識できる。場所の位置(空間記憶)は「建物に入った瞬間」「宝箱を開けた瞬間」「アイテムや設備をその場で操作した瞬間」だけ記憶に残り、その後に移動したり別の物に変わっている場合もある。',
       '建物・乗り物・宝箱の分類と番号: 一度も入っていない建物は正体不明の大分類「建物([B1]建物 等)」として見え、中に入ると固有の分類と名前（家:[H1]自分の家 / 施設:[F1]交換所・[F2]保管庫）が確定する。乗り物([V1]気球)と宝箱([C1]宝箱 等)は最初からそのまま認識する。持ち物([I1]〜[I13])にも番号が付き、targetは番号でも正確な名前でも指定できる。',
       distScaleRule,
-      `消費・回復: 通常行動と気球移動は距離に関わらず体力・水分・満腹度・元気・充実が各-2（長距離移動は気球が楽）。${walkFatigueRule}。水分・満腹度・元気・充実のうち30未満(29以下)の項目1つごとに毎ターン体力が追加で-1。休憩(rest)は通常水ボトル1本消費必須(空の水ボトルが残る)・同高度の湧き水そばのみ素手可で各+1回復。睡眠(sleep)は[H1]自分の家の室内のみ可で5ターン各+25回復（休憩・睡眠中の基本消費なし・30未満連動の体力-1は発生）。`,
-      `物理ルール: 遠くの対象は先にmoveで向かう。斜め移動はわき2マスのうち片側空きで歩行最大${wMax}マス可。1段よじ登りと海着水はその場でターン終了。建物の壁からは登れず入口から入り、室内からは正面出口から外へ出て1ターン消費（出た直後に理由なく同じ室内へ戻らない）。屋根上からは利用不可。湧き水の飲水(水分+50)・空の水ボトル水入れ・素手休憩は同じ高さの周囲8方向＋ブロック内のみ可。宝箱は上へ乗れるが、開閉・出し入れ・持ち上げはすべて同じ高さの横4方向かつ宝箱がある方向をdirへ正確に指定した時のみ可（向きズレ・真上・真下は不可／出し入れ後に自動で閉まる）。空の宝箱を抱えている間は平らな移動・下り・空き地へplace(target:宝箱)・観察のみ可。土は周囲8マスの(土)方向のみdig可、真下はdig/place不可、1段下の穴へ降りたターンにそのまま登り返し不可。[V1]気球の乗降は同じ高さの側面8方向のみ可（上下8方向・真上真下は不可）。離れた場所から気球へ向かう時は周囲8マス到着でターン終了し、次ターンに搭乗する。気球搭乗中は最大${bMax}マス移動可で、targetに[C1]や[B1]等を指定すれば底面下+1空きと着陸禁止を守って目的地付近へ自動で滑らかに飛べるほか、水平8・斜め上8(前上〜左前上)・斜め下8(前下〜左前下)・上・下の26方向自由飛行も可。水平移動は底面下に最低1マス空き必須（接地中は水平不可・上や斜め上へ浮上かtarget指定または側面へ降車）。斜め飛行はわき片側＋底面下空きで通過可。建物・宝箱の周囲1マスと真上には着陸不可。気球に乗ったまま外の建物や宝箱にはアクセス不可（降りてから利用）。同じ失敗や往復を繰り返さない。`,
+      `消費・回復: 通常行動(point含む)と気球移動は距離に関わらず体力・水分・満腹度・元気・充実が各-2（長距離移動は気球が楽）。${walkFatigueRule}。水分・満腹度・元気・充実のうち30未満(29以下)の項目1つごとに毎ターン体力が追加で-1。休憩(rest)は通常水ボトル1本消費必須(空の水ボトルが残る)・同高度の湧き水そばのみ素手可で各+1回復。睡眠(sleep)は[H1]自分の家の室内のみ可で5ターン各+25回復（休憩・睡眠中の基本消費なし・30未満連動の体力-1は発生）。`,
+      `物理ルール: 遠くの対象は先にmoveで向かう。斜め移動はわき2マスのうち片側空きで歩行最大${wMax}マス可。1段よじ登りと海着水はその場でターン終了。建物の壁からは登れず入口から入り、室内からは正面出口のドア方向へmoveして外へ出て1ターン消費（内壁方向へは出られない・出た直後に理由なく同じ室内へ戻らない）。屋根上からは利用不可。湧き水の飲水(水分+50)・空の水ボトル水入れ・素手休憩は同じ高さの周囲8方向＋ブロック内のみ可。宝箱は上へ乗れるが、開閉・出し入れ・持ち上げはすべて同じ高さの横4方向かつ宝箱がある方向をdirへ正確に指定した時のみ可（向きズレ・真上・真下は不可／出し入れ後に自動で閉まる）。空の宝箱を抱えている間は平らな移動・下り・空き地へplace(target:宝箱)・観察のみ可。土は周囲8マスの(土)方向のみdig可、真下はdig/place不可、1段下の穴へ降りたターンにそのまま登り返し不可。[V1]気球の乗降は同じ高さの側面8方向のみ可（上下8方向・真上真下は不可）。離れた場所から気球へ向かう時は周囲8マス到着でターン終了し、次ターンに搭乗する。気球搭乗中は最大${bMax}マス移動可で、targetに[C1]や[B1]等を指定すれば底面下+1空きと着陸禁止を守って目的地付近へ自動で滑らかに飛べるほか、水平8・斜め上8(前上〜左前上)・斜め下8(前下〜左前下)・上・下の26方向自由飛行も可。水平移動は底面下に最低1マス空き必須（接地中は水平不可・上や斜め上へ浮上かtarget指定または側面へ降車）。斜め飛行はわき片側＋底面下空きで通過可。建物・宝箱の周囲1マスと真上には着陸不可。気球に乗ったまま外の建物や宝箱にはアクセス不可（降りてから利用）。同じ失敗や往復を繰り返さない。`,
       '相対方向: 前/右前/右/右後/後/左後/左/左前/上/下/なし（気球搭乗中は前上・右上・前下・右下などの斜め上下16方向も可）',
       '使えるaction: ' + buildActionsList(lims).join(' / '),
       'emotion: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)',
-      'thoughtの書き方: 40文字以内の短い独り言（島に1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」で書き、完了形や「〜ね」「〜よ」「〜だよ」禁止）。英語の直訳のような不自然な言い回しや大げさな比喩は使わず、普段話す素朴で自然な日本語で書く。距離や移動量の数字・単位（メートル・m・マス等）、カタカナ語、硬い語は一切書かない。未訪問の建物は「あの建物に近づこう」のように「建物」と呼ぶ。テスト用のため、訪問して名前が確定した建物・気球・宝箱は必ず番号と名前をセットで書く（宝箱も番号抜きの「宝箱」だけは禁止、必ず「[C1]宝箱」と書く）。良い例：「まわりを見わたしてみよう」「あの建物に近づこう」「[F1]交換所へ近づこう」「[H1]自分の家でぐっすり眠ろう」「[V1]気球に乗ってみよう」「[C1]宝箱に近づこう」「ひと休みしよう」「水を飲もう」「おにぎりを食べよう」。[いま発見したこと]で気球を初めて見た時は先頭に「気球発見!」、宝箱を初めて見た時は先頭に「宝箱発見!」を入れる。[いま覚えたこと]がある時は先頭に「[F1]交換所のルールを覚えた！」のように短く繋げる。',
+      'thoughtの書き方: 40文字以内の短い独り言（島に1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」で書き、完了形や「〜ね」「〜よ」「〜だよ」禁止）。英語の直訳のような不自然な言い回しや大げさな比喩は使わず、普段話す素朴で自然な日本語で書く。距離や移動量の数字・単位（メートル・m・マス等）、カタカナ語、硬い語は一切書かない。未訪問の建物は「あの建物に近づこう」のように「建物」と呼ぶ。テスト用のため、訪問して名前が確定した建物・気球・宝箱は必ず番号と名前をセットで書く（宝箱は必ず「[C1]宝箱」、気球は必ず「[V1]気球」と書く）。良い例：「まわりを見わたしてみよう」「あの建物に近づこう」「[F1]交換所へ近づこう」「[H1]自分の家でぐっすり眠ろう」「[V1]気球に乗ってみよう」「[C1]宝箱に近づこう」「外へ出てみよう」「ひと休みしよう」「水を飲もう」「おにぎりを食べよう」。腕差し確認(point)で初めて見つけた対象を確認する時は先頭に「建物発見!」「気球発見!」「宝箱発見!」を入れる。[いま覚えたこと]がある時は先頭に「[F1]交換所のルールを覚えた！」のように短く繋げる。',
       `出力JSON形式: {"action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40文字以内の短い独り言のみ"}`
     ].join('\n');
   }
@@ -195,11 +195,14 @@
     const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
     const lines = [];
     if (aeSt && aeSt.justDiscoveredBalloon) {
-      lines.push('[いま発見したこと] [V1]気球を初めて見つけた（thoughtの先頭に「気球発見!」と入れて次の行動を繋げる）');
+      lines.push('[いま見つけたもの] [V1]気球が視界に入った（腕差し確認(point)で発見を認識できる）');
     }
     if (aeSt && aeSt.justDiscoveredChest && aeSt.justDiscoveredChest.id) {
       const cLbl = aeSt.justDiscoveredChest.label || (aeSt.justDiscoveredChest.code ? `[${aeSt.justDiscoveredChest.code}]宝箱` : '[C1]宝箱');
-      lines.push(`[いま発見したこと] ${cLbl}を初めて見つけた（thoughtの先頭に「宝箱発見!」と入れて次の行動を繋げる）`);
+      lines.push(`[いま見つけたもの] ${cLbl}が視界に入った（腕差し確認(point)で発見を認識できる）`);
+    }
+    if (aeSt && aeSt.lastMemoryChangeNotice) {
+      lines.push(`[記憶と現実の変化] ${aeSt.lastMemoryChangeNotice}`);
     }
     const f = aeSt ? aeSt.justLearnedFacility : null;
     if (f && f.name) {
@@ -270,9 +273,10 @@
     const eng = window.ActionEngine;
     const aeSt = (eng && eng.state) ? eng.state : null;
     const insideId = (aeSt && aeSt.insideBuildingId) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
-    const distantLabel = insideId
-      ? '外にある場所(外へ出てから向かえる)'
-      : '遠くに見える(移動が必要)';
+    const isClosedIndoor = Boolean(insideId && insideId !== 'balloon');
+    const distantLabel = insideId === 'balloon'
+      ? '周囲に見える場所(気球から360°見渡せる)'
+      : (isClosedIndoor ? '外の様子' : '遠くに見える(移動が必要)');
     const fallbackAdj = '前:平ら(土) / 右前:平ら(土) / 右:平ら(土) / 右後:平ら(土) / 後:平ら(土) / 左後:平ら(土) / 左:平ら(土) / 左前:平ら(土) / 上:空 / 下:地面';
 
     if (eng && typeof eng.getRelativeSurroundings === 'function') {
@@ -281,18 +285,30 @@
       const distantList = Array.isArray(s.distant)
         ? s.distant
         : (Array.isArray(s.visible) ? s.visible : []);
+      const memoryPlaces = Array.isArray(s.memoryPlaces) ? s.memoryPlaces : [];
 
-      return [
-        '[周囲(自分基準)]',
+      const distantText = isClosedIndoor
+        ? '壁に囲まれて見えない（出口のドアから外へ出て確認する）'
+        : (distantList.length ? distantList.join(' / ') : '特になし');
+
+      const out = [
+        '[周囲(いま見えている範囲・自分基準)]',
         `手が届く(隣・足元・室内): ${reachableList.length ? reachableList.join(' / ') : 'なし'}`,
-        `${distantLabel}: ${distantList.length ? distantList.join(' / ') : '特になし'}`,
+        `${distantLabel}: ${distantText}`,
         `足元と隣: ${s.adjacentText || fallbackAdj}`
       ];
+      if (memoryPlaces.length > 0) {
+        const memTitle = isClosedIndoor
+          ? '[空間記憶(過去に入って・操作して覚えた場所 ※外へ出てから向かえる・変化している可能性あり)]'
+          : '[空間記憶(過去に入って・操作して覚えた場所 ※変化している可能性あり)]';
+        out.push(`${memTitle}: ${memoryPlaces.join(' / ')}`);
+      }
+      return out;
     }
     return [
-      '[周囲(自分基準)]',
+      '[周囲(いま見えている範囲・自分基準)]',
       '手が届く(隣・足元・室内): なし',
-      `${distantLabel}: 特になし`,
+      `${distantLabel}: ${isClosedIndoor ? '壁に囲まれて見えない（出口のドアから外へ出て確認する）' : '特になし'}`,
       `足元と隣: ${fallbackAdj}`
     ];
   }
@@ -361,7 +377,7 @@
   }
 
   function buildUserPrompt() {
-    // 周囲スキャンを先に行い、気球・宝箱の初見フラグを当ターンへ反映する
+    // 周囲スキャンを先に行い、視界・空間記憶の照合結果を当ターンへ反映する
     const surroundingsLines = getSurroundingsLines();
     const blocks = [
       getTimeAndPostureLine()
@@ -411,7 +427,6 @@
     const s = String(rawDir || '').trim();
     if (INPUT_CONFIG.REL_DIRS.includes(s)) return s;
 
-    // 「上前」「下右前」など上下が先に来る日本語表記を「前上」「右前下」へ正規化
     const horizValid = ['前', '右前', '右', '右後', '後', '左後', '左', '左前'];
     if (s.length >= 2 && (s.startsWith('上') || s.startsWith('下'))) {
       const vChar = s[0];
@@ -442,10 +457,15 @@
     return map[low] || '前';
   }
 
-  function normalizeAction(rawAction) {
+  function normalizeAction(rawAction, rawTarget = '') {
     const s = String(rawAction || '').trim().toLowerCase();
-    const valid = ['move', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
+    const t = String(rawTarget || '').trim();
+    const valid = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
+    if (s === 'posture' && (t.includes('腕差') || t.includes('指差') || t.toLowerCase().includes('point'))) {
+      return 'point';
+    }
     if (valid.includes(s)) return s;
+    if (s === 'discover' || s === 'recognize' || s === 'arm_point' || s === 'indicate') return 'point';
     if (s === 'swim' || s === 'fly') return 'move';
     if (s === 'look' || s === 'observe' || s === 'watch') return 'posture';
     if (s === 'get' || s === 'loot' || s === 'grab') return 'pickup';
@@ -460,7 +480,6 @@
     return jpMap[String(rawEmotion || '').trim()] || 'normal';
   }
 
-  // #3 宝箱の番号抜け補完用に対象または最寄りの露出宝箱コードを特定
   function resolveFallbackChestCode(targetVal) {
     const VW = window.VoxelWorld;
     const AE = window.ActionEngine;
@@ -488,7 +507,7 @@
     return (best && best.code) ? String(best.code).toUpperCase() : 'C1';
   }
 
-  // #3 確定建物([H#][F#])・気球([V#])・宝箱([C#])の番号はテスト確認用に残し、未訪問仮番号([B#])と持ち物番号([I#])のみ除去
+  // #3 確定建物([H#][F#])・気球([V1])・宝箱([C#])の番号を保持＆自動補完（未訪問[B#]と持ち物[I#]のみ除去）
   function sanitizeThoughtText(rawThought, targetVal = '') {
     let cleaned = String(rawThought || '')
       .replace(/\[(?:B|I)\d+\]\s*/gi, '')
@@ -503,6 +522,13 @@
       });
     }
 
+    if (cleaned.includes('気球')) {
+      cleaned = cleaned.replace(/(\[V\d+\])?気球(発見)?/gi, (m, codePrefix, discSuffix) => {
+        if (codePrefix || discSuffix) return m;
+        return '[V1]気球';
+      });
+    }
+
     cleaned = cleaned.slice(0, 60);
     return cleaned || '……';
   }
@@ -510,12 +536,12 @@
   function normalizeDecision(raw) {
     const obj = (raw && typeof raw === 'object') ? raw : {};
     const lims = getMoveLimits();
-    const action = normalizeAction(obj.action);
+    const target = String(obj.target || 'なし').trim() || 'なし';
+    const action = normalizeAction(obj.action, target);
     const dir = normalizeDir(obj.dir);
     const rawN = Number(obj.n ?? obj.steps ?? obj.count ?? 1);
     const maxN = action === 'move' ? Math.max(lims.walkMaxStep, lims.balloonMaxStep) : 99;
     const n = Number.isFinite(rawN) ? Math.max(1, Math.min(maxN, Math.round(rawN))) : 1;
-    const target = String(obj.target || 'なし').trim() || 'なし';
     const emotion = normalizeEmotion(obj.emotion);
     const thought = sanitizeThoughtText(obj.thought, target);
     return { action, dir, n, target, emotion, thought };
