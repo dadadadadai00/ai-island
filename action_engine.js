@@ -1,15 +1,18 @@
 // ============================================================================
-// 【新土台 2/2：action_engine.js（#2気球方向例示廃止・#3観察重複解消・前半 1/2）】
-// ・#2 気球飛行選択肢①の4方向打ち切り＆「例:dir:前」丸写し逆走を防止（空き方向全表示＋任意方向指定）
-// ・#3 食料・水ともに0の時の[I13]空の水ボトル等の選択肢から「観察」重複を完全解消
-// ・宝箱/気球の初見発見・非数値距離・歩数撤去・eat/drink在庫分離・気球26方向飛行を維持
+// 【新土台 2/3：action_engine.js（#1〜#5 統合版・前半 1/2）】
+// ・#2 気球のtarget指定26方向最短ルート探索(findBalloonTargetMovePath)を追加（物理完全準拠）
+// ・#4 1マス=1m・小学生平均の歩き落下物理(1〜4m:1マス / 5〜12m:2マス / 13m〜:3マス)へ統一
+// ・#5(ケースA) WALK_MAX_STEP / BALLOON_MAX_STEP を分離定義＆getMoveLimits()で自動連動
+// ・宝箱/気球の初見発見・非数値距離・歩数撤去・eat/drink在庫分離・観察重複解消を維持
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
 
   const CONST = AE.CONST = {
     STORAGE_KEY: 'ais_island_action_state_v7',
-    FIXED_MOVE_STEP: 15,
+    WALK_MAX_STEP: 15,      // テスト用3倍設定（本番ケースAへ戻す時は 5 へ変更）
+    BALLOON_MAX_STEP: 15,   // 気球の1ターン最大移動マス数
+    FIXED_MOVE_STEP: 15,    // 互換予約
     CHEST_MAX_SLOTS: 5,
     MAX_DIVE_TURNS: 3,
     SLEEP_FIXED_TURNS: 5,
@@ -35,6 +38,12 @@
       exp:         { health: 0, thirst:  0, hunger:  0, energy:  0, fulfillment:  0, exp: 0 }
     }
   };
+
+  function getMoveLimits() {
+    const walkMaxStep = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 15));
+    const balloonMaxStep = Math.max(1, Math.floor(Number(CONST.BALLOON_MAX_STEP) || 15));
+    return { walkMaxStep, balloonMaxStep };
+  }
 
   const BAG_RULES = AE.BAG_RULES = {
     defaultBagSlots: 10,
@@ -137,6 +146,14 @@
     { key: 'SW', dx: -1, dz:  1 },
     { key: 'W',  dx: -1, dz:  0 },
     { key: 'NW', dx: -1, dz: -1 }
+  ];
+
+  const BALLOON_WORLD_DIRS_26 = [
+    ...HORIZ_WORLD_DIRS_8.map(d => ({ key: d.key, dx: d.dx, dy: 0, dz: d.dz })),
+    ...HORIZ_WORLD_DIRS_8.map(d => ({ key: `${d.key}_UP`, dx: d.dx, dy: 1, dz: d.dz })),
+    ...HORIZ_WORLD_DIRS_8.map(d => ({ key: `${d.key}_DN`, dx: d.dx, dy: -1, dz: d.dz })),
+    { key: 'UP',   dx: 0, dy:  1, dz: 0 },
+    { key: 'DOWN', dx: 0, dy: -1, dz: 0 }
   ];
 
   const ENTRANCE_FACE_OFFSETS = {
@@ -982,7 +999,7 @@
     return {
       baseTurnDrain: 1,
       baseActionDrain: 1,
-      walkStepDrain: 1,
+      walkStepDrain: 0, // #1 徒歩は基本各-2＋長距離疲労のみ体力・元気追加消費
       baseHealthDrain: 1,
       baseThirstDrain: 1,
       baseHungerDrain: 1,
@@ -1003,7 +1020,9 @@
   }
 
   function getBodyStats() {
-    const moveStep = CONST.FIXED_MOVE_STEP;
+    const lims = getMoveLimits();
+    const moveStep = lims.walkMaxStep;
+    const balloonStep = lims.balloonMaxStep;
     const bagSlots = getBagSlotCap();
     const maxStack = Math.max(1, Math.floor(Number(BAG_RULES.defaultMaxStack) || 125));
 
@@ -1019,6 +1038,7 @@
       digQuota: 1,
       moveMasses: Math.ceil(moveStep / 5),
       moveStep,
+      balloonStep,
       safeDropH: 1,
       maxStackHeight: 2,
       bagSlots, maxStack,
@@ -1027,10 +1047,12 @@
     }, computeMetabolismBySizeAvg());
   }
 
+  // #4 1マス=1m・小学生平均歩行速度(約1.15m/s)＋重力(9.8m/s^2)での歩き落下水平距離
   function computeArcHorizontalDist(dropSubY, stats) {
     const drop = Math.max(0, Math.round(dropSubY));
-    if (drop < 3) return 1;
-    return Math.max(2, Math.round(3.0 * Math.pow(drop / 5, 0.52)));
+    if (drop <= 4) return 1;
+    if (drop <= 12) return 2;
+    return 3;
   }
 
   function computeFallDamageRaw(dropSubY, stats) {
@@ -1519,11 +1541,13 @@
   }
 
   // ==========================================================================
-  // 【対象ごとの5パターン選択肢生成（#2気球方向例示廃止・#3観察重複解消）】
+  // 【対象ごとの5パターン選択肢生成（#2気球targetルート対応・#5上限連動）】
   // ==========================================================================
   function getContextualOptionSets() {
     const VW = window.VoxelWorld;
     const stats = getBodyStats();
+    const lims = getMoveLimits();
+    const bMax = lims.balloonMaxStep;
     const pos = getRobotPos();
     const rotY = snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
     const selfRect = VW ? VW.getFootprintRect(pos.x, pos.z, stats.wRank) : { centerWX: 0, centerWZ: 0 };
@@ -1543,7 +1567,6 @@
 
     if (!VW) return sets;
 
-    // 水ボトル0本時の休憩代替が「観察」と重複しないよう別行動へ切替
     const makeRestOrAlt = (avoidPlay = false, isInside = false) => {
       if (nearSpring) return 'ひと休みする(rest / 湧き水そばのため水消費なし)';
       if (hasWaterBottle) return 'ひと休みする(rest / 水ボトル1本消費)';
@@ -1551,7 +1574,6 @@
       return isInside ? '別の行動をさがして外へ出る(move)' : '別の場所へ移動する(move)';
     };
 
-    // 実在庫に合わせた飲食選択肢（水0本ならdrinkを一切出さず、#3観察重複も防止）
     const makeDietOrAlt = (avoidPlay = false, fallbackWhenNone = '') => {
       if (hasEdible && hasDrinkable) return '持ち物を食べる・飲む(eat/drink)';
       if (hasEdible) return `${formatItemName(firstEdibleId, false)}を食べる(eat / target:${formatItemName(firstEdibleId, false)})`;
@@ -1613,7 +1635,6 @@
       const bldLbl = formatBldLabel(insideBld, true, true);
 
       if (insideBld.id === 'balloon') {
-        // #2 特定方向の固定例示(例:dir:前)を廃止し、空き方向全表示＋目的地方向指定へ改善
         const grounded = !VW.inBounds(pos.x, pos.y - 1, pos.z) || VW.isSolid(pos.x, pos.y - 1, pos.z);
         const validHorizRels = [];
         const validDiagUpRels = [];
@@ -1637,19 +1658,20 @@
             ? `③空いている側面(${exitDesc})へ気球から降りる(move / 空き側面のdir＋target:降りる)`
             : '③周囲が塞がっているため上へ浮上してから降りる(move / dir:上 / n:1)');
 
+        // #2 気球のtarget指定ルート飛行＋自由方向飛行の両方を案内
         let flyOpt1;
         if (grounded) {
-          flyOpt1 = '①接地中のため上または斜め上へ浮上する(move / dir:上 や 進みたい斜め上 / n:1〜15)';
+          flyOpt1 = `①目的地へ離陸して一気に近づく(move / target:建物や宝箱の番号) または 上・斜め上へ浮上する(move / dir:上 等 / n:1〜${bMax})`;
         } else if (validHorizRels.length > 0) {
           const horizDesc = validHorizRels.length === 8 ? '水平8方向すべて' : validHorizRels.join('・');
-          flyOpt1 = `①気球で水平の空き方向(${horizDesc})へ移動する(move / 進みたい方向のdirとn:1〜15を指定)`;
+          flyOpt1 = `①気球で目的地へ一気に飛ぶ(move / target:対象番号) または 水平の空き方向(${horizDesc})へ飛ぶ(move / dirとn:1〜${bMax})`;
         } else {
-          flyOpt1 = '①周囲の底面下空き不足のため上または斜め上へ浮上する(move / dir:上 や 進みたい斜め上 / n:1〜15)';
+          flyOpt1 = `①目的地へ自動で飛ぶ(move / target:対象番号) または 上・斜め上へ浮上する(move / dir:上 等 / n:1〜${bMax})`;
         }
 
         let flyOpt2;
         if (validDiagUpRels.length > 0 || validDiagDownRels.length > 0 || canUp || canDn) {
-          flyOpt2 = '②気球で上下・斜め上下へ移動する(move / 上・下・斜め上下のdirとn:1〜15を指定)';
+          flyOpt2 = `②気球で上下・斜め上下へ自由に飛ぶ(move / 上・下・斜め上下のdirとn:1〜${bMax})`;
         } else {
           flyOpt2 = '②気ままに遊ぶ(play)';
         }
@@ -1981,18 +2003,17 @@
               ]
             });
           } else if (id === 'empty_water_bottle') {
-            // #2/#3 空の水ボトルは飲めない・観察重複なし・特定方向例示なし
             const opt2 = insideBld.id === 'storage'
               ? `②保管庫へ預ける(place / target:${name})`
               : (insideBld.canSleep
                 ? '②自分の家でぐっすり眠る(sleep)'
                 : (insideBld.id === 'balloon'
-                  ? '②気球で別の場所へ移動して湧き水を探す(move / 進みたい方向のdirとn:1〜15)'
+                  ? `②気球で別の場所へ移動して湧き水を探す(move / target指定またはdirとn:1〜${bMax})`
                   : `②${makeDietOrAlt(true, 'その場に座って考える(posture / target:座り)')}`));
             const opt3 = (hasWaterBottle || nearSpring)
               ? `③室内で${makeRestOrAlt(true, true)}`
               : (insideBld.id === 'balloon'
-                ? '③気球で上下・斜め上下へ移動する(move / 上・下・斜め上下のdirとn:1〜15)'
+                ? `③気球で上下・斜め上下へ移動する(move / 上・下・斜め上下のdirとn:1〜${bMax})`
                 : '③室内を調べる(interact)');
             sets.push({
               subject: `持ち物の${lbl}（中身は空・飲めない）`,
@@ -2032,7 +2053,7 @@
               : ((hasWaterBottle || nearSpring)
                 ? `②室内で${makeRestOrAlt(true, true)}`
                 : (insideBld.id === 'balloon'
-                  ? '②気球で別の場所へ移動する(move / 進みたい方向のdirとn:1〜15)'
+                  ? `②気球で別の場所へ移動する(move / target指定またはdirとn:1〜${bMax})`
                   : '②室内を調べる(interact)'));
             sets.push({
               subject: `持ち物の${lbl}`,
@@ -2191,8 +2212,8 @@
         const altDiff = (floorNow < VW.CONST.MIN_Y) ? pos.y - VW.CONST.MIN_Y : Math.max(0, pos.y - floorNow);
         const grounded = !VW.inBounds(pos.x, pos.y - 1, pos.z) || VW.isSolid(pos.x, pos.y - 1, pos.z);
         const moveHint = grounded
-          ? '接地中のため水平移動不可・上や斜め上(前上等)へ浮上するか側面8方向へ降りる(target:降りる)可'
-          : '浮遊中・水平8方向/斜め上8方向/斜め下8方向/上下へ移動可・側面8方向へ降りる(target:降りる)可';
+          ? '接地中のため水平移動不可・target指定や上・斜め上で離陸、または側面8方向へ降りる(target:降りる)可'
+          : '浮遊中・target指定で目的地付近へ一気に飛行、または26方向自由飛行・側面8方向へ降りる(target:降りる)可';
         reachable.push(`室内:${bldLbl}(地上からの高さ:${altDiff}・${moveHint})`);
       } else if (insideBld.canSleep) {
         reachable.push(`室内:${bldLbl}(ここではsleepで5ターン眠って体力・元気・充実を各+25回復できる)`);
@@ -2217,7 +2238,6 @@
         distantFromInside.push(`${entRel}(${formatStepDistance(approxDist)}):${label}`);
       });
 
-      // 気球(オープンゴンドラ)内からも外の露出宝箱を視認・発見可能にする
       if (insideBld.interiorType === 'open_basket' || insideBld.id === 'balloon') {
         checkChestDiscoveryInSight(pos, stats);
         (VW.getChests ? VW.getChests() : []).forEach(ch => {
@@ -2280,7 +2300,6 @@
       };
     }
 
-    // 屋外視界での気球・宝箱の初見発見チェック
     checkBalloonDiscoveryInSight(pos, stats);
     checkChestDiscoveryInSight(pos, stats);
 
@@ -3047,7 +3066,7 @@
   }
 
   // ==========================================================================
-  // 【目的地targetの解決＆15マス圏内 最短ルート探索】
+  // 【目的地targetの解決＆歩行／気球 最短ルート探索】
   // ==========================================================================
   function resolveMoveTargetGoal(targetRaw, pos, stats) {
     const VW = window.VoxelWorld;
@@ -3299,6 +3318,142 @@
     return { reachedGoal: Boolean(bestGoalNode), steps };
   }
 
+  // #2 気球専用の26方向物理準拠ルート探索（底面下+1空き・着陸1マス間隔を1マスごとに厳密検証）
+  function findBalloonTargetMovePath(startPos, goal, maxSteps) {
+    const VW = window.VoxelWorld;
+    if (!VW || !goal || maxSteps <= 0) return null;
+
+    const targetObjX = (goal.kind === 'building' && goal.building) ? goal.building.x : goal.anchorX;
+    const targetObjY = (goal.kind === 'building' && goal.building) ? (goal.building.y || 0) : goal.anchorY;
+    const targetObjZ = (goal.kind === 'building' && goal.building) ? goal.building.z : goal.anchorZ;
+    const preferAltY = Math.min(VW.CONST.MAX_Y - 1, targetObjY + 1);
+
+    const isBalloonNearGoal = (x, y, z, landed) => {
+      const chebXZ = Math.max(Math.abs(x - targetObjX), Math.abs(z - targetObjZ));
+      const dy = y - targetObjY;
+      if (landed) {
+        // 建物・宝箱は周囲1マス着陸禁止のため、安全に着陸できる距離2〜3マスを到着とみなす
+        return chebXZ >= 2 && chebXZ <= 3 && Math.abs(dy) <= 1;
+      }
+      // 浮遊到着：底面下+1空きを保ったまま対象を見下ろせる距離1〜2マス・高さ+1〜+2
+      return chebXZ <= 2 && dy >= 1 && dy <= 2;
+    };
+
+    const startGrounded = !VW.inBounds(startPos.x, startPos.y - 1, startPos.z) || VW.isSolid(startPos.x, startPos.y - 1, startPos.z);
+    if (isBalloonNearGoal(startPos.x, startPos.y, startPos.z, startGrounded)) {
+      return { reachedGoal: true, steps: [], landed: startGrounded };
+    }
+
+    const evalGoalScore = (x, y, z, landed) => {
+      const distXZ = Math.hypot(x - targetObjX, z - targetObjZ);
+      const wantDist = landed ? 2.0 : 1.5;
+      const distGap = Math.abs(distXZ - wantDist) + (distXZ > 2.5 ? (distXZ - 2.5) * 1.6 : 0);
+      const altGap = Math.abs(y - (landed ? targetObjY : preferAltY)) * 1.15;
+      const landBonus = (landed && distXZ <= 3.2 && Math.abs(y - targetObjY) <= 1) ? -0.35 : 0;
+      return distGap + altGap + landBonus;
+    };
+
+    const startScore = evalGoalScore(startPos.x, startPos.y, startPos.z, startGrounded);
+    const maxYSearch = Math.min(VW.CONST.MAX_Y, Math.max(startPos.y, targetObjY) + 6);
+    const minYSearch = Math.max(VW.CONST.MIN_Y, Math.min(startPos.y, targetObjY) - 2);
+
+    const startNode = {
+      x: startPos.x, y: startPos.y, z: startPos.z,
+      steps: 0, cost: 0, turns: 0,
+      lastDx: 0, lastDy: 0, lastDz: 0,
+      landed: false, parent: null, edge: null,
+      f: startScore
+    };
+
+    const open = [startNode];
+    const bestCostMap = new Map();
+    const keyOf = (x, y, z, landed) => `${x},${y},${z},${landed ? 1 : 0}`;
+    bestCostMap.set(keyOf(startNode.x, startNode.y, startNode.z, false), 0);
+
+    let bestGoalNode = null;
+    let bestPartialNode = null;
+    let bestPartialScore = Infinity;
+    let expanded = 0;
+    const MAX_EXPAND = 2200;
+
+    while (open.length > 0 && expanded < MAX_EXPAND) {
+      let bestIdx = 0;
+      for (let i = 1; i < open.length; i++) {
+        if (open[i].f < open[bestIdx].f) bestIdx = i;
+      }
+      const cur = open.splice(bestIdx, 1)[0];
+      const curKey = keyOf(cur.x, cur.y, cur.z, cur.landed);
+      if (cur.cost > (bestCostMap.get(curKey) ?? Infinity) + 1e-6) continue;
+      expanded++;
+
+      if (cur.landed || cur.steps >= maxSteps) continue;
+
+      for (let i = 0; i < BALLOON_WORLD_DIRS_26.length; i++) {
+        const d = BALLOON_WORLD_DIRS_26[i];
+        const ny = cur.y + d.dy;
+        if (ny < minYSearch || ny > maxYSearch) continue;
+        const stepCheck = canBalloonMoveStep(cur.x, cur.y, cur.z, d.dx, d.dy, d.dz);
+        if (!stepCheck.ok) continue;
+
+        const nextSteps = cur.steps + 1;
+        const isTurn = (cur.steps > 0 && (cur.lastDx !== d.dx || cur.lastDy !== d.dy || cur.lastDz !== d.dz)) ? 1 : 0;
+        const stepLen = Math.hypot(d.dx, d.dy, d.dz);
+        const altPenalty = (ny > preferAltY + 3) ? 0.28 : 0;
+        const nextCost = cur.cost + stepLen + isTurn * 0.16 + altPenalty;
+        const nLanded = Boolean(stepCheck.willLand);
+        const nKey = keyOf(stepCheck.nx, stepCheck.ny, stepCheck.nz, nLanded);
+
+        if (nextCost >= (bestCostMap.get(nKey) ?? Infinity) - 1e-6) continue;
+        bestCostMap.set(nKey, nextCost);
+
+        const gScore = evalGoalScore(stepCheck.nx, stepCheck.ny, stepCheck.nz, nLanded);
+        const nextNode = {
+          x: stepCheck.nx, y: stepCheck.ny, z: stepCheck.nz,
+          steps: nextSteps, cost: nextCost, turns: cur.turns + isTurn,
+          lastDx: d.dx, lastDy: d.dy, lastDz: d.dz,
+          landed: nLanded, parent: cur,
+          edge: { dx: d.dx, dy: d.dy, dz: d.dz, nx: stepCheck.nx, ny: stepCheck.ny, nz: stepCheck.nz, willLand: nLanded },
+          f: nextCost + gScore * 1.25
+        };
+
+        if (isBalloonNearGoal(nextNode.x, nextNode.y, nextNode.z, nLanded)) {
+          if (!bestGoalNode
+              || (nextNode.landed && !bestGoalNode.landed && nextNode.steps <= bestGoalNode.steps + 2)
+              || (nextNode.landed === bestGoalNode.landed && nextNode.cost < bestGoalNode.cost)) {
+            bestGoalNode = nextNode;
+          }
+          continue;
+        }
+
+        const pScore = gScore * 10 + nextNode.cost * 0.25;
+        if (gScore < startScore - 0.15 && pScore < bestPartialScore) {
+          bestPartialScore = pScore;
+          bestPartialNode = nextNode;
+        }
+
+        if (nextSteps < maxSteps && !nLanded) {
+          open.push(nextNode);
+        }
+      }
+    }
+
+    const chosen = bestGoalNode || bestPartialNode;
+    if (!chosen) return null;
+
+    const steps = [];
+    let cur = chosen;
+    while (cur && cur.parent) {
+      steps.push(cur.edge);
+      cur = cur.parent;
+    }
+    steps.reverse();
+    return {
+      reachedGoal: Boolean(bestGoalNode),
+      landed: Boolean(chosen.landed),
+      steps
+    };
+  }
+
   // ==========================================================================
   // 【可視化ライン＆バグ発見デバッグ（歩行・全範囲・採掘3色・空中26方向弧ライン・落下弧）】
   // ==========================================================================
@@ -3466,6 +3621,7 @@
       aiLine = {
         points: plan.points.slice(),
         isTargetRoute: Boolean(plan.isTargetRoute),
+        isAirRoute: Boolean(plan.isAirRoute),
         targetName: plan.targetName || ''
       };
     }
@@ -3665,13 +3821,14 @@
     return pts;
   }
 
-  // 気球・空中移動 3色デバッグデータ算出（全26方向＋斜め上下弧ライン＋着陸禁止赤）
+  // 気球・空中移動 3色デバッグデータ算出（全26方向＋斜め上下弧ライン＋着陸禁止赤＋気球AIルート連動）
   function getAirRangeDebugData() {
     const VW = window.VoxelWorld;
     const lines = [];
     const yellowMarkers = [];
     const redMarkers = [];
-    if (!VW) return { lines, yellowMarkers, redMarkers };
+    let aiAirLine = null;
+    if (!VW) return { lines, yellowMarkers, redMarkers, aiAirLine };
 
     const pos = getRobotPos();
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
@@ -3681,15 +3838,7 @@
           ? { x: VW.BALLOON_SPOT.x, y: VW.BALLOON_SPOT.y, z: VW.BALLOON_SPOT.z }
           : { x: pos.x, y: pos.y, z: pos.z });
 
-    const maxSteps = CONST.FIXED_MOVE_STEP;
-    const dirs26 = [
-      ...HORIZ_WORLD_DIRS_8.map(d => ({ key: d.key, dx: d.dx, dy: 0, dz: d.dz })),
-      ...HORIZ_WORLD_DIRS_8.map(d => ({ key: `${d.key}_UP`, dx: d.dx, dy: 1, dz: d.dz })),
-      ...HORIZ_WORLD_DIRS_8.map(d => ({ key: `${d.key}_DN`, dx: d.dx, dy: -1, dz: d.dz })),
-      { key: 'UP',   dx: 0, dy:  1, dz: 0 },
-      { key: 'DOWN', dx: 0, dy: -1, dz: 0 }
-    ];
-
+    const maxSteps = getMoveLimits().balloonMaxStep;
     const redSeen = new Set();
     const pushRed = (rx, ry, rz) => {
       const rk = `${rx},${ry},${rz}`;
@@ -3699,7 +3848,7 @@
       }
     };
 
-    dirs26.forEach(d => {
+    BALLOON_WORLD_DIRS_26.forEach(d => {
       let cx = origin.x, cy = origin.y, cz = origin.z;
       let steps = 0;
       for (let s = 0; s < maxSteps; s++) {
@@ -3745,7 +3894,16 @@
       });
     }
 
-    return { lines, yellowMarkers, redMarkers };
+    const plan = AE.state.lastAiMovePlan;
+    if (plan && plan.isAirRoute && Array.isArray(plan.points) && plan.points.length >= 2) {
+      aiAirLine = {
+        points: plan.points.slice(),
+        isTargetRoute: Boolean(plan.isTargetRoute),
+        targetName: plan.targetName || ''
+      };
+    }
+
+    return { lines, yellowMarkers, redMarkers, aiAirLine };
   }
 
   function buildSmoothArcPoints(sx, sy, sz, ex, ey, ez, isArc, inWaterLand) {
@@ -4629,6 +4787,7 @@
     const reqN = Math.max(1, Math.floor(Number(cmd.n ?? cmd.steps ?? cmd.count ?? 1) || 1));
     const lifeObj = cmd.lifeObj || (typeof life !== 'undefined' ? life : null);
     const stats = getBodyStats();
+    const lims = getMoveLimits();
     const pos = getRobotPos();
 
     AE.state.justLearnedFacility = null;
@@ -4673,9 +4832,10 @@
 
     // 1. move
     if (action === 'move') {
-      const maxStepAllowed = AE.state.inWater ? Math.min(3, stats.moveStep) : stats.moveStep;
+      const maxStepAllowed = AE.state.inWater ? Math.min(3, lims.walkMaxStep) : lims.walkMaxStep;
+      const maxBalloonAllowed = lims.balloonMaxStep;
 
-      // 1-0. 気球([V1])搭乗中の26方向連続曲線飛行＆側面8方向降車
+      // 1-0. 気球([V1])搭乗中の targetルート飛行・26方向自由飛行・側面8方向降車
       const insideBalloon = (!AE.state.inWater && VW.getBuildingAt(pos.x, pos.y, pos.z)?.id === 'balloon')
         ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
       if (insideBalloon) {
@@ -4683,7 +4843,7 @@
           if (dir.dy !== 0 && !insideBalloon.allowVerticalExit) {
             saveState();
             return {
-              ok: false, moved: false, moveSteps: 0, motionHint: 'blocked',
+              ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'blocked',
               actionLabel: '🎈 上下方向へは気球から降りられなかった',
               physicalResult: '気球から上下方向へは降りられなかった（同じ高さの側面8方向のみ降りられる）'
             };
@@ -4719,7 +4879,7 @@
           if (!chosenStep) {
             saveState();
             return {
-              ok: false, moved: false, moveSteps: 0, motionHint: 'blocked',
+              ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'blocked',
               actionLabel: '🎈 気球からその側面へは降りられなかった',
               physicalResult: `気球から外へ降りようとしたが、${blockReason || '側面が塞がっていて降りられなかった（空いている側面方向を選ぶ必要がある）'}`
             };
@@ -4742,7 +4902,7 @@
             applyPosToRobot(nx, ev.destY, nz, 'fall');
             saveState();
             return {
-              ok: true, moved: true, moveSteps: hSteps, stepPath, fallDamage: 0, rawFallDamage: 0,
+              ok: true, moved: true, moveSteps: hSteps, isBalloonMove: true, stepPath, fallDamage: 0, rawFallDamage: 0,
               stageClear: true, gameClear: true, clearedStage: AE.state.stage || 1,
               motionHint: 'joy',
               actionLabel: `🎉 ステージ${AE.state.stage || 1}クリア！底を突き抜けた！`,
@@ -4764,6 +4924,7 @@
               { x: nx, y: ev.destY, z: nz, inWater: Boolean(ev.enterWater) }
             ],
             isTargetRoute: false,
+            isAirRoute: false,
             targetName: ''
           };
           if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.rotY = stepRotY;
@@ -4780,7 +4941,7 @@
             : (dropH >= 2 ? `気球の側面(${chosenOff.rel})から外へ降り、落差${dropH}で地面へ着地した` : `気球の側面(${chosenOff.rel})から外へ降りた`);
 
           return {
-            ok: true, moved: true, moveSteps: hSteps, stepPath,
+            ok: true, moved: true, moveSteps: hSteps, isBalloonMove: true, stepPath,
             fallDamage: chosenStep.actualDamage,
             rawFallDamage: chosenStep.rawDamage,
             fulfillmentGain: 0,
@@ -4791,18 +4952,112 @@
           };
         }
 
-        // 気球の26方向連続曲線飛行（底面下+1空き・着陸1マス間隔を厳守）
+        // #2 気球のtarget指定一気移動（26方向物理準拠ルート探索＋滑らか曲線飛行＋水色AIルートライン）
+        const balloonGoal = resolveMoveTargetGoal(target, pos, stats);
+        if (balloonGoal) {
+          const balloonStepLimit = (reqN <= 1) ? maxBalloonAllowed : Math.min(maxBalloonAllowed, reqN);
+          const bPathRes = findBalloonTargetMovePath(pos, balloonGoal, balloonStepLimit);
+          const goalDisp = balloonGoal.label || balloonGoal.name;
+
+          if (bPathRes && bPathRes.reachedGoal && bPathRes.steps.length === 0) {
+            saveState();
+            return {
+              ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'look',
+              actionLabel: `🎈 ${goalDisp}のすぐ近くにいる（降りてから利用）`,
+              physicalResult: `${goalDisp}のすぐ近くまで来ている（外の建物や宝箱を利用するにはtarget:降りるで気球から降りる必要がある）`
+            };
+          }
+
+          if (bPathRes && bPathRes.steps.length > 0) {
+            let curX = pos.x, curY = pos.y, curZ = pos.z;
+            let moved = 0;
+            let landed = false;
+            const routeWaypoints = [{ x: pos.x, y: pos.y, z: pos.z, inWater: false }];
+            let lastHorizRot = baseRotY;
+
+            for (let i = 0; i < bPathRes.steps.length; i++) {
+              const st = bPathRes.steps[i];
+              const check = canBalloonMoveStep(curX, curY, curZ, st.dx, st.dy, st.dz);
+              if (!check.ok) break;
+              if (!VW.moveBuildingTo(insideBalloon, check.nx, check.ny, check.nz)) break;
+              if (st.dx !== 0 || st.dz !== 0) {
+                lastHorizRot = snapRotTo8Dir(Math.atan2(st.dx, st.dz));
+              }
+              curX = check.nx; curY = check.ny; curZ = check.nz;
+              moved++;
+              routeWaypoints.push({ x: curX, y: curY, z: curZ, inWater: false });
+              if (check.willLand) {
+                landed = true;
+                break;
+              }
+            }
+
+            if (moved > 0) {
+              const lookTargetX = (balloonGoal.kind === 'building' && balloonGoal.building) ? balloonGoal.building.x : balloonGoal.anchorX;
+              const lookTargetZ = (balloonGoal.kind === 'building' && balloonGoal.building) ? balloonGoal.building.z : balloonGoal.anchorZ;
+              let finalRotY = lastHorizRot;
+              if (bPathRes.reachedGoal && (lookTargetX !== curX || lookTargetZ !== curZ)) {
+                finalRotY = snapRotTo8Dir(VW.getAngleBetween(curX, curZ, stats.wRank, lookTargetX, lookTargetZ, 1));
+              }
+              insideBalloon.facingYaw = finalRotY;
+              if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.rotY = finalRotY;
+              applyPosToRobot(curX, curY, curZ, 'stand');
+
+              const hasVertChange = routeWaypoints.some(pt => pt.y !== pos.y);
+              const stepPath = [{
+                x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
+                posture: 'stand', inWater: false, inSpring: false,
+                rotY: finalRotY, stepKind: 'balloon_move',
+                diffSub: curY - pos.y, horizSteps: moved,
+                isArcFlight: hasVertChange, dySign: Math.sign(curY - pos.y),
+                waypoints: routeWaypoints,
+                splash: false, dodgeCell: null
+              }];
+
+              AE.state.lastAiMovePlan = {
+                points: routeWaypoints,
+                isTargetRoute: true,
+                isAirRoute: true,
+                targetName: goalDisp
+              };
+
+              const chestDiscovered = checkChestDiscoveryInSight({ x: curX, y: curY, z: curZ }, stats);
+              saveState();
+              const landTxt = landed ? '（安全に着陸した）' : '';
+              const nearTxt = bPathRes.reachedGoal ? 'の近くまで飛んだ' : 'の方向へ飛んだ';
+              return {
+                ok: true, moved: true, moveSteps: moved, isBalloonMove: true, stepPath,
+                fallDamage: 0, rawFallDamage: 0, fulfillmentGain: 0,
+                motionHint: 'normal',
+                chestDiscovered,
+                actionLabel: `🎈 気球で${goalDisp}${nearTxt}（高さy:${curY}）${landTxt}`,
+                physicalResult: `気球に乗って${goalDisp}${nearTxt}（高さy:${curY}）${landTxt}`
+              };
+            }
+          }
+
+          if (Math.sign(dir.dx || 0) === 0 && Math.sign(dir.dy || 0) === 0 && Math.sign(dir.dz || 0) === 0) {
+            saveState();
+            return {
+              ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'blocked',
+              actionLabel: `🎈 気球で${goalDisp}へ向かう経路が見つからなかった`,
+              physicalResult: `気球で${goalDisp}へ向かおうとしたが、障害物や空き不足のため進めなかった`
+            };
+          }
+        }
+
+        // 気球の26方向自由飛行（底面下+1空き・着陸1マス間隔を厳守）
         const dxB = Math.sign(dir.dx || 0), dyB = Math.sign(dir.dy || 0), dzB = Math.sign(dir.dz || 0);
         if (dxB === 0 && dyB === 0 && dzB === 0) {
           saveState();
           return {
-            ok: false, moved: false, moveSteps: 0, motionHint: 'idle',
+            ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'idle',
             actionLabel: '🎈 気球の移動方向が指定されなかった',
-            physicalResult: '気球を動かす方向（水平8方向・斜め上8方向・斜め下8方向・上・下）または target:降りる を指定する必要がある'
+            physicalResult: '気球を動かす方向（水平8方向・斜め上8方向・斜め下8方向・上・下）または target（目的地・降りる）を指定する必要がある'
           };
         }
 
-        const reqFly = Math.max(1, Math.min(CONST.FIXED_MOVE_STEP, reqN));
+        const reqFly = Math.max(1, Math.min(maxBalloonAllowed, reqN));
         let curX = pos.x, curY = pos.y, curZ = pos.z;
         let moved = 0;
         let stopReason = '';
@@ -4831,27 +5086,29 @@
           }
           applyPosToRobot(curX, curY, curZ, 'stand');
           const isArcFlight = (dyB !== 0 && (dxB !== 0 || dzB !== 0));
-          const stepPath = [{
-            x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
-            posture: 'stand', inWater: false, inSpring: false,
-            rotY: moveRotY, stepKind: 'balloon_move',
-            diffSub: curY - pos.y, horizSteps: moved,
-            isArcFlight, dySign: dyB,
-            splash: false, dodgeCell: null
-          }];
           const planPts = isArcFlight
             ? buildBalloonArcLinePoints(pos.x, pos.y, pos.z, curX, curY, curZ, dyB)
             : [
                 { x: pos.x, y: pos.y, z: pos.z, inWater: false },
                 { x: curX, y: curY, z: curZ, inWater: false }
               ];
-          AE.state.lastAiMovePlan = { points: planPts, isTargetRoute: false, targetName: '' };
+          const stepPath = [{
+            x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
+            posture: 'stand', inWater: false, inSpring: false,
+            rotY: moveRotY, stepKind: 'balloon_move',
+            diffSub: curY - pos.y, horizSteps: moved,
+            isArcFlight, dySign: dyB,
+            waypoints: null,
+            splash: false, dodgeCell: null
+          }];
+          AE.state.lastAiMovePlan = { points: planPts, isTargetRoute: false, isAirRoute: true, targetName: '' };
           const chestDiscovered = checkChestDiscoveryInSight({ x: curX, y: curY, z: curZ }, stats);
           saveState();
           const landTxt = landed ? '（着陸した）' : '';
           const stopTxt = stopReason ? `。途中で${stopReason}` : '';
           return {
-            ok: true, moved: true, moveSteps: moved, stepPath, fallDamage: 0, rawFallDamage: 0, fulfillmentGain: 0,
+            ok: true, moved: true, moveSteps: moved, isBalloonMove: true, stepPath,
+            fallDamage: 0, rawFallDamage: 0, fulfillmentGain: 0,
             motionHint: 'normal',
             chestDiscovered,
             actionLabel: `🎈 気球で${dir.rel}へ移動した（高さy:${curY}）${landTxt}`,
@@ -4861,7 +5118,7 @@
 
         saveState();
         return {
-          ok: false, moved: false, moveSteps: 0, motionHint: 'blocked',
+          ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'blocked',
           actionLabel: `🎈 気球は${dir.rel}へ進めなかった`,
           physicalResult: `気球で${dir.rel}へ進もうとしたが、${stopReason || '塞がっていて進めなかった'}`
         };
@@ -4877,6 +5134,7 @@
               { x: pos.x, y: VW.CONST.SEA_SURFACE_Y, z: pos.z, inWater: true }
             ],
             isTargetRoute: false,
+            isAirRoute: false,
             targetName: ''
           };
           applyPosToRobot(pos.x, VW.CONST.SEA_SURFACE_Y, pos.z, 'swim');
@@ -4898,6 +5156,7 @@
             { x: pos.x, y: nextDiveY, z: pos.z, inWater: true }
           ],
           isTargetRoute: false,
+          isAirRoute: false,
           targetName: ''
         };
         applyPosToRobot(pos.x, nextDiveY, pos.z, 'dive');
@@ -4926,6 +5185,7 @@
               { x: pos.x, y: ny, z: pos.z, inWater: false }
             ],
             isTargetRoute: false,
+            isAirRoute: false,
             targetName: ''
           };
           applyPosToRobot(pos.x, ny, pos.z, 'stand');
@@ -4941,6 +5201,7 @@
               { x: pos.x, y: ny, z: pos.z, inWater: false }
             ],
             isTargetRoute: false,
+            isAirRoute: false,
             targetName: ''
           };
           applyPosToRobot(pos.x, ny, pos.z, 'stand');
@@ -4949,7 +5210,7 @@
         }
       }
 
-      // 1-B. target指定による15マス圏内・最短折れ線ルート移動
+      // 1-B. target指定による歩行上限圏内・最短折れ線ルート移動
       const moveGoal = resolveMoveTargetGoal(target, pos, stats);
       if (moveGoal) {
         const startPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
@@ -5031,6 +5292,7 @@
           AE.state.lastAiMovePlan = {
             points: planPts,
             isTargetRoute: true,
+            isAirRoute: false,
             targetName: moveGoal.label || moveGoal.name
           };
 
@@ -5066,8 +5328,8 @@
             const bldFull = formatBldLabel(enteredBuilding, true, false);
             labelText = `🚪 ${bldFull}の中に入った`;
             if (enteredBuilding.id === 'balloon') {
-              resultText = `側面から${bldFull}に乗った（接地中は上や斜め上へ浮上、浮遊中は水平・斜め上下・上下へ移動、target:降りるで側面8方向へ降車）`;
-              importantMemo = '気球は接地中は水平移動できず、上や斜め上(前上等)へ浮上すると水平・斜め上下へ移動できる。降りる時は側面8方向のみ可';
+              resultText = `側面から${bldFull}に乗った（target指定で目的地付近へ一気に飛行、または26方向自由飛行・target:降りるで側面8方向へ降車）`;
+              importantMemo = '気球はtarget指定で目的地付近へ一気に飛べるほか、上や斜め上へ浮上して26方向へ自由に飛べる。降りる時は側面8方向のみ可';
             } else if (enteredBuilding.canSleep) {
               resultText = `${climbWord}${bldFull}の中に入った（ここではsleepで5ターン眠れる）`;
               importantMemo = `${bldFull}の中ではsleepで5ターン眠って体力・元気・充実を各+25回復できる`;
@@ -5226,6 +5488,7 @@
           AE.state.lastAiMovePlan = {
             points: linePts,
             isTargetRoute: false,
+            isAirRoute: false,
             targetName: ''
           };
         }
@@ -5260,8 +5523,8 @@
           const bldFull = formatBldLabel(enteredBuilding, true, false);
           labelText = `🚪 ${bldFull}の中に入った`;
           if (enteredBuilding.id === 'balloon') {
-            resultText = `側面から${bldFull}に乗った（接地中は上や斜め上へ浮上、浮遊中は水平・斜め上下・上下へ移動、target:降りるで側面8方向へ降車）`;
-            importantMemo = '気球は接地中は水平移動できず、上や斜め上(前上等)へ浮上すると水平・斜め上下へ移動できる。降りる時は側面8方向のみ可';
+            resultText = `側面から${bldFull}に乗った（target指定で目的地付近へ一気に飛行、または26方向自由飛行・target:降りるで側面8方向へ降車）`;
+            importantMemo = '気球はtarget指定で目的地付近へ一気に飛べるほか、上や斜め上へ浮上して26方向へ自由に飛べる。降りる時は側面8方向のみ可';
           } else if (enteredBuilding.canSleep) {
             resultText = `${climbWord}${bldFull}の中に入った（ここではsleepで5ターン眠れる）`;
             importantMemo = `${bldFull}の中ではsleepで5ターン眠って体力・元気・充実を各+25回復できる`;
@@ -6556,6 +6819,7 @@
     }
   }
 
+  // #1 移動消費ルール：通常行動＆気球は一律各-2／徒歩のみ6〜10マスで体力・元気追加-1、11マス以上で追加-2
   function updateSixGaugesAndExp(lifeObj, actionRes) {
     if (!lifeObj) return;
     const stats = getBodyStats();
@@ -6582,16 +6846,16 @@
       lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy + (actionRes.energyGain || 0)));
       lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment + (actionRes.fulfillmentGain || 0)));
     } else {
+      const baseDrain = stats.baseTurnDrain + stats.baseActionDrain; // 一律 -2
       const steps = Math.max(0, Math.floor(Number(actionRes && actionRes.moveSteps) || 0));
-      const drain = (steps > 0)
-        ? (stats.baseTurnDrain + steps * stats.walkStepDrain)
-        : (stats.baseTurnDrain + stats.baseActionDrain);
+      const isBalloon = Boolean(actionRes && actionRes.isBalloonMove);
+      const walkFatigue = (!isBalloon && steps >= 11) ? 2 : ((!isBalloon && steps >= 6) ? 1 : 0);
 
-      lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - drain - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
-      lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - drain + (actionRes.thirstGain || 0)));
-      lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - drain + (actionRes.hungerGain || 0)));
-      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - drain + (actionRes.energyGain || 0)));
-      lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - drain + (actionRes.fulfillmentGain || 0)));
+      lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
+      lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain + (actionRes.thirstGain || 0)));
+      lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - baseDrain + (actionRes.hungerGain || 0)));
+      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - baseDrain - walkFatigue + (actionRes.energyGain || 0)));
+      lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - baseDrain + (actionRes.fulfillmentGain || 0)));
     }
 
     applyLowGaugeLinkedDrain(lifeObj, actionRes);
@@ -6691,6 +6955,7 @@
     saveState();
   }
 
+  AE.getMoveLimits = getMoveLimits;
   AE.hasTag = hasTag;
   AE.isBuildingVisited = isBuildingVisited;
   AE.getBuildingDisplayInfo = getBuildingDisplayInfo;
@@ -6698,6 +6963,7 @@
   AE.getLastTransferAudit = getLastTransferAudit;
   AE.verifyApiTextSync = verifyApiTextSync;
   AE.canBalloonMoveStep = canBalloonMoveStep;
+  AE.findBalloonTargetMovePath = findBalloonTargetMovePath;
   AE.findReachablePlacedSpring = findReachablePlacedSpring;
   AE.relativeDirToWorldDir = relativeDirToWorldDir;
   AE.worldVecToRelativeDir = worldVecToRelativeDir;
