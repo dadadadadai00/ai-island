@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 3/3：world.js（#2気球target曲線飛行＆空中AIルートライン・前半 1/2）】
+// 【新土台 3/3：world.js（#4空間記憶マップ霧デバッグ・#5腕差しポーズ対応・前半 1/2）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
-// ・#2 気球target移動のwaypointsをCatmullRomCurve3で滑らか連続曲線飛行＋空中AIルートライン描画
-// ・気球内360度オープンゴンドラ視点・AI視点同期・正面絵＆回転連動を維持
-// ・移動完了後の範囲切替保留・入出庫3D検算ライン・デバッグ可視化5種＋手動パッドを維持
+// ・#4 31,250マス空間記憶マップ表示（見たマス＝通常色 / 未確認＝暗霧 ＋ 記憶座標マーカー）
+// ・#5(方式A) 腕差し確認(point)アクション用の右腕前伸ばしポーズ演出を統合
+// ・気球target曲線飛行・気球内360度ゴンドラ視点・デバッグ可視化＆手動パッドを維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -26,11 +26,12 @@ let visualPosInitialized = false;
 let healthFlashTimer = null;
 
 // --- デバッグ可視化＆手動テストパッドのON/OFF管理（すべてデフォルトOFF） ---
-let fullRangeDebugEnabled = false;
-let digRangeDebugEnabled  = false;
-let airRangeDebugEnabled  = false;
-let fallArcDebugEnabled   = false;
-let debugPadEnabled       = false;
+let fullRangeDebugEnabled     = false;
+let digRangeDebugEnabled      = false;
+let airRangeDebugEnabled      = false;
+let fallArcDebugEnabled       = false;
+let spatialMemoryDebugEnabled = false;
+let debugPadEnabled           = false;
 
 window.isFullRangeDebugEnabled = function() { return Boolean(fullRangeDebugEnabled); };
 window.setFullRangeDebugEnabled = function(flag) {
@@ -64,6 +65,14 @@ window.setFallArcDebugEnabled = function(flag) {
   if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true, true);
 };
 
+window.isSpatialMemoryDebugEnabled = function() { return Boolean(spatialMemoryDebugEnabled); };
+window.setSpatialMemoryDebugEnabled = function(flag) {
+  spatialMemoryDebugEnabled = Boolean(flag);
+  const cb = document.getElementById('setting-debug-spatial-memory');
+  if (cb && cb.checked !== spatialMemoryDebugEnabled) cb.checked = spatialMemoryDebugEnabled;
+  if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true, true);
+};
+
 window.isDebugPadEnabled = function() { return Boolean(debugPadEnabled); };
 window.setDebugPadEnabled = function(flag) {
   debugPadEnabled = Boolean(flag);
@@ -71,6 +80,18 @@ window.setDebugPadEnabled = function(flag) {
   if (cb && cb.checked !== debugPadEnabled) cb.checked = debugPadEnabled;
   if (typeof syncDebugManualPadVisibility === 'function') syncDebugManualPadVisibility();
 };
+
+// --- #5 腕差し確認ポーズ演出タイマー ---
+const armPointAnim = { active: false, startedAt: 0, durationMs: 2400 };
+window.triggerRobotArmPoint = function(durationMs = 2400) {
+  armPointAnim.active = true;
+  armPointAnim.startedAt = performance.now();
+  armPointAnim.durationMs = Math.max(800, Number(durationMs) || 2400);
+};
+function clearArmPointAnim() {
+  armPointAnim.active = false;
+  armPointAnim.startedAt = 0;
+}
 
 // 人間用3Dラベル管理（AIカメラ撮影時のみ非表示にする）
 let humanLabelSprites = [];
@@ -186,6 +207,7 @@ function clearWalkAnimationState() {
   deferRangeVisualUntilArrival = false;
   currentWalkStepKind = 'flat';
   pendingArrivalMotion = null;
+  clearArmPointAnim();
 }
 
 function scheduleEmotionRevertToNormal(holdMs = 5000, keepEmotion = false) {
@@ -403,6 +425,9 @@ function startNextQueuedStep() {
     if (arrival) {
       ROBOT.emotion = arrival.finalEmotion;
       ROBOT.bulbEmotion = null;
+      if (arrival.triggerPoint) {
+        window.triggerRobotArmPoint(2400);
+      }
       if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
       if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
       if (typeof arrival.onArrival === 'function') {
@@ -426,7 +451,6 @@ function startNextQueuedStep() {
   if ((kind === 'stairs_up' || kind === 'scramble_climb') && diffSub <= 0) kind = 'flat';
   if ((kind === 'safe_drop' || kind === 'high_drop' || kind === 'arc_fall') && diffSub >= 0) kind = 'flat';
 
-  // #2 気球targetルート移動の複数経由点を滑らかなスプライン曲線(centripetal)へ変換
   let balloonCurve = null;
   if (kind === 'balloon_move' && Array.isArray(next.waypoints) && next.waypoints.length >= 3) {
     const pts = next.waypoints.map(p => p.clone());
@@ -470,12 +494,15 @@ window.playRobotTurnMotion = function(opts = {}) {
   const AE = window.ActionEngine;
   const stats = AE ? AE.getBodyStats() : { wRank: 1 };
   const rawPath = Array.isArray(opts.stepPath) ? opts.stepPath : [];
-  const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[opts.finalEmotion]) ? opts.finalEmotion : 'normal';
+  const rawEmo = String(opts.finalEmotion || 'normal');
+  const triggerPoint = Boolean(rawEmo === 'point' || opts.motionHint === 'point' || opts.pointDiscovery);
+  const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[rawEmo]) ? rawEmo : 'normal';
   const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
   const keepEmotion = Boolean(opts.keepEmotion);
   const onArrival = (typeof opts.onArrival === 'function') ? opts.onArrival : null;
 
   if (rawPath.length > 0 && VW) {
+    clearArmPointAnim();
     walkQueue = rawPath.map(st => {
       const gx = Number.isFinite(st.x) ? st.x : st.absX;
       const gy = Number.isFinite(st.y) ? st.y : st.subY;
@@ -514,7 +541,7 @@ window.playRobotTurnMotion = function(opts = {}) {
     walkBatchTotalSteps = walkQueue.length;
     isWalkingSteps = true;
     deferRangeVisualUntilArrival = true;
-    pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion, onArrival };
+    pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion, onArrival, triggerPoint };
     ROBOT.emotion = 'normal';
     ROBOT.bulbEmotion = null;
     startNextQueuedStep();
@@ -526,6 +553,9 @@ window.playRobotTurnMotion = function(opts = {}) {
   clearWalkAnimationState();
   ROBOT.emotion = finalEmotion;
   ROBOT.bulbEmotion = null;
+  if (triggerPoint) {
+    window.triggerRobotArmPoint(2400);
+  }
   syncRobotVisibility(null, 1);
   syncBalloonPosToWorld();
   if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
@@ -567,7 +597,6 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // #2/#10 気球の自然な連続曲線飛行（targetルート時はCatmullRomCurve3、自由飛行は緩やかな弧）
   if (stepKind === 'balloon_move') {
     const p = smooth01(u);
     if (st.balloonCurve) {
@@ -851,7 +880,10 @@ const rangeTierMats = {
   airRed:     new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.54, depthWrite: false }),
   landGreen:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.84, depthWrite: false }),
   landYellow: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.88, depthWrite: false }),
-  landRed:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.90, depthWrite: false })
+  landRed:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.90, depthWrite: false }),
+  memFill:    new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.38, depthWrite: false }),
+  memWire:    new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.98 }),
+  memPillar:  new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.86, depthWrite: false })
 };
 const rangeVecA = new THREE.Vector3();
 const rangeVecB = new THREE.Vector3();
@@ -1088,7 +1120,7 @@ function buildHomeSpot() {
   homeSpotGroup.add(g);
 }
 
-// --- 気球用テクスチャ群（正面の星＆矢印マーク／底面の前向き▲印／編み籠） ---
+// --- 気球用テクスチャ群 ---
 let cachedBalloonFrontBadgeTex = null;
 let cachedBalloonUndersideTex  = null;
 let cachedBasketWickerTex      = null;
@@ -1225,7 +1257,7 @@ function getBasketFloorTexture() {
   return cachedBasketFloorTex;
 }
 
-// --- 乗り物：気球（🎈 籠と当たり判定は1×1×1維持・玉膨らみ演出B・正面絵＆回転連動） ---
+// --- 乗り物：気球（🎈 1×1×1統一・玉膨らみ演出・正面絵＆回転連動） ---
 const balloonSpotGroup = new THREE.Group();
 scene.add(balloonSpotGroup);
 let balloonMeshRoot = null;
@@ -1366,7 +1398,7 @@ function syncBalloonPosToWorld() {
   balloonMeshRoot.rotation.set(0, targetYaw, 0);
 }
 
-// --- キャラ視点・AI視点共通の室内表示（A: 箱型室内 room ／ B: 気球専用360度ゴンドラ open_basket） ---
+// --- キャラ視点・AI視点共通の室内表示（箱型室内 room ／ 気球専用360度ゴンドラ open_basket） ---
 const interiorRoomGroup = new THREE.Group();
 interiorRoomGroup.visible = false;
 scene.add(interiorRoomGroup);
@@ -1414,7 +1446,6 @@ const interiorFrameMat = new THREE.MeshLambertMaterial({ color: 0x713f12 });
   );
 }
 
-// 気球専用・360度オープンゴンドラ視点（腰までの籠柵＋前フチ印＋四隅の細いロープ＋頭上の玉）
 const interiorBasketGroup = new THREE.Group();
 interiorBasketGroup.visible = false;
 scene.add(interiorBasketGroup);
@@ -1544,7 +1575,7 @@ function syncInteriorRoomVisual(isRobotFpv, insideId, opts = null) {
 }
 window.syncInteriorRoomVisual = syncInteriorRoomVisual;
 
-// --- 宝箱グループ（地上1個＋地下1〜5段中央5個・1×1×1統一・指タップ対応） ---
+// --- 宝箱グループ ---
 const chestGroup = new THREE.Group();
 scene.add(chestGroup);
 
@@ -1606,7 +1637,7 @@ function buildChests() {
   });
 }
 
-// --- 丘上チュートリアル看板（1×1×1・確認すると消滅） ---
+// --- 丘上チュートリアル看板 ---
 const signBoardGroup = new THREE.Group();
 scene.add(signBoardGroup);
 let cachedSignFaceTex = null;
@@ -1671,7 +1702,7 @@ const tempColor = new THREE.Color();
 let subVoxelsMeta = [];
 let lastRangeOverlayKey = '';
 
-// --- 行動範囲ライン＆デバッグ可視化（採掘3色 / 空中26方向弧ライン / 落下弧 / 入出庫3Dライン） ---
+// --- 行動範囲ライン＆デバッグ可視化（採掘3色 / 空中26方向 / 落下弧 / 入出庫 / 空間記憶マップ） ---
 function clearRangeOverlayLines() {
   while (rangeOverlayGroup.children.length) {
     rangeOverlayGroup.remove(rangeOverlayGroup.children[0]);
@@ -1773,7 +1804,6 @@ function addAirDebugVisuals(airData) {
     });
   });
 
-  // #2 気球targetルート・自由飛行のAI実通過ライン（水色太線）を空中デバッグ上にも重ねて描画
   if (airData.aiAirLine && Array.isArray(airData.aiAirLine.points) && airData.aiAirLine.points.length >= 2) {
     addConnectedRangePolyline(airData.aiAirLine.points, {
       width: 0.068,
@@ -1847,6 +1877,42 @@ function addFallArcVisuals(fallData) {
   });
 }
 
+// #4 空間記憶座標(spatialPlaces)を紫の枠＆目印柱で3D可視化
+function addSpatialMemoryVisuals(memData) {
+  const VW = window.VoxelWorld;
+  if (!VW || !memData || !Array.isArray(memData.places)) return;
+
+  memData.places.forEach(p => {
+    if (!p) return;
+    const wx = VW.voxelToWorldX(p.x);
+    const wy = VW.voxelToWorldY(p.y) + 0.10;
+    const wz = VW.voxelToWorldZ(p.z);
+
+    const box = new THREE.Mesh(debugCubeUnitGeo, rangeTierMats.memFill);
+    box.position.set(wx, wy, wz);
+    box.scale.setScalar(1.08);
+    box.renderOrder = 17;
+    rangeOverlayGroup.add(box);
+
+    const wire = new THREE.LineSegments(debugWireGeo, rangeTierMats.memWire);
+    wire.position.set(wx, wy, wz);
+    wire.scale.setScalar(1.10);
+    wire.renderOrder = 18;
+    rangeOverlayGroup.add(wire);
+
+    addConnectedRangePolyline([
+      { x: p.x, y: p.y, z: p.z, inWater: false },
+      { x: p.x, y: p.y + 1.8, z: p.z, inWater: false }
+    ], {
+      width: 0.028,
+      height: 0.028,
+      yLift: 0.10,
+      fixedMat: rangeTierMats.memPillar,
+      renderOrder: 18
+    });
+  });
+}
+
 function addTransferAuditVisuals(audit) {
   const VW = window.VoxelWorld;
   if (!VW || !audit || !audit.fromPos || !audit.toPos) return;
@@ -1899,7 +1965,7 @@ function addTransferAuditVisuals(audit) {
   rangeOverlayGroup.add(wire);
 }
 
-function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, flags) {
+function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, spatialMemData, flags) {
   clearRangeOverlayLines();
 
   if (flags.showFullDebug && debugData) {
@@ -1942,6 +2008,7 @@ function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fall
   if (flags.showDigDebug && digData) addDigDebugCubes(digData);
   if (flags.showAirDebug && airData) addAirDebugVisuals(airData);
   if (flags.showFallArc && fallData) addFallArcVisuals(fallData);
+  if (flags.showSpatialMemory && spatialMemData) addSpatialMemoryVisuals(spatialMemData);
   if (flags.showTransferAudit && transferAuditData) addTransferAuditVisuals(transferAuditData);
 
   rangeOverlayGroup.visible = rangeOverlayGroup.children.length > 0;
@@ -1971,10 +2038,11 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
     showDigDebug:      Boolean(digRangeDebugEnabled && canQuery && typeof AE.getDigRangeDebugData === 'function'),
     showAirDebug:      Boolean(airRangeDebugEnabled && canQuery && typeof AE.getAirRangeDebugData === 'function'),
     showFallArc:       Boolean(fallArcDebugEnabled && canQuery && typeof AE.getFallArcDebugData === 'function'),
+    showSpatialMemory: Boolean(spatialMemoryDebugEnabled && canQuery && typeof AE.getSpatialMemoryDebugData === 'function'),
     showTransferAudit: Boolean(transferAuditOn && canQuery && typeof AE.getLastTransferAudit === 'function')
   };
-  const anyOverlay = flags.showLines || flags.showFullDebug || flags.showDigDebug || flags.showAirDebug || flags.showFallArc || flags.showTransferAudit;
-  const tintGround = flags.showLines || flags.showFullDebug;
+  const anyOverlay = flags.showLines || flags.showFullDebug || flags.showDigDebug || flags.showAirDebug || flags.showFallArc || flags.showSpatialMemory || flags.showTransferAudit;
+  const tintGround = flags.showLines || flags.showFullDebug || flags.showSpatialMemory;
 
   const pos = (AE && typeof AE.getRobotPos === 'function')
     ? AE.getRobotPos()
@@ -1990,9 +2058,11 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
     : 'none';
   const transferAuditData = flags.showTransferAudit ? AE.getLastTransferAudit() : null;
   const auditSig = transferAuditData ? `${transferAuditData.timestamp}_${transferAuditData.status}` : 'none';
+  const spatialMemData = flags.showSpatialMemory ? AE.getSpatialMemoryDebugData() : null;
+  const memSig = spatialMemData ? `${spatialMemData.seenCount}_${spatialMemData.places.length}` : 'none';
 
   const key = anyOverlay
-    ? `L${flags.showLines?1:0}F${flags.showFullDebug?1:0}D${flags.showDigDebug?1:0}A${flags.showAirDebug?1:0}P${flags.showFallArc?1:0}T${flags.showTransferAudit?1:0}|${pos.x},${pos.y},${pos.z}|r${rotKey}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${auditSig}|${subVoxelsMeta.length}`
+    ? `L${flags.showLines?1:0}F${flags.showFullDebug?1:0}D${flags.showDigDebug?1:0}A${flags.showAirDebug?1:0}P${flags.showFallArc?1:0}M${flags.showSpatialMemory?1:0}T${flags.showTransferAudit?1:0}|${pos.x},${pos.y},${pos.z}|r${rotKey}|${posture}|${inWater}|${insideId}|${carrying}|${aiSig}|${auditSig}|${memSig}|${subVoxelsMeta.length}`
     : `OFF|${subVoxelsMeta.length}`;
 
   if (!force && key === lastRangeOverlayKey) return;
@@ -2023,10 +2093,19 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
   if (flags.showFallArc)  fallData = AE.getFallArcDebugData();
 
   const DIM_FACTOR = 0.42;
+  const FOG_FACTOR = 0.10;
+  const checkSeenFn = (spatialMemData && typeof spatialMemData.isVoxelSeen === 'function')
+    ? spatialMemData.isVoxelSeen : null;
+
   for (let i = 0; i < subVoxelsMeta.length; i++) {
     const sv = subVoxelsMeta[i];
     if (!tintGround) {
       tempColor.setRGB(sv.baseR, sv.baseG, sv.baseB);
+    } else if (flags.showSpatialMemory && checkSeenFn) {
+      // #4 空間記憶マップ表示：AIが一度でも視界に入れたマス＝通常色／未確認マス＝濃い暗霧
+      const seen = checkSeenFn(sv.x, sv.y, sv.z);
+      const mul = seen ? 1.0 : FOG_FACTOR;
+      tempColor.setRGB(sv.baseR * mul, sv.baseG * mul, sv.baseB * mul);
     } else if (flags.showFullDebug) {
       const standKey = `${sv.x},${sv.y + 1},${sv.z}`;
       if (fullReachSet.has(standKey)) {
@@ -2058,7 +2137,7 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
 
   if (anyOverlay) {
-    rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, flags);
+    rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fallData, transferAuditData, spatialMemData, flags);
   } else {
     clearRangeOverlayLines();
   }
@@ -2983,7 +3062,6 @@ function updateRobotUnifiedAnimation(t) {
       currentVisualPos.set(traj.x, traj.y, traj.z);
       robotGroup.position.copy(currentVisualPos);
 
-      // #2 気球target曲線飛行時はカーブ接線向き(traj.curveRotY)へ滑らかに追従
       const desiredRotY = (activeStep.stepKind === 'balloon_move' && Number.isFinite(traj.curveRotY))
         ? traj.curveRotY
         : activeStep.rotY;
@@ -3037,6 +3115,16 @@ function updateRobotUnifiedAnimation(t) {
   const isCrawl = (ROBOT.posture === 'crawl');
   const isSitPosture = (!isSwim && !isCrawl && ROBOT.posture === 'sit');
   const carrying = isRobotCarryingChest();
+
+  // #5 腕差し確認ポーズの再生判定（時間経過で自然体へ戻す）
+  let isArmPointing = false;
+  if (armPointAnim.active) {
+    if ((performance.now() - armPointAnim.startedAt) < armPointAnim.durationMs) {
+      isArmPointing = true;
+    } else {
+      clearArmPointAnim();
+    }
+  }
 
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
@@ -3098,7 +3186,7 @@ function updateRobotUnifiedAnimation(t) {
   updateCarriedChestVisual(carrying ? Math.max(-0.04, dy) : 0);
 
   if (ROBOT.rigType !== 'stick') {
-    boxTool.visible = !carrying && Boolean(eSpec.tool);
+    boxTool.visible = !carrying && !isArmPointing && Boolean(eSpec.tool);
     boxLegLPivot.position.y = 0.15; boxLegRPivot.position.y = 0.15;
     if (isSwim) {
       const sw = Math.sin(t * 4.5);
@@ -3118,11 +3206,26 @@ function updateRobotUnifiedAnimation(t) {
     }
     if (isSitPosture) {
       boxRigGroup.position.set(0, -0.11 + Math.max(0, dy * 0.35), 0);
-      boxRigGroup.rotation.set(Math.max(0.08, bodyRotX * 0.4), bodyRotY, bodyRotZ);
-      boxHeadPivot.rotation.set(headRotX, headRotY, headRotZ);
-      boxArmLPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armLDX * 0.5) : (p.shLX + armLDX), 0, p.shLZ);
-      boxArmRPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armRDX * 0.5) : (p.shRX + armRDX), 0, p.shRZ + armRDZ);
+      boxRigGroup.rotation.set(Math.max(0.08, bodyRotX * 0.4), isArmPointing ? -0.10 : bodyRotY, bodyRotZ);
+      boxHeadPivot.rotation.set(isArmPointing ? (-0.05 + Math.sin(t * 5.0) * 0.04) : headRotX, headRotY, headRotZ);
+      if (isArmPointing && !carrying) {
+        boxArmLPivot.rotation.set(0.14, 0, 0.14);
+        boxArmRPivot.rotation.set(-Math.PI / 2 + Math.sin(t * 4.2) * 0.04, 0, -0.04);
+      } else {
+        boxArmLPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armLDX * 0.5) : (p.shLX + armLDX), 0, p.shLZ);
+        boxArmRPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armRDX * 0.5) : (p.shRX + armRDX), 0, p.shRZ + armRDZ);
+      }
       boxLegLPivot.rotation.set(-1.35, 0, 0); boxLegRPivot.rotation.set(-1.35, 0, 0);
+      return;
+    }
+    if (isArmPointing && !carrying) {
+      const nod = Math.sin(t * 5.2) * 0.045;
+      boxRigGroup.position.set(0, Math.max(0, dy * 0.5), 0);
+      boxRigGroup.rotation.set(0.06, -0.12, 0);
+      boxHeadPivot.rotation.set(-0.05 + nod, 0.08, 0);
+      boxArmLPivot.rotation.set(0.18, 0, 0.16);
+      boxArmRPivot.rotation.set(-Math.PI / 2 + Math.sin(t * 4.2) * 0.04, 0, -0.04);
+      boxLegLPivot.rotation.set(0.06, 0, 0); boxLegRPivot.rotation.set(-0.06, 0, 0);
       return;
     }
     boxRigGroup.position.set(0, Math.max(-0.09, dy), 0);
@@ -3140,7 +3243,7 @@ function updateRobotUnifiedAnimation(t) {
     return;
   }
 
-  stickTool.visible = !carrying && Boolean(eSpec.tool);
+  stickTool.visible = !carrying && !isArmPointing && Boolean(eSpec.tool);
   if (isSwim) {
     const sw = Math.sin(t * 4.5);
     SB.pelvis.position.set(0, 0.38 + Math.sin(t * 2.6) * 0.03, 0);
@@ -3165,18 +3268,35 @@ function updateRobotUnifiedAnimation(t) {
   if (isSitPosture) {
     SB.pelvis.position.set(0, 0.27 + Math.max(0, dy * 0.4), 0);
     SB.pelvis.rotation.set(0, bodyRotY * 0.4, bodyRotZ * 0.5);
-    SB.chest.rotation.set(Math.max(0.08, bodyRotX), bodyRotY * 0.6, bodyRotZ * 0.5);
-    SB.neck.rotation.set(headRotX * 0.4, 0, 0); SB.head.rotation.set(headRotX * 0.6, headRotY, headRotZ);
-    if (p.mode === 'breath') {
+    SB.chest.rotation.set(Math.max(0.08, bodyRotX), isArmPointing ? -0.12 : (bodyRotY * 0.6), bodyRotZ * 0.5);
+    SB.neck.rotation.set(headRotX * 0.4, 0, 0); SB.head.rotation.set(isArmPointing ? (-0.05 + Math.sin(t * 5.0) * 0.04) : (headRotX * 0.6), isArmPointing ? 0.08 : headRotY, headRotZ);
+    if (isArmPointing && !carrying) {
+      SB.shoulderL.rotation.set(0.14, 0, 0.14); SB.elbowL.rotation.set(-0.24, 0, 0);
+      SB.shoulderR.rotation.set(-Math.PI / 2 + Math.sin(t * 4.2) * 0.04, 0, -0.04); SB.elbowR.rotation.set(-0.04, 0, 0);
+    } else if (p.mode === 'breath') {
       SB.shoulderL.rotation.set(-0.35 + armLDX * 0.5, 0, 0.10); SB.elbowL.rotation.set(-0.65, 0, 0);
       SB.shoulderR.rotation.set(-0.35 + armRDX * 0.5, 0, -0.10); SB.elbowR.rotation.set(-0.65, 0, 0);
     } else {
       SB.shoulderL.rotation.set(p.shLX + armLDX, 0, p.shLZ); SB.elbowL.rotation.set(p.elLX, 0, 0);
       SB.shoulderR.rotation.set(p.shRX + armRDX, 0, p.shRZ + armRDZ); SB.elbowR.rotation.set(p.elRX + elRDX, 0, 0);
     }
-    SB.wristL.rotation.set(0, 0, 0); SB.wristR.rotation.set(0, 0, armRDZ * 0.5);
+    SB.wristL.rotation.set(0, 0, 0); SB.wristR.rotation.set(0, 0, isArmPointing ? 0 : (armRDZ * 0.5));
     SB.hipL.rotation.set(-1.40, 0, 0); SB.kneeL.rotation.set(0.85, 0, 0); SB.ankleL.rotation.set(0.20, 0, 0);
     SB.hipR.rotation.set(-1.40, 0, 0); SB.kneeR.rotation.set(0.85, 0, 0); SB.ankleR.rotation.set(0.20, 0, 0);
+    return;
+  }
+
+  if (isArmPointing && !carrying) {
+    const nod = Math.sin(t * 5.2) * 0.045;
+    SB.pelvis.position.set(0, 0.38 + Math.max(0, dy * 0.5), 0);
+    SB.pelvis.rotation.set(0, -0.06, 0);
+    SB.chest.rotation.set(0.06, -0.14, 0);
+    SB.neck.rotation.set(-0.02, 0.06, 0);
+    SB.head.rotation.set(-0.05 + nod, 0.12, 0);
+    SB.shoulderL.rotation.set(0.16, 0, 0.14); SB.elbowL.rotation.set(-0.22, 0, 0); SB.wristL.rotation.set(0, 0, 0);
+    SB.shoulderR.rotation.set(-Math.PI / 2 + Math.sin(t * 4.2) * 0.04, 0, -0.04); SB.elbowR.rotation.set(-0.04, 0, 0); SB.wristR.rotation.set(0, 0, 0);
+    SB.hipL.rotation.set(0.08, 0, 0); SB.kneeL.rotation.set(0.08, 0, 0); SB.ankleL.rotation.set(0, 0, 0);
+    SB.hipR.rotation.set(-0.08, 0, 0); SB.kneeR.rotation.set(0.12, 0, 0); SB.ankleR.rotation.set(0, 0, 0);
     return;
   }
 
@@ -3517,7 +3637,7 @@ function updateEnvironmentAndUI() {
 }
 
 // ============================================================================
-// 【設定ページのデバッグ可視化5種＋手動操作パッド（すべてデフォルトOFF）】
+// 【設定ページのデバッグ可視化6種＋手動操作パッド（すべてデフォルトOFF）】
 // ============================================================================
 function createDebugSettingRow(id, titleText, descText, initialChecked, onChangeFn) {
   const row = document.createElement('div');
@@ -3558,6 +3678,23 @@ function ensureDebugSettingsUI() {
   const block = document.createElement('div');
   block.id = 'debug-settings-block';
   block.style.cssText = 'margin:10px 0;';
+
+  // #4 31,250マス空間記憶マップ（霧デバッグ表示）
+  block.appendChild(createDebugSettingRow(
+    'setting-debug-spatial-memory',
+    '🧠 AIの空間記憶マップ表示（見た＝明 / 未確認＝暗霧）',
+    'AIが見たマス:通常色 / 未確認:暗霧 / 紫枠＆柱:所定アクションで記憶した座標',
+    spatialMemoryDebugEnabled,
+    (v) => {
+      window.setSpatialMemoryDebugEnabled(v);
+      if (typeof showToast === 'function') {
+        const mem = (window.ActionEngine && typeof window.ActionEngine.getSpatialMemoryDebugData === 'function')
+          ? window.ActionEngine.getSpatialMemoryDebugData() : null;
+        const cntTxt = (v && mem) ? `（記録:${mem.seenCount}/${mem.totalCount}マス・場所${mem.places.length}件）` : '';
+        showToast(v ? `🧠 空間記憶マップ ON${cntTxt}` : '🧠 空間記憶マップ OFF');
+      }
+    }
+  ));
 
   block.appendChild(createDebugSettingRow(
     'setting-debug-full-range',
@@ -3759,13 +3896,26 @@ function runDebugManualCommand(cmd) {
 
   const res = AE.executeAction(Object.assign({ n: debugPadStepN, lifeObj: (typeof life !== 'undefined' ? life : null) }, cmd));
   const hasSteps = Boolean(res && Array.isArray(res.stepPath) && res.stepPath.length > 0);
+  const isPointMotion = Boolean(res && (res.motionHint === 'point' || res.pointDiscovery));
   if (hasSteps) deferRangeVisualUntilArrival = true;
   rebuildTerrainAndItems();
   if (hasSteps && typeof window.playRobotTurnMotion === 'function') {
-    window.playRobotTurnMotion({ stepPath: res.stepPath, finalEmotion: 'normal', holdMs: 1200 });
+    window.playRobotTurnMotion({
+      stepPath: res.stepPath,
+      finalEmotion: 'normal',
+      motionHint: res.motionHint || 'normal',
+      pointDiscovery: res.pointDiscovery || null,
+      holdMs: 1200
+    });
   } else {
     deferRangeVisualUntilArrival = false;
     syncRobot3DPosition(true);
+    if (isPointMotion) {
+      window.triggerRobotArmPoint(2400);
+      if (res.pointDiscovery && typeof showRobotSpeechBubble === 'function') {
+        showRobotSpeechBubble(`👉 ${res.pointDiscovery.discoverWord} ${res.pointDiscovery.label}`, 2600);
+      }
+    }
     updateReachableRangeVisual(true, true);
   }
   updateEnvironmentAndUI();
@@ -3786,7 +3936,7 @@ function ensureDebugManualPadUI() {
     'left:10px;',
     'bottom:96px;',
     'z-index:1200;',
-    'width:222px;',
+    'width:228px;',
     'padding:8px;',
     'background:rgba(15,23,42,0.88);',
     'color:#f8fafc;',
@@ -3862,12 +4012,13 @@ function ensureDebugManualPadUI() {
   actRow1.appendChild(mkBtn('↘前下', '#0f766e', () => runDebugManualCommand({ action: 'move', dir: '前下', target: 'なし' })));
   pad.appendChild(actRow1);
 
-  // 気球乗降・採掘
+  // 気球乗降・採掘・腕差し確認
   const actRow2 = document.createElement('div');
-  actRow2.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:5px;';
-  actRow2.appendChild(mkBtn('🎈気球へ', '#db2777', () => runDebugManualCommand({ action: 'move', dir: '前', target: 'V1', n: 15 })));
-  actRow2.appendChild(mkBtn('🚪降りる', '#d97706', () => runDebugManualCommand({ action: 'move', dir: 'なし', target: '降りる', n: 1 })));
-  actRow2.appendChild(mkBtn('⛏️前掘る', '#16a34a', () => runDebugManualCommand({ action: 'dig', dir: '前', target: 'なし', n: 1 })));
+  actRow2.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;';
+  actRow2.appendChild(mkBtn('🎈気球', '#db2777', () => runDebugManualCommand({ action: 'move', dir: '前', target: 'V1', n: 15 })));
+  actRow2.appendChild(mkBtn('🚪降車', '#d97706', () => runDebugManualCommand({ action: 'move', dir: 'なし', target: '降りる', n: 1 })));
+  actRow2.appendChild(mkBtn('⛏️掘る', '#16a34a', () => runDebugManualCommand({ action: 'dig', dir: '前', target: 'なし', n: 1 })));
+  actRow2.appendChild(mkBtn('👉腕差', '#7c3aed', () => runDebugManualCommand({ action: 'point', dir: '前', target: 'なし', n: 1 })));
   pad.appendChild(actRow2);
 
   // 下部：巻き戻し＆繰り返しテスト行（1手戻る・記憶・記憶へ）
@@ -4115,7 +4266,7 @@ function animate() {
 requestAnimationFrame(animate);
 
 window.addEventListener('resize', () => {
-  const a = window.innerWidth / window.innerHeight;
+  const a = window.innerWidth / Math.max(1, window.innerHeight);
   [outerGroundCam, outerUnderCam, followCam, innerRobotCam].forEach(c => { c.aspect = a; c.updateProjectionMatrix(); });
   renderer.setSize(window.innerWidth, window.innerHeight);
   cameraDirty = true;
