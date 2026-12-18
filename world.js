@@ -1,10 +1,8 @@
 // ============================================================================
-// 【新土台 5/6：world.js（#4気球ゴンドラ視点A案・#7AI視点同期・#8正面絵＆回転連動・#10連続曲線飛行）】
+// 【新土台 3/3：world.js（#2気球target曲線飛行＆空中AIルートライン・前半 1/2）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
-// ・#4(A案) 気球内キャラ視点を360度オープンゴンドラ（腰までの籠柵＋細い四隅ロープ＋頭上の玉）へ分離
-// ・#7 syncInteriorRoomVisual / getCurrentInsideBuildingId を公開し ai_camera.js と完全同期
-// ・#8 気球の玉正面に星＆矢印マーク(CanvasTexture)＋底面に前向き▲印を描画し向きと回転連動
-// ・#10(A案) 気球の複数マス＆斜め上下移動を1本の滑らか曲線（弧）で連続飛行・空中弧ライン描画
+// ・#2 気球target移動のwaypointsをCatmullRomCurve3で滑らか連続曲線飛行＋空中AIルートライン描画
+// ・気球内360度オープンゴンドラ視点・AI視点同期・正面絵＆回転連動を維持
 // ・移動完了後の範囲切替保留・入出庫3D検算ライン・デバッグ可視化5種＋手動パッドを維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
@@ -232,9 +230,8 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
   if (stepKind === 'void_clear_fall') return 1.10;
   else if (stepKind === 'enter_building' || stepKind === 'exit_building') baseSec = 0.36;
   else if (stepKind === 'balloon_move') {
-    // #10 複数マス気球移動を1本の滑らか曲線として距離に応じた自然な飛行時間にする
     const span = Math.max(hSteps, absDiff);
-    return Math.max(0.46, Math.min(2.10, 0.38 + span * 0.13));
+    return Math.max(0.46, Math.min(2.25, 0.38 + span * 0.13));
   }
   else if (stepKind === 'arc_fall') baseSec = Math.max(0.62, Math.min(1.35, (0.44 + Math.sqrt(Math.max(3, absDiff)) * 0.14 + Math.max(0, hSteps - 2) * 0.045) * heavyMul));
   else if (stepKind === 'scramble_climb') baseSec = Math.max(0.56, (0.40 + absDiff * 0.16 * (1.24 - hRank * 0.07)) * heavyMul);
@@ -429,6 +426,19 @@ function startNextQueuedStep() {
   if ((kind === 'stairs_up' || kind === 'scramble_climb') && diffSub <= 0) kind = 'flat';
   if ((kind === 'safe_drop' || kind === 'high_drop' || kind === 'arc_fall') && diffSub >= 0) kind = 'flat';
 
+  // #2 気球targetルート移動の複数経由点を滑らかなスプライン曲線(centripetal)へ変換
+  let balloonCurve = null;
+  if (kind === 'balloon_move' && Array.isArray(next.waypoints) && next.waypoints.length >= 3) {
+    const pts = next.waypoints.map(p => p.clone());
+    pts[0].set(sx, sy, sz);
+    pts[pts.length - 1].set(next.x, next.y, next.z);
+    try {
+      balloonCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.45);
+    } catch (e) {
+      balloonCurve = null;
+    }
+  }
+
   activeStep = {
     sx, sy, sz,
     ex: next.x, ey: next.y, ez: next.z,
@@ -439,6 +449,7 @@ function startNextQueuedStep() {
     stepKind: kind, diffSub, horizSteps,
     isArcFlight: Boolean(next.isArcFlight),
     dySign: Number.isFinite(next.dySign) ? next.dySign : Math.sign(diffSub || 0),
+    balloonCurve,
     splash: Boolean(next.splash), splashFired: false,
     hRank: stats.hRank, wRank: stats.wRank,
     batchSteps: walkBatchTotalSteps,
@@ -477,9 +488,18 @@ window.playRobotTurnMotion = function(opts = {}) {
         dodgeWX = dRect.centerWX;
         dodgeWZ = dRect.centerWZ;
       }
+      let worldWaypoints = null;
+      if (Array.isArray(st.waypoints) && st.waypoints.length >= 2) {
+        worldWaypoints = st.waypoints.map(wp => new THREE.Vector3(
+          VW.voxelToWorldX(wp.x),
+          VW.voxelToWorldY(wp.y),
+          VW.voxelToWorldZ(wp.z)
+        ));
+      }
       return {
         x: rect.centerWX, y: wy, z: rect.centerWZ,
         dodgeWX, dodgeWZ,
+        waypoints: worldWaypoints,
         rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
         posture: st.posture || 'stand',
         inWater: Boolean(st.inWater),
@@ -547,9 +567,26 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
     };
   }
 
-  // #10 気球の自然な連続曲線飛行（斜め上昇・斜め下降は緩やかな弧、水平はふわっと浮遊感）
+  // #2/#10 気球の自然な連続曲線飛行（targetルート時はCatmullRomCurve3、自由飛行は緩やかな弧）
   if (stepKind === 'balloon_move') {
     const p = smooth01(u);
+    if (st.balloonCurve) {
+      const pt = st.balloonCurve.getPoint(p);
+      const tan = st.balloonCurve.getTangent(p);
+      const hTan = Math.hypot(tan.x, tan.z);
+      const curveRotY = (hTan > 0.05 && p < 0.92) ? Math.atan2(tan.x, tan.z) : null;
+      const tiltAmt = (hTan > 0.05) ? (Math.sin(p * Math.PI) * 0.11) : 0;
+      return {
+        x: pt.x,
+        y: pt.y,
+        z: pt.z,
+        waterBlend: 0,
+        phaseTag: 'balloon_glide',
+        localU: p,
+        balloonTilt: tiltAmt,
+        curveRotY
+      };
+    }
     const hLen = Math.hypot(dx, dz);
     let arcLift = 0;
     if (st.isArcFlight || (Math.abs(dy) > 0.01 && hLen > 0.01)) {
@@ -569,7 +606,8 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
       waterBlend: 0,
       phaseTag: 'balloon_glide',
       localU: p,
-      balloonTilt: tiltAmt
+      balloonTilt: tiltAmt,
+      curveRotY: null
     };
   }
 
@@ -797,7 +835,7 @@ const rangeTierMats = {
   green:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.92, depthWrite: false }),
   yellow: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.94, depthWrite: false }),
   red:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.94, depthWrite: false }),
-  ai:     new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.72, depthWrite: false }),
+  ai:     new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.80, depthWrite: false }),
   debugReachWater: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.62, depthWrite: false }),
   debugReachLand:  new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.36, depthWrite: false }),
   debugBlocked:    new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.64, depthWrite: false }),
@@ -1050,7 +1088,7 @@ function buildHomeSpot() {
   homeSpotGroup.add(g);
 }
 
-// --- #8 気球用テクスチャ群（正面の星＆矢印マーク／底面の前向き▲印／編み籠） ---
+// --- 気球用テクスチャ群（正面の星＆矢印マーク／底面の前向き▲印／編み籠） ---
 let cachedBalloonFrontBadgeTex = null;
 let cachedBalloonUndersideTex  = null;
 let cachedBasketWickerTex      = null;
@@ -1063,7 +1101,6 @@ function getBalloonFrontBadgeTexture() {
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, 128, 128);
 
-  // 白フチ付き丸エンブレム
   ctx.fillStyle = '#0f172a';
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 7;
@@ -1072,7 +1109,6 @@ function getBalloonFrontBadgeTexture() {
   ctx.fill();
   ctx.stroke();
 
-  // 上向きの矢印（進行方向・前印）
   ctx.fillStyle = '#38bdf8';
   ctx.beginPath();
   ctx.moveTo(64, 18);
@@ -1081,7 +1117,6 @@ function getBalloonFrontBadgeTexture() {
   ctx.closePath();
   ctx.fill();
 
-  // 中央の星マーク
   ctx.fillStyle = '#facc15';
   ctx.beginPath();
   const cx = 64, cy = 76, spikes = 5, outerR = 30, innerR = 13;
@@ -1108,7 +1143,6 @@ function getBalloonUndersideTexture() {
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, 192, 192);
 
-  // パネル分割された気球の底面円
   const segColors = ['#0ea5e9', '#f43f5e', '#38bdf8', '#fb7185', '#0284c7', '#e11d48', '#38bdf8', '#f43f5e'];
   for (let i = 0; i < 8; i++) {
     ctx.fillStyle = segColors[i];
@@ -1119,7 +1153,6 @@ function getBalloonUndersideTexture() {
     ctx.fill();
   }
 
-  // 外周リングと中央バーナー口
   ctx.strokeStyle = '#fef3c7';
   ctx.lineWidth = 6;
   ctx.beginPath();
@@ -1135,7 +1168,6 @@ function getBalloonUndersideTexture() {
   ctx.arc(96, 96, 11, 0, Math.PI * 2);
   ctx.fill();
 
-  // 前方向(+Z)を指す明るい矢印（Canvasの上方向 = ローカル+Zへ回転合わせ）
   ctx.fillStyle = '#facc15';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 4;
@@ -1186,7 +1218,6 @@ function getBasketFloorTexture() {
   ctx.strokeStyle = '#78350f';
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, 122, 122);
-  // 前側フチのガイドライン
   ctx.fillStyle = '#38bdf8';
   ctx.fillRect(28, 108, 72, 12);
   cachedBasketFloorTex = new THREE.CanvasTexture(c);
@@ -1194,7 +1225,7 @@ function getBasketFloorTexture() {
   return cachedBasketFloorTex;
 }
 
-// --- 乗り物：気球（🎈 籠と当たり判定は1×1×1維持・玉膨らみ演出B・#8正面絵＆回転連動） ---
+// --- 乗り物：気球（🎈 籠と当たり判定は1×1×1維持・玉膨らみ演出B・正面絵＆回転連動） ---
 const balloonSpotGroup = new THREE.Group();
 scene.add(balloonSpotGroup);
 let balloonMeshRoot = null;
@@ -1239,7 +1270,6 @@ function buildBalloonSpot() {
   const bagMatA   = new THREE.MeshLambertMaterial({ color: 0x0ea5e9 });
   const bagMatB   = new THREE.MeshLambertMaterial({ color: 0xf43f5e });
 
-  // 籠（ゴンドラ）は1×1×1サイズを維持・正面(+Z)フチに水色の向きアクセント
   const basket = new THREE.Mesh(new THREE.BoxGeometry(0.172, 0.088, 0.172), basketMat);
   basket.position.y = 0.044;
   const basketRim = new THREE.Mesh(new THREE.BoxGeometry(0.184, 0.016, 0.184), rimMat);
@@ -1248,7 +1278,6 @@ function buildBalloonSpot() {
   frontMarker.position.set(0, 0.093, 0.090);
   g.add(basket, basketRim, frontMarker);
 
-  // 細い四隅の紐
   const ropeOffsets = [[-0.068, -0.068], [0.068, -0.068], [-0.068, 0.068], [0.068, 0.068]];
   ropeOffsets.forEach(([rx, rz]) => {
     const rope = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.068, 0.007), ropeMat);
@@ -1257,7 +1286,6 @@ function buildBalloonSpot() {
     balloonRopeMeshes.push(rope);
   });
 
-  // 玉（風船部分：#8 正面+Zに星＆矢印バッジ、底面に前向き▲円盤）
   const bulbPivot = new THREE.Group();
   bulbPivot.position.set(0, 0.198, 0);
   const dome = new THREE.Mesh(new THREE.SphereGeometry(0.095, 16, 14), bagMatA);
@@ -1338,7 +1366,7 @@ function syncBalloonPosToWorld() {
   balloonMeshRoot.rotation.set(0, targetYaw, 0);
 }
 
-// --- キャラ視点・AI視点共通の室内表示（A: 箱型室内 room ／ B: #4気球専用360度ゴンドラ open_basket） ---
+// --- キャラ視点・AI視点共通の室内表示（A: 箱型室内 room ／ B: 気球専用360度ゴンドラ open_basket） ---
 const interiorRoomGroup = new THREE.Group();
 interiorRoomGroup.visible = false;
 scene.add(interiorRoomGroup);
@@ -1386,7 +1414,7 @@ const interiorFrameMat = new THREE.MeshLambertMaterial({ color: 0x713f12 });
   );
 }
 
-// #4(A案) 気球専用・360度オープンゴンドラ視点（腰までの籠柵＋前フチ印＋四隅の細いロープ＋頭上の玉）
+// 気球専用・360度オープンゴンドラ視点（腰までの籠柵＋前フチ印＋四隅の細いロープ＋頭上の玉）
 const interiorBasketGroup = new THREE.Group();
 interiorBasketGroup.visible = false;
 scene.add(interiorBasketGroup);
@@ -1400,12 +1428,10 @@ scene.add(interiorBasketGroup);
   const bDomeMat   = new THREE.MeshLambertMaterial({ color: 0x0ea5e9 });
   const bStripeMat = new THREE.MeshLambertMaterial({ color: 0xf43f5e });
 
-  // 木のすのこ床板（真下ビューで籠底と外周の空・地面が両方わかるサイズ）
   const floorBoard = new THREE.Mesh(new THREE.BoxGeometry(0.164, 0.008, 0.164), bFloorMat);
   floorBoard.position.set(0, 0.004, 0);
   interiorBasketGroup.add(floorBoard);
 
-  // 腰までの低い籠柵（4面・高さ0.072／目線0.132より下なので360°視界を一切遮らない）
   const fenceH = 0.068, fenceY = 0.008 + fenceH * 0.5, fThick = 0.007, fSpan = 0.168, fOff = 0.082;
   const fFront = new THREE.Mesh(new THREE.BoxGeometry(fSpan, fenceH, fThick), bFenceMat);
   fFront.position.set(0, fenceY, fOff);
@@ -1417,7 +1443,6 @@ scene.add(interiorBasketGroup);
   fRight.position.set(fOff, fenceY, 0);
   interiorBasketGroup.add(fFront, fBack, fLeft, fRight);
 
-  // 籠のフチ（4辺）＋正面(+Z)の青い目印バー
   const rimY = 0.080, rH = 0.010, rW = 0.013;
   const rimF = new THREE.Mesh(new THREE.BoxGeometry(0.178, rH, rW), bRimMat);
   rimF.position.set(0, rimY, fOff);
@@ -1431,7 +1456,6 @@ scene.add(interiorBasketGroup);
   frontGuide.position.set(0, rimY + 0.001, fOff);
   interiorBasketGroup.add(rimF, rimB, rimL, rimR, frontGuide);
 
-  // 四隅の細いロープ4本（籠の角から頭上の玉へ斜め上に細く伸び、視界の邪魔をしない）
   const ropeCorners = [
     [-0.080, -0.080, -0.048, -0.048],
     [ 0.080, -0.080,  0.048, -0.048],
@@ -1449,7 +1473,6 @@ scene.add(interiorBasketGroup);
     interiorBasketGroup.add(rope);
   });
 
-  // 頭上に浮かぶ気球の玉（真上を見上げた時に周囲の空と一緒に綺麗に写る高さ y=0.455）
   const overheadCanopy = new THREE.Group();
   overheadCanopy.position.set(0, 0.455, 0);
   const ovDome = new THREE.Mesh(new THREE.SphereGeometry(0.095, 16, 14), bDomeMat);
@@ -1459,7 +1482,6 @@ scene.add(interiorBasketGroup);
     new THREE.CircleGeometry(0.082, 24),
     new THREE.MeshBasicMaterial({ map: getBalloonUndersideTexture(), transparent: true, side: THREE.DoubleSide })
   );
-  // Canvas上側がローカル+Z(前)を指すよう回転調整
   ovUnderDisc.rotation.x = Math.PI / 2;
   ovUnderDisc.position.set(0, -0.090, 0);
   overheadCanopy.add(ovDome, ovStripe, ovUnderDisc);
@@ -1493,9 +1515,11 @@ function syncInteriorRoomVisual(isRobotFpv, insideId, opts = null) {
   const interiorType = bld.interiorType || (insideId === 'balloon' ? 'open_basket' : 'room');
 
   if (interiorType === 'open_basket') {
-    const yaw = (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY))
-      ? ROBOT.rotY
-      : (Number.isFinite(bld.facingYaw) ? bld.facingYaw : (Math.PI / 2));
+    const yaw = (isMovingBalloon && typeof robotGroup !== 'undefined' && robotGroup)
+      ? robotGroup.rotation.y
+      : ((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY))
+        ? ROBOT.rotY
+        : (Number.isFinite(bld.facingYaw) ? bld.facingYaw : (Math.PI / 2)));
     interiorBasketGroup.position.set(wx, wy, wz);
     interiorBasketGroup.rotation.set(0, yaw, 0);
     interiorBasketGroup.visible = true;
@@ -1749,6 +1773,17 @@ function addAirDebugVisuals(airData) {
     });
   });
 
+  // #2 気球targetルート・自由飛行のAI実通過ライン（水色太線）を空中デバッグ上にも重ねて描画
+  if (airData.aiAirLine && Array.isArray(airData.aiAirLine.points) && airData.aiAirLine.points.length >= 2) {
+    addConnectedRangePolyline(airData.aiAirLine.points, {
+      width: 0.068,
+      height: 0.024,
+      yLift: 0.10,
+      fixedMat: rangeTierMats.ai,
+      renderOrder: 13
+    });
+  }
+
   const drawMarkerBox = (list, fillMat, wireMat) => {
     if (!Array.isArray(list)) return;
     for (let i = 0; i < list.length; i++) {
@@ -1893,12 +1928,13 @@ function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fall
 
     const aiLine = overlayData.aiLine;
     if (aiLine && Array.isArray(aiLine.points) && aiLine.points.length >= 2) {
+      const isAir = Boolean(aiLine.isAirRoute);
       addConnectedRangePolyline(aiLine.points, {
-        width: 0.088,
-        height: 0.010,
-        yLift: 0.038,
+        width: isAir ? 0.072 : 0.088,
+        height: isAir ? 0.024 : 0.010,
+        yLift: isAir ? 0.10 : 0.038,
         fixedMat: rangeTierMats.ai,
-        renderOrder: 11
+        renderOrder: 12
       });
     }
   }
@@ -1950,7 +1986,7 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
   const carrying = isRobotCarryingChest();
   const aiPlan = (AE && AE.state) ? AE.state.lastAiMovePlan : null;
   const aiSig = (aiPlan && Array.isArray(aiPlan.points) && aiPlan.points.length >= 2)
-    ? `${aiPlan.isTargetRoute ? 'T' : 'D'}:${aiPlan.points.map(p => `${p.x},${p.y},${p.z}`).join('>')}`
+    ? `${aiPlan.isTargetRoute ? 'T' : 'D'}${aiPlan.isAirRoute ? 'A' : ''}:${aiPlan.points.map(p => `${p.x},${p.y},${p.z}`).join('>')}`
     : 'none';
   const transferAuditData = flags.showTransferAudit ? AE.getLastTransferAudit() : null;
   const auditSig = transferAuditData ? `${transferAuditData.timestamp}_${transferAuditData.status}` : 'none';
@@ -2947,12 +2983,15 @@ function updateRobotUnifiedAnimation(t) {
       currentVisualPos.set(traj.x, traj.y, traj.z);
       robotGroup.position.copy(currentVisualPos);
 
-      let diffRot = activeStep.rotY - robotGroup.rotation.y;
+      // #2 気球target曲線飛行時はカーブ接線向き(traj.curveRotY)へ滑らかに追従
+      const desiredRotY = (activeStep.stepKind === 'balloon_move' && Number.isFinite(traj.curveRotY))
+        ? traj.curveRotY
+        : activeStep.rotY;
+      let diffRot = desiredRotY - robotGroup.rotation.y;
       while (diffRot > Math.PI) diffRot -= Math.PI * 2;
       while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-      robotGroup.rotation.y += diffRot * 0.30;
+      robotGroup.rotation.y += diffRot * (activeStep.stepKind === 'balloon_move' ? 0.22 : 0.30);
 
-      // #8/#10 気球連続曲線飛行中：位置・向き・わずかな進行傾きを連動
       if (activeStep.stepKind === 'balloon_move' && balloonMeshRoot) {
         balloonMeshRoot.position.set(traj.x, traj.y, traj.z);
         balloonMeshRoot.rotation.set(Number(traj.balloonTilt) || 0, robotGroup.rotation.y, 0);
@@ -3201,7 +3240,9 @@ function tryOpenFacilityByTap(clientX, clientY) {
     }
     if (kind === 'balloon') {
       if (typeof showToast === 'function') {
-        showToast('🎈 気球：側面8方向から乗降・底面下+1空きで26方向飛行（建物・宝箱の周囲1マスは着陸不可）');
+        const bMax = (window.ActionEngine && typeof window.ActionEngine.getMoveLimits === 'function')
+          ? window.ActionEngine.getMoveLimits().balloonMaxStep : 15;
+        showToast(`🎈 気球：側面8方向から乗降・最大${bMax}マス(26方向＆target自動ルート)飛行・建物/宝箱の周囲1マスは着陸不可`);
       }
       return true;
     }
@@ -3319,7 +3360,10 @@ function updateAllCamerasTransform() {
       innerRobotCam.updateProjectionMatrix();
     }
 
-    const lookYaw = (ROBOT.rotY || 0) + fpvYawOffset;
+    const baseLookYaw = (roomCenter && roomCenter.interiorType === 'open_basket' && isWalkingSteps && activeStep && activeStep.stepKind === 'balloon_move')
+      ? robotGroup.rotation.y
+      : (ROBOT.rotY || 0);
+    const lookYaw = baseLookYaw + fpvYawOffset;
     const lookDirX = Math.sin(lookYaw), lookDirZ = Math.cos(lookYaw);
 
     let eyeX, eyeY, eyeZ;
@@ -3507,14 +3551,18 @@ function ensureDebugSettingsUI() {
   const modal = document.getElementById('modal-settings');
   if (!modal) return;
 
+  const lims = (window.ActionEngine && typeof window.ActionEngine.getMoveLimits === 'function')
+    ? window.ActionEngine.getMoveLimits()
+    : { walkMaxStep: 15, balloonMaxStep: 15 };
+
   const block = document.createElement('div');
   block.id = 'debug-settings-block';
   block.style.cssText = 'margin:10px 0;';
 
   block.appendChild(createDebugSettingRow(
     'setting-debug-full-range',
-    '🧭 1ターン15マス 全範囲＆移動不可チェック',
-    '緑:移動可 / 水色:海着水 / 赤:15マス圏内で制限・移動不可',
+    `🧭 1ターン${lims.walkMaxStep}マス 全範囲＆移動不可チェック`,
+    `緑:移動可 / 水色:海着水 / 赤:${lims.walkMaxStep}マス圏内で制限・移動不可`,
     fullRangeDebugEnabled,
     (v) => { window.setFullRangeDebugEnabled(v); if (typeof showToast === 'function') showToast(v ? '🧭 全範囲チェック ON' : '🧭 全範囲チェック OFF'); }
   ));
@@ -3529,8 +3577,8 @@ function ensureDebugSettingsUI() {
 
   block.appendChild(createDebugSettingRow(
     'setting-debug-air-range',
-    '🎈 気球・空中26方向 3色チェック（弧ライン＆着陸制限連動）',
-    '水色:水平＆上下 / 青緑:斜め上下弧ライン / 赤:接地・空き不足・着陸禁止エリア',
+    `🎈 気球・空中26方向 3色チェック（最大${lims.balloonMaxStep}マス・AIルート連動）`,
+    '水色:水平＆上下 / 青緑:斜め上下弧 / 太白水:AIルート / 赤:接地・空き不足・着陸禁止',
     airRangeDebugEnabled,
     (v) => { window.setAirRangeDebugEnabled(v); if (typeof showToast === 'function') showToast(v ? '🎈 空中移動3色チェック ON' : '🎈 空中移動3色チェック OFF'); }
   ));
@@ -3538,7 +3586,7 @@ function ensureDebugSettingsUI() {
   block.appendChild(createDebugSettingRow(
     'setting-debug-fall-arc',
     '☄️ 落下弧ライン＆着地点ブロックチェック',
-    '弧の1本ライン＋着地点（緑:0 / 黄:1〜80 / 赤:80超 ※実HP減算0）',
+    '弧の1本ライン＋着地点（1マス=1m歩き落下基準・緑:0 / 黄:1〜80 / 赤:80超）',
     fallArcDebugEnabled,
     (v) => { window.setFallArcDebugEnabled(v); if (typeof showToast === 'function') showToast(v ? '☄️ 落下弧チェック ON' : '☄️ 落下弧チェック OFF'); }
   ));
@@ -3805,7 +3853,7 @@ function ensureDebugManualPadUI() {
   });
   pad.appendChild(dirGrid);
 
-  // 上昇・下降・斜め上昇・斜め下降（#10 気球26方向テスト対応）
+  // 上昇・下降・斜め上昇・斜め下降（気球26方向テスト対応）
   const actRow1 = document.createElement('div');
   actRow1.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:4px;';
   actRow1.appendChild(mkBtn('⬆️上', '#0ea5e9', () => runDebugManualCommand({ action: 'move', dir: '上', target: 'なし' })));
