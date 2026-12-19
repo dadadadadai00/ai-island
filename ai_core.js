@@ -1,12 +1,10 @@
 // ============================================================================
-// 【新土台 4/6：ai_core.js（#1宝箱発見フラグ保護＆統一・#2範囲保留・#4睡眠ガード・#8思考消費ログ）】
+// 【新土台 5/5：ai_core.js（#9 回復0ターン化＆じりじりUP演出完了待機 反映版）】
 // ・1回の「⚡ 今すぐ考える」内で以下を2段階分離して実行
 //   第1段階：状況整理 → API通信 → 吹き出し＆コメント枠で思考宣言（数値・物理はまだ未反映）
-//   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を一括反映
-// ・#1 宝箱初見発見(chestDiscovered)の吹き出し統一＋通信失敗時の発見フラグ巻き戻し
-// ・#2 移動・入室ステップがある時は rebuildTerrainAndItems 前に範囲表示更新を保留
-// ・#4 睡眠継続ターンの自動スキップ時に canSleep 室内かを検証し屋外睡眠をガード
-// ・#8 思考消費量・トークン情報(usageSummary)を答え合わせレポート・履歴へ保存
+//   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を反映
+// ・#9 回復アイテム消費成功時(isZeroTurnRecovery)はゲーム内時刻・ターン数を進めない(0ターン)
+// ・#9 全回復行動(アイテム飲食・湧き水・休憩・睡眠)で「コメント＆モーション → 数値＆バー同期じりじりUP → 余韻」を統一適用し完了まで待機
 // ・タイムマシン(◀ / ■ / ▶)・記憶レポート10件・3秒点滅連動・底抜けステージクリアを維持
 // ============================================================================
 (function initAiCoreModule() {
@@ -25,6 +23,7 @@
   const MAX_TM_HISTORY = 5;
   const THOUGHT_PAUSE_MS = 1400; // 第1段階（吹き出し宣言）→ 第2段階（演技・物理反映）の間
   const STAGE_CLEAR_DELAY_MS = 2200; // 底抜け落下アニメーション後に次ステージへ切り替える待機時間
+  const GAUGE_KEYS = ['health', 'thirst', 'hunger', 'energy', 'fulfillment'];
   const tmState = { history: [], redoStack: [], pendingReplay: null };
 
   let turnRunSeq = 0;
@@ -34,13 +33,33 @@
   let gameOverTimerId = null;
 
   const ACTION_JP_MAP = {
-    move: '移動', interact: '調べる・使う', dig: '掘る', place: '置く',
+    move: '移動', point: '確認', interact: '調べる・使う', dig: '掘る', place: '置く',
     pickup: '拾う', eat: '食べる', drink: '飲む', posture: '姿勢',
     throw: '投げる', push: '押す', play: '遊ぶ', rest: '休憩', sleep: '眠る'
   };
 
   function sleepMs(ms) {
     return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+  }
+
+  function snapshotLifeGauges() {
+    if (typeof life === 'undefined' || !life) return null;
+    return {
+      health: Number(life.health ?? 100),
+      thirst: Number(life.thirst ?? 100),
+      hunger: Number(life.hunger ?? 100),
+      energy: Number(life.energy ?? 100),
+      fulfillment: Number(life.fulfillment ?? 60)
+    };
+  }
+
+  function hasAnyGaugeRise(beforeG, afterG) {
+    if (!beforeG || !afterG) return false;
+    for (let i = 0; i < GAUGE_KEYS.length; i++) {
+      const k = GAUGE_KEYS[i];
+      if (Number(afterG[k]) > Number(beforeG[k])) return true;
+    }
+    return false;
   }
 
   function cancelPendingTurnStages() {
@@ -56,6 +75,9 @@
     if (gameOverTimerId) {
       clearTimeout(gameOverTimerId);
       gameOverTimerId = null;
+    }
+    if (typeof window.cancelGaugeRecoveryAnimation === 'function') {
+      window.cancelGaugeRecoveryAnimation();
     }
     if (typeof window.setDeferRangeVisual === 'function') {
       window.setDeferRangeVisual(false);
@@ -204,6 +226,7 @@
     if (!snap || typeof snap !== 'object') return false;
     const lim = getMemoryLimits();
 
+    if (typeof window.cancelGaugeRecoveryAnimation === 'function') window.cancelGaugeRecoveryAnimation();
     if (typeof window.hideRobotSpeechBubble === 'function') window.hideRobotSpeechBubble();
     if (typeof window.closeChestModal === 'function') window.closeChestModal();
 
@@ -347,6 +370,7 @@
     const hint = String((actionRes && actionRes.motionHint) || '');
     const hintToPose = {
       dig: 'swing_v', place: 'pickup', pickup: 'pickup', carry: 'carry',
+      eat: 'pickup', drink: 'pickup',
       push: 'push', throw: 'swing_h', play: 'fun', look: 'peek',
       jump: 'joy', swim: 'swing_h', dive: 'swing_h',
       scramble_climb: 'struggle', struggle: 'struggle', blocked: 'anger',
@@ -581,15 +605,18 @@
   function applySleepAutoTurn(beforeSnapshot, payload, isReplay = false) {
     const AE = window.ActionEngine;
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
+    const beforeGauges = snapshotLifeGauges();
 
     const actionRes = (AE && typeof AE.stepSleepTurn === 'function')
       ? AE.stepSleepTurn(life)
       : null;
 
-    if (!actionRes) return { ok: false };
+    if (!actionRes) return { ok: false, recoveryPromise: Promise.resolve(false) };
 
     advanceTurnClock();
     if (AE) AE.updateSixGaugesAndExp(life, actionRes);
+    const afterGauges = snapshotLifeGauges();
+    const shouldAnimateRecovery = hasAnyGaugeRise(beforeGauges, afterGauges) && typeof window.animateGaugeRecovery === 'function';
 
     const stillSleeping = Boolean(AE && AE.state && AE.state.sleepTurnsLeft > 0);
     const finalEmo = stillSleeping ? 'sleep' : 'normal';
@@ -613,6 +640,10 @@
       );
     }
 
+    if (shouldAnimateRecovery && typeof window.setGaugeVisualOverride === 'function') {
+      window.setGaugeVisualOverride(beforeGauges);
+    }
+
     if (typeof window.playRobotTurnMotion === 'function') {
       window.playRobotTurnMotion({ stepPath: [], finalEmotion: finalEmo, holdMs: 5000, keepEmotion });
     } else {
@@ -625,6 +656,10 @@
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
+
+    const recoveryPromise = shouldAnimateRecovery
+      ? window.animateGaugeRecovery(beforeGauges, afterGauges, { leadMs: 500, afterMs: 360 })
+      : Promise.resolve(false);
 
     const afterImageUrl = (CAM && typeof CAM.capturePanorama === 'function')
       ? CAM.capturePanorama({ useLogicalPos: true, hideHumanLabels: true, includeTopBottom: true, showLabels: true })
@@ -659,6 +694,7 @@
         timeStep: beforeSnapshot.timeStep,
         savedAt: auditNowTime,
         isSleepSkip: true,
+        isZeroTurn: false,
         beforeSnapshot,
         afterSnapshot,
         decision: { action: 'sleep', dir: 'なし', n: 1, target: 'なし', emotion: 'normal', thought: thoughtText },
@@ -674,14 +710,14 @@
     }
 
     handleGameOverIfNeeded(actionRes);
-    return { ok: true, turnNo: ST.turnSequenceNo, actionRes };
+    return { ok: true, turnNo: ST.turnSequenceNo, actionRes, recoveryPromise };
   }
 
-  // 第2段階：物理実行・キャラ演技・ゲージ＆地形反映
+  // 第2段階：物理実行・キャラ演技・ゲージ＆地形反映（#9 0ターン回復＆じりじりUP演出対応）
   function applyDecisionToWorld(decInput, resMeta, payload, beforeSnapshot, isReplay = false) {
     const isMovingBefore = Boolean(beforeSnapshot ? beforeSnapshot.lastTurnWasMoving : ST.lastTurnWasMoving);
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
-    advanceTurnClock();
+    const beforeGauges = snapshotLifeGauges();
 
     const dec = (SYS.input && typeof SYS.input.normalizeDecision === 'function')
       ? SYS.input.normalizeDecision(decInput)
@@ -692,12 +728,21 @@
       ? AE.executeAction({ action: dec.action, dir: dec.dir, n: dec.n, target: dec.target, lifeObj: life })
       : { ok: true, actionLabel: `🔄 ${dec.action}`, physicalResult: `${dec.action}を実行した` };
 
+    // #9 回復アイテム消費成功時は0ターン扱い（ゲーム内時刻・ターン数を進めない）
+    const isZeroTurn = Boolean(actionRes && actionRes.isZeroTurnRecovery);
+    if (!isZeroTurn) {
+      advanceTurnClock();
+    }
+
     if (AE) {
       AE.updateSixGaugesAndExp(life, actionRes);
       if (!window.TRAITS_SYSTEM_LOCKED) {
         AE.updateHiddenParamWithStreak(ROBOT, getHiddenFieldForAction(dec.action), Boolean(actionRes.ok));
       }
     }
+
+    const afterGauges = snapshotLifeGauges();
+    const shouldAnimateRecovery = hasAnyGaugeRise(beforeGauges, afterGauges) && typeof window.animateGaugeRecovery === 'function';
 
     const isStageClear = Boolean(actionRes && (actionRes.stageClear || actionRes.gameClear));
     const finalEmo = resolveFinalMotion(dec.emotion, actionRes);
@@ -712,7 +757,7 @@
     recordTurnMemoryReport(`${actJp}${dirSuffix}`, actionRes);
 
     ST.lastTurnWasMoving = Boolean(actionRes.moved);
-    DIARY_LOGS.push(`${isReplay ? '■' : '📖'} ${GAME_DAY}日目：${actionRes.physicalResult}`);
+    DIARY_LOGS.push(`${isReplay ? '■' : (isZeroTurn ? '✨' : '📖')} ${GAME_DAY}日目：${actionRes.physicalResult}${isZeroTurn ? '（0ターン）' : ''}`);
 
     const msgEl = document.getElementById('message-box');
     const replayPrefix = isReplay ? '■[再テスト] ' : '';
@@ -720,11 +765,14 @@
 
     if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function' && !isStageClear) {
       const zoneNote = (life && life.isZone) ? '🔥ゾーン突入中！' : '';
+      const zeroNote = isZeroTurn ? '（0ターン回復）' : '';
       SYS.ui.setTrueLoopState(
         'step3',
         isReplay
-          ? `■ 再テスト完了(${resMeta.modelId || '-'})！${zoneNote}`
-          : `③ 行動・反映完了(${resMeta.modelId || '-'})！${zoneNote}`
+          ? `■ 再テスト完了(${resMeta.modelId || '-'})${zeroNote}！${zoneNote}`
+          : (shouldAnimateRecovery
+            ? `③ 回復演出中(${resMeta.modelId || '-'})${zeroNote}…`
+            : `③ 行動・反映完了(${resMeta.modelId || '-'})${zeroNote}！${zoneNote}`)
       );
     }
 
@@ -750,7 +798,12 @@
       }
     };
 
-    // #2 移動・入室アニメーションがある時は再構築時の即時範囲更新を保留し、到着完了後に切り替える
+    // #9 回復演出がある時は描画前にゲージ表示値を「回復前」へロックし、モーション→じりじりUPの順で見せる
+    if (shouldAnimateRecovery && typeof window.setGaugeVisualOverride === 'function') {
+      window.setGaugeVisualOverride(beforeGauges);
+    }
+
+    // 移動・入室アニメーションがある時は再構築時の即時範囲更新を保留し、到着完了後に切り替える
     if (typeof window.setDeferRangeVisual === 'function') {
       window.setDeferRangeVisual(stepPath.length > 0);
     }
@@ -759,6 +812,8 @@
       window.playRobotTurnMotion({
         stepPath,
         finalEmotion: finalEmo,
+        motionHint: actionRes.motionHint || 'normal',
+        pointDiscovery: actionRes.pointDiscovery || null,
         holdMs: 5000,
         keepEmotion,
         onArrival: onArrivalEvents
@@ -777,6 +832,25 @@
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
 
+    // #9 全回復共通のじりじりUP演出（完了後にステータス表示を完了状態へ更新）
+    let recoveryPromise = Promise.resolve(false);
+    if (shouldAnimateRecovery) {
+      const zeroNote = isZeroTurn ? '（0ターン回復）' : '';
+      const zoneNote = (life && life.isZone) ? '🔥ゾーン突入中！' : '';
+      recoveryPromise = window.animateGaugeRecovery(beforeGauges, afterGauges, { leadMs: 600, afterMs: 400 })
+        .then((completed) => {
+          if (completed && SYS.ui && typeof SYS.ui.setTrueLoopState === 'function' && !isStageClear) {
+            SYS.ui.setTrueLoopState(
+              'step3',
+              isReplay
+                ? `■ 再テスト完了(${resMeta.modelId || '-'})${zeroNote}！${zoneNote}`
+                : `③ 行動・回復完了(${resMeta.modelId || '-'})${zeroNote}！${zoneNote}`
+            );
+          }
+          return completed;
+        });
+    }
+
     const afterImageUrl = (CAM && typeof CAM.capturePanorama === 'function')
       ? CAM.capturePanorama({ useLogicalPos: true, hideHumanLabels: true, includeTopBottom: true, showLabels: true })
       : null;
@@ -788,6 +862,7 @@
       hasData: true, turnNo: ST.turnSequenceNo, time: auditNowTime,
       day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: 'text',
       skippedSleep: false,
+      isZeroTurn,
       isMovingBefore, isMovingAfter: ST.lastTurnWasMoving,
       modelId: isReplay ? `${resMeta.modelId || '-'} (再テスト)` : (resMeta.modelId || '-'),
       facingBefore, facingAfter,
@@ -813,6 +888,7 @@
         timeStep: beforeSnapshot.timeStep,
         savedAt: auditNowTime,
         isSleepSkip: false,
+        isZeroTurn,
         beforeSnapshot,
         afterSnapshot,
         decision: deepClone(dec),
@@ -830,7 +906,7 @@
     if (!handleStageClearIfNeeded(actionRes)) {
       handleGameOverIfNeeded(actionRes);
     }
-    return { ok: true, turnNo: ST.turnSequenceNo, actionRes };
+    return { ok: true, turnNo: ST.turnSequenceNo, actionRes, recoveryPromise };
   }
 
   function getTimeMachineStatus() {
@@ -842,7 +918,8 @@
       if (e.isSleepSkip) return `第${e.turnNo}T(睡眠)`;
       const act = (e.decision && e.decision.action) ? e.decision.action : '-';
       const dir = (e.decision && e.decision.dir && e.decision.dir !== 'なし') ? e.decision.dir : '';
-      return `第${e.turnNo}T(${act}${dir ? '/' + dir : ''})`;
+      const zPrefix = e.isZeroTurn ? '0T:' : '';
+      return `第${e.turnNo}T(${zPrefix}${act}${dir ? '/' + dir : ''})`;
     };
     return {
       historyCount: tmState.history.length,
@@ -928,7 +1005,7 @@
     return { ok: true, turnNo: entry.turnNo, message: `▶ 第${entry.turnNo}ターン後へ進みました` };
   }
 
-  // ■ 直前ターンを再テスト（方式Bの2段階演出でAPI消費なし再実行）
+  // ■ 直前ターンを再テスト（方式Bの2段階演出＋回復じりじりUPでAPI消費なし再実行）
   function replayLastDecision() {
     cancelPendingTurnStages();
     const entry = tmState.pendingReplay
@@ -945,8 +1022,14 @@
       promptText: entry.promptText || livePayload.promptText
     });
 
+    const btn = document.getElementById('btn-action');
+
     if (entry.isSleepSkip) {
+      if (btn) btn.disabled = true;
       const out = applySleepAutoTurn(entry.beforeSnapshot, replayPayload, true);
+      Promise.resolve(out && out.recoveryPromise).finally(() => {
+        if (btn && !pendingReplayTimerId && !stageClearTimerId && !isTurnBusy) btn.disabled = false;
+      });
       return {
         ok: Boolean(out && out.ok),
         turnNo: entry.turnNo,
@@ -959,21 +1042,22 @@
       ? SYS.input.normalizeDecision(deepClone(entry.decision))
       : deepClone(entry.decision);
     const resMeta = entry.resMeta || { modelId: '-', raw: JSON.stringify(dec), usageSummary: '' };
-    const btn = document.getElementById('btn-action');
     if (btn) btn.disabled = true;
 
     // 第1段階：吹き出し宣言
     announceThoughtPhase(dec, resMeta.modelId || '-', true);
 
-    // 第2段階：時間差で演技＆物理反映
+    // 第2段階：時間差で演技＆物理反映（回復演出がある場合は完了までボタン待機）
     pendingReplayTimerId = setTimeout(() => {
       pendingReplayTimerId = null;
       if (mySeq !== turnRunSeq) {
-        if (btn && !stageClearTimerId) btn.disabled = false;
+        if (btn && !stageClearTimerId && !isTurnBusy) btn.disabled = false;
         return;
       }
-      applyDecisionToWorld(dec, resMeta, replayPayload, entry.beforeSnapshot, true);
-      if (btn && !stageClearTimerId) btn.disabled = false;
+      const res = applyDecisionToWorld(dec, resMeta, replayPayload, entry.beforeSnapshot, true);
+      Promise.resolve(res && res.recoveryPromise).finally(() => {
+        if (mySeq === turnRunSeq && btn && !stageClearTimerId && !isTurnBusy) btn.disabled = false;
+      });
     }, THOUGHT_PAUSE_MS);
 
     return {
@@ -1018,7 +1102,10 @@
         if (!AE.state.inWater && curBld && curBld.canSleep) {
           const sleepPayload = buildPerceptionPayload('text', false);
           const sleepOut = applySleepAutoTurn(beforeSnapshot, sleepPayload, false);
-          if (sleepOut && sleepOut.ok) return;
+          if (sleepOut && sleepOut.ok) {
+            if (sleepOut.recoveryPromise) await sleepOut.recoveryPromise;
+            return;
+          }
         }
         AE.state.sleepTurnsLeft = 0;
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.sleepTurnsLeft = 0;
@@ -1039,7 +1126,7 @@
       if (mySeq !== turnRunSeq) return;
 
       if (!res.ok) {
-        // #1/#9 通信失敗時は気球・宝箱の初見発見フラグを開始前へ巻き戻し、次の成功ターンで発見反応を維持する
+        // 通信失敗時は気球・宝箱の初見発見フラグを開始前へ巻き戻し、次の成功ターンで発見反応を維持する
         if (AE && AE.state && beforeSnapshot && beforeSnapshot.actionState) {
           AE.state.discoveredBalloon = Boolean(beforeSnapshot.actionState.discoveredBalloon);
           AE.state.justDiscoveredBalloon = Boolean(beforeSnapshot.actionState.justDiscoveredBalloon);
@@ -1051,6 +1138,7 @@
           hasData: true, turnNo: ST.turnSequenceNo + 1, time: new Date().toLocaleTimeString('ja-JP'),
           day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: 'text',
           skippedSleep: false,
+          isZeroTurn: false,
           isMovingBefore, isMovingAfter: isMovingBefore, modelId: res.lastModelId || '-',
           facingBefore, facingAfter: facingBefore,
           beforeImageUrl: payload.fpvImageUrl, afterImageUrl: payload.fpvImageUrl,
@@ -1086,14 +1174,17 @@
       await sleepMs(THOUGHT_PAUSE_MS);
       if (mySeq !== turnRunSeq || !ST.commEnabled) return;
 
-      // 第2段階：キャラ演技＆物理結果を反映
-      applyDecisionToWorld(
+      // 第2段階：キャラ演技＆物理結果を反映（回復演出があれば完了まで待機）
+      const turnOut = applyDecisionToWorld(
         normalizedDec,
         { modelId: res.modelId || '-', raw: res.raw || '-', usageSummary: res.usageSummary || '' },
         payload,
         beforeSnapshot,
         false
       );
+      if (turnOut && turnOut.recoveryPromise) {
+        await turnOut.recoveryPromise;
+      }
     } finally {
       isTurnBusy = false;
       setTimeout(() => {
@@ -1112,7 +1203,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '10.3-balloon-arc-chest-sync',
+    version: '10.4-zero-turn-recovery-gauge-anim',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
