@@ -1,8 +1,8 @@
 // ============================================================================
-// 【新土台 1/2：ai_input.js（#1〜#6 意図3分岐・ルール1ターン習得・トークン圧縮 統合版）】
-// ・#1 入口/搭乗時の意図明記(1文)＋将来の敵/お化け用 [周囲の危険] 差し込み枠(平時非表示)
-// ・#2(案A) ルール習得は interact で1ターン消費（入室即習得＆同時実行指示を廃止）
-// ・#6 状況別動的systemプロンプト化により重複・状況外ルールを削減しトークン消費を大幅圧縮
+// 【新土台 1/3：ai_input.js（#1空中降車禁止・#2探査表現＆番号補完・#5常時18方向 統合版）】
+// ・#1(案A) 気球降車は接地中または同高度足場がある側面のみ可（空中飛び降り不可）
+// ・#2 探査ロボット風のシンプル表現（向かう/戻る/調べる・帰る/帰還禁止）＋訪問済み建物の番号自動補完
+// ・#5(案2) 徒歩時も常時18方向（水平8＋上下2＋前後左右の斜め上下8）に対応
 // ============================================================================
 (function initAiInputModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -100,7 +100,6 @@
     return { phase: 2, hasUnknownKindInSight: false, hasActiveGoal: false };
   }
 
-  // #6 現在の状況（気球中／閉じた室内／屋外／宝箱・海・危険の有無）を取得して不要ルールを省く
   function getPromptContextFlags(promptText = '') {
     const AE = window.ActionEngine;
     const aeSt = (AE && AE.state) ? AE.state : {};
@@ -134,11 +133,11 @@
     const list = [];
 
     if (ctx.isInsideBalloon) {
-      list.push(`move(気球操縦・降車 / targetに番号指定で最大${bMax}マス圏内の目的地上空へ飛行し空中待機 / target:なし時は26方向へ飛行・下や斜め下で着陸 / 降りる時は空き側面dir＋target:降りる)`);
+      list.push(`move(気球操縦・降車 / targetに番号指定で最大${bMax}マス圏内の目的地上空へ飛行し空中待機 / target:なし時は26方向へ飛行・下や斜め下で着陸 / 降りる時は着陸中または足場がある空き側面dir＋target:降りる)`);
     } else if (ctx.isClosedIndoor) {
       list.push('move(退室 / 出口のドア方向へdir指定で外へ出る)');
     } else {
-      list.push(`move(移動・入室・搭乗 / targetに番号・名前指定で最大${wMax}マス圏内を最短移動 / target:なし時はdir方向へ移動)`);
+      list.push(`move(移動・入室・搭乗 / targetに番号・名前指定で最大${wMax}マス圏内を最短移動 / target:なし時は水平dir方向へ移動)`);
     }
 
     if (phaseInfo && phaseInfo.hasUnknownKindInSight && !ctx.isClosedIndoor) {
@@ -158,7 +157,7 @@
     }
 
     if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest) {
-      list.push('dig(掘る / 周囲8マスの(土)方向のみ・真下不可)');
+      list.push('dig(掘る / 周囲8マス・前後左右の斜め上/斜め下の(土)方向可・純粋な真下dir:下のみ不可)');
     }
 
     if (ctx.insideId === 'storage') {
@@ -215,13 +214,12 @@
       : '徒歩も基本各-2。';
 
     const rules = [
-      '状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+      '探査ロボットとして状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
       '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持する(強制なし)。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンはその場で向き直り1ターン消費)。気球から降りて目標へ歩く時はgoalTargetを維持しtargetのみ「降りる」にする。',
       '分類と記憶: 未訪問の建物は[B1]建物等と見え、中に入ってinteractで調べるとルールを1ターンかけて覚える。乗り物[V1]気球・[C1]宝箱はそのまま認識。空間記憶は入室・開封・操作の瞬間だけ残る。',
       `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動と気球移動は体力・水分・満腹度・元気・充実が各-2。${walkFatigue}30未満の項目1つごとに毎ターン体力追加-1。`
     ];
 
-    // #6 状況別ルール（関係ある時だけ出す）
     const physParts = [];
     if (ctx.isClosedIndoor) {
       physParts.push('閉じた室内からは外が見えないため出口ドア方向へmoveして外へ出る(内壁不可・出た直後の無意味な再入室不可)。');
@@ -230,12 +228,12 @@
       }
     } else if (ctx.isInsideBalloon) {
       if (ctx.isRuleUnlearned) {
-        physParts.push('初めて乗った気球はまずinteractで1ターンかけて操縦ルールを覚える(緊急時は空き側面dir＋target:降りるで降車可)。');
+        physParts.push('初めて乗った気球はまずinteractで1ターンかけて操縦ルールを覚える(接地中・足場がある側面のみtarget:降りるで降車可)。');
       } else {
-        physParts.push(`気球は最大${bMax}マス飛行可。target指定で目的地上空へ飛び空中待機(自動着陸しない)。着陸は別ターンでdir:下や斜め下へ降下。接地中は水平不可(上・斜め上・target指定・降車のみ可)。建物・宝箱の周囲1マスと真上は着陸不可。搭乗中は外の建物や宝箱に直接触れられないため、着陸後にgoalTargetを維持し空き側面dir＋target:降りるで降りる。`);
+        physParts.push(`気球は最大${bMax}マス飛行可。target指定で目的地上空へ飛び空中待機(自動着陸しない)。着陸は別ターンでdir:下や斜め下へ降下。接地中は水平不可(上・斜め上・target指定・降車のみ可)。建物・宝箱の周囲1マスと真上は着陸不可。空中からの飛び降りは不可で、着陸中または同高度の足場がある側面のみgoalTargetを維持し空き側面dir＋target:降りるで降りられる。搭乗中は外の建物や宝箱に直接触れられない。`);
       }
     } else {
-      physParts.push(`遠くの対象は先にmoveで向かう(歩行最大${wMax}マス・斜めは片側空きで可・1段登りと海着水でターン終了)。建物の壁は登れず入口から入る(屋根上利用不可)。`);
+      physParts.push(`遠くの対象は先にmoveで向かう(歩行最大${wMax}マス・斜めは片側空きで可・1段登りと海着水でターン終了)。建物の壁は登れず入口から入る(屋根上利用不可)。前後左右の斜め上下は周囲確認やdig用(徒歩moveで指定した場合は水平方向へ移動)。`);
       if (ctx.hasBalloonContext) {
         physParts.push('[V1]気球の乗降は同高度の側面8方向のみ可(離れた場所からは周囲8マス到着で一旦止まり次ターン搭乗)。');
       }
@@ -255,17 +253,16 @@
 
     rules.push(ctx.isInsideBalloon
       ? '相対方向: 前/右前/右/右後/後/左後/左/左前/上/下/前上〜左前上/前下〜左前下/なし'
-      : '相対方向: 前/右前/右/右後/後/左後/左/左前/上/下/なし');
+      : '相対方向: 前/右前/右/右後/後/左後/左/左前/上/下/前上/右上/後上/左上/前下/右下/後下/左下/なし');
     rules.push('使えるaction: ' + buildActionsList(lims, phaseInfo, ctx).join(' / '));
     rules.push('emotion: normal(通常) / joy(喜) / anger(怒) / sad(悲) / surprise(驚)');
 
-    // #1 入口・搭乗ターンの意図明記(最小1文)＋#4フェーズ1⇄2表現ルール
     const phaseThought = isPhase1
       ? '初めて見る未知の対象をpointで確認する時だけ先頭に「建物発見!」「気球発見!」「宝箱発見!」を入れる。'
       : '既知の種類の建物・気球・宝箱には「〇〇発見!」と書かず落ち着いた独り言にする。';
 
     rules.push(
-      `thoughtの書き方: 40文字以内の素朴な日本語の独り言(島に1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」で書き、完了形・〜ね・〜よ・〜だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。建物や気球に入る・乗るターンは「前へ進む」ではなく意図(中に入って調べる／乗って調べる／急いで避難する／利用する)を書く。未訪問建物は番号を書かず「あの建物」と呼び、名前確定済みの建物・[V1]気球・[C1]宝箱は番号と名前をセットで書く。目標変更時は短い理由を入れる。${phaseThought}`
+      `thoughtの書き方: 探査ロボットとして40文字以内の素朴で簡潔な日本語の独り言(島に1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等で書き、「帰る・帰還」・完了形・〜ね・〜よ・〜だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。建物や気球に入る・乗るターンは「前へ進む」ではなく意図(中に入って調べる／乗って調べる／急いで避難する／利用する)を書く。未訪問建物は番号を書かず「あの建物」と呼び、訪問して名前が確定した建物・[V1]気球・[C1]宝箱は必ず番号と名前をセットで書く。目標変更時は短い理由を入れる。${phaseThought}`
     );
 
     rules.push(
@@ -331,7 +328,6 @@
     return '[いまの目標] 未定（周囲と体調を見て自分で1つ決めよう）';
   }
 
-  // #1 将来の敵・お化け等の緊急脅威差し込み枠（平時は空文字＝トークン消費ゼロ）
   function getThreatLine() {
     const AE = window.ActionEngine;
     if (!AE || typeof AE.getNearbyThreats !== 'function') return '';
@@ -360,7 +356,6 @@
     if (aeSt && aeSt.lastMemoryChangeNotice) {
       lines.push(`[記憶と現実の変化] ${aeSt.lastMemoryChangeNotice}`);
     }
-    // #2(案A) ルールは前ターンのinteractで習得済みのため、ここでは同時発言を強制せず「活用できる」旨のみ軽く伝える
     const f = aeSt ? aeSt.justLearnedFacility : null;
     if (f && f.name) {
       const lbl = f.label || (f.code ? `[${f.code}]${f.name}` : f.name);
@@ -430,7 +425,7 @@
     const distantLabel = insideId === 'balloon'
       ? '周囲に見える場所(気球から360°見渡せる)'
       : (isClosedIndoor ? '外の様子' : '遠くに見える(移動が必要)');
-    const fallbackAdj = '前:平ら(土) / 右前:平ら(土) / 右:平ら(土) / 右後:平ら(土) / 後:平ら(土) / 左後:平ら(土) / 左:平ら(土) / 左前:平ら(土) / 上:空 / 下:地面';
+    const fallbackAdj = '前:平ら(土) / 右前:平ら(土) / 右:平ら(土) / 右後:平ら(土) / 後:平ら(土) / 左後:平ら(土) / 左:平ら(土) / 左前:平ら(土) / 上:空 / 下:地面 / 前上:空 / 右上:空 / 後上:空 / 左上:空 / 前下:土(掘れる) / 右下:土(掘れる) / 後下:土(掘れる) / 左下:土(掘れる)';
 
     if (eng && typeof eng.getRelativeSurroundings === 'function') {
       const s = eng.getRelativeSurroundings();
@@ -664,6 +659,44 @@
     return (best && best.code) ? String(best.code).toUpperCase() : 'C1';
   }
 
+  // #2 訪問済み建物の自動番号補完＋「帰る・帰還」系のシンプル探査表現補正
+  function applyVisitedBuildingLabelsAndSimpleTone(text) {
+    const AE = window.ActionEngine;
+    const aeSt = (AE && AE.state) ? AE.state : null;
+    const visited = (aeSt && aeSt.visitedBuildings) ? aeSt.visitedBuildings : {};
+    let out = String(text || '');
+
+    const isVisitedId = (id) => Boolean(visited[id]);
+
+    // 訪問済み [H1]自分の家：番号なし「自分の家」や単独の「家」を自動補完
+    if (isVisitedId('home')) {
+      const HOME_TOKEN = '__HOME_CODE_LABEL__';
+      out = out.replace(/(\[H1\]\s*)?自分の家/gi, HOME_TOKEN);
+      out = out.replace(/家(?![族具賃])/g, HOME_TOKEN);
+      out = out.split(HOME_TOKEN).join('[H1]自分の家');
+    }
+    // 訪問済み [F1]交換所
+    if (isVisitedId('exchange')) {
+      out = out.replace(/(\[F1\]\s*)?交換所/gi, '[F1]交換所');
+    }
+    // 訪問済み [F2]保管庫
+    if (isVisitedId('storage')) {
+      out = out.replace(/(\[F2\]\s*)?保管庫/gi, '[F2]保管庫');
+    }
+
+    // 探査ロボット風のシンプル表現へ統一（「帰る・帰還」を抑える）
+    out = out
+      .replace(/帰還しよう/g, '戻ろう')
+      .replace(/帰還する/g, '戻る')
+      .replace(/帰還/g, '移動')
+      .replace(/帰ってみよう/g, '戻ってみよう')
+      .replace(/帰ってみる/g, '戻ってみる')
+      .replace(/帰ろう/g, '向かおう')
+      .replace(/帰る/g, '向かう');
+
+    return out;
+  }
+
   function sanitizeThoughtText(rawThought, targetVal = '') {
     let cleaned = String(rawThought || '')
       .replace(/\[(?:B|I)\d+\]\s*/gi, '')
@@ -689,6 +722,7 @@
       });
     }
 
+    cleaned = applyVisitedBuildingLabelsAndSimpleTone(cleaned);
     cleaned = cleaned.slice(0, 60);
     return cleaned || '……';
   }
