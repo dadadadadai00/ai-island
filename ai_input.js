@@ -1,9 +1,9 @@
 // ============================================================================
-// 【新土台 1/4：ai_input.js（#2トークン削減・#5生存強化＆設備常時送信・#6監査連携・#7目標補完 統合版）】
-// ・#2 system文・使えるactionの冗長表記を圧縮し1ターン消費トークンを削減
-// ・#5 体力0ゲームオーバー＆(危険)時回復最優先・30未満(危険)表示・[覚えた設備]常時送信
-// ・#6 コマンド監査用に実際にAPIへ露出しているaction一覧を返す getExposedActionIds を追加
-// ・#7 goalTarget抜け時のtarget自動補完＋「〇〇発見!」を真の初見種別のみへ限定
+// 【新土台 1/3：ai_input.js（#1満タン飲食非表示・#4番号補完・#5施設制限・#6睡眠2段階 反映版）】
+// ・#1 水分100時はdrink、満腹度100時はeatを「使えるaction」から非表示
+// ・#4 thought内の裸番号(F1/F2/H1/V1/C1等)を自動で番号＋建物名セットへ補完
+// ・#5 [F1]交換所・[F2]保管庫の室内でeat/drink/play/restを「使えるaction」から除外
+// ・#6 [H1]自分の家のsleepを5ターン(各+50)/10ターン(各+100)の2段階表記へ更新
 // ============================================================================
 (function initAiInputModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -101,12 +101,20 @@
     return { phase: 2, hasUnknownKindInSight: false, hasActiveGoal: false, unknownWords: [] };
   }
 
+  function getCurrentGaugeInt(key, defVal = 100) {
+    const g = (typeof life !== 'undefined' && life) ? life : null;
+    const raw = g ? Number(g[key]) : NaN;
+    if (!Number.isFinite(raw)) return defVal;
+    return Math.max(0, Math.min(100, Math.round(raw)));
+  }
+
   function getPromptContextFlags(promptText = '') {
     const AE = window.ActionEngine;
     const aeSt = (AE && AE.state) ? AE.state : {};
     const insideId = aeSt.insideBuildingId || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
     const isInsideBalloon = insideId === 'balloon';
     const isClosedIndoor = Boolean(insideId && insideId !== 'balloon');
+    const isUtilityFacilityIndoor = Boolean(insideId === 'exchange' || insideId === 'storage');
     const isInWater = Boolean(aeSt.inWater);
     const carryingChest = Boolean(aeSt.carriedChest);
     const isRuleUnlearned = Boolean(insideId && !(aeSt.learnedFacilities && aeSt.learnedFacilities[insideId]));
@@ -114,17 +122,23 @@
     const hasBalloonContext = isInsideBalloon || promptText.includes('気球') || promptText.includes('[V1]');
     const hasSpringContext = promptText.includes('湧き水');
     const hasThreats = Boolean(AE && typeof AE.getNearbyThreats === 'function' && AE.getNearbyThreats().length > 0);
+    const isThirstFull = getCurrentGaugeInt('thirst', 100) >= 100;
+    const isHungerFull = getCurrentGaugeInt('hunger', 100) >= 100;
+
     return {
       insideId,
       isInsideBalloon,
       isClosedIndoor,
+      isUtilityFacilityIndoor,
       isInWater,
       carryingChest,
       isRuleUnlearned,
       hasChestContext,
       hasBalloonContext,
       hasSpringContext,
-      hasThreats
+      hasThreats,
+      isThirstFull,
+      isHungerFull
     };
   }
 
@@ -183,11 +197,14 @@
         : 'pickup(拾う/周囲8マスの落ち物・崩れた土)');
     }
 
-    if (!ctx.carryingChest) {
-      list.push(
-        'eat(食べる/満腹度+50・アイテム消費は0ターン)',
-        'drink(飲む/水ボトルは0ターン＆空ボトル残存・同高度湧き水で水分+50)'
-      );
+    // #1 満腹度100はeat非表示・水分100はdrink非表示 / #5 交換所・保管庫の室内は飲食不可
+    if (!ctx.carryingChest && !ctx.isUtilityFacilityIndoor) {
+      if (!ctx.isHungerFull) {
+        list.push('eat(食べる/満腹度+50・アイテム消費は0ターン)');
+      }
+      if (!ctx.isThirstFull) {
+        list.push('drink(飲む/水ボトルは0ターン＆空ボトル残存・同高度湧き水で水分+50)');
+      }
     }
 
     list.push('posture(姿勢・観察/target:立ち・しゃがみ・座り・ジャンプ・観察)');
@@ -196,21 +213,22 @@
       list.push('throw(投げる/dir方向へ)', 'push(押す/隣1マスの積土)');
     }
 
-    if (!ctx.carryingChest) {
+    // #5 交換所・保管庫の室内はplay・restも不可
+    if (!ctx.carryingChest && !ctx.isUtilityFacilityIndoor) {
       list.push(
         'play(遊ぶ/充実+1)',
         'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは素手可)'
       );
     }
 
+    // #6 家の中の睡眠を2段階化（5ターン各+50 / 10ターン各+100）
     if (ctx.insideId === 'home' && !ctx.isRuleUnlearned && !ctx.carryingChest) {
-      list.push('sleep(眠る/5ターン固定で体力・元気・充実各+25)');
+      list.push('sleep(眠る/n:5で5ターン各+50回復、n:10で10ターン各+100回復・体力/元気/充実)');
     }
 
     return list;
   }
 
-  // #6 コマンド監査用：現在の状態でAPIへ実際に提示されるaction ID一覧を取得
   function getExposedActionIds(promptText = '') {
     const lims = getMoveLimits();
     const phaseInfo = getPhaseInfo();
@@ -248,6 +266,9 @@
     const physParts = [];
     if (ctx.isClosedIndoor) {
       physParts.push('室内は外が見えないため出口ドアdirへmoveで退室(内壁不可・出た直後の再入室不可)。');
+      if (ctx.isUtilityFacilityIndoor) {
+        physParts.push('[F1]交換所・[F2]保管庫の室内では食べる・飲む・遊ぶ・休憩はできない。');
+      }
       if (ctx.isRuleUnlearned) {
         physParts.push('初訪問の建物はまずinteractでルール習得(緊急時は退室可)。');
       }
@@ -282,13 +303,12 @@
     rules.push('使えるaction: ' + buildActionsList(lims, phaseInfo, ctx).join(' / '));
     rules.push('emotion: normal(通常)/joy(喜)/anger(怒)/sad(悲)/surprise(驚)');
 
-    // #7 本当に初見の種別だけ「〇〇発見!」を許可し、既知種別への誤発火を防ぐ
     const phaseThought = isPhase1
       ? `初めて見る未知の対象をpointで確認する時だけ先頭に「${unknownWords.join('」「')}」を入れる(それ以外の既知種別には「発見!」禁止)。`
       : '既知の種類の建物・気球・宝箱には「〇〇発見!」と書かず落ち着いた独り言にする。';
 
     rules.push(
-      `thought: 40文字以内の素朴な独り言(1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等。「帰る・帰還」・完了形・〜ね/よ/だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。入室・搭乗時は意図を書く。未訪問建物は「あの建物」、確定済み建物・[V1]気球・[C1]宝箱は番号と名前セットで書く。目標変更時は理由を入れる。${phaseThought}`
+      `thought: 40文字以内の素朴な独り言(1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等。「帰る・帰還」・完了形・〜ね/よ/だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。入室・搭乗時は意図を書く。未訪問建物は「あの建物」、確定済み建物・[V1]気球・[C1]宝箱は必ず番号と名前セット([F1]交換所 等)で書く。目標変更時は理由を入れる。${phaseThought}`
     );
 
     rules.push(
@@ -390,7 +410,6 @@
     return lines.join('\n');
   }
 
-  // #5 30未満に(危険)を明示し、生存優先の判断を促す
   function getGaugesLine() {
     const g = (typeof life !== 'undefined' && life) ? life : {};
     const L = INPUT_CONFIG.GAUGE_LABELS;
@@ -416,14 +435,13 @@
     ].join(' ');
   }
 
-  // #5 一度覚えた設備ルールを記憶枠の押し出しで忘れないよう1行常時送信
   function getLearnedFacilitiesLine() {
     const AE = window.ActionEngine;
     if (!AE || typeof AE.getLearnedRulesList !== 'function') return '';
     const data = AE.getLearnedRulesList();
     if (!data || !Array.isArray(data.items) || !data.items.length) return '';
     const compactMap = {
-      home:     '[H1]自分の家:sleepで体力/元気/充実各+25',
+      home:     '[H1]自分の家:sleep(n:5各+50/n:10各+100)',
       exchange: '[F1]交換所:土×5→水・おにぎり/宝石×1→湧き水',
       storage:  '[F2]保管庫:持ち物・空箱の預け/取出',
       balloon:  '[V1]気球:遠方飛行・降下着陸・側面降車'
@@ -708,6 +726,19 @@
     return (best && best.code) ? String(best.code).toUpperCase() : 'C1';
   }
 
+  // #4 裸の番号(F1/F2/H1/V1/C1等)を必ず「番号＋建物名セット」へ自動補完
+  function expandBareBuildingCodesToLabeledNames(text) {
+    let out = String(text || '');
+    out = out.replace(/(^|[^A-Za-z0-9])\[?F1\]?(?:\s*交換所)?(?![A-Za-z0-9])/gi, '$1[F1]交換所');
+    out = out.replace(/(^|[^A-Za-z0-9])\[?F2\]?(?:\s*保管庫)?(?![A-Za-z0-9])/gi, '$1[F2]保管庫');
+    out = out.replace(/(^|[^A-Za-z0-9])\[?H1\]?(?:\s*(?:自分の)?家)?(?![A-Za-z0-9])/gi, '$1[H1]自分の家');
+    out = out.replace(/(^|[^A-Za-z0-9])\[?V1\]?(?:\s*気球)?(?![A-Za-z0-9])/gi, '$1[V1]気球');
+    out = out.replace(/(^|[^A-Za-z0-9])\[?(C\d+)\]?(?:\s*宝箱)?(?![A-Za-z0-9])/gi, (m, pre, code) => {
+      return `${pre}[${String(code).toUpperCase()}]宝箱`;
+    });
+    return out;
+  }
+
   function applyVisitedBuildingLabelsAndSimpleTone(text) {
     const AE = window.ActionEngine;
     const aeSt = (AE && AE.state) ? AE.state : null;
@@ -751,6 +782,9 @@
       .replace(/\s+/g, ' ')
       .trim();
 
+    // #4 番号単体(F1/F2/H1/V1/C1等)を先に番号＋建物名セットへ統一
+    cleaned = expandBareBuildingCodesToLabeledNames(cleaned);
+
     if (cleaned.includes('宝箱')) {
       const chestCode = resolveFallbackChestCode(targetVal);
       cleaned = cleaned.replace(/(\[C\d+\])?宝箱(発見)?/gi, (m, codePrefix, discSuffix) => {
@@ -771,7 +805,6 @@
     return cleaned || '……';
   }
 
-  // #7 targetが具体的な建物・気球・宝箱・湧き水・木の板等の場合にgoalTargetへ自動補完できるか判定
   function isAutoGoalTargetCandidate(rawTarget) {
     const s = String(rawTarget || '').trim();
     if (!s || s === 'なし' || s.toLowerCase() === 'none') return false;
@@ -794,7 +827,6 @@
     let goal = String(obj.goal || '').replace(/\s+/g, ' ').trim().slice(0, 32);
     let goalTarget = String(obj.goalTarget ?? obj.goal_target ?? '').trim() || 'なし';
 
-    // #7 goalTarget抜け時に具体的なtargetから自動補完（3D青矢印を確実に表示）
     if ((goalTarget === 'なし' || goalTarget.toLowerCase() === 'none')
         && ['move', 'point', 'interact'].includes(action)
         && isAutoGoalTargetCandidate(target)) {
