@@ -1,8 +1,9 @@
 // ============================================================================
-// 【新土台 1/3：ai_input.js（#1空中降車禁止・#2探査表現＆番号補完・#5常時18方向 統合版）】
-// ・#1(案A) 気球降車は接地中または同高度足場がある側面のみ可（空中飛び降り不可）
-// ・#2 探査ロボット風のシンプル表現（向かう/戻る/調べる・帰る/帰還禁止）＋訪問済み建物の番号自動補完
-// ・#5(案2) 徒歩時も常時18方向（水平8＋上下2＋前後左右の斜め上下8）に対応
+// 【新土台 2/5：ai_input.js（#1着陸・#4宝箱保管庫・#7周囲8方向・#9 0ターン回復 統合版）】
+// ・#1 気球着陸は dir:下/斜め下＋target:なし を明記
+// ・#4 空箱運搬は [F2]保管庫のみ入室・預け入れ可／気球・他建物・掘削・箱in箱は不可
+// ・#7(案B) 宝箱の開閉・出し入れ・持ち上げを同高度の周囲8方向（真上/真下不可）へ統一
+// ・#9 回復アイテム使用成功時の0ターン消費ルールを反映
 // ============================================================================
 (function initAiInputModule() {
   const SYS = window.AI_SYS = window.AI_SYS || {};
@@ -136,23 +137,25 @@
       list.push(`move(気球操縦・降車 / targetに番号指定で最大${bMax}マス圏内の目的地上空へ飛行し空中待機 / target:なし時は26方向へ飛行・下や斜め下で着陸 / 降りる時は着陸中または足場がある空き側面dir＋target:降りる)`);
     } else if (ctx.isClosedIndoor) {
       list.push('move(退室 / 出口のドア方向へdir指定で外へ出る)');
+    } else if (ctx.carryingChest) {
+      list.push(`move(宝箱運搬移動 / 平地・下り・[F2]保管庫入室のみ最大${wMax}マス可 / 1段登り・海・気球・他建物不可)`);
     } else {
       list.push(`move(移動・入室・搭乗 / targetに番号・名前指定で最大${wMax}マス圏内を最短移動 / target:なし時は水平dir方向へ移動)`);
     }
 
-    if (phaseInfo && phaseInfo.hasUnknownKindInSight && !ctx.isClosedIndoor) {
+    if (phaseInfo && phaseInfo.hasUnknownKindInSight && !ctx.isClosedIndoor && !ctx.carryingChest) {
       list.push('point(初めて見る未知の対象を確認・1ターン消費・dirとtarget番号を指定)');
     }
 
     if (ctx.isRuleUnlearned) {
       list.push('interact(初めて入った建物・気球の中を調べてルールを覚える・1ターン消費)');
     } else if (ctx.insideId === 'storage') {
-      list.push('interact(保管庫確認・target:取り出す 土・種 や 取り出す すべて)');
+      list.push('interact(保管庫確認・取り出し / target:取り出す 土・種 や 取り出す 宝箱 や 取り出す すべて)');
     } else if (ctx.insideId === 'exchange') {
       list.push('interact(交換所で土×5→水/おにぎり、宝石×1→湧き水と交換・預け入れ)');
-    } else if (ctx.hasChestContext || ctx.hasSpringContext) {
-      list.push('interact(調べる・使う / 宝箱は同高度横4方向＋宝箱dirで開閉 / 湧き水そばで空ボトルに水入れ)');
-    } else {
+    } else if (!ctx.carryingChest && (ctx.hasChestContext || ctx.hasSpringContext)) {
+      list.push('interact(調べる・使う / 宝箱は同高度周囲8方向＋宝箱dirで開閉 / 湧き水そばで空ボトルに水入れ)');
+    } else if (!ctx.carryingChest) {
       list.push('interact(調べる・使う / 手が届く設備や板に使う)');
     }
 
@@ -160,40 +163,47 @@
       list.push('dig(掘る / 周囲8マス・前後左右の斜め上/斜め下の(土)方向可・純粋な真下dir:下のみ不可)');
     }
 
-    if (ctx.insideId === 'storage') {
+    if (ctx.insideId === 'storage' && ctx.carryingChest) {
+      list.push('place(抱えている空の宝箱を保管庫へ預ける / target:宝箱)');
+    } else if (ctx.insideId === 'storage') {
       list.push('place(預ける / target:土・種 や すべて)');
     } else if (ctx.carryingChest) {
-      list.push('place(空き地へ下ろす / dir＋target:宝箱)');
+      list.push('place(空き地へ下ろす / dir＋target:宝箱 ※別宝箱の中へは不可)');
     } else if (!ctx.isClosedIndoor && !ctx.isInsideBalloon) {
       list.push(ctx.hasChestContext
-        ? 'place(置く・しまう / 空き地へ置く、開いた宝箱へは横4方向dir＋target:宝箱へ●●・真下不可)'
+        ? 'place(置く・しまう / 空き地へ置く、開いた宝箱へは同高度周囲8方向dir＋target:宝箱へ●●・真下不可)'
         : 'place(置く・積む / 持ち物を周囲8マスの空き地へ置く・真下不可)');
     }
 
-    if (ctx.insideId === 'storage') {
-      list.push('pickup(取り出す / target:すべて等)');
+    if (ctx.insideId === 'storage' && !ctx.carryingChest) {
+      list.push('pickup(取り出す / target:宝箱 や すべて等)');
     } else if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest) {
       list.push(ctx.hasChestContext
-        ? 'pickup(拾う・取り出す・抱える / 開いた宝箱は横4方向dir＋target:すべて等、空箱はtarget:宝箱、周囲8マスの落ち物)'
+        ? 'pickup(拾う・取り出す・抱える / 開いた宝箱は同高度周囲8方向dir＋target:すべて等、空箱はtarget:宝箱、周囲8マスの落ち物)'
         : 'pickup(拾う / 周囲8マスの落ち物や崩れた土を拾う)');
     }
 
-    list.push(
-      'eat(食べる / 満腹度+50)',
-      'drink(飲む / 水ボトル・同高度湧き水で水分+50・水ボトルは空ボトル残存)',
-      'posture(姿勢・観察 / target:立ち・しゃがみ・座り・ジャンプ・観察)'
-    );
+    if (!ctx.carryingChest) {
+      list.push(
+        'eat(食べる / 満腹度+50・アイテム消費時は0ターン)',
+        'drink(飲む / 水ボトル・同高度湧き水で水分+50・水ボトルは0ターン＆空ボトル残存)'
+      );
+    }
+
+    list.push('posture(姿勢・観察 / target:立ち・しゃがみ・座り・ジャンプ・観察)');
 
     if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest) {
       list.push('throw(投げる / 持ち物をdir方向へ)', 'push(押す / 隣1マスの積まれた土)');
     }
 
-    list.push(
-      'play(遊ぶ / 充実+1)',
-      'rest(休憩 / 各+1・水ボトル1本消費・同高度湧き水そばは素手可)'
-    );
+    if (!ctx.carryingChest) {
+      list.push(
+        'play(遊ぶ / 充実+1)',
+        'rest(休憩 / 各+1・水ボトル1本消費・同高度湧き水そばは素手可)'
+      );
+    }
 
-    if (ctx.insideId === 'home' && !ctx.isRuleUnlearned) {
+    if (ctx.insideId === 'home' && !ctx.isRuleUnlearned && !ctx.carryingChest) {
       list.push('sleep(眠る / 5ターン固定で体力・元気・充実各+25)');
     }
 
@@ -217,7 +227,7 @@
       '探査ロボットとして状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
       '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持する(強制なし)。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンはその場で向き直り1ターン消費)。気球から降りて目標へ歩く時はgoalTargetを維持しtargetのみ「降りる」にする。',
       '分類と記憶: 未訪問の建物は[B1]建物等と見え、中に入ってinteractで調べるとルールを1ターンかけて覚える。乗り物[V1]気球・[C1]宝箱はそのまま認識。空間記憶は入室・開封・操作の瞬間だけ残る。',
-      `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動と気球移動は体力・水分・満腹度・元気・充実が各-2。${walkFatigue}30未満の項目1つごとに毎ターン体力追加-1。`
+      `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動と気球移動は体力・水分・満腹度・元気・充実が各-2。${walkFatigue}回復アイテム(おにぎり・水ボトル等)の飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満の項目1つごとに毎ターン体力追加-1。`
     ];
 
     const physParts = [];
@@ -230,17 +240,17 @@
       if (ctx.isRuleUnlearned) {
         physParts.push('初めて乗った気球はまずinteractで1ターンかけて操縦ルールを覚える(接地中・足場がある側面のみtarget:降りるで降車可)。');
       } else {
-        physParts.push(`気球は最大${bMax}マス飛行可。target指定で目的地上空へ飛び空中待機(自動着陸しない)。着陸は別ターンでdir:下や斜め下へ降下。接地中は水平不可(上・斜め上・target指定・降車のみ可)。建物・宝箱の周囲1マスと真上は着陸不可。空中からの飛び降りは不可で、着陸中または同高度の足場がある側面のみgoalTargetを維持し空き側面dir＋target:降りるで降りられる。搭乗中は外の建物や宝箱に直接触れられない。`);
+        physParts.push(`気球は最大${bMax}マス飛行可。target指定で目的地上空へ飛び空中待機(自動着陸しない)。着陸は別ターンでdir:下や斜め下＋target:なしで降下。接地中は水平不可(上・斜め上・target指定・降車のみ可)。建物・宝箱の周囲1マスと真上は着陸不可。空中からの飛び降りは不可で、着陸中または同高度の足場がある側面のみgoalTargetを維持し空き側面dir＋target:降りるで降りられる。搭乗中は外の建物や宝箱に直接触れられない。`);
       }
     } else {
       physParts.push(`遠くの対象は先にmoveで向かう(歩行最大${wMax}マス・斜めは片側空きで可・1段登りと海着水でターン終了)。建物の壁は登れず入口から入る(屋根上利用不可)。前後左右の斜め上下は周囲確認やdig用(徒歩moveで指定した場合は水平方向へ移動)。`);
       if (ctx.hasBalloonContext) {
-        physParts.push('[V1]気球の乗降は同高度の側面8方向のみ可(離れた場所からは周囲8マス到着で一旦止まり次ターン搭乗)。');
+        physParts.push('[V1]気球の乗降は同高度の側面8方向のみ可(離れた場所からは周囲8マス到着で一旦止まり次ターン搭乗・宝箱を持ったまま搭乗不可)。');
       }
     }
 
     if (ctx.hasChestContext) {
-      physParts.push('宝箱の開閉・出し入れ・持ち上げは同高度の横4方向かつ宝箱方向dirを正確に指定した時のみ可(真上/真下/斜め不可・出し入れ後に自動で閉まる)。空箱を抱えた間は平地移動・下り・空き地place(target:宝箱)・観察のみ可。');
+      physParts.push('宝箱の開閉・出し入れ・持ち上げは同高度の周囲8方向かつ宝箱方向dirを正確に指定した時のみ可(真上/真下不可・出し入れ後に自動で閉まる・宝箱の中に宝箱は入らない)。空箱を抱えた間は平地移動・下り・[F2]保管庫への入室と預け入れ・空き地place(target:宝箱)・観察のみ可([V1]気球や他建物・掘削は不可)。');
     }
     if (ctx.hasSpringContext) {
       physParts.push('湧き水の飲水・空ボトル水入れ・素手休憩は同高度の周囲8方向＋ブロック内のみ可。');
@@ -659,7 +669,6 @@
     return (best && best.code) ? String(best.code).toUpperCase() : 'C1';
   }
 
-  // #2 訪問済み建物の自動番号補完＋「帰る・帰還」系のシンプル探査表現補正
   function applyVisitedBuildingLabelsAndSimpleTone(text) {
     const AE = window.ActionEngine;
     const aeSt = (AE && AE.state) ? AE.state : null;
@@ -668,23 +677,19 @@
 
     const isVisitedId = (id) => Boolean(visited[id]);
 
-    // 訪問済み [H1]自分の家：番号なし「自分の家」や単独の「家」を自動補完
     if (isVisitedId('home')) {
       const HOME_TOKEN = '__HOME_CODE_LABEL__';
       out = out.replace(/(\[H1\]\s*)?自分の家/gi, HOME_TOKEN);
       out = out.replace(/家(?![族具賃])/g, HOME_TOKEN);
       out = out.split(HOME_TOKEN).join('[H1]自分の家');
     }
-    // 訪問済み [F1]交換所
     if (isVisitedId('exchange')) {
       out = out.replace(/(\[F1\]\s*)?交換所/gi, '[F1]交換所');
     }
-    // 訪問済み [F2]保管庫
     if (isVisitedId('storage')) {
       out = out.replace(/(\[F2\]\s*)?保管庫/gi, '[F2]保管庫');
     }
 
-    // 探査ロボット風のシンプル表現へ統一（「帰る・帰還」を抑える）
     out = out
       .replace(/帰還しよう/g, '戻ろう')
       .replace(/帰還する/g, '戻る')
