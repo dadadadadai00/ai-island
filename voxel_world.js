@@ -1,11 +1,12 @@
 // ============================================================================
-// 【新土台 1/6：voxel_world.js（#4 interiorType共通化・#8 気球向きfacingYaw保存対応）】
+// 【新土台 1/6：voxel_world.js（#7 宝箱同高度周囲8方向化 反映版）】
 // ・唯一の3D空間データ（分割座標 x:-10..14, y:-25..24, z:-10..14 の単一配列：計31,250個）
 // ・[I13]空の水ボトルをカタログへ追加済み
 // ・建物データへ canSleep / interiorType('room' | 'open_basket') / facingYaw を一元定義
 // ・気球・乗り物の乗降共通フラグ化（同高度側面8方向のみ可・上下不可・到着後搭乗）
 // ・未訪問建物用の仮番号([B1]〜[B3])と検索対応
 // ・気球着陸の1分割ブロック間隔チェック(isBalloonLandingForbidden)を建物・宝箱で統一
+// ・宝箱の操作範囲を同高度の周囲8方向(horiz8)へ拡張（既存4方向関数も互換維持）
 // ============================================================================
 (function initVoxelWorld() {
   const VW = window.VoxelWorld = {};
@@ -36,7 +37,7 @@
       GEM:        10, // 互換予約（宝石は宝箱配置へ統一）
       SPRING:     11, // 設置型1×1×1湧き水
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
-      CHEST:      13, // 宝箱グループ（1×1×1・よじ登り＆運搬対応・操作は横4方向）
+      CHEST:      13, // 宝箱グループ（1×1×1・よじ登り＆運搬対応・操作は同高度周囲8方向）
       WET_4:      14  // 地下5段目(y=-21..-25・掘削可能)
     },
     BLOCK_COLOR: {
@@ -243,7 +244,7 @@
         code: 'C1',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent4',
+        accessType: 'horiz8',
         icon: '🧰',
         name: '宝箱',
         layer: 0,
@@ -260,7 +261,7 @@
         code: 'C2',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent4',
+        accessType: 'horiz8',
         icon: '🧰',
         name: '宝箱',
         layer: 1,
@@ -277,7 +278,7 @@
         code: 'C3',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent4',
+        accessType: 'horiz8',
         icon: '🧰',
         name: '宝箱',
         layer: 2,
@@ -294,7 +295,7 @@
         code: 'C4',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent4',
+        accessType: 'horiz8',
         icon: '🧰',
         name: '宝箱',
         layer: 3,
@@ -311,7 +312,7 @@
         code: 'C5',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent4',
+        accessType: 'horiz8',
         icon: '🧰',
         name: '宝箱',
         layer: 4,
@@ -328,7 +329,7 @@
         code: 'C6',
         kind: 'chest',
         group: 'container',
-        accessType: 'adjacent4',
+        accessType: 'horiz8',
         icon: '🧰',
         name: '宝箱',
         layer: 5,
@@ -552,7 +553,7 @@
     };
   }
 
-  // --- 隣接判定（6面＝上下左右前後 ／ 横4面＝同じ高さの前後左右のみ） ---
+  // --- 隣接判定（6面 ／ 横4面 ／ 同高度周囲8面） ---
   function isFaceAdjacent6(ax, ay, az, bx, by, bz) {
     const d = Math.abs(Math.round(ax) - Math.round(bx))
       + Math.abs(Math.round(ay) - Math.round(by))
@@ -565,6 +566,13 @@
     const d = Math.abs(Math.round(ax) - Math.round(bx))
       + Math.abs(Math.round(az) - Math.round(bz));
     return d === 1;
+  }
+
+  function isHorizAdjacent8(ax, ay, az, bx, by, bz) {
+    if (Math.round(ay) !== Math.round(by)) return false;
+    const dx = Math.abs(Math.round(ax) - Math.round(bx));
+    const dz = Math.abs(Math.round(az) - Math.round(bz));
+    return dx <= 1 && dz <= 1 && (dx !== 0 || dz !== 0);
   }
 
   // --- 建物（家・施設・乗り物）の座標・乗降面判定＆移動ヘルパー ---
@@ -739,6 +747,10 @@
     return getChests().filter(c => c && isHorizAdjacent4(x, y, z, c.x, c.y, c.z));
   }
 
+  function findAdjacentChests8(x, y, z) {
+    return getChests().filter(c => c && isHorizAdjacent8(x, y, z, c.x, c.y, c.z));
+  }
+
   function takeChestOut(chestId) {
     if (!chestId || !Array.isArray(VW.chests)) return null;
     const idx = VW.chests.findIndex(c => c && c.id === chestId);
@@ -761,7 +773,7 @@
       code: base.code || DEFAULT_CHEST_CODES[base.id] || `C${VW.chests.length + 1}`,
       kind: String(base.kind || 'chest'),
       group: 'container',
-      accessType: 'adjacent4',
+      accessType: 'horiz8',
       icon: String(base.icon || '🧰'),
       name: '宝箱',
       layer: Number.isFinite(Number(base.layer)) ? Math.round(Number(base.layer)) : 0,
@@ -1209,7 +1221,7 @@
     VW.chests.forEach((c, idx) => {
       if (!c) return;
       c.name = '宝箱';
-      c.accessType = 'adjacent4';
+      c.accessType = 'horiz8';
       ensureChestCode(c, idx);
       c.y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(c.y) || 0)));
       set(c.x, c.y, c.z, B.CHEST);
@@ -1385,7 +1397,7 @@
           code: c.code || DEFAULT_CHEST_CODES[c.id] || `C${idx + 1}`,
           kind: String(c.kind || 'chest'),
           group: 'container',
-          accessType: 'adjacent4',
+          accessType: 'horiz8',
           icon: String(c.icon || '🧰'),
           name: '宝箱',
           layer: Number.isFinite(Number(c.layer)) ? Math.round(Number(c.layer)) : 0,
@@ -1450,6 +1462,7 @@
   VW.getFrontEdgeOffset = getFrontEdgeOffset;
   VW.isFaceAdjacent6 = isFaceAdjacent6;
   VW.isHorizAdjacent4 = isHorizAdjacent4;
+  VW.isHorizAdjacent8 = isHorizAdjacent8;
   VW.getBuildingAt = getBuildingAt;
   VW.isInsideBuilding = isInsideBuilding;
   VW.moveBuildingTo = moveBuildingTo;
@@ -1464,6 +1477,7 @@
   VW.isChestExposed = isChestExposed;
   VW.findAdjacentChests6 = findAdjacentChests6;
   VW.findAdjacentChests4 = findAdjacentChests4;
+  VW.findAdjacentChests8 = findAdjacentChests8;
   VW.takeChestOut = takeChestOut;
   VW.placeChestAt = placeChestAt;
   VW.get = get;
