@@ -1,10 +1,10 @@
 // ============================================================================
-// 【新土台 4/5：world.js（#2 3Dターゲット矢印・#9 回復じりじりUP演出・前半 1/2）】
+// 【新土台 3/4：world.js（#3 距離別モーション・#6 コマンド監査UI・前半 1/2）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
-// ・#2 目的地(青矢印)と気球着陸予定地点(緑矢印＋地面リング)の3D識別表示を追加
-// ・#4 31,250マス空間記憶マップ表示（見たマス＝通常色 / 未確認＝暗霧 ＋ 記憶座標マーカー）
-// ・#5(案1) 地上/地下カメラの「プレイ用 / 制作用」切替＋AI認識対象の3色ゆっくり点滅可視化
-// ・気球target曲線飛行・360度ゴンドラ視点・腕差しポーズ・デバッグ可視化＆手動パッドを維持
+// ・目的地(青矢印)と気球着陸予定地点(緑矢印＋地面リング)の3D識別表示を維持
+// ・#3 遠距離確認・観察・目標切替の「立ったままキョロキョロ(look_far)」ポーズを登録・連動
+// ・#6 右端縦列アイコン用のコマンド監査ON/OFF状態管理と移動到着時の自動再描画連携を追加
+// ・空間記憶マップ・地上/地下制作用カメラ・気球曲線飛行・デバッグ可視化＆手動パッドを維持
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -27,13 +27,36 @@ let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let healthFlashTimer = null;
 
-// --- デバッグ可視化＆手動テストパッドのON/OFF管理（すべてデフォルトOFF） ---
+// --- #3 立ったままキョロキョロ(look_far)ポーズを POSE_TABLE へ安全登録 ---
+function ensureLookFarPoseEntry() {
+  if (typeof POSE_TABLE !== 'undefined' && POSE_TABLE && !POSE_TABLE.look_far) {
+    POSE_TABLE.look_far = {
+      mode: 'look_far',
+      spd: 2.2,
+      bodyX: 0,
+      headX: -0.04,
+      shLX: 0.05,
+      shLZ: 0.08,
+      elLX: -0.18,
+      shRX: 0.05,
+      shRZ: -0.08,
+      elRX: -0.18,
+      hipX: 0,
+      kneeX: 0.04,
+      bounce: 0
+    };
+  }
+}
+ensureLookFarPoseEntry();
+
+// --- デバッグ可視化＆手動テストパッド＆コマンド監査のON/OFF管理（すべてデフォルトOFF） ---
 let fullRangeDebugEnabled     = false;
 let digRangeDebugEnabled      = false;
 let airRangeDebugEnabled      = false;
 let fallArcDebugEnabled       = false;
 let spatialMemoryDebugEnabled = false;
 let debugPadEnabled           = false;
+let commandAuditEnabled       = false;
 
 window.isFullRangeDebugEnabled = function() { return Boolean(fullRangeDebugEnabled); };
 window.setFullRangeDebugEnabled = function(flag) {
@@ -81,6 +104,12 @@ window.setDebugPadEnabled = function(flag) {
   const cb = document.getElementById('setting-debug-manual-pad');
   if (cb && cb.checked !== debugPadEnabled) cb.checked = debugPadEnabled;
   if (typeof syncDebugManualPadVisibility === 'function') syncDebugManualPadVisibility();
+};
+
+window.isCommandAuditEnabled = function() { return Boolean(commandAuditEnabled); };
+window.setCommandAuditEnabled = function(flag) {
+  commandAuditEnabled = Boolean(flag);
+  if (typeof syncCommandAuditVisibility === 'function') syncCommandAuditVisibility();
 };
 
 function isProductionCameraActive() {
@@ -449,6 +478,7 @@ function startNextQueuedStep() {
       scheduleEmotionRevertToNormal(arrival.holdMs, arrival.keepEmotion);
     }
     if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true, true);
+    if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
     cameraDirty = true;
     return false;
   }
@@ -503,13 +533,16 @@ function startNextQueuedStep() {
 
 window.playRobotTurnMotion = function(opts = {}) {
   clearEmotionRevertTimer();
+  ensureLookFarPoseEntry();
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
   const stats = AE ? AE.getBodyStats() : { wRank: 1 };
   const rawPath = Array.isArray(opts.stepPath) ? opts.stepPath : [];
   const rawEmo = String(opts.finalEmotion || 'normal');
   const triggerPoint = Boolean(rawEmo === 'point' || opts.motionHint === 'point' || opts.pointDiscovery);
-  const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[rawEmo]) ? rawEmo : 'normal';
+  const wantLookFar = Boolean(rawEmo === 'look_far' || opts.motionHint === 'look_far');
+  const resolvedEmo = wantLookFar ? 'look_far' : rawEmo;
+  const finalEmotion = (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[resolvedEmo]) ? resolvedEmo : 'normal';
   const holdMs = Number.isFinite(opts.holdMs) ? opts.holdMs : 5000;
   const keepEmotion = Boolean(opts.keepEmotion);
   const onArrival = (typeof opts.onArrival === 'function') ? opts.onArrival : null;
@@ -574,6 +607,7 @@ window.playRobotTurnMotion = function(opts = {}) {
   if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   if (typeof updateReachableRangeVisual === 'function') updateReachableRangeVisual(true, true);
+  if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
   if (onArrival) {
     try { onArrival(); } catch (e) {}
   }
@@ -897,7 +931,6 @@ const rangeTierMats = {
   memFill:    new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.38, depthWrite: false }),
   memWire:    new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.98 }),
   memPillar:  new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.86, depthWrite: false }),
-  // #5 制作用カメラ専用・ゆっくり点滅マテリアル（緑:1ターン到達&アクセスOK / 黄:未達 / 赤:ズレ・透視バグ）
   prodGreenFill:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.45, depthWrite: false }),
   prodGreenWire:  new THREE.LineBasicMaterial({ color: 0x86efac, transparent: true, opacity: 0.95 }),
   prodYellowFill: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.45, depthWrite: false }),
@@ -911,7 +944,7 @@ const rangeVecMid = new THREE.Vector3();
 
 function updateProductionBlinkAnimation(t) {
   if (!isProductionCameraActive()) return;
-  const wave = 0.5 + 0.5 * Math.sin(t * 2.4); // ゆっくり明滅（周期 約2.6秒）
+  const wave = 0.5 + 0.5 * Math.sin(t * 2.4);
   const fillOp = 0.14 + wave * 0.48;
   const wireOp = 0.32 + wave * 0.66;
   rangeTierMats.prodGreenFill.opacity  = fillOp;
@@ -923,7 +956,7 @@ function updateProductionBlinkAnimation(t) {
 }
 
 // ============================================================================
-// 【#2 プレイヤー向け3Dターゲット矢印（目的地＝青矢印 / 気球着陸地点＝緑矢印＋地面リング）】
+// 【プレイヤー向け3Dターゲット矢印（目的地＝青矢印 / 気球着陸地点＝緑矢印＋地面リング）】
 // ============================================================================
 const targetIndicatorGroup = new THREE.Group();
 scene.add(targetIndicatorGroup);
@@ -2051,7 +2084,7 @@ function addSpatialMemoryVisuals(memData) {
   });
 }
 
-// #5 制作用カメラ（地上/地下）：AI認識済み対象を緑/黄/赤の3色でゆっくり点滅表示
+// 制作用カメラ（地上/地下）：AI認識済み対象を緑/黄/赤の3色でゆっくり点滅表示
 function addProductionAuditVisuals(prodData) {
   const VW = window.VoxelWorld;
   if (!VW || !prodData || !Array.isArray(prodData.entries)) return;
@@ -2458,6 +2491,7 @@ function rebuildTerrainAndItems() {
   lastRangeOverlayKey = '';
   updateReachableRangeVisual(true);
   updateDebugManualPadStatus();
+  updateCommandAuditPanel();
   cameraDirty = true;
 }
 
@@ -3001,6 +3035,7 @@ function syncRobot3DPosition(instant = false) {
   }
   applyRobotBulbColor();
   updateDebugManualPadStatus();
+  updateCommandAuditPanel();
   cameraDirty = true;
 }
 
@@ -3226,6 +3261,7 @@ function applyActiveStepRigPose(t, st, traj) {
 }
 
 function updateRobotUnifiedAnimation(t) {
+  ensureLookFarPoseEntry();
   const dt = (lastAnimElapsedTime === null) ? 0.016 : Math.min(0.05, Math.max(0.001, t - lastAnimElapsedTime));
   lastAnimElapsedTime = t;
   updateWaterSplash(dt);
@@ -3316,7 +3352,7 @@ function updateRobotUnifiedAnimation(t) {
 
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
-  const eSpec = getExpressionSpec(emoKey);
+  const eSpec = (typeof getExpressionSpec === 'function' ? getExpressionSpec(emoKey) : null) || { tool: false };
   const effP = getEffectiveParams();
   const powFactor = 0.75 + (Math.min(100, effP.power) / 100) * 0.52;
   const phase = t * p.spd;
@@ -3331,6 +3367,18 @@ function updateRobotUnifiedAnimation(t) {
     bodyRotX = Math.sin(t * 1.1) * 0.025; bodyRotY = sway2 * 0.055; bodyRotZ = sway1 * 0.048;
     headRotX = Math.sin(t * 1.05 + 0.5) * 0.03; headRotY = Math.sin(t * 0.72) * 0.095; headRotZ = -sway1 * 0.042;
     armLDX = sway1 * 0.075; armRDX = -sway1 * 0.075;
+  } else if (p.mode === 'look_far') {
+    // #3 立ったままキョロキョロ（背筋・膝を伸ばしたまま頭と肩を左右へ動かして遠くを見る）
+    const scan = Math.sin(t * 2.2);
+    dy = (Math.sin(t * 2.0) + 1) * 0.004;
+    bodyRotX = 0;
+    bodyRotY = scan * 0.16;
+    bodyRotZ = scan * 0.02;
+    headRotX = -0.04 + Math.sin(t * 1.1) * 0.02;
+    headRotY = scan * 0.52;
+    headRotZ = -scan * 0.04;
+    armLDX = scan * 0.06;
+    armRDX = -scan * 0.06;
   } else if (p.mode === 'jump') {
     dy = absW * p.bounce * powFactor; bodyRotY = Math.sin(phase * 0.5) * 0.18;
     armLDX = wave * 0.25 * powFactor; armRDX = -wave * 0.25 * powFactor; legLDX = wave * 0.30; legRDX = -wave * 0.30;
@@ -3400,8 +3448,8 @@ function updateRobotUnifiedAnimation(t) {
         boxArmLPivot.rotation.set(0.14, 0, 0.14);
         boxArmRPivot.rotation.set(-Math.PI / 2 + Math.sin(t * 4.2) * 0.04, 0, -0.04);
       } else {
-        boxArmLPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armLDX * 0.5) : (p.shLX + armLDX), 0, p.shLZ);
-        boxArmRPivot.rotation.set(p.mode === 'breath' ? (-0.35 + armRDX * 0.5) : (p.shRX + armRDX), 0, p.shRZ + armRDZ);
+        boxArmLPivot.rotation.set((p.mode === 'breath' || p.mode === 'look_far') ? (-0.35 + armLDX * 0.5) : (p.shLX + armLDX), 0, p.shLZ);
+        boxArmRPivot.rotation.set((p.mode === 'breath' || p.mode === 'look_far') ? (-0.35 + armRDX * 0.5) : (p.shRX + armRDX), 0, p.shRZ + armRDZ);
       }
       boxLegLPivot.rotation.set(-1.35, 0, 0); boxLegRPivot.rotation.set(-1.35, 0, 0);
       return;
@@ -3461,7 +3509,7 @@ function updateRobotUnifiedAnimation(t) {
     if (isArmPointing && !carrying) {
       SB.shoulderL.rotation.set(0.14, 0, 0.14); SB.elbowL.rotation.set(-0.24, 0, 0);
       SB.shoulderR.rotation.set(-Math.PI / 2 + Math.sin(t * 4.2) * 0.04, 0, -0.04); SB.elbowR.rotation.set(-0.04, 0, 0);
-    } else if (p.mode === 'breath') {
+    } else if (p.mode === 'breath' || p.mode === 'look_far') {
       SB.shoulderL.rotation.set(-0.35 + armLDX * 0.5, 0, 0.10); SB.elbowL.rotation.set(-0.65, 0, 0);
       SB.shoulderR.rotation.set(-0.35 + armRDX * 0.5, 0, -0.10); SB.elbowR.rotation.set(-0.65, 0, 0);
     } else {
@@ -3509,12 +3557,12 @@ function updateRobotUnifiedAnimation(t) {
 }
 
 // ============================================================================
-// 【カメラ描画制御・#5 地上/地下プレイ用＆制作用選択モーダル・施設タップ】
+// 【カメラ描画制御・地上/地下プレイ用＆制作用選択モーダル・施設タップ】
 // ============================================================================
 let camTheta = Math.PI / 4, camPhi = 0.95, camRadius = 9.8, isDragging = false, prevPointer = { x: 0, y: 0 }, cameraDirty = true;
 let activePointers = new Map();
 let prevPinchDist = null;
-let pendingCameraModalTarget = 'ground'; // 'ground' | 'underground'
+let pendingCameraModalTarget = 'ground';
 
 const facilityRaycaster = new THREE.Raycaster();
 const facilityPointerNdc = new THREE.Vector2();
@@ -3553,7 +3601,6 @@ function ensureCameraModeModalUI() {
     'box-sizing:border-box;'
   ].join('');
 
-  // 右上の閉じるボタンは付けない仕様
   const titleEl = document.createElement('div');
   titleEl.id = 'camera-variant-title';
   titleEl.style.cssText = 'font-size:15px;font-weight:800;text-align:center;color:#0f172a;';
@@ -3885,7 +3932,7 @@ window.triggerHealthDamageFlash = function() {
 };
 
 // ============================================================================
-// 【#9 回復時じりじりUP演出コントローラ（数値とバーを同期して段階表示）】
+// 【回復時じりじりUP演出コントローラ（数値とバーを同期して段階表示）】
 // ============================================================================
 const RECOVERY_GAUGE_KEYS = ['health', 'thirst', 'hunger', 'energy', 'fulfillment'];
 let gaugeVisualOverride = null;
@@ -3975,7 +4022,6 @@ window.animateGaugeRecovery = function(beforeGauges, afterGauges, opts = {}) {
   const riseMs = Number.isFinite(opts.riseMs) ? Math.max(200, Number(opts.riseMs)) : autoRiseMs;
   const afterMs = Number.isFinite(opts.afterMs) ? Math.max(0, Number(opts.afterMs)) : 400;
 
-  // 第1段階：開始前の数値でホールド（モーション＆コメントを先に見せる）
   gaugeVisualOverride = {};
   RECOVERY_GAUGE_KEYS.forEach(k => {
     const bv = Number(beforeGauges[k]);
@@ -4039,7 +4085,6 @@ window.animateGaugeRecovery = function(beforeGauges, afterGauges, opts = {}) {
           gaugeRecoveryRafId = requestAnimationFrame(tick);
         } else {
           gaugeRecoveryRafId = null;
-          // 第3段階：完了後の余韻
           gaugeRecoveryTimerId = setTimeout(() => finishAnim(true), afterMs);
         }
       };
@@ -4122,8 +4167,244 @@ function updateEnvironmentAndUI() {
   updateDebugManualPadStatus();
   if (!isWalkingSteps && !deferRangeVisualUntilArrival) {
     updateReachableRangeVisual(false);
+    updateCommandAuditPanel();
   }
 }
+
+// ============================================================================
+// 【#6 右端縦列アイコン：コマンド監査ON/OFFボタン＆3色一覧パネル＋コピペ】
+// ============================================================================
+let selectedCommandAuditId = '';
+
+function copyTextWithFallback(text) {
+  const str = String(text || '');
+  if (!str) return Promise.resolve(false);
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    return navigator.clipboard.writeText(str).then(() => true).catch(() => fallbackTextareaCopy(str));
+  }
+  return Promise.resolve(fallbackTextareaCopy(str));
+}
+
+function fallbackTextareaCopy(str) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, str.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return Boolean(ok);
+  } catch (e) {
+    return false;
+  }
+}
+
+function ensureCommandAuditUI() {
+  if (!document.getElementById('btn-command-audit')) {
+    const refBtn = document.getElementById('cam-fpv-btn') || document.getElementById('cam-ug-btn') || document.getElementById('diary-btn');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'btn-command-audit';
+    btn.title = '1ターン実行可能コマンド監査 (ON/OFF)';
+    btn.textContent = '📋';
+
+    if (refBtn && refBtn.parentElement) {
+      const baseClasses = Array.from(refBtn.classList).filter(c => c !== 'cam-active');
+      if (baseClasses.length) btn.className = baseClasses.join(' ');
+      refBtn.parentElement.appendChild(btn);
+    } else {
+      btn.style.cssText = 'position:fixed;right:12px;top:378px;z-index:1150;width:44px;height:44px;border-radius:50%;border:2px solid #cbd5e1;background:rgba(255,255,255,0.92);font-size:20px;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.25);';
+      document.body.appendChild(btn);
+    }
+
+    btn.onclick = () => {
+      const next = !commandAuditEnabled;
+      window.setCommandAuditEnabled(next);
+      if (typeof showToast === 'function') {
+        showToast(next ? '📋 コマンド監査 ON（緑:正常 / 黄:注意 / 赤:バグ）' : '📋 コマンド監査 OFF');
+      }
+    };
+  }
+
+  if (!document.getElementById('command-audit-panel')) {
+    const panel = document.createElement('div');
+    panel.id = 'command-audit-panel';
+    panel.style.cssText = [
+      'display:none;',
+      'position:fixed;',
+      'left:10px;',
+      'top:138px;',
+      'z-index:1250;',
+      'width:min(256px, calc(100vw - 74px));',
+      'max-height:52vh;',
+      'background:rgba(15,23,42,0.90);',
+      'color:#f8fafc;',
+      'border:1px solid rgba(125,211,252,0.55);',
+      'border-radius:12px;',
+      'backdrop-filter:blur(6px);',
+      'box-shadow:0 10px 28px rgba(0,0,0,0.38);',
+      'font-family:sans-serif;',
+      'overflow:hidden;',
+      'flex-direction:column;',
+      'box-sizing:border-box;'
+    ].join('');
+
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;background:rgba(30,41,59,0.92);border-bottom:1px solid rgba(148,163,184,0.28);';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;';
+    const titleTxt = document.createElement('div');
+    titleTxt.textContent = '📋 実行可能コマンド監査';
+    titleTxt.style.cssText = 'font-size:11.5px;font-weight:800;color:#e0f2fe;';
+    const countsTxt = document.createElement('div');
+    countsTxt.id = 'command-audit-counts';
+    countsTxt.style.cssText = 'font-size:10.5px;font-weight:700;color:#cbd5e1;';
+    countsTxt.textContent = '🟢0 🟡0 🔴0';
+    titleWrap.append(titleTxt, countsTxt);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:6px;width:24px;height:24px;font-size:14px;font-weight:700;cursor:pointer;flex-shrink:0;';
+    closeBtn.onclick = () => window.setCommandAuditEnabled(false);
+    header.append(titleWrap, closeBtn);
+
+    const listWrap = document.createElement('div');
+    listWrap.id = 'command-audit-list';
+    listWrap.style.cssText = 'overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:4px;max-height:28vh;';
+
+    const reasonBox = document.createElement('div');
+    reasonBox.id = 'command-audit-reason';
+    reasonBox.style.cssText = 'padding:6px 8px;background:rgba(2,6,23,0.68);border-top:1px solid rgba(148,163,184,0.25);font-size:10.5px;line-height:1.4;color:#e2e8f0;word-break:break-word;';
+    reasonBox.textContent = '項目をタップすると判定理由を表示します';
+
+    const footer = document.createElement('div');
+    footer.style.cssText = 'padding:6px 8px 8px;border-top:1px solid rgba(148,163,184,0.25);background:rgba(15,23,42,0.95);';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.id = 'command-audit-copy-btn';
+    copyBtn.textContent = '📋 原因追求レポートをコピペ';
+    copyBtn.style.cssText = 'width:100%;padding:8px 6px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:11.5px;font-weight:700;cursor:pointer;';
+    copyBtn.onclick = () => {
+      const AE = window.ActionEngine;
+      if (!AE || typeof AE.buildCommandAuditCopyText !== 'function') {
+        if (typeof showToast === 'function') showToast('⚠️ コマンド監査データがありません');
+        return;
+      }
+      const txt = AE.buildCommandAuditCopyText();
+      copyTextWithFallback(txt).then(ok => {
+        if (typeof showToast === 'function') {
+          showToast(ok ? '📋 コマンド監査レポートをコピーしました' : '⚠️ コピーに失敗しました');
+        }
+      });
+    };
+    footer.appendChild(copyBtn);
+
+    panel.append(header, listWrap, reasonBox, footer);
+    document.body.appendChild(panel);
+  }
+}
+
+function syncCommandAuditVisibility() {
+  ensureCommandAuditUI();
+  const btn = document.getElementById('btn-command-audit');
+  if (btn) {
+    btn.classList.toggle('cam-active', commandAuditEnabled);
+    btn.style.boxShadow = commandAuditEnabled ? '0 0 0 2.5px #38bdf8, 0 4px 12px rgba(0,0,0,0.28)' : '';
+  }
+  const panel = document.getElementById('command-audit-panel');
+  if (panel) {
+    panel.style.display = commandAuditEnabled ? 'flex' : 'none';
+  }
+  if (commandAuditEnabled) {
+    updateCommandAuditPanel();
+  }
+}
+
+function updateCommandAuditPanel() {
+  if (!commandAuditEnabled) return;
+  ensureCommandAuditUI();
+  const AE = window.ActionEngine;
+  const countsEl = document.getElementById('command-audit-counts');
+  const listEl = document.getElementById('command-audit-list');
+  const reasonEl = document.getElementById('command-audit-reason');
+  if (!countsEl || !listEl || !reasonEl || !AE || typeof AE.getCommandAuditData !== 'function') return;
+
+  const data = AE.getCommandAuditData();
+  const c = data.counts || { green: 0, yellow: 0, red: 0, total: 0 };
+  countsEl.textContent = `🟢${c.green} 🟡${c.yellow} 🔴${c.red}（計${c.total}件）`;
+
+  listEl.innerHTML = '';
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:11px;color:#94a3b8;padding:6px 2px;';
+    empty.textContent = '現在1ターン実行可能なコマンドがありません';
+    listEl.appendChild(empty);
+    reasonEl.textContent = '実行可能なコマンドがありません';
+    return;
+  }
+
+  const foundSelected = items.find(it => it.id === selectedCommandAuditId);
+  if (!foundSelected) {
+    const firstIssue = items.find(it => it.status === 'red') || items.find(it => it.status === 'yellow') || items[0];
+    selectedCommandAuditId = firstIssue ? firstIssue.id : '';
+  }
+
+  const styleByStatus = {
+    green:  { dot: '🟢', bg: 'rgba(34,197,94,0.16)',  border: 'rgba(74,222,128,0.55)',  tag: '正常' },
+    yellow: { dot: '🟡', bg: 'rgba(250,204,21,0.18)', border: 'rgba(250,204,21,0.65)',  tag: '注意' },
+    red:    { dot: '🔴', bg: 'rgba(239,68,68,0.24)',  border: 'rgba(248,113,113,0.85)', tag: 'バグ' }
+  };
+
+  items.forEach(it => {
+    const st = styleByStatus[it.status] || styleByStatus.green;
+    const isSel = (it.id === selectedCommandAuditId);
+    const rowBtn = document.createElement('button');
+    rowBtn.type = 'button';
+    rowBtn.style.cssText = [
+      'width:100%;',
+      'display:flex;',
+      'align-items:center;',
+      'justify-content:space-between;',
+      'gap:6px;',
+      'padding:5px 7px;',
+      `background:${st.bg};`,
+      `border:${isSel ? '2px' : '1px'} solid ${isSel ? '#ffffff' : st.border};`,
+      'border-radius:8px;',
+      'color:#f8fafc;',
+      'font-size:11px;',
+      'font-weight:700;',
+      'text-align:left;',
+      'cursor:pointer;',
+      'box-sizing:border-box;'
+    ].join('');
+
+    const leftSpan = document.createElement('span');
+    leftSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    leftSpan.textContent = `${st.dot} ${it.label}`;
+
+    const rightSpan = document.createElement('span');
+    rightSpan.style.cssText = 'font-size:10px;opacity:0.9;flex-shrink:0;';
+    rightSpan.textContent = st.tag;
+
+    rowBtn.append(leftSpan, rightSpan);
+    rowBtn.onclick = () => {
+      selectedCommandAuditId = it.id;
+      updateCommandAuditPanel();
+    };
+    listEl.appendChild(rowBtn);
+  });
+
+  const activeItem = items.find(it => it.id === selectedCommandAuditId) || items[0];
+  reasonEl.textContent = activeItem ? `[${activeItem.id}] ${activeItem.reason}` : '項目をタップすると判定理由を表示します';
+}
+window.updateCommandAuditPanel = updateCommandAuditPanel;
 
 // ============================================================================
 // 【設定ページのデバッグ可視化6種＋手動操作パッド（すべてデフォルトOFF）】
@@ -4341,6 +4622,7 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   updateEnvironmentAndUI();
   updateReachableRangeVisual(true, true);
   updateDebugManualPadStatus();
+  updateCommandAuditPanel();
 
   if (toastMsg && typeof showToast === 'function') {
     showToast(toastMsg);
@@ -4389,12 +4671,13 @@ function runDebugManualCommand(cmd) {
   ));
   const hasSteps = Boolean(res && Array.isArray(res.stepPath) && res.stepPath.length > 0);
   const isPointMotion = Boolean(res && (res.motionHint === 'point' || res.pointDiscovery));
+  const isLookFarMotion = Boolean(res && res.motionHint === 'look_far');
   if (hasSteps) deferRangeVisualUntilArrival = true;
   rebuildTerrainAndItems();
   if (hasSteps && typeof window.playRobotTurnMotion === 'function') {
     window.playRobotTurnMotion({
       stepPath: res.stepPath,
-      finalEmotion: 'normal',
+      finalEmotion: isLookFarMotion ? 'look_far' : 'normal',
       motionHint: res.motionHint || 'normal',
       pointDiscovery: res.pointDiscovery || null,
       holdMs: 1200
@@ -4407,11 +4690,14 @@ function runDebugManualCommand(cmd) {
       if (res.pointDiscovery && typeof showRobotSpeechBubble === 'function') {
         showRobotSpeechBubble(`✨ ${res.pointDiscovery.discoverWord} ${res.pointDiscovery.label}`, 2600);
       }
+    } else if (isLookFarMotion && typeof window.playRobotTurnMotion === 'function') {
+      window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'look_far', motionHint: 'look_far', holdMs: 2200 });
     }
     updateReachableRangeVisual(true, true);
   }
   updateEnvironmentAndUI();
   updateDebugManualPadStatus();
+  updateCommandAuditPanel();
   if (typeof showToast === 'function' && res && res.actionLabel) {
     const rawNote = (res.rawFallDamage && res.rawFallDamage > 0) ? ` [仮ダメ:${res.rawFallDamage}]` : '';
     showToast(`${res.actionLabel}${rawNote}`);
@@ -4551,7 +4837,7 @@ function syncDebugManualPadVisibility() {
   if (debugPadEnabled) updateDebugManualPadStatus();
 }
 
-// --- #5(案1) カメラボタン操作：未選択時は選択小窓、同カメラ再押下で追従復帰 ---
+// --- カメラボタン操作：未選択時は選択小窓、同カメラ再押下で追従復帰 ---
 document.getElementById('cam-ground-btn').onclick = () => {
   if (manualCameraMode === 'ground') {
     applyCameraModeSelection(null, 'play');
@@ -4715,6 +5001,7 @@ if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 ensureCameraModeModalUI();
 ensureDebugSettingsUI();
 ensureDebugManualPadUI();
+ensureCommandAuditUI();
 
 if (window.ActionEngine && typeof window.ActionEngine.loadState === 'function') {
   window.ActionEngine.loadState();
