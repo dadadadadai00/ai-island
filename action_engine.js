@@ -1,10 +1,10 @@
 // ============================================================================
-// 【新土台 2/2：action_engine.js（#1〜#6 意図3分岐・ルール1ターン習得・検算リセット 統合版・1/3）】
-// ・#1 建物/気球の入口・搭乗時の意図3分岐＋将来の敵/お化け用 getNearbyThreats() 土台
-// ・#2(案A) 施設・気球のルール習得を入室後 interact の1ターン消費へ統一
-// ・#3 退室などの一時目標(goalTarget:なし)と達成済み観察目標の居座りバグを修正
-// ・#4 入出庫検算を毎ターンリセットし、別ターンでの想定外アイテム増減のみ🔴異常を検知
-// ・#5 気球内の観察は浮上後(高さ1以上)限定へ変更（接地中は浮上を誘導）
+// 【新土台 3/3：action_engine.js（#1空中降車禁止・#3ルール一覧・#4空間記憶優先度・#5常時18方向 統合版・1/3）】
+// ・#1(案A) 気球の空中飛び降り物理禁止（接地中または同高度の足場がある側面のみ降車可）
+// ・#2 探査ロボット風のシンプル表現へ整合
+// ・#3 日記帳「今の状態」タブ用 getLearnedRulesList() 追加（記憶削除に完全連動）
+// ・#4 視界外 [空間記憶] 6件枠に優先順位（①建物・気球 → ②湧き水・宝箱 → ③地面置きアイテム）を設定
+// ・#5(案2) 足元と隣を常時18方向化し、斜め下/斜め上のdig対応＆徒歩moveの安全フォールバックを実装
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -75,6 +75,33 @@
     empty_water_bottle: { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル', tags: ['持てる', '置ける', '投げられる', '保管できる'] }
   };
 
+  // --- #3 日記帳「今の状態」タブ向け：AIが実際に習得しているルール一覧（記憶削除に完全連動） ---
+  const LEARNED_RULE_CATALOG = [
+    { id: 'home',     label: '[H1]自分の家', summary: '5ターン眠って体力・元気・充実を各+25回復' },
+    { id: 'exchange', label: '[F1]交換所',   summary: '土×5で水・おにぎり、宝石×1で湧き水と交換' },
+    { id: 'storage',  label: '[F2]保管庫',   summary: '持ち物をまとめて預け入れ・取り出し' },
+    { id: 'balloon',  label: '[V1]気球',     summary: '目的地上空へ飛行・降下着陸・足場のある側面から降車' }
+  ];
+
+  function getLearnedRulesList() {
+    const learned = (AE.state && AE.state.learnedFacilities && typeof AE.state.learnedFacilities === 'object')
+      ? AE.state.learnedFacilities
+      : {};
+    const VW = window.VoxelWorld;
+    const items = [];
+    LEARNED_RULE_CATALOG.forEach(entry => {
+      if (!learned[entry.id]) return;
+      let summary = entry.summary;
+      if (entry.id === 'exchange' && VW && Array.isArray(VW.BUILDINGS)) {
+        const ex = VW.BUILDINGS.find(b => b && b.id === 'exchange');
+        const need = (ex && ex.needSoil) ? ex.needSoil : 5;
+        summary = `土×${need}で水・おにぎり、宝石×1で湧き水と交換`;
+      }
+      items.push({ id: entry.id, label: entry.label, summary });
+    });
+    return { items, total: LEARNED_RULE_CATALOG.length };
+  }
+
   // --- 未訪問建物の大分類化・訪問後昇格＆ルール習得判定ヘルパー ---
   function isBuildingVisited(b) {
     if (!b) return false;
@@ -83,7 +110,6 @@
     return Boolean(vis[b.id]);
   }
 
-  // #2(案A) ルール習得済みかどうか（入室だけでは false、室内/気球内で interact して初めて true）
   function isFacilityRuleLearned(bldOrId) {
     const id = (typeof bldOrId === 'string') ? bldOrId : (bldOrId && bldOrId.id ? bldOrId.id : '');
     if (!id) return true;
@@ -133,7 +159,7 @@
     return (withCode && ch.code) ? `[${ch.code}]宝箱` : '宝箱';
   }
 
-  // --- #1 将来の敵・お化け等の緊急脅威検知土台（平時は空配列＝トークン消費ゼロ） ---
+  // --- 将来の敵・お化け等の緊急脅威検知土台（平時は空配列＝トークン消費ゼロ） ---
   function getNearbyThreats(posOverride = null, rotYOverride = null) {
     const VW = window.VoxelWorld;
     const rawList = [];
@@ -192,6 +218,7 @@
   };
 
   const HORIZ_REL_DIRS_8 = ['前', '右前', '右', '右後', '後', '左後', '左', '左前'];
+  const CARDINAL_REL_DIRS_4 = ['前', '右', '後', '左'];
   const HORIZ_WORLD_DIRS_8 = [
     { key: 'N',  dx:  0, dz: -1 },
     { key: 'NE', dx:  1, dz: -1 },
@@ -219,7 +246,7 @@
   };
 
   // ==========================================================================
-  // 【#3 目標維持システム（一時目標居座り防止・観察目標自動クリア対応）】
+  // 【目標維持システム（一時目標居座り防止・観察目標自動クリア対応）】
   // ==========================================================================
   let pendingGoalDecision = null;
 
@@ -285,7 +312,6 @@
     AE.state.currentGoalTarget = '';
   }
 
-  // #3 goalTargetが「なし」の一時目標は次ターンへ居座らせずクリアし、新対象切替時は古い退室文言を自動補正する
   function setCurrentGoal(goalText, goalTarget) {
     if (!AE.state) return;
     const gTgt = String(goalTarget || '').trim();
@@ -734,7 +760,6 @@
     return (ch && isChestVisibleExposed(ch)) ? ch : null;
   }
 
-  // #2(案A) 入室・搭乗時は「訪問・空間記憶」のみ登録し、ルール習得(learnedFacilities)は室内interactの1ターンで行う
   function markFacilityLearnedOnEnter(bld) {
     if (!bld || !bld.id) return;
     if (!AE.state.confirmedFacilities) AE.state.confirmedFacilities = {};
@@ -764,7 +789,6 @@
     });
   }
 
-  // #2(案A) 室内・気球内で初めて interact した時に1ターン消費してルールを習得する
   function learnFacilityRuleByInteract(bld) {
     if (!bld || !bld.id) return null;
     if (!AE.state.learnedFacilities) AE.state.learnedFacilities = {};
@@ -784,8 +808,8 @@
     let memo = `${lbl}の使い方を覚えた`;
     let desc = `${lbl}の中を調べてルールを覚えた！`;
     if (bld.id === 'balloon') {
-      memo = '気球はtarget指定で目的地上空へ飛んで空中待機し、下や斜め下で安全に着陸、側面8方向から降りられる';
-      desc = `${lbl}の操縦の仕組みを調べてルールを覚えた！（target指定で目的地上空へ飛行・下や斜め下で着陸・空き側面へtarget:降りるで降車）`;
+      memo = '気球はtarget指定で目的地上空へ飛んで空中待機し、下や斜め下で安全に着陸、足場のある側面8方向から降りられる';
+      desc = `${lbl}の操縦の仕組みを調べてルールを覚えた！（target指定で目的地上空へ飛行・下や斜め下で着陸・着陸後に空き側面へtarget:降りるで降車）`;
     } else if (bld.canSleep) {
       memo = `${lbl}の中ではsleepで5ターン眠って体力・元気・充実を各+25回復できる`;
       desc = `${lbl}の中を調べてルールを覚えた！（ここではsleepで5ターン眠って体力・元気・充実を各+25回復できる）`;
@@ -1210,7 +1234,7 @@
   }
 
   // ==========================================================================
-  // 【#4 土台ベース共通入出庫検算フック（毎ターンリセット＆想定外増減🔴検知）】
+  // 【土台ベース共通入出庫検算フック（毎ターンリセット＆想定外増減🔴検知）】
   // ==========================================================================
   function verifyApiTextSync(containerType, containerObj) {
     try {
@@ -1356,9 +1380,8 @@
     return audit;
   }
 
-  // #4 入出庫以外の行動（移動・観察・確認・睡眠・遊び・目標切替等）で持ち物/保管庫が勝手に増減していたら🔴異常を立てる
   function auditUnexpectedInventoryDelta(actionName, bagBefore, storageBefore, posNow) {
-    if (AE.state.lastTransferAudit) return; // このターンすでに正規の入出庫検算が記録済み
+    if (AE.state.lastTransferAudit) return;
     const nonInventoryActions = ['move', 'point', 'posture', 'push', 'play', 'sleep'];
     if (!nonInventoryActions.includes(actionName)) return;
 
@@ -1530,6 +1553,7 @@
     }
     syncRobotFlags();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    if (typeof window.renderLearnedRulesList === 'function') window.renderLearnedRulesList();
   }
 
   function saveState() {
@@ -1541,6 +1565,7 @@
       else if (typeof localStorage !== 'undefined') localStorage.setItem(CONST.STORAGE_KEY, json);
     } catch (e) {}
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    if (typeof window.renderLearnedRulesList === 'function') window.renderLearnedRulesList();
   }
 
   function loadState() {
@@ -1560,6 +1585,7 @@
     }
     syncRobotFlags();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    if (typeof window.renderLearnedRulesList === 'function') window.renderLearnedRulesList();
   }
 
   function resetState() {
@@ -1765,15 +1791,22 @@
     return Boolean(VW.isDiggable(x, y, z) && isCellExposedForDig(x, y, z));
   }
 
+  // #5(案2) 純粋な真下(dx=0,dz=0,dy<0)のみ不可。斜め下(前下等)と斜め上(前上等)は隣1マスの上下を判定
   function canDigSoilInDirection(pos, dx, dz, dy) {
     const VW = window.VoxelWorld;
     if (!VW) return false;
-    if (dy < 0) return false;
-    if (dy > 0) return isDiggableSoilCell(pos.x, pos.y + 1, pos.z);
+    if (dy < 0 && dx === 0 && dz === 0) return false;
+    if (dy > 0 && dx === 0 && dz === 0) return isDiggableSoilCell(pos.x, pos.y + 1, pos.z);
     if (dx === 0 && dz === 0) return false;
     const tx = pos.x + dx;
     const tz = pos.z + dz;
     if (!VW.isLandXZ(tx, tz)) return false;
+    if (dy < 0) {
+      return isDiggableSoilCell(tx, pos.y - 1, tz);
+    }
+    if (dy > 0) {
+      return isDiggableSoilCell(tx, pos.y + 1, tz);
+    }
     if (AE.state.inWater) {
       return isDiggableSoilCell(tx, pos.y + 1, tz) || isDiggableSoilCell(tx, pos.y, tz);
     }
@@ -1912,34 +1945,44 @@
     return false;
   }
 
+  // #1(案A) 気球からの降車は「接地中」または「降りる先の足元に同じ高さの足場がある側面」のみ許可
   function canExitBuildingStep(curX, curY, curZ, nextX, nextZ) {
     const VW = window.VoxelWorld;
-    if (!VW) return { ok: false, isDiagonal: false, blockedOuter: false };
+    if (!VW) return { ok: false, isDiagonal: false, blockedOuter: false, midAirExitBlocked: false };
     const dx = nextX - curX;
     const dz = nextZ - curZ;
     if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || (dx === 0 && dz === 0)) {
-      return { ok: false, isDiagonal: false, blockedOuter: false };
+      return { ok: false, isDiagonal: false, blockedOuter: false, midAirExitBlocked: false };
     }
     const bld = VW.getBuildingAt(curX, curY, curZ);
     const isHoriz8Exit = Boolean(bld && bld.exitFaces === 'horiz8');
     const isDiag = (dx !== 0 && dz !== 0);
 
     if (!isHoriz8Exit && isDiag) {
-      return { ok: false, isDiagonal: true, blockedOuter: false };
+      return { ok: false, isDiagonal: true, blockedOuter: false, midAirExitBlocked: false };
     }
     if (!VW.canExitBuildingTo(curX, curY, curZ, nextX, curY, nextZ)) {
-      return { ok: false, isDiagonal: isDiag, blockedOuter: false };
+      return { ok: false, isDiagonal: isDiag, blockedOuter: false, midAirExitBlocked: false };
     }
-    if (VW.isWaterfallXZ(nextX, nextZ)) return { ok: false, isDiagonal: isDiag, blockedOuter: true };
+    if (VW.isWaterfallXZ(nextX, nextZ)) return { ok: false, isDiagonal: isDiag, blockedOuter: true, midAirExitBlocked: false };
     if (!VW.isSeaXZ(nextX, nextZ) && VW.isSolid(nextX, curY, nextZ)) {
-      return { ok: false, isDiagonal: isDiag, blockedOuter: true };
+      return { ok: false, isDiagonal: isDiag, blockedOuter: true, midAirExitBlocked: false };
     }
     if (isDiag && isHoriz8Exit) {
       const b1 = !VW.isSeaXZ(nextX, curZ) && VW.isSolid(nextX, curY, curZ);
       const b2 = !VW.isSeaXZ(curX, nextZ) && VW.isSolid(curX, curY, nextZ);
-      if (b1 && b2) return { ok: false, isDiagonal: true, blockedOuter: true };
+      if (b1 && b2) return { ok: false, isDiagonal: true, blockedOuter: true, midAirExitBlocked: false };
     }
-    return { ok: true, isDiagonal: isDiag, blockedOuter: false };
+    if (bld && bld.id === 'balloon') {
+      const isGrounded = !VW.inBounds(curX, curY - 1, curZ) || VW.isSolid(curX, curY - 1, curZ);
+      const nextHasSameHeightFloor = !VW.isSeaXZ(nextX, nextZ)
+        && VW.inBounds(nextX, curY - 1, nextZ)
+        && VW.isSolid(nextX, curY - 1, nextZ);
+      if (!isGrounded && !nextHasSameHeightFloor) {
+        return { ok: false, isDiagonal: isDiag, blockedOuter: false, midAirExitBlocked: true };
+      }
+    }
+    return { ok: true, isDiagonal: isDiag, blockedOuter: false, midAirExitBlocked: false };
   }
 
   function getAvailableBuildingExitRels(pos, rotY) {
@@ -2315,7 +2358,7 @@
   }
 
   // ==========================================================================
-  // 【対象ごとの5パターン選択肢生成（#1意図3分岐・#2案A未習得時・#5気球浮上後観察）】
+  // 【対象ごとの5パターン選択肢生成（#1案A空中降車除外・#2探査表現）】
   // ==========================================================================
   function getContextualOptionSets() {
     const VW = window.VoxelWorld;
@@ -2402,8 +2445,8 @@
       const isUnder = pos.y < 0;
       const digChoice = diggableRel
         ? (isUnder
-          ? `①周囲8マスの(土)を掘ってさらに深く・広くする(dig / 例:dir:${diggableRel})`
-          : `①周囲8マスの(土)から好きな方向を掘る(dig / 例:dir:${diggableRel})`)
+          ? `①周囲8マス・斜め下の(土)を掘ってさらに深く・広くする(dig / 例:dir:${diggableRel})`
+          : `①周囲8マス・斜め下の(土)から好きな方向を掘る(dig / 例:dir:${diggableRel})`)
         : '①掘れる土を探して別の場所へ移動する(move)';
       const secondOpt = lowerStepRel
         ? `②${lowerStepRel}の1段低い穴へ降りて下層を掘る(move / dir:${lowerStepRel} / n:1)`
@@ -2436,7 +2479,6 @@
       const bldLbl = formatBldLabel(insideBld, true, true);
       const ruleLearned = isFacilityRuleLearned(insideBld);
 
-      // #2(案A) ルール未習得の初回入室／初搭乗時は細かい機能を伏せ、interactで1ターンかけて調べる選択肢①を出す
       if (!ruleLearned) {
         if (insideBld.id === 'balloon') {
           const exitListUn = exits.allExits;
@@ -2486,12 +2528,12 @@
         const goalChebXZ = goalCoord ? Math.max(Math.abs(pos.x - goalCoord.x), Math.abs(pos.z - goalCoord.z)) : 999;
         const goalDy = goalCoord ? (pos.y - goalCoord.y) : 0;
 
+        // #1(案A) canExitBuildingStep で空中飛び降りが除外済のため、足場がある時だけ exitList に側面が入る
         const exitList = exits.allExits;
-        const bestExitRel = findBestBalloonExitRel(pos, rotY, goalCoord ? goalCoord.x : null, goalCoord ? goalCoord.z : null) || exitList[0] || '前';
+        const bestExitRel = findBestBalloonExitRel(pos, rotY, goalCoord ? goalCoord.x : null, goalCoord ? goalCoord.z : null) || exitList[0] || '';
         const exitDesc = exitList.length === 8 ? '側面8方向すべて' : exitList.join('・');
         const keepGoalMemo = hasActiveGoal ? ` ※goalTargetは${curGoalTargetRaw}のまま維持` : '';
 
-        // #5 接地中(高さ0)は「その場で観察」を出さず「上へ浮上して空から見わたす」へ誘導
         if (grounded && activeGoalObj && goalCoord && goalChebXZ <= 3 && Math.abs(goalDy) <= 1 && exitList.length > 0) {
           sets.push({
             subject: `${bldLbl}の中(接地中・${goalDisp}は気球の限界位置／降りて歩く必要あり)`,
@@ -2513,23 +2555,33 @@
           } else {
             landOpt1 = '①着陸できる空き地の上空へ水平移動する(move / 水平の空きdir / n:1〜3)';
           }
-          const exitChoiceAir = exitList.length > 0
-            ? `③空いている側面(${exitDesc})へ気球から降りる(move / dir:${bestExitRel} / target:降りる)`
-            : '③このまま空の上からまわりを見わたす(posture / target:観察)';
+          // #1(案A) 空中で同高度の足場がある側面のみ降車可。足場がなければ降車を一切勧めない
+          const opt3Air = exitList.length > 0
+            ? `③同じ高さの足場がある側面(${exitDesc})へ気球から降りる(move / dir:${bestExitRel} / target:降りる${keepGoalMemo})`
+            : `③別の目的地の上空へ飛ぶ(move / target:建物や宝箱の番号)`;
           sets.push({
-            subject: `${bldLbl}の中(空中待機中・${goalDisp}の上空付近／降下して着陸可)`,
+            subject: `${bldLbl}の中(空中待機中・${goalDisp}の上空付近／着陸してから降りる)`,
             options: [
               landOpt1,
               `②このまま別の場所へ空を飛ぶ(move / 水平・上下・斜め上下のdirとn:1〜${bMax})`,
-              exitChoiceAir,
+              opt3Air,
               '④空の上から島のまわりを見わたす(posture / target:観察)',
               `⑤${makeDietOrAlt(false)}`
             ]
           });
         } else {
-          const exitChoice = exitList.length > 0
-            ? `③空いている側面(${exitDesc})へ気球から降りる(move / dir:${bestExitRel} / target:降りる${keepGoalMemo})`
-            : '③周囲が塞がっているため上へ浮上してから降りる(move / dir:上 / n:1)';
+          // #1(案A) 空中(足場なし)では降りる選択肢を出さず着陸へ誘導
+          let opt3General;
+          if (exitList.length > 0) {
+            opt3General = `③空いている側面(${exitDesc})へ気球から降りる(move / dir:${bestExitRel} / target:降りる${keepGoalMemo})`;
+          } else if (grounded) {
+            opt3General = '③周囲が塞がっているため上へ浮上してから降りる(move / dir:上 / n:1)';
+          } else {
+            const safeLandGen = findBestBalloonLandAction(pos, rotY, null, null);
+            opt3General = safeLandGen
+              ? `③安全に着陸するため${safeLandGen.rel}へ降下する(move / dir:${safeLandGen.rel} / n:${safeLandGen.n})`
+              : '③着陸できる空き地の上空へ水平移動する(move / 水平の空きdir / n:1〜3)';
+          }
 
           let flyOpt1;
           if (grounded) {
@@ -2555,11 +2607,11 @@
             : `⑤${makeDietOrAlt(false)}`;
 
           sets.push({
-            subject: `${bldLbl}の中(${grounded ? '接地中・水平移動不可／まず浮上か降車' : '空中浮遊中'})`,
+            subject: `${bldLbl}の中(${grounded ? '接地中・水平移動不可／まず浮上か降車' : '空中浮遊中・着陸してから降りる'})`,
             options: [
               flyOpt1,
               flyOpt2,
-              exitChoice,
+              opt3General,
               opt4,
               opt5
             ]
@@ -2726,7 +2778,7 @@
             ? `①宝箱の中に${samplePutName}を入れる(place / dir:${chDir} / target:宝箱へ${samplePutName})`
             : '①別の場所へ移動して探索する(move)';
           const digOpt = diggableRel
-            ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})`
+            ? `④周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${diggableRel})`
             : '④まわりを見わたす(posture / target:観察)';
           sets.push({
             subject: `${chDir}の空の${formatChestCodeTag(ch, true)}(開)`,
@@ -2740,7 +2792,7 @@
           });
         } else if (!ch.opened && ch.inspected && loot.length === 0) {
           const digOpt = diggableRel
-            ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})`
+            ? `④周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${diggableRel})`
             : '④まわりを見わたす(posture / target:観察)';
           sets.push({
             subject: `${chDir}の空の${formatChestCodeTag(ch, true)}(閉)`,
@@ -2759,14 +2811,13 @@
               `①蓋を開けて中身を見る(interact / dir:${chDir})`,
               `②宝箱の上へよじ登る(move / dir:${chDir} / n:1)`,
               '③別の場所へ移動して探索する(move)',
-              diggableRel ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})` : '④まわりを見わたす(posture / target:観察)',
+              diggableRel ? `④周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${diggableRel})` : '④まわりを見わたす(posture / target:観察)',
               `⑤${makeRestOrAlt(false, false)}`
             ]
           });
         }
       }
 
-      // #1 建物・気球の入口前：緊急避難／フェーズ1初回調査／フェーズ2利用 ＋ 外から慎重観察 の3分岐
       if (Array.isArray(VW.BUILDINGS) && sets.length < 2) {
         const doorBld = VW.BUILDINGS.find(b => b && !b.fallenOut && (
           VW.isAtBuildingEntrance(pos.x, pos.y, pos.z, b)
@@ -2782,7 +2833,7 @@
           const bldLbl = formatBldLabel(doorBld, true, true);
           const shortName = getBuildingDisplayInfo(doorBld).name;
           const digOrStepOpt = diggableRel
-            ? `周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})`
+            ? `周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${diggableRel})`
             : (lowerStepRel
               ? `${lowerStepRel}の1段低い穴へ降りて下層を掘る(move / dir:${lowerStepRel} / n:1)`
               : `外から${shortName}のようすをみる(posture / dir:${dRel} / target:観察)`);
@@ -2848,7 +2899,7 @@
             `①書かれた文字を読む(interact / dir:${sRel})`,
             `②板のようすをみる(posture / dir:${sRel} / target:観察)`,
             '③読まずに別の場所へ移動する(move)',
-            diggableRel ? `④周囲8マスの(土)を掘る(dig / 例:dir:${diggableRel})` : '④別の方向へ移動する(move)',
+            diggableRel ? `④周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${diggableRel})` : '④別の方向へ移動する(move)',
             '⑤近くで遊ぶ(play)'
           ]
         });
@@ -2867,10 +2918,25 @@
       const itemPriority = ['empty_water_bottle', 'seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'stone', 'wood', 'oil', 'grass'];
       const heldIds = itemPriority.filter(id => (bagMap[id] || 0) > 0);
       const exitsIn = insideBld ? getAvailableBuildingExitRels(pos, rotY) : null;
-      const exitRelIn = (exitsIn && exitsIn.allExits[0]) || '前';
-      const balloonExitCmd = `気球の外へ降りる(move / dir:${exitRelIn} / target:降りる)`;
+      const canExitInside = Boolean(exitsIn && exitsIn.allExits.length > 0);
+      const exitRelIn = (canExitInside ? exitsIn.allExits[0] : '前');
       const insideRuleLearned = insideBld ? isFacilityRuleLearned(insideBld) : true;
-      // #5 気球接地中(高さ0)は持ち物枠でも「その場観察」を出さない
+
+      // #1(案A) 気球が足場のない空中にある間、持ち物枠の選択肢①に「気球の外へ降りる」を出さない
+      let balloonExitOrLandCmd = '';
+      if (insideBld && insideBld.id === 'balloon') {
+        if (canExitInside) {
+          balloonExitOrLandCmd = `気球の外へ降りる(move / dir:${exitRelIn} / target:降りる)`;
+        } else if (insideRuleLearned) {
+          const landActItem = findBestBalloonLandAction(pos, rotY, null, null);
+          balloonExitOrLandCmd = landActItem
+            ? `安全に着陸するため${landActItem.rel}へ降下する(move / dir:${landActItem.rel} / n:${landActItem.n})`
+            : '着陸できる空き地の上空へ水平移動する(move / 水平の空きdir / n:1〜3)';
+        } else {
+          balloonExitOrLandCmd = '気球の操縦ルールを調べる(interact)';
+        }
+      }
+
       const insideLookOrLiftOpt = (insideBld && insideBld.id === 'balloon' && isInsideBalloonGrounded)
         ? (insideRuleLearned ? '上へ浮上して空から見わたす(move / dir:上 / n:3)' : '気球の操縦ルールを調べる(interact)')
         : 'まわりを見わたす(posture / target:観察)';
@@ -2880,7 +2946,7 @@
           const name = formatItemName(id, false);
           const lbl = formatItemName(id, true);
           const leaveOpt = insideBld.id === 'balloon'
-            ? balloonExitCmd
+            ? balloonExitOrLandCmd
             : `外へ出てから使う(move / dir:${exitRelIn} / n:1)`;
           if (id === 'onigiri') {
             sets.push({
@@ -3080,22 +3146,41 @@
   }
 
   // ==========================================================================
-  // 【360°相対視界＆接触感覚（#2案A未習得時ルール伏せ・#5浮上後観察）】
+  // 【360°相対視界＆接触感覚（#1空中降車除外・#4空間記憶優先順位・#5常時18方向）】
   // ==========================================================================
+  // #4 視界外の [空間記憶] 6件枠の優先順位：①建物・気球 → ②湧き水・宝箱 → ③地面置きアイテム
+  function getSpatialPlacePriority(rec) {
+    if (!rec) return 99;
+    if (rec.kind === 'building') return 1;
+    if (rec.kind === 'spring' || rec.kind === 'chest') return 2;
+    return 3;
+  }
+
   function buildMemoryPlacesSummary(pos, stats, rotY, isClosedIndoor, insideId, visibleKeysSet) {
     const VW = window.VoxelWorld;
     const places = (AE.state && AE.state.spatialPlaces) ? AE.state.spatialPlaces : {};
     const keys = Object.keys(places);
     if (!keys.length) return [];
     const selfRect = VW ? VW.getFootprintRect(pos.x, pos.z, stats.wRank) : { centerWX: 0, centerWZ: 0 };
-    const out = [];
+    const candidates = [];
 
     keys.forEach(k => {
       const rec = places[k];
       if (!rec) return;
       if (insideId && rec.kind === 'building' && rec.id === insideId) return;
       if (!isClosedIndoor && visibleKeysSet && visibleKeysSet.has(k)) return;
+      candidates.push(rec);
+    });
 
+    candidates.sort((a, b) => {
+      const pa = getSpatialPlacePriority(a);
+      const pb = getSpatialPlacePriority(b);
+      if (pa !== pb) return pa - pb;
+      return (Number(b.recordedAt) || 0) - (Number(a.recordedAt) || 0);
+    });
+
+    const out = [];
+    candidates.slice(0, 6).forEach(rec => {
       if (isClosedIndoor) {
         out.push(rec.label);
       } else {
@@ -3107,7 +3192,39 @@
         out.push(`${rel}(${formatDistantStepDistance(dist)})${hTag}:${rec.label}`);
       }
     });
-    return out.slice(0, 6);
+    return out;
+  }
+
+  // #5(案2) 屋外・地下・水中での前後左右の斜め上4・斜め下4（1マス斜め上下）の表現ヘルパー
+  function describeOutdoorSlantAdjCell(pos, wd, dy) {
+    const VW = window.VoxelWorld;
+    const tx = pos.x + wd.dx;
+    const ty = pos.y + dy;
+    const tz = pos.z + wd.dz;
+
+    if (VW.isWaterfallXZ(tx, tz)) return '滝';
+    if (VW.isSeaXZ(tx, tz)) {
+      if (ty <= VW.CONST.SEA_SURFACE_Y) return AE.state.inWater ? '水中' : '海';
+      return '空';
+    }
+    if (!VW.inBounds(tx, ty, tz)) return dy > 0 ? '上限' : '下限';
+
+    if (VW.isSolid(tx, ty, tz)) {
+      if (VW.isSignBlock && VW.isSignBlock(tx, ty, tz)) return '文字の板';
+      if (VW.isChestBlock && VW.isChestBlock(tx, ty, tz)) {
+        const ch = VW.getChestAt(tx, ty, tz);
+        if (ch && isChestVisibleExposed(ch)) return formatChestLabel(ch, true);
+      }
+      if (VW.isBuilding(tx, ty, tz)) {
+        const bld = VW.getBuildingAt(tx, ty, tz);
+        return `${bld ? formatBldLabel(bld, true, false) : '建物'}の壁`;
+      }
+      if (VW.isSpringBlock(tx, ty, tz)) return '湧き水';
+      if (isDiggableSoilCell(tx, ty, tz)) return '土(掘れる)';
+      return dy < 0 ? '地中' : '壁';
+    }
+
+    return dy > 0 ? '空' : '空(穴)';
   }
 
   function getRelativeSurroundings() {
@@ -3124,7 +3241,7 @@
         distant: [],
         visible: [],
         memoryPlaces: [],
-        adjacentText: '前:平ら(土) / 右前:平ら(土) / 右:平ら(土) / 右後:平ら(土) / 後:平ら(土) / 左後:平ら(土) / 左:平ら(土) / 左前:平ら(土) / 上:空 / 下:地面',
+        adjacentText: '前:平ら(土) / 右前:平ら(土) / 右:平ら(土) / 右後:平ら(土) / 後:平ら(土) / 左後:平ら(土) / 左:平ら(土) / 左前:平ら(土) / 上:空 / 下:地面 / 前上:空 / 右上:空 / 後上:空 / 左上:空 / 前下:土(掘れる) / 右下:土(掘れる) / 後下:土(掘れる) / 左下:土(掘れる)',
         drops: []
       };
     }
@@ -3146,6 +3263,7 @@
       const isBalloonGrounded = (insideBld.id === 'balloon')
         ? (!VW.inBounds(pos.x, pos.y - 1, pos.z) || VW.isSolid(pos.x, pos.y - 1, pos.z))
         : false;
+      const balloonExitsNow = (insideBld.id === 'balloon') ? getAvailableBuildingExitRels(pos, rotY).allExits : [];
 
       if (!ruleLearned) {
         if (insideBld.id === 'balloon') {
@@ -3156,9 +3274,12 @@
       } else if (insideBld.id === 'balloon') {
         const floorNow = VW.findFloorBelowCell(pos.x, pos.y, pos.z);
         const altDiff = (floorNow < VW.CONST.MIN_Y) ? pos.y - VW.CONST.MIN_Y : Math.max(0, pos.y - floorNow);
+        // #1(案A) 空中で足場がない時は「降りる可」を出さず着陸必須を明記
         const moveHint = isBalloonGrounded
           ? '接地中のため水平移動不可・target指定で目的地上空へ離陸、または上・斜め上で浮上、または側面8方向へ降りる(target:降りる)可'
-          : '空中浮遊中・空の上から観察可・target指定で目的地上空へ飛行、または下・斜め下へ降下して着陸、側面8方向へ降りる可';
+          : (balloonExitsNow.length > 0
+            ? '空中浮遊中・空の上から観察可・target指定で目的地上空へ飛行、または下・斜め下へ降下して着陸、同高度の足場がある側面へ降りる可'
+            : '空中浮遊中・空の上から観察可・target指定で目的地上空へ飛行、または下・斜め下へ降下して着陸後に側面から降りる(空中飛び降り不可)');
         reachable.push(`室内:${bldLbl}(地上からの高さ:${altDiff}・${moveHint})`);
       } else if (insideBld.canSleep) {
         reachable.push(`室内:${bldLbl}(ここではsleepで5ターン眠って体力・元気・充実を各+25回復できる)`);
@@ -3226,12 +3347,13 @@
           const nx = pos.x + wd.dx, nz = pos.z + wd.dz;
           const canExit = canExitBuildingStep(pos.x, pos.y, pos.z, nx, nz).ok;
           if (!ruleLearned) {
-            adjLabels.push(`${rel}:${canExit ? '空(降りる可)' : '壁・障害物'}`);
+            adjLabels.push(`${rel}:${canExit ? '空(降りる可)' : '空または壁'}`);
             return;
           }
           const flyH = canBalloonMoveStep(pos.x, pos.y, pos.z, wd.dx, 0, wd.dz).ok;
           const flyU = canBalloonMoveStep(pos.x, pos.y, pos.z, wd.dx, 1, wd.dz).ok;
           if (flyH && canExit) adjLabels.push(`${rel}:空(飛行可・降りる可)`);
+          else if (flyH) adjLabels.push(`${rel}:空(飛行可)`);
           else if (flyU && canExit) adjLabels.push(`${rel}:空(${rel}上へ上昇可・降りる可)`);
           else if (canExit) adjLabels.push(`${rel}:空(降りる可・飛行は底面下空き不足)`);
           else if (flyU) adjLabels.push(`${rel}:壁(${rel}上へ上昇可)`);
@@ -3241,14 +3363,35 @@
         const dnCheck = canBalloonMoveStep(pos.x, pos.y, pos.z, 0, -1, 0);
         adjLabels.push(`上:${!ruleLearned ? '空' : (upCheck.ok ? '空(上昇可)' : '天井・上限')}`);
         adjLabels.push(`下:${!ruleLearned ? '地面' : (dnCheck.ok ? (dnCheck.willLand ? '着陸可(下降で着陸)' : '空(下降可)') : (dnCheck.landingBlocked ? '着陸禁止(建物/宝箱の隣)' : '地面・下限'))}`);
+
+        // #5(案2) 気球内も前後左右の斜め上4・斜め下4を追加（計18方向）
+        CARDINAL_REL_DIRS_4.forEach(rel => {
+          const wd = relativeDirToWorldDir(rel, rotY);
+          const upChk = canBalloonMoveStep(pos.x, pos.y, pos.z, wd.dx, 1, wd.dz);
+          adjLabels.push(`${rel}上:${!ruleLearned ? '空' : (upChk.ok ? '空(上昇可)' : '障害物・不可')}`);
+        });
+        CARDINAL_REL_DIRS_4.forEach(rel => {
+          const wd = relativeDirToWorldDir(rel, rotY);
+          const dnChk = canBalloonMoveStep(pos.x, pos.y, pos.z, wd.dx, -1, wd.dz);
+          if (!ruleLearned) {
+            adjLabels.push(`${rel}下:地面・下`);
+          } else if (dnChk.ok) {
+            adjLabels.push(`${rel}下:${dnChk.willLand ? '着陸可(降下で着陸)' : '空(降下可)'}`);
+          } else if (dnChk.landingBlocked) {
+            adjLabels.push(`${rel}下:着陸禁止(建物/宝箱の隣)`);
+          } else {
+            adjLabels.push(`${rel}下:地面・障害物`);
+          }
+        });
       } else {
+        const bName = getBuildingDisplayInfo(insideBld).name;
         HORIZ_REL_DIRS_8.forEach(rel => {
           const wd = relativeDirToWorldDir(rel, rotY);
           const exRes = canExitBuildingStep(pos.x, pos.y, pos.z, pos.x + wd.dx, pos.z + wd.dz);
           if (exRes.ok) {
             adjLabels.push(`${rel}:出口のドア(moveで外へ出る)`);
           } else {
-            adjLabels.push(`${rel}:${getBuildingDisplayInfo(insideBld).name}の内壁`);
+            adjLabels.push(`${rel}:${bName}の内壁`);
           }
         });
         ['上', '下'].forEach(rel => {
@@ -3257,9 +3400,12 @@
           if (VW.canExitBuildingTo(pos.x, pos.y, pos.z, nx, ny, nz) && !VW.isSolid(nx, ny, nz)) {
             adjLabels.push(`${rel}:出口(moveで外へ)`);
           } else {
-            adjLabels.push(`${rel}:${getBuildingDisplayInfo(insideBld).name}の${rel === '上' ? '天井' : '床'}`);
+            adjLabels.push(`${rel}:${bName}の${rel === '上' ? '天井' : '床'}`);
           }
         });
+        // #5(案2) 閉じた室内も18方向を整合表示
+        CARDINAL_REL_DIRS_4.forEach(rel => adjLabels.push(`${rel}上:内壁`));
+        CARDINAL_REL_DIRS_4.forEach(rel => adjLabels.push(`${rel}下:内壁`));
       }
 
       const memoryPlaces = buildMemoryPlacesSummary(pos, stats, rotY, !isOpenBalloon, insideBld.id, visibleKeysSet);
@@ -3525,6 +3671,16 @@
       adjLabels.push(`上:${upTxt}`, `下:${underTxt}`);
     }
 
+    // #5(案2) 屋外・地下・水中も前後左右の斜め上4・斜め下4を追加（計18方向）
+    CARDINAL_REL_DIRS_4.forEach(rel => {
+      const wd = relativeDirToWorldDir(rel, rotY);
+      adjLabels.push(`${rel}上:${describeOutdoorSlantAdjCell(pos, wd, 1)}`);
+    });
+    CARDINAL_REL_DIRS_4.forEach(rel => {
+      const wd = relativeDirToWorldDir(rel, rotY);
+      adjLabels.push(`${rel}下:${describeOutdoorSlantAdjCell(pos, wd, -1)}`);
+    });
+
     if (!AE.state.inWater) {
       const seaDirs = [];
       ['前', '右', '左', '後'].forEach(rel => {
@@ -3751,6 +3907,12 @@
       const exitCheck = canExitBuildingStep(curX, curY, curZ, nextX, nextZ);
       if (!exitCheck.ok) {
         const bName = getBuildingDisplayInfo(curInsideBld).name;
+        if (exitCheck.midAirExitBlocked) {
+          return {
+            ok: false,
+            reason: '空中からは気球を降りられなかった（着陸するか同じ高さの足場がある側面から降りる必要がある）'
+          };
+        }
         return {
           ok: false,
           reason: exitCheck.blockedOuter
@@ -5015,13 +5177,9 @@
       HORIZ_WORLD_DIRS_8.forEach(({ dx, dz }) => {
         const tx = pos.x + dx, tz = pos.z + dz;
         if (!VW.isLandXZ(tx, tz)) return;
-        if (AE.state.inWater) {
-          if (isDiggableSoilCell(tx, pos.y + 1, tz)) aiReachableDigSet.add(`${tx},${pos.y + 1},${tz}`);
-          else if (isDiggableSoilCell(tx, pos.y, tz)) aiReachableDigSet.add(`${tx},${pos.y},${tz}`);
-        } else {
-          if (isDiggableSoilCell(tx, pos.y, tz)) aiReachableDigSet.add(`${tx},${pos.y},${tz}`);
-          else if (isDiggableSoilCell(tx, pos.y - 1, tz)) aiReachableDigSet.add(`${tx},${pos.y - 1},${tz}`);
-        }
+        if (isDiggableSoilCell(tx, pos.y + 1, tz)) aiReachableDigSet.add(`${tx},${pos.y + 1},${tz}`);
+        if (isDiggableSoilCell(tx, pos.y, tz)) aiReachableDigSet.add(`${tx},${pos.y},${tz}`);
+        if (isDiggableSoilCell(tx, pos.y - 1, tz)) aiReachableDigSet.add(`${tx},${pos.y - 1},${tz}`);
       });
     }
 
@@ -5239,7 +5397,9 @@
     if (mode === 'up') {
       addCell(px, py + stats.bodyHeight, pz, 100, true);
     } else if (dx !== 0 || dz !== 0) {
-      if (mode === 'front') {
+      if (mode === 'slant_up') {
+        addCell(px + dx, py + 1, pz + dz, 100, false);
+      } else if (mode === 'front') {
         if (AE.state.inWater) {
           addCell(px + dx, py + 1, pz + dz, 90, false);
           addCell(px + dx, py, pz + dz, 100, false);
@@ -5427,11 +5587,14 @@
       scanVisibleVoxelsToMemory(pos, stats);
       saveState();
       if (insideBld && insideBld.id === 'balloon') {
-        const bestExit = findBestBalloonExitRel(pos, baseRotY, knownGoal ? knownGoal.anchorX : null, knownGoal ? knownGoal.anchorZ : null) || '前';
+        const bestExit = findBestBalloonExitRel(pos, baseRotY, knownGoal ? knownGoal.anchorX : null, knownGoal ? knownGoal.anchorZ : null);
+        const balloonHint = bestExit
+          ? `すぐ近くにいるならdir:${bestExit}・target:降りるで気球から降りて歩いて調べられる`
+          : '先に下や斜め下へ降下して着陸してから気球を降りて調べられる';
         return {
           ok: false, fulfillmentGain: 0, motionHint: 'look',
-          actionLabel: `👀 ${knownLabel}は確認済み（近づくか降りて調べる）`,
-          physicalResult: `${knownLabel}はすでに確認済みだった（すぐ近くにいるならdir:${bestExit}・target:降りるで気球から降りて歩いて調べられる）`
+          actionLabel: `👀 ${knownLabel}は確認済み（着陸して降りて調べる）`,
+          physicalResult: `${knownLabel}はすでに確認済みだった（${balloonHint}）`
         };
       }
       return {
@@ -5985,7 +6148,6 @@
       AE.state.confirmedFacilities[insideBld.id] = true;
       AE.state.visitedBuildings[insideBld.id] = true;
 
-      // #2(案A) 初回入室・初搭乗後、最初の interact は必ず1ターン消費してルール習得のみ行う
       if (!isFacilityRuleLearned(insideBld)) {
         const learnedRes = learnFacilityRuleByInteract(insideBld);
         if (normalizeGoalKey(AE.state.currentGoalTarget) === `bld:${insideBld.id}`) {
@@ -5999,9 +6161,9 @@
         saveState();
         return {
           ok: true, fulfillmentGain: 0, motionHint: 'look',
-          importantMemo: '気球に乗ったまま外の建物や宝箱には触れられない（先に降りてから利用する）',
+          importantMemo: '気球に乗ったまま外の建物や宝箱には触れられない（着陸して降りてから利用する）',
           actionLabel: '🎈 気球の中を確認した',
-          physicalResult: '気球の中にいる。外の建物や宝箱へアクセスするには先にtarget:降りるで外へ出る必要がある'
+          physicalResult: '気球の中にいる。外の建物や宝箱へアクセスするには着陸後にtarget:降りるで外へ出る必要がある'
         };
       }
       if (insideBld.canSleep) {
@@ -6239,7 +6401,6 @@
     };
   }
 
-  // --- #2(案A) 入室・搭乗時のログ生成（未習得時はルールを伏せて interact を案内） ---
   function formatEnteredBuildingFeedback(enteredBuilding, enteredBuildingClimb) {
     const climbWord = enteredBuildingClimb ? '入口をよじ登って' : '入口から';
     const bldFull = formatBldLabel(enteredBuilding, true, false);
@@ -6263,8 +6424,8 @@
     if (enteredBuilding.id === 'balloon') {
       return {
         labelText: `🎈 ${bldFull}に乗った`,
-        resultText: `側面から${bldFull}に乗った（target指定で目的地上空へ飛んで空中待機、下や斜め下で着陸、target:降りるで側面8方向へ降車）`,
-        importantMemo: '気球はtarget指定で目的地上空へ飛んで空中待機し、下や斜め下で安全に着陸、側面8方向から降りられる'
+        resultText: `側面から${bldFull}に乗った（target指定で目的地上空へ飛んで空中待機、下や斜め下で着陸、着陸後に空き側面へtarget:降りるで降車）`,
+        importantMemo: '気球はtarget指定で目的地上空へ飛んで空中待機し、下や斜め下で安全に着陸、足場のある側面8方向から降りられる'
       };
     }
     if (enteredBuilding.canSleep) {
@@ -6394,7 +6555,7 @@
             return {
               ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'blocked',
               actionLabel: '🎈 上下方向へは気球から降りられなかった',
-              physicalResult: '気球から上下方向へは降りられなかった（同じ高さの側面8方向のみ降りられる）'
+              physicalResult: '気球から上下方向へは降りられなかった（着陸後または同高度の足場がある側面8方向のみ降りられる）'
             };
           }
 
@@ -6429,12 +6590,16 @@
             }
           }
 
+          // #1(案A) 空中飛び降り禁止ブロック時の案内を明示
           if (!chosenStep) {
+            const isMidAirNow = VW.inBounds(pos.x, pos.y - 1, pos.z) && !VW.isSolid(pos.x, pos.y - 1, pos.z);
             saveState();
             return {
               ok: false, moved: false, moveSteps: 0, isBalloonMove: true, motionHint: 'blocked',
-              actionLabel: '🎈 気球からその側面へは降りられなかった',
-              physicalResult: `気球から外へ降りようとしたが、${blockReason || '側面が塞がっていて降りられなかった（空いている側面方向を選ぶ必要がある）'}`
+              actionLabel: isMidAirNow ? '🎈 空中からは気球を降りられなかった（先に着陸）' : '🎈 気球からその側面へは降りられなかった',
+              physicalResult: isMidAirNow
+                ? '空中で足場がないため気球から降りられなかった（先にdir:下や斜め下へ降下して着陸してから降りる必要がある）'
+                : `気球から外へ降りようとしたが、${blockReason || '側面が塞がっていて降りられなかった（空いている側面方向を選ぶ必要がある）'}`
             };
           }
 
@@ -6510,7 +6675,6 @@
           };
         }
 
-        // #2(案A) 操縦ルール未習得の間は飛行できず、先に interact で調べて覚える必要がある
         if (!isFacilityRuleLearned(insideBalloon)) {
           saveState();
           return {
@@ -6707,7 +6871,7 @@
       }
 
       // 1-A. 水中・陸上の垂直移動（上・下）
-      if (AE.state.inWater && dir.dy !== 0) {
+      if (AE.state.inWater && dir.dy !== 0 && dir.dx === 0 && dir.dz === 0) {
         if (dir.dy > 0) {
           AE.state.diveDepth = 0; AE.state.diveTurns = 0;
           AE.state.lastAiMovePlan = {
@@ -6975,12 +7139,16 @@
         }
       }
 
-      // 1-C. 通常の直線移動（移動失敗時はROBOT.rotYを回さない）
+      // 1-C. 通常の直線移動（#5案2: 徒歩時に斜め上下dirが来ても水平成分へ安全フォールバック）
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
         saveState();
         return { ok: false, moved: false, moveSteps: 0, motionHint: 'idle', actionLabel: '👣 移動方向が指定されなかった', physicalResult: '移動する向き（前・右前・右・後など）が決まらずその場に留まった' };
       }
+
+      const walkRelLabel = (dir.rel && dir.rel.length >= 2 && (dir.rel.endsWith('上') || dir.rel.endsWith('下')))
+        ? dir.rel.slice(0, -1)
+        : dir.rel;
 
       const reqSteps = Math.max(1, Math.min(maxStepAllowed, reqN));
       let curX = pos.x, curY = pos.y, curZ = pos.z;
@@ -7075,7 +7243,6 @@
             name: exitedBuilding.name,
             intendedTarget: ''
           };
-          // #3 退室完了時、目標が「なし」または外へ出る系なら確実にクリア
           if (!normalizeGoalKey(AE.state.currentGoalTarget)
               || (AE.state.currentGoal && (AE.state.currentGoal.includes('外へ出') || AE.state.currentGoal.includes('外に出')))) {
             clearCurrentGoal();
@@ -7112,10 +7279,10 @@
         let labelText = chestDiscovered
           ? '🧰 宝箱が視界に入った'
           : (stoppedBeforeBalloon ? '🎈 気球の横に到着した（次ターン搭乗可）'
-            : (AE.state.carriedChest ? `🧰 宝箱を抱えて${dir.rel}へ運んだ${dmgText}` : `👣 ${dir.rel}へ進んだ${dmgText}`));
+            : (AE.state.carriedChest ? `🧰 宝箱を抱えて${walkRelLabel}へ運んだ${dmgText}` : `👣 ${walkRelLabel}へ進んだ${dmgText}`));
         let resultText = AE.state.carriedChest
-          ? `空の宝箱を抱えて${dir.rel}へ運んだ${dmgText}${stopText}${discText}${chgText}`
-          : `${dir.rel}へ進んだ${dmgText}${stopText}${discText}${chgText}`;
+          ? `空の宝箱を抱えて${walkRelLabel}へ運んだ${dmgText}${stopText}${discText}${chgText}`
+          : `${walkRelLabel}へ進んだ${dmgText}${stopText}${discText}${chgText}`;
         let importantMemo = '';
 
         if (enteredBuilding) {
@@ -7125,19 +7292,19 @@
           importantMemo = fb.importantMemo;
         } else if (exitedBuilding) {
           labelText = `🚪 ${formatBldLabel(exitedBuilding, true, false)}から外へ出た`;
-          resultText = `${formatBldLabel(exitedBuilding, true, false)}の入口から${dir.rel}へ外へ出た`;
+          resultText = `${formatBldLabel(exitedBuilding, true, false)}の入口から${walkRelLabel}へ外へ出た`;
         } else if (didEnterSea && didSplashDive) {
-          labelText = `💦 ${dir.rel}の海へ飛び込んだ${dmgText}`;
-          resultText = `${dir.rel}の海へ飛び込んで着水した${dmgText}`;
+          labelText = `💦 ${walkRelLabel}の海へ飛び込んだ${dmgText}`;
+          resultText = `${walkRelLabel}の海へ飛び込んで着水した${dmgText}`;
         } else if (didEnterSea) {
-          labelText = `🌊 ${dir.rel}の海へ入った`;
-          resultText = `${dir.rel}の海へ入って着水した`;
+          labelText = `🌊 ${walkRelLabel}の海へ入った`;
+          resultText = `${walkRelLabel}の海へ入って着水した`;
         } else if (didLandFromWater) {
-          labelText = `🏖️ 海から${dir.rel}の岸へ上がった`;
-          resultText = `海から${dir.rel}の岸へ上がった`;
+          labelText = `🏖️ 海から${walkRelLabel}の岸へ上がった`;
+          resultText = `海から${walkRelLabel}の岸へ上がった`;
         } else if (AE.state.inWater) {
-          labelText = `🏊 ${dir.rel}へ泳いだ`;
-          resultText = `海を${dir.rel}へ泳いだ${stopText}`;
+          labelText = `🏊 ${walkRelLabel}へ泳いだ`;
+          resultText = `海を${walkRelLabel}へ泳いだ${stopText}`;
         } else if (landedRoof) {
           const roofBld = VW.getBuildingAt(curX, curY - 1, curZ);
           const roofName = roofBld ? formatBldLabel(roofBld, true, false) : '建物';
@@ -7159,8 +7326,8 @@
       saveState();
       return {
         ok: false, moved: false, moveSteps: 0, motionHint: 'blocked',
-        actionLabel: `🚫 ${dir.rel}へ進めなかった`,
-        physicalResult: `${dir.rel}へ進もうとしたが、${stopReason || '塞がっていて進めなかった'}`
+        actionLabel: `🚫 ${walkRelLabel}へ進めなかった`,
+        physicalResult: `${walkRelLabel}へ進もうとしたが、${stopReason || '塞がっていて進めなかった'}`
       };
     }
 
@@ -7251,7 +7418,6 @@
         return { ok: true, motionHint: 'jump', actionLabel: '🦘 その場でジャンプした', physicalResult: 'その場でぴょんとジャンプした' };
       }
 
-      // #3 観察を実行したら「観察」系の進行中目標を自動クリアし、連続観察ループを防ぐ
       const curGKey = normalizeGoalKey(AE.state.currentGoalTarget);
       if (curGKey === 'observe' || curGKey === 'explore'
           || (AE.state.currentGoal && (AE.state.currentGoal.includes('見渡') || AE.state.currentGoal.includes('見わた') || AE.state.currentGoal.includes('観察')))) {
@@ -7260,7 +7426,6 @@
       scanVisibleVoxelsToMemory(pos, stats);
       saveState();
 
-      // #5 気球内の観察表現：浮上中(高さ1以上)は上空表現、接地中(高さ0)は浮上を促す表現
       if (insideBldNow && insideBldNow.id === 'balloon') {
         const groundedNow = !VW.inBounds(pos.x, pos.y - 1, pos.z) || VW.isSolid(pos.x, pos.y - 1, pos.z);
         if (!groundedNow) {
@@ -7288,25 +7453,39 @@
       };
     }
 
-    // 3. dig
+    // 3. dig（#5案2: 純粋な真下dir:下のみ禁止・前下/右下/後下/左下および前上/右上/後上/左上の掘削に正規対応）
     if (action === 'dig') {
-      if (dir.dy < 0 || target.includes('下') || target.toLowerCase() === 'under') {
+      const isPureDown = (dir.dy < 0 && dir.dx === 0 && dir.dz === 0)
+        || target.includes('真下')
+        || (dir.dx === 0 && dir.dz === 0 && target.includes('下'))
+        || target.toLowerCase() === 'under';
+      if (isPureDown) {
         saveState();
         return {
           ok: false, motionHint: 'idle',
           actionLabel: '🚫 真下は掘れなかった',
-          physicalResult: '自分の真下の地面は掘れなかった（隣の1段低い穴へmoveで降りてから横の土を掘る必要がある）'
+          physicalResult: '自分の真下の地面は掘れなかった（周囲8マスや前下・右下・後下・左下の土を掘る必要がある）'
         };
       }
 
       const digDir = (dir.rel === 'なし' || (dir.dx === 0 && dir.dz === 0 && dir.dy === 0))
         ? relativeDirToWorldDir('前', baseRotY)
         : dir;
-      const dx = Math.sign(digDir.dx || 0), dz = Math.sign(digDir.dz || 0);
+      const dx = Math.sign(digDir.dx || 0), dz = Math.sign(digDir.dz || 0), dyDig = Math.sign(digDir.dy || 0);
       const maxDig = Math.max(1, Math.min(stats.digQuota, reqN));
 
-      const primaryMode = (digDir.dy > 0 || target.includes('上') || target.toLowerCase() === 'up') ? 'up' : 'front';
-      const modeOrder = (primaryMode === 'front') ? ['front', 'down'] : [primaryMode];
+      let primaryMode = 'front';
+      let modeOrder = ['front', 'down'];
+      if ((dyDig > 0 && dx === 0 && dz === 0) || (dx === 0 && dz === 0 && (target.includes('上') || target.toLowerCase() === 'up'))) {
+        primaryMode = 'up';
+        modeOrder = ['up'];
+      } else if (dyDig > 0 && (dx !== 0 || dz !== 0)) {
+        primaryMode = 'slant_up';
+        modeOrder = ['slant_up'];
+      } else if (dyDig < 0 && (dx !== 0 || dz !== 0)) {
+        primaryMode = 'down';
+        modeOrder = ['down'];
+      }
 
       let hitProtected = false, hitBuilding = false, hitSpring = false, hitSign = false, hitChest = false;
       let dugCount = 0, overheadDugCount = 0;
@@ -7387,7 +7566,7 @@
             }
           }
         } else {
-          reason = `${modeJa}に掘れる土がなかった`;
+          reason = `${modeJa}に露出して掘れる土がなかった`;
         }
         saveState();
         return { ok: false, motionHint: 'dig', actionLabel: `✋ ${modeJa}は掘れなかった`, physicalResult: reason };
@@ -8461,7 +8640,7 @@
     };
   }
 
-  // --- #4 毎ターン入出庫検算リセット＋想定外アイテム増減検知ラッパー ---
+  // --- 毎ターン入出庫検算リセット＋想定外アイテム増減検知ラッパー ---
   function executeAction(cmd = {}) {
     const actionRaw = String(cmd.action || 'move').toLowerCase();
     const normalizedAct = (actionRaw === 'swim' || actionRaw === 'fly') ? 'move'
@@ -8667,6 +8846,7 @@
   AE.hasTag = hasTag;
   AE.isBuildingVisited = isBuildingVisited;
   AE.isFacilityRuleLearned = isFacilityRuleLearned;
+  AE.getLearnedRulesList = getLearnedRulesList;
   AE.getBuildingDisplayInfo = getBuildingDisplayInfo;
   AE.formatBldLabel = formatBldLabel;
   AE.getNearbyThreats = getNearbyThreats;
