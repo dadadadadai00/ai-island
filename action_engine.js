@@ -1,11 +1,10 @@
 // ============================================================================
-// 【新土台 2/4：action_engine.js（#1〜#7 統合版・1/3）】
-// ・#1 気球搭乗直後の近距離飛行空振り防止（3マス以内は限界位置明示・遠方飛行/浮上優先・選択肢④修正）
-// ・#3 調べる・見るモーションの距離別出し分け（遠距離・観察・目標切替=look_far / 近距離=look）
-// ・#4 目標があるのに離れている時、選択肢①へ目標へ近づくmoveを出して遠距離interact空振りを防止
-// ・#5 危険時(30未満)の回復選択肢最優先＋持ち物0保管庫の「預ける」除外＋水/おにぎり丸腰防止
-// ・#6 AI(API)と物理エンジンの1ターン実行可能コマンドを突き合わせる3色監査＆コピペ出力APIを追加
-// ・#7 初見pointのunknownWords絞り込み＋既知対象point時の目標＆青矢印自動セット
+// 【新土台 2/3：action_engine.js（#1〜#3・#5・#6 統合版・分割 1/4）】
+// ・#1 水分100時はdrink、満腹度100時はeatを物理不可＆選択肢・監査から非表示（緊急回復空き枠も90以上は飲食除外）
+// ・#2 コマンド監査のpoint判定で、目標維持中は別対象のpoint欠落を🟡にしない
+// ・#3 コマンド監査の交換所interact判定で、ルール習得済かつ土・宝石0時は🟡にしない
+// ・#5 [F1]交換所・[F2]保管庫の室内でeat/drink/play/restを物理不可＆選択肢・監査から非表示
+// ・#6 [H1]自分の家の睡眠を2段階化（5ターン各+50回復／10ターン各+100回復・毎ターン+10）
 // ============================================================================
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
@@ -18,12 +17,13 @@
     CHEST_MAX_SLOTS: 5,
     MAX_DIVE_TURNS: 3,
     SLEEP_FIXED_TURNS: 5,
+    SLEEP_LONG_TURNS: 10,
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
-    SLEEP_TURN_RECOVERY: 5,
+    SLEEP_TURN_RECOVERY: 10, // #6 5ターン×10=+50 / 10ターン×10=+100
     DAMAGE_ENABLED: false,
     EXP_AND_SCORE_ENABLED: false,
     FUMBLE_ENABLED: false,
@@ -45,6 +45,12 @@
     const walkMaxStep = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 15));
     const balloonMaxStep = Math.max(1, Math.floor(Number(CONST.BALLOON_MAX_STEP) || 15));
     return { walkMaxStep, balloonMaxStep };
+  }
+
+  // #5 [F1]交換所・[F2]保管庫（室内で飲食・遊び・休憩不可の施設）判定
+  function isUtilityFacilityId(bldOrId) {
+    const id = (typeof bldOrId === 'string') ? bldOrId : (bldOrId && bldOrId.id ? bldOrId.id : '');
+    return id === 'exchange' || id === 'storage';
   }
 
   const BAG_RULES = AE.BAG_RULES = {
@@ -78,7 +84,7 @@
 
   // --- 日記帳「今の状態」タブ向け：AIが実際に習得しているルール一覧（記憶削除に完全連動） ---
   const LEARNED_RULE_CATALOG = [
-    { id: 'home',     label: '[H1]自分の家', summary: '5ターン眠って体力・元気・充実を各+25回復' },
+    { id: 'home',     label: '[H1]自分の家', summary: '5ターン眠って各+50回復、または10ターン眠って各+100回復（体力・元気・充実）' },
     { id: 'exchange', label: '[F1]交換所',   summary: '土×5で水・おにぎり、宝石×1で湧き水と交換' },
     { id: 'storage',  label: '[F2]保管庫',   summary: '持ち物や空の宝箱をまとめて預け入れ・取り出し' },
     { id: 'balloon',  label: '[V1]気球',     summary: '目的地上空へ飛行・降下着陸・足場のある側面から降車' }
@@ -821,8 +827,8 @@
       memo = '気球はtarget指定で目的地上空へ飛んで空中待機し、下や斜め下で安全に着陸、足場のある側面8方向から降りられる';
       desc = `${lbl}の操縦の仕組みを調べてルールを覚えた！（遠方target指定で目的地上空へ飛行・下や斜め下で着陸・着陸後に空き側面へtarget:降りるで降車）`;
     } else if (bld.canSleep) {
-      memo = `${lbl}の中ではsleepで5ターン眠って体力・元気・充実を各+25回復できる`;
-      desc = `${lbl}の中を調べてルールを覚えた！（ここではsleepで5ターン眠って体力・元気・充実を各+25回復できる）`;
+      memo = `${lbl}の中ではsleep(n:5)で5ターン各+50回復、sleep(n:10)で10ターン各+100回復できる（体力・元気・充実）`;
+      desc = `${lbl}の中を調べてルールを覚えた！（ここではsleepで5ターン各+50回復、または10ターン各+100回復できる）`;
     } else if (bld.id === 'exchange') {
       const need = bld.needSoil || 5;
       memo = `外の地面を掘って集めた土×${need}を${lbl}へ持ち込むと水かおにぎり、宝石×1で湧き水と交換できる`;
@@ -2197,9 +2203,9 @@
     found.sort((a, b) => a.dist - b.dist);
     return `（${found[0].text}がある。近づくにはmoveが必要）`;
   }
-// --- 【action_engine.js 分割 1/3 ここまで】 ---
+// --- 【action_engine.js 分割 1/4 ここまで】 ---
   // ==========================================================================
-  // 【未知種別の視界スキャン＆フェーズ1⇄2自動判定（#7 真の初見種別のみ抽出）】
+  // 【未知種別の視界スキャン＆フェーズ1⇄2自動判定】
   // ==========================================================================
   function findUnrecognizedVisibleTargets(pos, stats, rotY) {
     const VW = window.VoxelWorld;
@@ -2429,7 +2435,6 @@
     return bestSlide;
   }
 
-  // #1 気球から「視界内または空間記憶にある距離4マス以上」で実際に飛行経路が通る遠方候補を1件探す（透視＆空振り防止）
   function findFarFlyableBalloonCandidate(pos, stats, bMax) {
     const VW = window.VoxelWorld;
     if (!VW || !pos) return null;
@@ -2568,7 +2573,7 @@
   }
 
   // ==========================================================================
-  // 【対象ごとの5パターン選択肢生成（#1/#4/#5 反映）】
+  // 【対象ごとの5パターン選択肢生成（#1満タン非表示・#5施設制限・#6睡眠2段階）】
   // ==========================================================================
   function getContextualOptionSets() {
     const VW = window.VoxelWorld;
@@ -2597,6 +2602,7 @@
     const hasActiveGoal = Boolean(normalizeGoalKey(curGoalTargetRaw));
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     const isInsideBalloon = Boolean(insideBld && insideBld.id === 'balloon');
+    const isUtilityIndoor = Boolean(insideBld && isUtilityFacilityId(insideBld));
     const isInsideBalloonGrounded = Boolean(
       isInsideBalloon && (!VW.inBounds(pos.x, pos.y - 1, pos.z) || VW.isSolid(pos.x, pos.y - 1, pos.z))
     );
@@ -2605,16 +2611,22 @@
     if (!VW) return sets;
 
     const lifeNow = (typeof life !== 'undefined' && life) ? life : {};
-    const curHealth = Number.isFinite(Number(lifeNow.health)) ? Number(lifeNow.health) : 100;
-    const curThirst = Number.isFinite(Number(lifeNow.thirst)) ? Number(lifeNow.thirst) : 100;
-    const curHunger = Number.isFinite(Number(lifeNow.hunger)) ? Number(lifeNow.hunger) : 100;
+    const curHealth = Number.isFinite(Number(lifeNow.health)) ? Math.round(Number(lifeNow.health)) : 100;
+    const curThirst = Number.isFinite(Number(lifeNow.thirst)) ? Math.round(Number(lifeNow.thirst)) : 100;
+    const curHunger = Number.isFinite(Number(lifeNow.hunger)) ? Math.round(Number(lifeNow.hunger)) : 100;
+    const isThirstFull = curThirst >= 100;
+    const isHungerFull = curHunger >= 100;
     const isDangerHealth = curHealth < 30;
     const isDangerThirst = curThirst < 30;
     const isDangerHunger = curHunger < 30;
     const isEmergency = isDangerHealth || isDangerThirst || isDangerHunger;
 
-    // #1 気球内で水ボトル0本時に「室内で外へ出る」と矛盾文が出ないよう分岐
+    // #1 満タン時は飲食不可 / #5 交換所・保管庫の室内は飲食・遊び・休憩不可
+    const canEatNow = hasEdible && !isHungerFull && !isUtilityIndoor;
+    const canDrinkNow = hasDrinkable && !isThirstFull && !isUtilityIndoor;
+
     const makeRestOrAlt = (avoidPlay = false, isInside = false) => {
+      if (isUtilityIndoor) return '室内のようすを静かにみる(posture / target:観察)';
       if (nearSpring) return 'ひと休みする(rest / 湧き水そばのため水消費なし)';
       if (hasWaterBottle) return isInside && !isInsideBalloon ? '室内でひと休みする(rest / 水ボトル1本消費)' : 'ひと休みする(rest / 水ボトル1本消費)';
       if (!avoidPlay) return isInside && !isInsideBalloon ? '室内で気ままに遊ぶ(play)' : '気ままに遊ぶ(play)';
@@ -2623,9 +2635,12 @@
     };
 
     const makeDietOrAlt = (avoidPlay = false, fallbackWhenNone = '') => {
-      if (hasEdible && hasDrinkable) return '持ち物を食べる・飲む(eat/drink)';
-      if (hasEdible) return `${formatItemName(firstEdibleId, false)}を食べる(eat / target:${formatItemName(firstEdibleId, false)})`;
-      if (hasDrinkable) return '水を飲む(drink)';
+      if (isUtilityIndoor) {
+        return fallbackWhenNone || 'その場に座って考える(posture / target:座り)';
+      }
+      if (canEatNow && canDrinkNow) return '持ち物を食べる・飲む(eat/drink)';
+      if (canEatNow) return `${formatItemName(firstEdibleId, false)}を食べる(eat / target:${formatItemName(firstEdibleId, false)})`;
+      if (canDrinkNow) return '水を飲む(drink)';
       if (fallbackWhenNone) return fallbackWhenNone;
       return avoidPlay ? 'その場に座ってくつろぐ(posture / target:座り)' : '気ままに遊ぶ(play)';
     };
@@ -2689,7 +2704,7 @@
       return sets;
     }
 
-    // #5 体力・水分・満腹度が30未満の危険時は、地上・室内・気球中すべてで最優先の回復手段を先頭セットへ提示
+    // 体力・水分・満腹度が30未満の危険時（#1 空き枠は90以上飲食除外 / #5 交換所・保管庫では外へ出る案内 / #6 睡眠2段階）
     if (isEmergency) {
       const emergOpts = [];
       const pushEmerg = (txt) => {
@@ -2721,15 +2736,22 @@
         }
       };
 
-      if (isDangerThirst && hasDrinkable) {
+      if (isDangerThirst && canDrinkNow) {
         pushEmerg(hasWaterBottle ? '水ボトルを飲んで水分を回復する(drink / target:水ボトル ※0ターン)' : '湧き水を飲んで水分を回復する(drink)');
+      } else if (isDangerThirst && isUtilityIndoor && hasWaterBottle) {
+        pushEmerg(`水を飲むため${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
       }
-      if (isDangerHunger && hasEdible) {
+
+      if (isDangerHunger && canEatNow) {
         const fName = formatItemName(firstEdibleId, false);
         pushEmerg(`${fName}を食べて満腹度を回復する(eat / target:${fName} ※0ターン)`);
+      } else if (isDangerHunger && isUtilityIndoor && hasEdible) {
+        pushEmerg(`食べるため${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
       }
+
       if (insideBld && insideBld.canSleep && isFacilityRuleLearned(insideBld) && isDangerHealth) {
-        pushEmerg('自分の家の中で眠って体力・元気・充実を回復する(sleep / 5ターンで各+25)');
+        pushEmerg('自分の家の中で10ターン眠って体力・元気・充実を全回復する(sleep / n:10 で各+100)');
+        pushEmerg('自分の家の中で5ターン眠って体力・元気・充実を回復する(sleep / n:5 で各+50)');
       }
       if (insideBld && insideBld.id === 'storage' && isFacilityRuleLearned(insideBld)) {
         if (isDangerThirst && stHasWater && isDangerHunger && stHasFood) {
@@ -2771,13 +2793,25 @@
       }
 
       if (emergOpts.length > 0) {
-        if (emergOpts.length < 5 && hasDrinkable && !isDangerThirst) pushEmerg('水を飲んで水分を補給する(drink)');
-        if (emergOpts.length < 5 && hasEdible && !isDangerHunger) pushEmerg(`${formatItemName(firstEdibleId, false)}を食べて満腹度を補給する(eat)`);
-        if (emergOpts.length < 5 && (nearSpring || hasWaterBottle)) pushEmerg(makeRestOrAlt(true, Boolean(insideBld)));
-        if (emergOpts.length < 5 && insideBld && !isInsideBalloon) pushEmerg(`${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
-        if (emergOpts.length < 5 && isInsideBalloon) pushBalloonRecoveryMove('回復先へ向かう');
+        // #1 緊急回復の空き枠では、90以上ある水分・満腹度に対して飲食を勧めない
+        if (emergOpts.length < 5 && canDrinkNow && !isDangerThirst && curThirst < 90) {
+          pushEmerg('水を飲んで水分を補給する(drink)');
+        }
+        if (emergOpts.length < 5 && canEatNow && !isDangerHunger && curHunger < 90) {
+          pushEmerg(`${formatItemName(firstEdibleId, false)}を食べて満腹度を補給する(eat)`);
+        }
+        if (emergOpts.length < 5 && !isUtilityIndoor && (nearSpring || hasWaterBottle)) {
+          pushEmerg(makeRestOrAlt(true, Boolean(insideBld)));
+        }
+        if (emergOpts.length < 5 && insideBld && !isInsideBalloon) {
+          pushEmerg(`${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
+        }
+        if (emergOpts.length < 5 && isInsideBalloon) {
+          pushBalloonRecoveryMove('回復先へ向かう');
+        }
         if (emergOpts.length < 5) pushEmerg('周囲の回復手段を探す(posture / target:観察)');
-        if (emergOpts.length < 5) pushEmerg('安全な場所へ移動する(move)');
+        if (emergOpts.length < 5 && !insideBld) pushEmerg('安全な場所へ移動する(move)');
+        if (emergOpts.length < 5) pushEmerg('その場に座って落ち着く(posture / target:座り)');
         const numbered = emergOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`);
         sets.push({
           subject: '【緊急回復】体力・水分・満腹度の危険（回復最優先）',
@@ -2856,6 +2890,18 @@
               '⑤気球の中で気ままに遊ぶ(play)'
             ]
           });
+        } else if (isUtilityIndoor) {
+          // #5 交換所・保管庫の初訪問時も飲食・遊び・休憩を出さない
+          sets.push({
+            subject: `${bldLbl}の中（初訪問・ルール未確認）`,
+            options: [
+              `①${bldLbl}の中を調べて使い方のルールを覚える(interact / 1ターン消費)`,
+              `②まだ調べず${exitDirHint}`,
+              '③室内のようすを静かにみる(posture / target:観察)',
+              '④その場に座って様子を見る(posture / target:座り)',
+              '⑤立ち姿勢のまま考える(posture / target:立ち)'
+            ]
+          });
         } else {
           sets.push({
             subject: `${bldLbl}の中（初訪問・ルール未確認）`,
@@ -2892,11 +2938,8 @@
         const bestExitRel = findBestBalloonExitRel(pos, rotY, goalCoord ? goalCoord.x : null, goalCoord ? goalCoord.z : null) || exitList[0] || '';
         const exitDesc = exitList.length === 8 ? '側面8方向すべて' : exitList.join('・');
         const keepGoalMemo = hasActiveGoal ? ` ※goalTargetは${curGoalTargetRaw}のまま維持` : '';
-
-        // #1 視界内または空間記憶にある距離4マス以上かつ実際に飛行経路が通る遠方候補のみ案内
         const farFlyCand = findFarFlyableBalloonCandidate(pos, stats, bMax);
 
-        // #1 現在の目標が距離3マス以内なら搭乗直後であっても限界位置（降車して歩く必要あり）を正直に案内
         if (grounded && activeGoalObj && goalCoord && goalChebXZ <= 3 && Math.abs(goalDy) <= 1 && exitList.length > 0) {
           sets.push({
             subject: `${bldLbl}の中(接地中・${goalDisp}は気球の限界位置／飛行不可・降りて歩く)`,
@@ -3000,17 +3043,19 @@
           }
         }
       } else if (insideBld.canSleep) {
+        // #6 自分の家の中：5ターン(+50)と10ターン(+100)の2段階睡眠を提示
         sets.push({
           subject: `${bldLbl}の中`,
           options: [
-            '①自分の家の中でぐっすり眠る(sleep / 5ターン消費で体力・元気・充実を各+25回復)',
-            `②${exitDirHint}`,
-            `③${makeRestOrAlt(false, true)}`,
-            `④${makeDietOrAlt(true, 'その場に座ってくつろぐ(posture / target:座り)')}`,
-            '⑤室内のようすをみる(posture / target:観察)'
+            '①自分の家の中で5ターン眠る(sleep / n:5 で体力・元気・充実を各+50回復)',
+            '②自分の家の中で10ターンぐっすり眠る(sleep / n:10 で体力・元気・充実を各+100回復)',
+            `③${exitDirHint}`,
+            `④${makeRestOrAlt(false, true)}`,
+            `⑤${makeDietOrAlt(true, '室内のようすをみる(posture / target:観察)')}`
           ]
         });
       } else if (insideBld.id === 'exchange') {
+        // #5 交換所の中は飲食・遊び・休憩を出さない
         const depSoil = AE.state.exchangeSoilDeposited || 0;
         const heldSoil = countBagItem('soil');
         const heldGem = countBagItem('gem');
@@ -3023,30 +3068,30 @@
           exchangeOpts = [
             '①持ち込んだ土や宝石を水・おにぎり・湧き水と交換する(interact)',
             `②${exitDirHint}`,
-            `③${makeDietOrAlt(true, 'その場に座ってくつろぐ(posture / target:座り)')}`,
-            `④${makeRestOrAlt(false, true)}`,
-            '⑤室内のようすをみる(posture / target:観察)'
+            '③室内のようすをみる(posture / target:観察)',
+            '④その場に座って考える(posture / target:座り)',
+            '⑤立ち姿勢で待つ(posture / target:立ち)'
           ];
         } else if (canDepositSoil) {
           exchangeOpts = [
             '①持っている土を交換所へ預ける(interact)',
             `②${exitDirHint}`,
-            `③${makeDietOrAlt(true, 'その場に座ってくつろぐ(posture / target:座り)')}`,
-            `④${makeRestOrAlt(true, true)}`,
-            '⑤室内で気ままに遊ぶ(play)'
+            '③室内のようすをみる(posture / target:観察)',
+            '④その場に座って考える(posture / target:座り)',
+            '⑤立ち姿勢で待つ(posture / target:立ち)'
           ];
         } else {
           exchangeOpts = [
             `①${exitDirHint}`,
-            `②${makeDietOrAlt(true, '交換所の張り紙を確かめる(interact)')}`,
-            `③${hasWaterBottle ? '室内でひと休みする(rest / 水ボトル1本消費)' : 'その場に座って考える(posture / target:座り)'}`,
-            '④室内で気ままに遊ぶ(play)',
-            '⑤まわりを見わたす(posture / target:観察)'
+            '②交換所の張り紙を確かめる(interact)',
+            '③室内のようすをみる(posture / target:観察)',
+            '④その場に座って考える(posture / target:座り)',
+            '⑤立ち姿勢で待つ(posture / target:立ち)'
           ];
         }
-        sets.push({ subject: `${bldLbl}の中`, options: exchangeOpts });
+        sets.push({ subject: `${bldLbl}の中（飲食・遊び・休憩不可）`, options: exchangeOpts });
       } else if (insideBld.id === 'storage') {
-        // #5 持ち物0時は「預ける」を外し、非常用の水・おにぎり(2個以下)の丸腰預けを防ぐ
+        // #5 保管庫の中も飲食・遊び・休憩を出さない
         const bagMapInSt = getBagCountsMap();
         const storableOrder = ['soil', 'seed', 'gem', 'empty_water_bottle', 'flower', 'stone', 'wood', 'oil', 'grass', 'onigiri', 'water_bottle'];
         const heldStorable = storableOrder.filter(id => (bagMapInSt[id] || 0) > 0 && hasTag(id, '保管できる'));
@@ -3085,11 +3130,12 @@
         if (takeOpt) storageOpts.push(takeOpt);
         storageOpts.push(exitDirHint);
         storageOpts.push('保管庫の中身を確認する(interact)');
-        storageOpts.push(makeRestOrAlt(false, true));
-        if (storageOpts.length < 5) storageOpts.push('室内のようすをみる(posture / target:観察)');
+        storageOpts.push('室内のようすをみる(posture / target:観察)');
+        if (storageOpts.length < 5) storageOpts.push('その場に座って考える(posture / target:座り)');
+        if (storageOpts.length < 5) storageOpts.push('立ち姿勢で待つ(posture / target:立ち)');
 
         sets.push({
-          subject: `${bldLbl}の中`,
+          subject: `${bldLbl}の中（飲食・遊び・休憩不可）`,
           options: storageOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
         });
       }
@@ -3097,18 +3143,20 @@
       if (nearSpring && sets.length < 2) {
         const spRect = VW.getFootprintRect(nearSpring.x, nearSpring.z, 1);
         const spRel = worldVecToRelativeDir(spRect.centerWX - selfRect.centerWX, spRect.centerWZ - selfRect.centerWZ, rotY);
-        const fillOpt = hasEmptyBottle
-          ? `②空の水ボトルに水を入れる(interact / dir:${spRel} / target:空の水ボトル)`
-          : '②まわりを見わたす(posture / target:観察)';
+        const springOpts = [];
+        if (!isThirstFull) {
+          springOpts.push('湧き水を素手で飲む(drink / 水分+50)');
+        }
+        if (hasEmptyBottle) {
+          springOpts.push(`空の水ボトルに水を入れる(interact / dir:${spRel} / target:空の水ボトル)`);
+        }
+        springOpts.push('湧き水のそばで素手でひと休みする(rest / 水消費なし・各+1回復)');
+        springOpts.push('別の場所へ移動する(move)');
+        springOpts.push('まわりを見わたす(posture / target:観察)');
+        if (springOpts.length < 5) springOpts.push('気ままに遊ぶ(play)');
         sets.push({
           subject: `${spRel}の湧き水`,
-          options: [
-            '①湧き水を素手で飲む(drink / 水分+50)',
-            fillOpt,
-            '③湧き水のそばで素手でひと休みする(rest / 水消費なし・各+1回復)',
-            '④別の場所へ移動する(move)',
-            '⑤気ままに遊ぶ(play)'
-          ]
+          options: springOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
         });
       }
 
@@ -3309,7 +3357,6 @@
         });
       }
 
-      // #4 目標があるのにまだ離れている時は、選択肢①へ目標へ近づく move を出して遠距離 interact 空振りを防ぐ
       if (hasActiveGoal && sets.length < 2) {
         const distGoalObj = resolveMoveTargetGoal(curGoalTargetRaw, pos, stats);
         const goalCoord = getGoalBodyCoord(distGoalObj);
@@ -3379,36 +3426,71 @@
             ? balloonExitOrLandCmd
             : `外へ出てから使う(move / dir:${exitRelIn} / n:1)`;
           const canStoreConsumable = Boolean(insideBld.id === 'storage' && insideRuleLearned && (bagMap[id] || 0) >= 3);
+
+          // #5 交換所・保管庫の室内持ち物セットでは飲食・遊び・休憩を出さない
+          if (isUtilityIndoor) {
+            const utilOpts = [];
+            if (insideBld.id === 'storage' && insideRuleLearned) {
+              if (id === 'onigiri' || id === 'water_bottle') {
+                if (canStoreConsumable) utilOpts.push(`余分な${name}を保管庫へ預ける(place / target:${name} / n:1)`);
+              } else {
+                utilOpts.push(`保管庫へ預ける(place / target:${name})`);
+              }
+            } else if (insideBld.id === 'exchange' && insideRuleLearned && (id === 'soil' || id === 'gem')) {
+              utilOpts.push(`交換所で${name}を使って交換・預け入れする(interact)`);
+            }
+            utilOpts.push(`持ったまま${leaveOpt}`);
+            utilOpts.push(`${getBuildingDisplayInfo(insideBld).name}の中を確認する(interact)`);
+            utilOpts.push('室内のようすをみる(posture / target:観察)');
+            utilOpts.push('その場に座って考える(posture / target:座り)');
+            if (utilOpts.length < 5) utilOpts.push('立ち姿勢で待つ(posture / target:立ち)');
+            sets.push({
+              subject: id === 'empty_water_bottle' ? `持ち物の${lbl}（中身は空・飲めない）` : `持ち物の${lbl}`,
+              options: utilOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
+            });
+            return;
+          }
+
           if (id === 'onigiri') {
+            const opt1 = !isHungerFull
+              ? `室内で食べて満腹度を回復する(eat / target:${name} ※0ターン)`
+              : `持ったまま${leaveOpt}`;
+            const opt2 = !isHungerFull
+              ? leaveOpt
+              : ((insideBld.canSleep && insideRuleLearned) ? '自分の家で5ターン眠る(sleep / n:5)' : 'その場に座ってくつろぐ(posture / target:座り)');
             sets.push({
               subject: `持ち物の${lbl}`,
               options: [
-                `①室内で食べて満腹度を回復する(eat / target:${name} ※0ターン)`,
-                canStoreConsumable ? `②余分な${name}を保管庫へ預ける(place / target:${name} / n:1)` : `②${leaveOpt}`,
+                `①${opt1}`,
+                `②${opt2}`,
                 `③${makeRestOrAlt(true, true)}`,
                 `④${insideLookOrLiftOpt}`,
-                (insideBld.canSleep && insideRuleLearned) ? '⑤自分の家で眠る(sleep)' : '⑤気ままに遊ぶ(play)'
+                (insideBld.canSleep && insideRuleLearned) ? '⑤自分の家で眠る(sleep / n:5 または n:10)' : '⑤気ままに遊ぶ(play)'
               ]
             });
           } else if (id === 'water_bottle') {
+            const opt1 = !isThirstFull
+              ? `室内で飲んで水分を回復する(drink / target:${name} ※0ターン・空ボトル残存)`
+              : `持ったまま${leaveOpt}`;
+            const opt2 = !isThirstFull
+              ? leaveOpt
+              : ((insideBld.canSleep && insideRuleLearned) ? '自分の家で5ターン眠る(sleep / n:5)' : 'その場に座ってくつろぐ(posture / target:座り)');
             sets.push({
               subject: `持ち物の${lbl}`,
               options: [
-                `①室内で飲んで水分を回復する(drink / target:${name} ※0ターン・空ボトル残存)`,
-                canStoreConsumable ? `②余分な${name}を保管庫へ預ける(place / target:${name} / n:1)` : `②${leaveOpt}`,
+                `①${opt1}`,
+                `②${opt2}`,
                 `③${makeRestOrAlt(true, true)}`,
                 `④${insideLookOrLiftOpt}`,
-                (insideBld.canSleep && insideRuleLearned) ? '⑤自分の家で眠る(sleep)' : '⑤気ままに遊ぶ(play)'
+                (insideBld.canSleep && insideRuleLearned) ? '⑤自分の家で眠る(sleep / n:5 または n:10)' : '⑤気ままに遊ぶ(play)'
               ]
             });
           } else if (id === 'empty_water_bottle') {
-            const opt2 = (insideBld.id === 'storage' && insideRuleLearned)
-              ? `②保管庫へ預ける(place / target:${name})`
-              : ((insideBld.canSleep && insideRuleLearned)
-                ? '②自分の家でぐっすり眠る(sleep)'
-                : ((isInsideBalloon && insideRuleLearned)
-                  ? `②気球で別の場所の上空へ移動して湧き水を探す(move / target指定またはdirとn:1〜${bMax})`
-                  : `②${makeDietOrAlt(true, 'その場に座って考える(posture / target:座り)')}`));
+            const opt2 = (insideBld.canSleep && insideRuleLearned)
+              ? '②自分の家でぐっすり眠る(sleep / n:5 または n:10)'
+              : ((isInsideBalloon && insideRuleLearned)
+                ? `②気球で別の場所の上空へ移動して湧き水を探す(move / target指定またはdirとn:1〜${bMax})`
+                : `②${makeDietOrAlt(true, 'その場に座って考える(posture / target:座り)')}`);
             const opt3 = (hasWaterBottle || nearSpring)
               ? `③${makeRestOrAlt(true, true)}`
               : ((isInsideBalloon && insideRuleLearned)
@@ -3424,31 +3506,9 @@
                 `⑤${insideLookOrLiftOpt}`
               ]
             });
-          } else if (insideBld.id === 'storage' && insideRuleLearned) {
-            sets.push({
-              subject: `持ち物の${lbl}`,
-              options: [
-                `①保管庫へ預ける(place / target:${name})`,
-                `②持ったまま外へ出る(move / dir:${exitRelIn} / n:1)`,
-                '③保管庫の中身を確認する(interact)',
-                '④室内のようすをみる(posture / target:観察)',
-                `⑤${makeRestOrAlt(false, true)}`
-              ]
-            });
-          } else if (insideBld.id === 'exchange' && insideRuleLearned && (id === 'soil' || id === 'gem')) {
-            sets.push({
-              subject: `持ち物の${lbl}`,
-              options: [
-                `①交換所で${name}を使って交換・預け入れする(interact)`,
-                `②持ったまま外へ出る(move / dir:${exitRelIn} / n:1)`,
-                `③${makeRestOrAlt(true, true)}`,
-                '④室内のようすをみる(posture / target:観察)',
-                '⑤室内で気ままに遊ぶ(play)'
-              ]
-            });
           } else {
             const altOpt2 = (insideBld.canSleep && insideRuleLearned)
-              ? '②自分の家でぐっすり眠る(sleep)'
+              ? '②自分の家でぐっすり眠る(sleep / n:5 または n:10)'
               : ((hasWaterBottle || nearSpring)
                 ? `②${makeRestOrAlt(true, true)}`
                 : ((isInsideBalloon && insideRuleLearned)
@@ -3492,37 +3552,42 @@
               ]
             });
           } else if (id === 'seed') {
+            const opt4 = !isHungerFull
+              ? `④食べられるか試す(eat / target:${name})`
+              : '④まわりを見わたす(posture / target:観察)';
             sets.push({
               subject: `持ち物の${lbl}`,
               options: [
                 `①${groundPlaceLabel(name)}`,
                 '②持ったまま別の場所へ運ぶ(move)',
                 `③遠くや凹みへ投げる(throw / target:${name})`,
-                `④食べられるか試す(eat / target:${name})`,
+                opt4,
                 `⑤${altStoreOrExplore}`
               ]
             });
           } else if (id === 'onigiri') {
+            const onigiriOpts = [];
+            if (!isHungerFull) onigiriOpts.push(`食べて満腹度を回復する(eat / target:${name} ※0ターン)`);
+            onigiriOpts.push('持ったまま別の場所へ移動する(move)');
+            onigiriOpts.push(groundPlaceLabel(name));
+            onigiriOpts.push(`遠くや凹みへ投げる(throw / target:${name})`);
+            onigiriOpts.push(altStoreOrExplore);
+            if (onigiriOpts.length < 5) onigiriOpts.push('まわりを見わたす(posture / target:観察)');
             sets.push({
               subject: `持ち物の${lbl}`,
-              options: [
-                `①食べて満腹度を回復する(eat / target:${name} ※0ターン)`,
-                '②持ったまま別の場所へ移動する(move)',
-                `③${groundPlaceLabel(name)}`,
-                `④遠くや凹みへ投げる(throw / target:${name})`,
-                `⑤${altStoreOrExplore}`
-              ]
+              options: onigiriOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
             });
           } else if (id === 'water_bottle') {
+            const waterOpts = [];
+            if (!isThirstFull) waterOpts.push(`飲んで水分を回復する(drink / target:${name} ※0ターン・空ボトル残存)`);
+            waterOpts.push('水ボトルを使ってひと休みする(rest / 水ボトル1本消費)');
+            waterOpts.push('持ったまま別の場所へ移動する(move)');
+            waterOpts.push(groundPlaceLabel(name));
+            waterOpts.push(altStoreOrExplore);
+            if (waterOpts.length < 5) waterOpts.push('まわりを見わたす(posture / target:観察)');
             sets.push({
               subject: `持ち物の${lbl}`,
-              options: [
-                `①飲んで水分を回復する(drink / target:${name} ※0ターン・空ボトル残存)`,
-                '②水ボトルを使ってひと休みする(rest / 水ボトル1本消費)',
-                '③持ったまま別の場所へ移動する(move)',
-                `④${groundPlaceLabel(name)}`,
-                `⑤${altStoreOrExplore}`
-              ]
+              options: waterOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
             });
           } else if (id === 'soil') {
             sets.push({
@@ -3577,7 +3642,7 @@
   }
 
   // ==========================================================================
-  // 【360°相対視界＆接触感覚（#1 近距離3マス以内の気球限界位置を常時明記）】
+  // 【360°相対視界＆接触感覚】
   // ==========================================================================
   function getSpatialPlacePriority(rec) {
     if (!rec) return 99;
@@ -3714,13 +3779,13 @@
             : '空中浮遊中・空の上から観察可・target指定で遠方上空へ飛行、または下・斜め下(target:なし)へ降下して着陸後に側面から降りる(空中飛び降り不可)');
         reachable.push(`室内:${bldLbl}(地上からの高さ:${altDiff}・${moveHint})`);
       } else if (insideBld.canSleep) {
-        reachable.push(`室内:${bldLbl}(ここではsleepで5ターン眠って体力・元気・充実を各+25回復できる)`);
+        reachable.push(`室内:${bldLbl}(ここではsleep/n:5で5ターン各+50回復、sleep/n:10で10ターン各+100回復できる)`);
       } else if (insideBld.id === 'exchange') {
         const dep = AE.state.exchangeSoilDeposited || 0;
         const need = insideBld.needSoil || 5;
-        reachable.push(`室内:${bldLbl}(預け土:${dep}/${need}・外で集めた土×${need}を持ち込みinteractで水かおにぎり、宝石×1で湧き水と交換)`);
+        reachable.push(`室内:${bldLbl}(預け土:${dep}/${need}・外で集めた土×${need}を持ち込みinteractで水かおにぎり、宝石×1で湧き水と交換・室内飲食/休憩/遊び不可)`);
       } else if (insideBld.id === 'storage') {
-        reachable.push(`室内:${bldLbl}(中身:${getStorageSummaryJa(true)}・placeで持ち物や抱えた空の宝箱を預け入れ、interact/target:取り出すで取り出し可)`);
+        reachable.push(`室内:${bldLbl}(中身:${getStorageSummaryJa(true)}・placeで持ち物や抱えた空の宝箱を預け入れ、interact/target:取り出すで取り出し可・室内飲食/休憩/遊び不可)`);
       } else {
         reachable.push(`室内:${bldLbl}`);
       }
@@ -3741,7 +3806,6 @@
           const kindKey = f.isPlacedSpring ? 'spring' : (f.isVehicle ? 'balloon' : 'building');
           visibleKeysSet.add(recKey);
           const unrecTag = (!f.isPlacedSpring && !isKindRecognized(kindKey) && !isTargetRecognized(recKey)) ? '(初見)' : '';
-          // #1 距離3マス以内は搭乗直後でも物理的に飛行不可なので、限界位置を常に明記する
           let limitTag = '';
           if (ruleLearned && isBalloonGrounded && bodyDist <= 3 && Math.abs(pos.y - objY) <= 1) {
             limitTag = '(気球の限界位置・飛行不可/降りて歩く)';
@@ -3861,6 +3925,7 @@
     }
 
     const exitedInfo = AE.state.justExitedBuilding;
+    const isThirstFullNow = (typeof life !== 'undefined' && life && Math.round(Number(life.thirst ?? 100)) >= 100);
     VW.getVitalFacilities().forEach(f => {
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, f.x, f.z, f.wRank);
       const dy = f.floorY - pos.y;
@@ -3876,8 +3941,9 @@
         const tRect = VW.getFootprintRect(f.x, f.z, f.wRank);
         const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
         if (!AE.state.inWater && dist <= 1 && dy === 0) {
+          const drinkPart = isThirstFullNow ? '' : 'drinkで水分+50・';
           const bottleHint = countBagItem('empty_water_bottle') > 0 ? '・interactで空の水ボトルに水入れ可' : '';
-          reachable.push(`${relDir}:湧き水(drinkで水分+50・restで素手休憩可${bottleHint})`);
+          reachable.push(`${relDir}:湧き水(${drinkPart}restで素手休憩可${bottleHint})`);
         } else {
           const sameHNote = (dist <= 1 && dy !== 0) ? '(高さ違い・同高度へ移動が必要)' : '';
           distant.push(`${relDir}(${formatDistantStepDistance(dist)})${heightTag}${sameHNote}:湧き水`);
@@ -5817,7 +5883,7 @@
 
     return { arcs };
   }
-// --- 【action_engine.js 分割 2/3 ここまで】 ---
+// --- 【action_engine.js 分割 2/4 ここまで】 ---
   function buildDigCandidates(mode, px, py, pz, dx, dz, stats) {
     const VW = window.VoxelWorld;
     const list = [];
@@ -5904,7 +5970,7 @@
     });
   }
 
-  // --- 目標切替ターン：新目標の方向へ向き直り理由を伝える（#3 立ったままキョロキョロ look_far） ---
+  // --- 目標切替ターン：新目標の方向へ向き直り理由を伝える（立ったままキョロキョロ look_far） ---
   function runGoalSwitchTurn(pos, stats, prevGoalText, newGoalText, newGoalTarget, reasonThought, dir, baseRotY) {
     const VW = window.VoxelWorld;
     const insideBld = (!AE.state.inWater && VW) ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
@@ -5942,7 +6008,7 @@
     };
   }
 
-  // --- 未知種別の初回発見確認アクション（#3 look_far / #7 既知対象point時も向き直り＆目標・青矢印セット） ---
+  // --- 未知種別の初回発見確認アクション（既知対象point時も向き直り＆目標・青矢印セット） ---
   function runPointAction(pos, stats, targetRaw, dir, baseRotY, incomingGoal = '') {
     const VW = window.VoxelWorld;
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
@@ -6026,7 +6092,6 @@
         ROBOT.rotY = yawK;
         if (insideBld && insideBld.id === 'balloon') insideBld.facingYaw = yawK;
       }
-      // #7 既知対象へpointした場合も、未訪問建物や具体目標なら目標＆3D青矢印をセットする
       if (knownGoal) {
         const gCode = (knownGoal.building ? (getBuildingDisplayInfo(knownGoal.building).code || knownGoal.building.code)
           : (knownGoal.chest ? knownGoal.chest.code : (knownGoal.code || ''))) || raw;
@@ -6697,7 +6762,7 @@
     };
   }
 
-  // #3 調べる・使う：近距離（室内・宝箱・木の板）は look、離れた空振りは look_far
+  // 調べる・使う：近距離（室内・宝箱・木の板）は look、離れた空振りは look_far
   function runInteractAction(pos, stats, targetRaw, reqN, lifeObj, dir, baseRotY) {
     const VW = window.VoxelWorld;
     const B = VW.CONST.BLOCK;
@@ -6731,9 +6796,9 @@
         saveState();
         return {
           ok: true, fulfillmentGain: 0, motionHint: 'look',
-          importantMemo: `${formatBldLabel(insideBld, true, false)}の中ではsleepで5ターン眠って体力・元気・充実を各+25回復できる`,
+          importantMemo: `${formatBldLabel(insideBld, true, false)}の中ではsleep(n:5)で5ターン各+50回復、sleep(n:10)で10ターン各+100回復できる（体力・元気・充実）`,
           actionLabel: '🏠 自分の家の中を確認した',
-          physicalResult: '自分の家の中にいる。ここではsleepで5ターンぐっすり眠って体力・元気・充実を各+25回復できる'
+          physicalResult: '自分の家の中にいる。ここではsleep/n:5で5ターン各+50回復、sleep/n:10で10ターン各+100回復できる（体力・元気・充実）'
         };
       }
       if (insideBld.id === 'exchange') return runInsideExchange(pos, stats, insideBld, targetRaw, lifeObj);
@@ -6918,7 +6983,6 @@
       return { ok: false, motionHint: 'look', actionLabel: '🔍 目の前の土や壁に触れたが何も起きなかった', physicalResult: '目の前の土や壁に触れてみたが、特に何も起きなかった' };
     }
 
-    // #3 離れた場所での空振り探索は立ったままキョロキョロ(look_far)
     const distHint = describeVisibleDistantHint(pos, stats, baseRotY, 'interact');
     return {
       ok: false, motionHint: 'look_far',
@@ -6995,8 +7059,8 @@
     if (enteredBuilding.canSleep) {
       return {
         labelText: `🚪 ${bldFull}の中に入った`,
-        resultText: `${climbWord}${bldFull}の中に入った（ここではsleepで5ターン眠れる）`,
-        importantMemo: `${bldFull}の中ではsleepで5ターン眠って体力・元気・充実を各+25回復できる`
+        resultText: `${climbWord}${bldFull}の中に入った（ここではsleep/n:5で5ターン各+50、sleep/n:10で10ターン各+100回復できる）`,
+        importantMemo: `${bldFull}の中ではsleep(n:5)で5ターン各+50回復、sleep(n:10)で10ターン各+100回復できる（体力・元気・充実）`
       };
     }
     if (enteredBuilding.id === 'exchange') {
@@ -7918,7 +7982,18 @@
       return { ok: false, motionHint: 'idle', actionLabel: `🚫 ${getBuildingDisplayInfo(insideBldNow).name}の中ではできなかった`, physicalResult: `${getBuildingDisplayInfo(insideBldNow).name}の室内ではその行動はできなかった` };
     }
 
-    // 2. posture（#3 観察・見わたす＝立ったままキョロキョロ look_far）
+    // #5 [F1]交換所・[F2]保管庫の室内では食べる・飲む・遊ぶ・休憩を物理側でも禁止
+    if (insideBldNow && isUtilityFacilityId(insideBldNow) && ['eat', 'drink', 'play', 'rest'].includes(action)) {
+      const bLblU = formatBldLabel(insideBldNow, true, false);
+      saveState();
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: `🚫 ${bLblU}の中ではできなかった`,
+        physicalResult: `${bLblU}の室内では食べる・飲む・遊ぶ・休憩はできなかった（外へ出てから行う必要がある）`
+      };
+    }
+
+    // 2. posture（観察・見わたす＝立ったままキョロキョロ look_far）
     if (action === 'posture') {
       if (AE.state.inWater) {
         saveState();
@@ -8223,7 +8298,7 @@
         physicalResult: `${modeLabel}を素手で掘った。${notes.join('、') || '少し削れた'}`
       };
     }
-// --- 【action_engine.js 分割 3A（3/3 前半）ここまで】 ---
+// --- 【action_engine.js 分割 3/4 ここまで】 ---
     // 4. place
     if (action === 'place') {
       if (AE.state.carriedChest) {
@@ -9042,8 +9117,18 @@
       return { ok: false, motionHint: 'push', actionLabel: `🦵 ${useDir.rel}に押せるものがなかった`, physicalResult: `${useDir.rel}の隣1マスに押して動かせるものがなかった` };
     }
 
-    // 7. eat
+    // 7. eat（#1 満腹度100の時は消費せずブロック）
     if (action === 'eat') {
+      const curHungerNow = (lifeObj && Number.isFinite(Number(lifeObj.hunger))) ? Math.round(Number(lifeObj.hunger)) : 100;
+      if (curHungerNow >= 100) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🍽️ お腹がいっぱいで食べなかった',
+          physicalResult: '満腹度がすでに100のため食べられなかった（無駄消費防止）'
+        };
+      }
+
       const wantEatId = resolveItemAlias(target);
       if (wantEatId && !hasTag(wantEatId, '食べられる')) {
         const badName = formatItemName(wantEatId, false);
@@ -9092,7 +9177,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられるものがなかった', physicalResult: '持ち物にも足元にも食べられるものがなかった' };
     }
 
-    // 8. drink
+    // 8. drink（#1 水分100の時は消費せずブロック）
     if (action === 'drink') {
       const wantDrinkId = resolveItemAlias(target);
       const wantEmptyFill = (wantDrinkId === 'empty_water_bottle')
@@ -9111,6 +9196,16 @@
           ok: false, motionHint: 'idle',
           actionLabel: '🧴 空の水ボトルは中身が空で飲めなかった',
           physicalResult: '空の水ボトルは中身が空で飲めなかった（湧き水で水を入れると飲める）'
+        };
+      }
+
+      const curThirstNow = (lifeObj && Number.isFinite(Number(lifeObj.thirst))) ? Math.round(Number(lifeObj.thirst)) : 100;
+      if (curThirstNow >= 100) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '💧 喉が潤っていて飲まなかった',
+          physicalResult: '水分がすでに100のため飲めなかった（無駄消費防止）'
         };
       }
 
@@ -9192,7 +9287,7 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💧 飲める水がなかった', physicalResult: '持ち物にも同じ高さの隣1マスにも飲める水がなかった' };
     }
 
-    // 9. sleep
+    // 9. sleep（#6 5ターン各+50回復 / 10ターン各+100回復 の2段階睡眠）
     if (action === 'sleep') {
       if (AE.state.inWater) {
         saveState();
@@ -9214,7 +9309,10 @@
           physicalResult: '初めて入った家のため使い方がまだ分からない（先にinteractで1ターン調べてルールを覚える必要がある）'
         };
       }
-      const planTurns = CONST.SLEEP_FIXED_TURNS;
+      const wantLongSleep = (reqN >= 8)
+        || /10|100|全回復|ぐっすり|長め|長時間/.test(target);
+      const planTurns = wantLongSleep ? CONST.SLEEP_LONG_TURNS : CONST.SLEEP_FIXED_TURNS;
+      const totalGain = planTurns * stats.sleepHealthGain;
       AE.state.sleepTurnsLeft = Math.max(0, planTurns - 1);
       AE.state.isResting = false;
       saveState();
@@ -9224,8 +9322,8 @@
         energyGain: stats.sleepEnergyGain,
         fulfillmentGain: stats.sleepFulfillmentGain,
         motionHint: 'sleep',
-        actionLabel: `💤 自分の家の中で眠りについた（${planTurns}ターン）`,
-        physicalResult: `自分の家の中でぐっすり眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+5）`
+        actionLabel: `💤 自分の家の中で眠りについた（${planTurns}ターン・各+${totalGain}）`,
+        physicalResult: `自分の家の中でぐっすり眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+${stats.sleepHealthGain}で計+${totalGain}回復）`
       };
     }
 
@@ -9508,9 +9606,7 @@
   }
 
   // ==========================================================================
-  // 【#6 1ターン実行可能コマンド3色監査＆原因追求コピペ生成】
-  // ・物理エンジン側の実行可否と、ai_input.js の使えるaction・選択肢を自動照合
-  // ・緑(green): 正常 / 黄(yellow): 小規模ズレ・案内弱い / 赤(red): AIが使えない・選択肢矛盾バグ
+  // 【1ターン実行可能コマンド3色監査＆原因追求コピペ生成（#1〜#3・#5・#6反映）】
   // ==========================================================================
   const COMMAND_AUDIT_META = [
     { id: 'move',     label: 'move（移動・乗降）' },
@@ -9526,7 +9622,7 @@
     { id: 'push',     label: 'push（土を押す）' },
     { id: 'play',     label: 'play（遊ぶ）' },
     { id: 'rest',     label: 'rest（休憩）' },
-    { id: 'sleep',    label: 'sleep（眠る）' }
+    { id: 'sleep',    label: 'sleep（眠る・5T/10T）' }
   ];
 
   function evaluatePhysicalActionAvailability() {
@@ -9540,13 +9636,18 @@
     const insideBld = (!inWater && VW) ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     const isBalloon = Boolean(insideBld && insideBld.id === 'balloon');
     const isClosedIndoor = Boolean(insideBld && !isBalloon);
+    const isUtilityIndoor = Boolean(insideBld && isUtilityFacilityId(insideBld));
     const ruleLearned = insideBld ? isFacilityRuleLearned(insideBld) : true;
+    const hasActiveGoal = Boolean(AE.state && normalizeGoalKey(AE.state.currentGoalTarget));
     const nearSpring = (!inWater && !insideBld) ? findReachablePlacedSpring(pos, stats) : null;
     const adjChests8 = (!inWater && !insideBld) ? findOperableChests8(pos.x, pos.y, pos.z) : [];
     const nearSign = (!inWater && !insideBld) ? findReachableSign(pos, stats) : null;
     const bagMap = getBagCountsMap();
-    const stObj = AE.state.storage || {};
     const stTotal = getStorageTotalCount();
+    const lifeNow = (typeof life !== 'undefined' && life) ? life : {};
+    const curHealth = Number.isFinite(Number(lifeNow.health)) ? Math.round(Number(lifeNow.health)) : 100;
+    const curThirst = Number.isFinite(Number(lifeNow.thirst)) ? Math.round(Number(lifeNow.thirst)) : 100;
+    const curHunger = Number.isFinite(Number(lifeNow.hunger)) ? Math.round(Number(lifeNow.hunger)) : 100;
     const res = {};
 
     if (!VW) return res;
@@ -9571,15 +9672,15 @@
     }
     res.move = { canRun: canMove, detail: moveDetail, important: true };
 
-    // 2. point
+    // 2. point（#2 目標維持中は別対象のpoint欠落を🟡にしない）
     const unrec = (!inWater && !isClosedIndoor && !carrying) ? findUnrecognizedVisibleTargets(pos, stats, rotY) : [];
     res.point = {
       canRun: unrec.length > 0,
       detail: unrec.length > 0 ? `初見:${unrec[0].label}` : '初見対象なし',
-      important: unrec.length > 0
+      important: unrec.length > 0 && !hasActiveGoal
     };
 
-    // 3. interact
+    // 3. interact（#3 ルール習得済かつ土・宝石0の交換所は🟡にしない）
     let canInteract = false;
     let interactDetail = '対象なし';
     let interactImp = false;
@@ -9590,7 +9691,16 @@
     } else if (insideBld) {
       canInteract = true;
       interactDetail = !ruleLearned ? `${formatBldLabel(insideBld, true, false)}ルール習得可` : `${formatBldLabel(insideBld, true, false)}室内操作可`;
-      interactImp = !ruleLearned || insideBld.id === 'exchange' || (insideBld.id === 'storage' && stTotal > 0);
+      if (!ruleLearned) {
+        interactImp = true;
+      } else if (insideBld.id === 'exchange') {
+        const hasTradeMat = countBagItem('soil') > 0
+          || countBagItem('gem') > 0
+          || (AE.state.exchangeSoilDeposited || 0) >= (insideBld.needSoil || 5);
+        interactImp = hasTradeMat;
+      } else if (insideBld.id === 'storage') {
+        interactImp = stTotal > 0;
+      }
     } else if (!inWater) {
       if (adjChests8.length > 0) {
         canInteract = true;
@@ -9696,33 +9806,35 @@
     }
     res.pickup = { canRun: canPickup, detail: pickupDetail, important: pickupImp };
 
-    // 7. eat
-    const bagEdible = !carrying ? findFirstBagItemByTag('食べられる') : '';
+    // 7. eat（#1 満腹度100は非表示 / #5 交換所・保管庫は不可）
+    const bagEdible = (!carrying && !isUtilityIndoor) ? findFirstBagItemByTag('食べられる') : '';
     const dropEdible = (!carrying && !insideBld && !inWater)
       ? (VW.items || []).find(it => it && it.count > 0 && hasTag(it.id, '食べられる')
           && getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1) <= 1
           && Math.abs(it.y - pos.y) <= stats.hRank + 1)
       : null;
-    const canEat = Boolean(bagEdible || dropEdible);
-    const curHunger = (typeof life !== 'undefined' && life && Number.isFinite(Number(life.hunger))) ? Number(life.hunger) : 100;
+    const canEat = Boolean(!isUtilityIndoor && curHunger < 100 && (bagEdible || dropEdible));
     res.eat = {
       canRun: canEat,
-      detail: canEat ? `${formatItemName(bagEdible || dropEdible.id, false)}を食べる(0T)` : '食べ物なし',
+      detail: canEat
+        ? `${formatItemName(bagEdible || dropEdible.id, false)}を食べる(0T)`
+        : (isUtilityIndoor ? '施設内不可' : (curHunger >= 100 ? '満腹度100のため非表示' : '食べ物なし')),
       important: canEat && curHunger < 30
     };
 
-    // 8. drink
-    const hasWaterBag = !carrying && countBagItem('water_bottle') > 0;
+    // 8. drink（#1 水分100は非表示 / #5 交換所・保管庫は不可）
+    const hasWaterBag = (!carrying && !isUtilityIndoor) && countBagItem('water_bottle') > 0;
     const dropWater = (!carrying && !insideBld && !inWater)
       ? (VW.items || []).find(it => it && it.count > 0 && it.id === 'water_bottle'
           && getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1) <= 1
           && Math.abs(it.y - pos.y) <= stats.hRank + 1)
       : null;
-    const canDrink = Boolean(!carrying && (hasWaterBag || nearSpring || dropWater));
-    const curThirst = (typeof life !== 'undefined' && life && Number.isFinite(Number(life.thirst))) ? Number(life.thirst) : 100;
+    const canDrink = Boolean(!carrying && !isUtilityIndoor && curThirst < 100 && (hasWaterBag || nearSpring || dropWater));
     res.drink = {
       canRun: canDrink,
-      detail: canDrink ? (nearSpring && !hasWaterBag ? '湧き水を飲む' : '水ボトルを飲む(0T)') : '飲める水なし',
+      detail: canDrink
+        ? (nearSpring && !hasWaterBag ? '湧き水を飲む' : '水ボトルを飲む(0T)')
+        : (isUtilityIndoor ? '施設内不可' : (curThirst >= 100 ? '水分100のため非表示' : '飲める水なし')),
       important: canDrink && curThirst < 30
     };
 
@@ -9754,23 +9866,27 @@
     }
     res.push = { canRun: canPush, detail: canPush ? '隣の積土を押す可' : '押せる積土なし', important: false };
 
-    // 12. play
-    res.play = { canRun: !carrying, detail: !carrying ? '遊ぶ可(充実+1)' : '空箱運搬中は不可', important: false };
-
-    // 13. rest
-    const canRest = Boolean(!inWater && !carrying && (nearSpring || countBagItem('water_bottle') > 0));
-    res.rest = {
-      canRun: canRest,
-      detail: canRest ? (nearSpring ? '湧き水そばで素手休憩可' : '水ボトル1本で休憩可') : '水ボトル/湧き水なし',
+    // 12. play（#5 交換所・保管庫は不可）
+    const canPlay = Boolean(!carrying && !isUtilityIndoor);
+    res.play = {
+      canRun: canPlay,
+      detail: canPlay ? '遊ぶ可(充実+1)' : (isUtilityIndoor ? '施設内不可' : '空箱運搬中は不可'),
       important: false
     };
 
-    // 14. sleep
+    // 13. rest（#5 交換所・保管庫は不可）
+    const canRest = Boolean(!inWater && !carrying && !isUtilityIndoor && (nearSpring || countBagItem('water_bottle') > 0));
+    res.rest = {
+      canRun: canRest,
+      detail: canRest ? (nearSpring ? '湧き水そばで素手休憩可' : '水ボトル1本で休憩可') : (isUtilityIndoor ? '施設内不可' : '水ボトル/湧き水なし'),
+      important: false
+    };
+
+    // 14. sleep（#6 5T/+50・10T/+100の2段階睡眠）
     const canSleepNow = Boolean(!inWater && !carrying && insideBld && insideBld.canSleep && ruleLearned);
-    const curHealth = (typeof life !== 'undefined' && life && Number.isFinite(Number(life.health))) ? Number(life.health) : 100;
     res.sleep = {
       canRun: canSleepNow,
-      detail: canSleepNow ? '自分の家で5ターン睡眠可' : '家の中(ルール習得済)のみ可',
+      detail: canSleepNow ? '自分の家で5T(+50)/10T(+100)睡眠可' : '家の中(ルール習得済)のみ可',
       important: canSleepNow && curHealth < 30
     };
 
@@ -9820,7 +9936,6 @@
     const optionCmds = extractOptionCommands(optionSets);
     const optionActSet = new Set(optionCmds.filter(o => !o.isDeferredNote).map(o => o.action));
 
-    // 選択肢に「今できる」と書いてあるのに物理不可 or API未露出の矛盾を収集
     const conflictByAction = {};
     optionCmds.forEach(oc => {
       if (oc.isDeferredNote) return;
@@ -9832,7 +9947,6 @@
         if (!conflictByAction[oc.action]) conflictByAction[oc.action] = [];
         conflictByAction[oc.action].push(`選択肢にあるが使えるactionから欠落: ${oc.text.slice(0, 42)}`);
       }
-      // 気球接地中の近距離(3マス以内) target飛行矛盾チェック
       if (oc.action === 'move' && insideBld && insideBld.id === 'balloon' && oc.targetHint
           && oc.targetHint !== 'なし' && !isExitVehicleIntent(oc.targetHint)) {
         const isGrounded = !VW.inBounds(pos.x, pos.y - 1, pos.z) || VW.isSolid(pos.x, pos.y - 1, pos.z);
@@ -9899,7 +10013,6 @@
       }
     });
 
-    // 赤 → 黄 → 緑の順に並べてバグを見逃さないようにする
     const order = { red: 0, yellow: 1, green: 2 };
     items.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
 
