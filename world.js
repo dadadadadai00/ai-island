@@ -1,10 +1,10 @@
 // ============================================================================
-// 【新土台 3/4：world.js（#3 距離別モーション・#6 コマンド監査UI・前半 1/2）】
+// 【新土台 3/3：world.js（#6 睡眠2段階説明・#7 コマンド監査中央拡大・前半 1/2）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
 // ・目的地(青矢印)と気球着陸予定地点(緑矢印＋地面リング)の3D識別表示を維持
-// ・#3 遠距離確認・観察・目標切替の「立ったままキョロキョロ(look_far)」ポーズを登録・連動
-// ・#6 右端縦列アイコン用のコマンド監査ON/OFF状態管理と移動到着時の自動再描画連携を追加
-// ・空間記憶マップ・地上/地下制作用カメラ・気球曲線飛行・デバッグ可視化＆手動パッドを維持
+// ・遠距離確認・観察・目標切替の「立ったままキョロキョロ(look_far)」ポーズを維持
+// ・#6 自分の家タップ時の説明を5T(+50)/10T(+100)へ更新（後半2/2）
+// ・#7 コマンド監査ウィンドウを右端アイコン回避でスマホ中央配置＆全体拡大（後半2/2）
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -27,7 +27,7 @@ let currentVisualPos = new THREE.Vector3(0, 0, 0);
 let visualPosInitialized = false;
 let healthFlashTimer = null;
 
-// --- #3 立ったままキョロキョロ(look_far)ポーズを POSE_TABLE へ安全登録 ---
+// --- 立ったままキョロキョロ(look_far)ポーズを POSE_TABLE へ安全登録 ---
 function ensureLookFarPoseEntry() {
   if (typeof POSE_TABLE !== 'undefined' && POSE_TABLE && !POSE_TABLE.look_far) {
     POSE_TABLE.look_far = {
@@ -3368,7 +3368,6 @@ function updateRobotUnifiedAnimation(t) {
     headRotX = Math.sin(t * 1.05 + 0.5) * 0.03; headRotY = Math.sin(t * 0.72) * 0.095; headRotZ = -sway1 * 0.042;
     armLDX = sway1 * 0.075; armRDX = -sway1 * 0.075;
   } else if (p.mode === 'look_far') {
-    // #3 立ったままキョロキョロ（背筋・膝を伸ばしたまま頭と肩を左右へ動かして遠くを見る）
     const scan = Math.sin(t * 2.2);
     dy = (Math.sin(t * 2.0) + 1) * 0.004;
     bodyRotX = 0;
@@ -3713,7 +3712,7 @@ function tryOpenFacilityByTap(clientX, clientY) {
     }
     if (kind === 'home') {
       if (typeof showToast === 'function') {
-        showToast('🏠 自分の家：中に入って眠ると5ターンで体力・元気・充実が各+25回復するよ');
+        showToast('🏠 自分の家：中に入って眠ると5ターンで各+50回復、10ターンで各+100回復（体力・元気・充実）');
       }
       return true;
     }
@@ -4172,7 +4171,7 @@ function updateEnvironmentAndUI() {
 }
 
 // ============================================================================
-// 【#6 右端縦列アイコン：コマンド監査ON/OFFボタン＆3色一覧パネル＋コピペ】
+// 【#7 右端縦列アイコン：コマンド監査ON/OFFボタン＆スマホ中央・拡大パネル＋コピペ】
 // ============================================================================
 let selectedCommandAuditId = '';
 
@@ -4235,17 +4234,18 @@ function ensureCommandAuditUI() {
     panel.style.cssText = [
       'display:none;',
       'position:fixed;',
-      'left:10px;',
-      'top:138px;',
+      'left:calc((100vw - 72px) / 2);',
+      'top:47%;',
+      'transform:translate(-50%, -50%);',
       'z-index:1250;',
-      'width:min(256px, calc(100vw - 74px));',
-      'max-height:52vh;',
-      'background:rgba(15,23,42,0.90);',
+      'width:min(340px, calc(100vw - 82px));',
+      'max-height:58vh;',
+      'background:rgba(15,23,42,0.93);',
       'color:#f8fafc;',
-      'border:1px solid rgba(125,211,252,0.55);',
-      'border-radius:12px;',
-      'backdrop-filter:blur(6px);',
-      'box-shadow:0 10px 28px rgba(0,0,0,0.38);',
+      'border:1.5px solid rgba(125,211,252,0.65);',
+      'border-radius:14px;',
+      'backdrop-filter:blur(7px);',
+      'box-shadow:0 14px 36px rgba(0,0,0,0.45);',
       'font-family:sans-serif;',
       'overflow:hidden;',
       'flex-direction:column;',
@@ -4253,43 +4253,43 @@ function ensureCommandAuditUI() {
     ].join('');
 
     const header = document.createElement('div');
-    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;background:rgba(30,41,59,0.92);border-bottom:1px solid rgba(148,163,184,0.28);';
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:rgba(30,41,59,0.95);border-bottom:1px solid rgba(148,163,184,0.30);';
 
     const titleWrap = document.createElement('div');
-    titleWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;';
+    titleWrap.style.cssText = 'display:flex;flex-direction:column;gap:3px;min-width:0;';
     const titleTxt = document.createElement('div');
     titleTxt.textContent = '📋 実行可能コマンド監査';
-    titleTxt.style.cssText = 'font-size:11.5px;font-weight:800;color:#e0f2fe;';
+    titleTxt.style.cssText = 'font-size:14px;font-weight:800;color:#e0f2fe;';
     const countsTxt = document.createElement('div');
     countsTxt.id = 'command-audit-counts';
-    countsTxt.style.cssText = 'font-size:10.5px;font-weight:700;color:#cbd5e1;';
+    countsTxt.style.cssText = 'font-size:12.5px;font-weight:700;color:#cbd5e1;';
     countsTxt.textContent = '🟢0 🟡0 🔴0';
     titleWrap.append(titleTxt, countsTxt);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.textContent = '×';
-    closeBtn.style.cssText = 'background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:6px;width:24px;height:24px;font-size:14px;font-weight:700;cursor:pointer;flex-shrink:0;';
+    closeBtn.style.cssText = 'background:rgba(255,255,255,0.16);color:#fff;border:none;border-radius:8px;width:30px;height:30px;font-size:17px;font-weight:700;cursor:pointer;flex-shrink:0;';
     closeBtn.onclick = () => window.setCommandAuditEnabled(false);
     header.append(titleWrap, closeBtn);
 
     const listWrap = document.createElement('div');
     listWrap.id = 'command-audit-list';
-    listWrap.style.cssText = 'overflow-y:auto;padding:6px 8px;display:flex;flex-direction:column;gap:4px;max-height:28vh;';
+    listWrap.style.cssText = 'overflow-y:auto;padding:8px 10px;display:flex;flex-direction:column;gap:6px;max-height:36vh;';
 
     const reasonBox = document.createElement('div');
     reasonBox.id = 'command-audit-reason';
-    reasonBox.style.cssText = 'padding:6px 8px;background:rgba(2,6,23,0.68);border-top:1px solid rgba(148,163,184,0.25);font-size:10.5px;line-height:1.4;color:#e2e8f0;word-break:break-word;';
+    reasonBox.style.cssText = 'padding:9px 10px;background:rgba(2,6,23,0.72);border-top:1px solid rgba(148,163,184,0.28);font-size:12.5px;line-height:1.48;color:#e2e8f0;word-break:break-word;';
     reasonBox.textContent = '項目をタップすると判定理由を表示します';
 
     const footer = document.createElement('div');
-    footer.style.cssText = 'padding:6px 8px 8px;border-top:1px solid rgba(148,163,184,0.25);background:rgba(15,23,42,0.95);';
+    footer.style.cssText = 'padding:8px 10px 10px;border-top:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.96);';
 
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.id = 'command-audit-copy-btn';
     copyBtn.textContent = '📋 原因追求レポートをコピペ';
-    copyBtn.style.cssText = 'width:100%;padding:8px 6px;border:none;border-radius:8px;background:#2563eb;color:#ffffff;font-size:11.5px;font-weight:700;cursor:pointer;';
+    copyBtn.style.cssText = 'width:100%;padding:11px 10px;border:none;border-radius:10px;background:#2563eb;color:#ffffff;font-size:13.5px;font-weight:700;cursor:pointer;';
     copyBtn.onclick = () => {
       const AE = window.ActionEngine;
       if (!AE || typeof AE.buildCommandAuditCopyText !== 'function') {
@@ -4343,7 +4343,7 @@ function updateCommandAuditPanel() {
   const items = Array.isArray(data.items) ? data.items : [];
   if (!items.length) {
     const empty = document.createElement('div');
-    empty.style.cssText = 'font-size:11px;color:#94a3b8;padding:6px 2px;';
+    empty.style.cssText = 'font-size:13px;color:#94a3b8;padding:8px 4px;';
     empty.textContent = '現在1ターン実行可能なコマンドがありません';
     listEl.appendChild(empty);
     reasonEl.textContent = '実行可能なコマンドがありません';
@@ -4357,9 +4357,9 @@ function updateCommandAuditPanel() {
   }
 
   const styleByStatus = {
-    green:  { dot: '🟢', bg: 'rgba(34,197,94,0.16)',  border: 'rgba(74,222,128,0.55)',  tag: '正常' },
-    yellow: { dot: '🟡', bg: 'rgba(250,204,21,0.18)', border: 'rgba(250,204,21,0.65)',  tag: '注意' },
-    red:    { dot: '🔴', bg: 'rgba(239,68,68,0.24)',  border: 'rgba(248,113,113,0.85)', tag: 'バグ' }
+    green:  { dot: '🟢', bg: 'rgba(34,197,94,0.18)',  border: 'rgba(74,222,128,0.58)',  tag: '正常' },
+    yellow: { dot: '🟡', bg: 'rgba(250,204,21,0.20)', border: 'rgba(250,204,21,0.68)',  tag: '注意' },
+    red:    { dot: '🔴', bg: 'rgba(239,68,68,0.26)',  border: 'rgba(248,113,113,0.88)', tag: 'バグ' }
   };
 
   items.forEach(it => {
@@ -4372,13 +4372,13 @@ function updateCommandAuditPanel() {
       'display:flex;',
       'align-items:center;',
       'justify-content:space-between;',
-      'gap:6px;',
-      'padding:5px 7px;',
+      'gap:8px;',
+      'padding:9px 10px;',
       `background:${st.bg};`,
       `border:${isSel ? '2px' : '1px'} solid ${isSel ? '#ffffff' : st.border};`,
-      'border-radius:8px;',
+      'border-radius:10px;',
       'color:#f8fafc;',
-      'font-size:11px;',
+      'font-size:13.5px;',
       'font-weight:700;',
       'text-align:left;',
       'cursor:pointer;',
@@ -4390,7 +4390,7 @@ function updateCommandAuditPanel() {
     leftSpan.textContent = `${st.dot} ${it.label}`;
 
     const rightSpan = document.createElement('span');
-    rightSpan.style.cssText = 'font-size:10px;opacity:0.9;flex-shrink:0;';
+    rightSpan.style.cssText = 'font-size:12px;opacity:0.92;flex-shrink:0;';
     rightSpan.textContent = st.tag;
 
     rowBtn.append(leftSpan, rightSpan);
