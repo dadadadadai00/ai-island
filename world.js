@@ -1,6 +1,7 @@
 // ============================================================================
-// 【新土台 3/3：world.js（#5 地上/地下プレイ用・制作用選択＆ゆっくり点滅可視化・前半 1/2）】
+// 【新土台 4/5：world.js（#2 3Dターゲット矢印・#9 回復じりじりUP演出・前半 1/2）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
+// ・#2 目的地(青矢印)と気球着陸予定地点(緑矢印＋地面リング)の3D識別表示を追加
 // ・#4 31,250マス空間記憶マップ表示（見たマス＝通常色 / 未確認＝暗霧 ＋ 記憶座標マーカー）
 // ・#5(案1) 地上/地下カメラの「プレイ用 / 制作用」切替＋AI認識対象の3色ゆっくり点滅可視化
 // ・気球target曲線飛行・360度ゴンドラ視点・腕差しポーズ・デバッグ可視化＆手動パッドを維持
@@ -102,13 +103,16 @@ function clearArmPointAnim() {
   armPointAnim.startedAt = 0;
 }
 
-// 人間用3Dラベル管理（AIカメラ撮影時のみ非表示にする）
+// 人間用3Dラベル・ターゲット矢印管理（AIカメラ撮影時のみ非表示にする）
 let humanLabelSprites = [];
 let humanLabelsVisible = true;
 window.setHumanLabelsVisible = function(isVisible) {
   humanLabelsVisible = Boolean(isVisible);
   for (let i = 0; i < humanLabelSprites.length; i++) {
     if (humanLabelSprites[i]) humanLabelSprites[i].visible = humanLabelsVisible;
+  }
+  if (typeof targetIndicatorGroup !== 'undefined' && targetIndicatorGroup) {
+    targetIndicatorGroup.visible = humanLabelsVisible;
   }
   if (typeof eventBubbleSprite !== 'undefined' && eventBubbleSprite) {
     eventBubbleSprite.visible = humanLabelsVisible
@@ -889,7 +893,7 @@ const rangeTierMats = {
   airRed:     new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.54, depthWrite: false }),
   landGreen:  new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.84, depthWrite: false }),
   landYellow: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.88, depthWrite: false }),
-  landRed:    new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.90, depthWrite: false }),
+  landRed:    new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.90, depthWrite: false }),
   memFill:    new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.38, depthWrite: false }),
   memWire:    new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.98 }),
   memPillar:  new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.86, depthWrite: false }),
@@ -916,6 +920,112 @@ function updateProductionBlinkAnimation(t) {
   rangeTierMats.prodYellowWire.opacity = wireOp;
   rangeTierMats.prodRedFill.opacity    = Math.min(0.75, fillOp + 0.10);
   rangeTierMats.prodRedWire.opacity    = Math.min(1.0, wireOp + 0.08);
+}
+
+// ============================================================================
+// 【#2 プレイヤー向け3Dターゲット矢印（目的地＝青矢印 / 気球着陸地点＝緑矢印＋地面リング）】
+// ============================================================================
+const targetIndicatorGroup = new THREE.Group();
+scene.add(targetIndicatorGroup);
+
+function createDownArrowMesh(mainHex, rimHex) {
+  const g = new THREE.Group();
+  const mainMat = new THREE.MeshBasicMaterial({ color: mainHex, transparent: true, opacity: 0.94, depthWrite: false });
+  const rimMat  = new THREE.MeshBasicMaterial({ color: rimHex, transparent: true, opacity: 0.96, depthWrite: false });
+
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.088, 0.135, 4), mainMat);
+  head.rotation.x = Math.PI;
+  head.position.y = 0.068;
+
+  const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.125, 0.056), mainMat);
+  shaft.position.y = 0.195;
+
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.020, 0.068), rimMat);
+  cap.position.y = 0.264;
+
+  head.renderOrder = 30;
+  shaft.renderOrder = 30;
+  cap.renderOrder = 30;
+  g.add(head, shaft, cap);
+  return g;
+}
+
+const goalArrowGroup = createDownArrowMesh(0x38bdf8, 0xe0f2fe);
+goalArrowGroup.visible = false;
+targetIndicatorGroup.add(goalArrowGroup);
+
+const landingIndicatorGroup = new THREE.Group();
+landingIndicatorGroup.visible = false;
+const landingArrowMesh = createDownArrowMesh(0x4ade80, 0xdcfce7);
+landingArrowMesh.position.y = 0.08;
+
+const landingRingOuterMat = new THREE.MeshBasicMaterial({
+  color: 0x22c55e,
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.92,
+  depthWrite: false
+});
+const landingRingOuter = new THREE.Mesh(new THREE.RingGeometry(0.085, 0.132, 24), landingRingOuterMat);
+landingRingOuter.rotation.x = -Math.PI / 2;
+landingRingOuter.position.y = 0.016;
+landingRingOuter.renderOrder = 29;
+
+const landingRingInnerMat = new THREE.MeshBasicMaterial({
+  color: 0xbbf7d0,
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.72,
+  depthWrite: false
+});
+const landingRingInner = new THREE.Mesh(new THREE.CircleGeometry(0.072, 20), landingRingInnerMat);
+landingRingInner.rotation.x = -Math.PI / 2;
+landingRingInner.position.y = 0.013;
+landingRingInner.renderOrder = 28;
+
+landingIndicatorGroup.add(landingArrowMesh, landingRingOuter, landingRingInner);
+targetIndicatorGroup.add(landingIndicatorGroup);
+
+function updateTargetIndicators(t) {
+  const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
+  if (!humanLabelsVisible || !VW || !AE || typeof AE.getTargetIndicatorData !== 'function') {
+    goalArrowGroup.visible = false;
+    landingIndicatorGroup.visible = false;
+    return;
+  }
+
+  const data = AE.getTargetIndicatorData();
+  const bob = Math.sin(t * 3.8) * 0.032;
+
+  if (data && data.goal) {
+    const g = data.goal;
+    const gx = VW.voxelToWorldX(g.x);
+    const gy = VW.voxelToWorldY(g.y);
+    const gz = VW.voxelToWorldZ(g.z);
+    const baseLift = g.isTall ? 0.44 : 0.28;
+    goalArrowGroup.position.set(gx, gy + baseLift + bob, gz);
+    goalArrowGroup.rotation.y = t * 1.4;
+    goalArrowGroup.visible = true;
+  } else {
+    goalArrowGroup.visible = false;
+  }
+
+  if (data && data.landing) {
+    const ld = data.landing;
+    const lx = VW.voxelToWorldX(ld.x);
+    const ly = VW.voxelToWorldY(ld.y);
+    const lz = VW.voxelToWorldZ(ld.z);
+    landingIndicatorGroup.position.set(lx, ly, lz);
+    landingArrowMesh.position.y = 0.08 + bob * 0.85;
+    landingArrowMesh.rotation.y = -t * 1.6;
+    const ringPulse = 1.0 + Math.sin(t * 4.2) * 0.12;
+    landingRingOuter.scale.set(ringPulse, ringPulse, 1);
+    landingRingOuterMat.opacity = 0.68 + 0.28 * (0.5 + 0.5 * Math.sin(t * 4.2));
+    landingIndicatorGroup.visible = true;
+  } else {
+    landingIndicatorGroup.visible = false;
+  }
 }
 
 const itemGroup = new THREE.Group();
@@ -3578,7 +3688,7 @@ function tryOpenFacilityByTap(clientX, clientY) {
           window.openChestModal(ch.id);
         }
       } else if (typeof showToast === 'function') {
-        showToast('🧰 キャラが宝箱の横から調べると中身を見られるよ');
+        showToast('🧰 キャラが宝箱の周囲8方向から調べると中身を見られるよ');
       }
       return true;
     }
@@ -3774,18 +3884,195 @@ window.triggerHealthDamageFlash = function() {
   healthFlashTimer = setTimeout(() => { box.classList.remove('health-hit-flash'); healthFlashTimer = null; }, 1350);
 };
 
+// ============================================================================
+// 【#9 回復時じりじりUP演出コントローラ（数値とバーを同期して段階表示）】
+// ============================================================================
+const RECOVERY_GAUGE_KEYS = ['health', 'thirst', 'hunger', 'energy', 'fulfillment'];
+let gaugeVisualOverride = null;
+let gaugeRecoverySeq = 0;
+let gaugeRecoveryRafId = null;
+let gaugeRecoveryTimerId = null;
+
+function ensureGaugeRecoveryStyle() {
+  if (document.getElementById('gauge-recovery-anim-style')) return;
+  const st = document.createElement('style');
+  st.id = 'gauge-recovery-anim-style';
+  st.textContent = [
+    '.gauge-recover-glow {',
+    '  box-shadow: 0 0 0 2px #4ade80, 0 0 14px rgba(74, 222, 128, 0.82) !important;',
+    '  background: rgba(34, 197, 94, 0.16) !important;',
+    '  transition: box-shadow 0.22s ease, background 0.22s ease;',
+    '}'
+  ].join('\n');
+  document.head.appendChild(st);
+}
+
+function clearGaugeRecoveryHighlightsAndTransitions() {
+  RECOVERY_GAUGE_KEYS.forEach(key => {
+    const box = document.getElementById(`gauge-box-${key}`);
+    if (box) box.classList.remove('gauge-recover-glow');
+    const bEl = document.getElementById(`bar-${key}`);
+    if (bEl) bEl.style.transition = '';
+  });
+}
+
+function cancelGaugeRecoveryAnimation() {
+  gaugeRecoverySeq++;
+  if (gaugeRecoveryRafId !== null) {
+    cancelAnimationFrame(gaugeRecoveryRafId);
+    gaugeRecoveryRafId = null;
+  }
+  if (gaugeRecoveryTimerId !== null) {
+    clearTimeout(gaugeRecoveryTimerId);
+    gaugeRecoveryTimerId = null;
+  }
+  gaugeVisualOverride = null;
+  clearGaugeRecoveryHighlightsAndTransitions();
+}
+window.cancelGaugeRecoveryAnimation = cancelGaugeRecoveryAnimation;
+
+window.setGaugeVisualOverride = function(overrideMap) {
+  if (!overrideMap || typeof overrideMap !== 'object') {
+    gaugeVisualOverride = null;
+    clearGaugeRecoveryHighlightsAndTransitions();
+    updateEnvironmentAndUI();
+    return;
+  }
+  gaugeVisualOverride = Object.assign({}, overrideMap);
+  updateEnvironmentAndUI();
+};
+
+window.animateGaugeRecovery = function(beforeGauges, afterGauges, opts = {}) {
+  ensureGaugeRecoveryStyle();
+  cancelGaugeRecoveryAnimation();
+
+  if (!beforeGauges || !afterGauges) {
+    updateEnvironmentAndUI();
+    return Promise.resolve(false);
+  }
+
+  const risingKeys = [];
+  let maxGain = 0;
+  RECOVERY_GAUGE_KEYS.forEach(k => {
+    const bv = Number(beforeGauges[k]);
+    const av = Number(afterGauges[k]);
+    if (Number.isFinite(bv) && Number.isFinite(av) && av > bv) {
+      risingKeys.push(k);
+      maxGain = Math.max(maxGain, av - bv);
+    }
+  });
+
+  if (!risingKeys.length) {
+    updateEnvironmentAndUI();
+    return Promise.resolve(false);
+  }
+
+  const seq = ++gaugeRecoverySeq;
+  const leadMs = Number.isFinite(opts.leadMs) ? Math.max(0, Number(opts.leadMs)) : 600;
+  const autoRiseMs = (maxGain <= 5)
+    ? 420
+    : Math.max(850, Math.min(1150, 720 + maxGain * 7));
+  const riseMs = Number.isFinite(opts.riseMs) ? Math.max(200, Number(opts.riseMs)) : autoRiseMs;
+  const afterMs = Number.isFinite(opts.afterMs) ? Math.max(0, Number(opts.afterMs)) : 400;
+
+  // 第1段階：開始前の数値でホールド（モーション＆コメントを先に見せる）
+  gaugeVisualOverride = {};
+  RECOVERY_GAUGE_KEYS.forEach(k => {
+    const bv = Number(beforeGauges[k]);
+    const av = Number(afterGauges[k]);
+    gaugeVisualOverride[k] = Number.isFinite(bv) ? bv : (Number.isFinite(av) ? av : 0);
+  });
+  updateEnvironmentAndUI();
+
+  return new Promise(resolve => {
+    const finishAnim = (completed) => {
+      if (seq !== gaugeRecoverySeq) {
+        resolve(false);
+        return;
+      }
+      gaugeRecoveryRafId = null;
+      gaugeRecoveryTimerId = null;
+      gaugeVisualOverride = null;
+      clearGaugeRecoveryHighlightsAndTransitions();
+      updateEnvironmentAndUI();
+      resolve(completed);
+    };
+
+    const startRisePhase = () => {
+      if (seq !== gaugeRecoverySeq) {
+        resolve(false);
+        return;
+      }
+      risingKeys.forEach(k => {
+        const box = document.getElementById(`gauge-box-${k}`);
+        if (box) box.classList.add('gauge-recover-glow');
+      });
+      RECOVERY_GAUGE_KEYS.forEach(k => {
+        const bEl = document.getElementById(`bar-${k}`);
+        if (bEl) bEl.style.transition = 'none';
+      });
+
+      const startAt = performance.now();
+      const tick = (now) => {
+        if (seq !== gaugeRecoverySeq) {
+          resolve(false);
+          return;
+        }
+        const rawU = Math.min(1, (now - startAt) / riseMs);
+        const eased = 1 - Math.pow(1 - rawU, 1.65);
+
+        const nextOverride = {};
+        RECOVERY_GAUGE_KEYS.forEach(k => {
+          const bv = Number(beforeGauges[k]);
+          const av = Number(afterGauges[k]);
+          if (Number.isFinite(bv) && Number.isFinite(av)) {
+            const curVal = bv + (av - bv) * eased;
+            nextOverride[k] = (rawU >= 1) ? av : curVal;
+          } else if (Number.isFinite(av)) {
+            nextOverride[k] = av;
+          }
+        });
+        gaugeVisualOverride = nextOverride;
+        updateEnvironmentAndUI();
+
+        if (rawU < 1) {
+          gaugeRecoveryRafId = requestAnimationFrame(tick);
+        } else {
+          gaugeRecoveryRafId = null;
+          // 第3段階：完了後の余韻
+          gaugeRecoveryTimerId = setTimeout(() => finishAnim(true), afterMs);
+        }
+      };
+
+      gaugeRecoveryRafId = requestAnimationFrame(tick);
+    };
+
+    if (leadMs > 0) {
+      gaugeRecoveryTimerId = setTimeout(startRisePhase, leadMs);
+    } else {
+      startRisePhase();
+    }
+  });
+};
+
 function updateEnvironmentAndUI() {
   const st = life.getState();
   const hLevel = getRobotHeightLevel();
 
-  function setSixGauge(key, val) {
+  function setSixGauge(key, rawVal) {
+    const useVal = (gaugeVisualOverride && Number.isFinite(Number(gaugeVisualOverride[key])))
+      ? Number(gaugeVisualOverride[key])
+      : Number(rawVal);
+    const clamped = Math.max(0, Math.min(100, Number.isFinite(useVal) ? useVal : 0));
+    const displayInt = Math.round(clamped);
+
     const vEl = document.getElementById(`val-${key}`);
     const bEl = document.getElementById(`bar-${key}`);
     const sEl = document.getElementById(`stg-${key}`);
     const box = document.getElementById(`gauge-box-${key}`);
-    const info = getGaugeStatusInfo(val);
-    if (vEl) vEl.innerText = val;
-    if (bEl) bEl.style.width = `${Math.max(0, Math.min(100, val))}%`;
+    const info = getGaugeStatusInfo(displayInt);
+    if (vEl) vEl.innerText = displayInt;
+    if (bEl) bEl.style.width = `${clamped.toFixed(2)}%`;
     if (sEl) sEl.innerText = info.label;
     if (box) {
       if (key === 'health') {
@@ -4016,6 +4303,7 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
 
+  cancelGaugeRecoveryAnimation();
   clearWalkAnimationState();
   clearEmotionRevertTimer();
 
@@ -4444,6 +4732,7 @@ function animate() {
 
   updateRobotUnifiedAnimation(t);
   updateProductionBlinkAnimation(t);
+  updateTargetIndicators(t);
 
   if (cameraDirty) {
     updateAllCamerasTransform();
