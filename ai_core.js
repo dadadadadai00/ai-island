@@ -1,11 +1,12 @@
 // ============================================================================
-// 【新土台 5/5：ai_core.js（#9 回復0ターン化＆じりじりUP演出完了待機 反映版）】
+// 【新土台 4/4：ai_core.js（#2 429日本語案内・#3 look_far連動・#6 コマンド監査同期 反映版）】
 // ・1回の「⚡ 今すぐ考える」内で以下を2段階分離して実行
 //   第1段階：状況整理 → API通信 → 吹き出し＆コメント枠で思考宣言（数値・物理はまだ未反映）
 //   第2段階：1.4秒後に物理実行・キャラ演技・6ゲージ・持ち物/保管庫・地形を反映
-// ・#9 回復アイテム消費成功時(isZeroTurnRecovery)はゲーム内時刻・ターン数を進めない(0ターン)
-// ・#9 全回復行動(アイテム飲食・湧き水・休憩・睡眠)で「コメント＆モーション → 数値＆バー同期じりじりUP → 余韻」を統一適用し完了まで待機
-// ・タイムマシン(◀ / ■ / ▶)・記憶レポート10件・3秒点滅連動・底抜けステージクリアを維持
+// ・#2 HTTP 429時にTPD/TPM上限・回復目安時間・別モデル切替を日本語で案内
+// ・#3 motionHint:'look_far'（立ったままキョロキョロ）と近距離'look'（のぞき込む）を連動
+// ・#6 ターン確定・復元・タイムマシン操作後にコマンド監査パネルを自動更新
+// ・回復アイテム0ターン化・全回復じりじりUP演出・タイムマシン・記憶レポート10件を維持
 // ============================================================================
 (function initAiCoreModule() {
   const SYS = window.AI_SYS;
@@ -60,6 +61,62 @@
       if (Number(afterG[k]) > Number(beforeG[k])) return true;
     }
     return false;
+  }
+
+  // #2 HTTP 429等の通信エラーを日本語の分かりやすい案内へ整形
+  function parseWaitDurationJa(rawText) {
+    const m = String(rawText || '').match(/try again in\s+([0-9hms.\s]+)/i);
+    if (!m) return '';
+    const token = m[1].trim();
+    const hm = token.match(/(\d+)\s*h/i);
+    const mm = token.match(/(\d+)\s*m(?!s)/i);
+    const sm = token.match(/([\d.]+)\s*s/i);
+    const parts = [];
+    if (hm && Number(hm[1]) > 0) parts.push(`${Number(hm[1])}時間`);
+    if (mm && Number(mm[1]) > 0) parts.push(`${Number(mm[1])}分`);
+    if (sm && Number(sm[1]) > 0) parts.push(`${Math.ceil(Number(sm[1]))}秒`);
+    if (!parts.length) return '';
+    return `回復目安:約${parts.join('')}後`;
+  }
+
+  function formatCommErrorForUser(rawReason, fallbackModelId = '') {
+    const raw = String(rawReason || '不明なエラー');
+    const low = raw.toLowerCase();
+    const isRateLimit = low.includes('429') || low.includes('rate limit') || low.includes('tpd') || low.includes('tpm');
+
+    if (isRateLimit) {
+      const modelMatch = raw.match(/model\s+[`'"]([^`'"]+)[`'"]/i) || raw.match(/^\[([^\]]+)\]/);
+      const modelName = (modelMatch && modelMatch[1]) ? modelMatch[1] : (fallbackModelId || '選択中のモデル');
+      const isTpd = low.includes('tokens per day') || low.includes('(tpd)') || low.includes('rpd');
+      const isTpm = low.includes('tokens per minute') || low.includes('(tpm)') || low.includes('rpm');
+      const limitLabel = isTpd
+        ? '1日トークン上限（TPD）に到達しました'
+        : (isTpm ? '1分間の利用上限（TPM）に到達しました' : '利用回数・トークン上限（HTTP 429）に到達しました');
+      const waitJa = parseWaitDurationJa(raw);
+      const waitSuffix = waitJa ? `（${waitJa}）` : '';
+      const switchAdvice = isTpd
+        ? '⚙️設定で別モデルへ切り替えるとすぐ再開できます。'
+        : '少し待つか、⚙️設定で別モデルへ切り替えてください。';
+
+      return {
+        isRateLimit: true,
+        toastTitle: isTpd ? '⏳ 1日上限(TPD)到達・別モデル切替推奨' : '⏳ 利用上限(429)到達',
+        loopBarText: `⏳ ${modelName}: ${isTpd ? '1日上限(TPD)' : '利用上限(429)'}${waitSuffix} / ⚙️設定で別モデル切替可`,
+        boxDetail: `「${modelName}」の${limitLabel}${waitSuffix}。\n${switchAdvice}`,
+        auditErrorText: `【日本語案内】「${modelName}」の${limitLabel}${waitSuffix}。${switchAdvice}\n---\n${raw}`
+      };
+    }
+
+    const isJsonErr = raw.includes('HTTP 200');
+    return {
+      isRateLimit: false,
+      toastTitle: isJsonErr ? '⚠️ 返答JSON解析失敗（停止）' : '❌ Ai通信エラー（輪っか停止）',
+      loopBarText: `❌ 通信エラーで停止：${raw}`,
+      boxDetail: isJsonErr
+        ? `Groqとの通信(200)は成功しましたが、返答JSONを読み取れなかったため停止しました。\n理由：${raw}`
+        : `Groq APIと通信できなかったため停止しました。\n理由：${raw}`,
+      auditErrorText: raw
+    };
   }
 
   function cancelPendingTurnStages() {
@@ -279,6 +336,7 @@
     if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
     if (typeof window.updateReachableRangeVisual === 'function') window.updateReachableRangeVisual(true, true);
+    if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
     return true;
@@ -343,6 +401,7 @@
   }
 
   function getMotionDisplayName(emotionId) {
+    if (emotionId === 'look_far') return '立って見わたす (look_far)';
     try {
       if (typeof getExpressionSpec === 'function') {
         const spec = getExpressionSpec(emotionId);
@@ -360,6 +419,7 @@
     return 'wisdom';
   }
 
+  // #3 距離別モーション（look_far=立ってキョロキョロ / look=かがんでのぞき込む）
   function resolveFinalMotion(aiEmotion, actionRes) {
     if (actionRes && (actionRes.stageClear || actionRes.gameClear)) return 'joy';
     if (actionRes && actionRes.isSleepingTurn) return 'sleep';
@@ -371,12 +431,13 @@
     const hintToPose = {
       dig: 'swing_v', place: 'pickup', pickup: 'pickup', carry: 'carry',
       eat: 'pickup', drink: 'pickup',
-      push: 'push', throw: 'swing_h', play: 'fun', look: 'peek',
+      push: 'push', throw: 'swing_h', play: 'fun', look: 'peek', look_far: 'look_far',
       jump: 'joy', swim: 'swing_h', dive: 'swing_h',
       scramble_climb: 'struggle', struggle: 'struggle', blocked: 'anger',
       joy: 'joy', surprise: 'surprise', sleep: 'sleep', rest: 'normal'
     };
     const mapped = hintToPose[hint] || 'normal';
+    if (mapped === 'look_far') return 'look_far';
     return (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[mapped]) ? mapped : 'normal';
   }
 
@@ -531,6 +592,7 @@
       if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
       if (typeof cameraDirty !== 'undefined') cameraDirty = true;
       if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
       if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
       if (typeof saveWorldState === 'function') saveWorldState();
 
@@ -573,6 +635,7 @@
       if (typeof rebuildTerrainAndItems === 'function') rebuildTerrainAndItems();
       if (typeof syncRobot3DPosition === 'function') syncRobot3DPosition(true);
       if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+      if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
       if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
       if (typeof saveWorldState === 'function') saveWorldState();
     }, 2000);
@@ -654,6 +717,7 @@
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
 
@@ -713,7 +777,7 @@
     return { ok: true, turnNo: ST.turnSequenceNo, actionRes, recoveryPromise };
   }
 
-  // 第2段階：物理実行・キャラ演技・ゲージ＆地形反映（#9 0ターン回復＆じりじりUP演出対応）
+  // 第2段階：物理実行・キャラ演技・ゲージ＆地形反映（0ターン回復＆じりじりUP演出対応）
   function applyDecisionToWorld(decInput, resMeta, payload, beforeSnapshot, isReplay = false) {
     const isMovingBefore = Boolean(beforeSnapshot ? beforeSnapshot.lastTurnWasMoving : ST.lastTurnWasMoving);
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
@@ -728,7 +792,6 @@
       ? AE.executeAction({ action: dec.action, dir: dec.dir, n: dec.n, target: dec.target, lifeObj: life })
       : { ok: true, actionLabel: `🔄 ${dec.action}`, physicalResult: `${dec.action}を実行した` };
 
-    // #9 回復アイテム消費成功時は0ターン扱い（ゲーム内時刻・ターン数を進めない）
     const isZeroTurn = Boolean(actionRes && actionRes.isZeroTurnRecovery);
     if (!isZeroTurn) {
       advanceTurnClock();
@@ -798,12 +861,10 @@
       }
     };
 
-    // #9 回復演出がある時は描画前にゲージ表示値を「回復前」へロックし、モーション→じりじりUPの順で見せる
     if (shouldAnimateRecovery && typeof window.setGaugeVisualOverride === 'function') {
       window.setGaugeVisualOverride(beforeGauges);
     }
 
-    // 移動・入室アニメーションがある時は再構築時の即時範囲更新を保留し、到着完了後に切り替える
     if (typeof window.setDeferRangeVisual === 'function') {
       window.setDeferRangeVisual(stepPath.length > 0);
     }
@@ -829,10 +890,10 @@
     if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
     if (typeof cameraDirty !== 'undefined') cameraDirty = true;
     if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
+    if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof saveWorldState === 'function') saveWorldState();
 
-    // #9 全回復共通のじりじりUP演出（完了後にステータス表示を完了状態へ更新）
     let recoveryPromise = Promise.resolve(false);
     if (shouldAnimateRecovery) {
       const zeroNote = isZeroTurn ? '（0ターン回復）' : '';
@@ -847,6 +908,7 @@
                 : `③ 行動・回復完了(${resMeta.modelId || '-'})${zeroNote}！${zoneNote}`
             );
           }
+          if (typeof window.updateCommandAuditPanel === 'function') window.updateCommandAuditPanel();
           return completed;
         });
     }
@@ -1044,10 +1106,8 @@
     const resMeta = entry.resMeta || { modelId: '-', raw: JSON.stringify(dec), usageSummary: '' };
     if (btn) btn.disabled = true;
 
-    // 第1段階：吹き出し宣言
     announceThoughtPhase(dec, resMeta.modelId || '-', true);
 
-    // 第2段階：時間差で演技＆物理反映（回復演出がある場合は完了までボタン待機）
     pendingReplayTimerId = setTimeout(() => {
       pendingReplayTimerId = null;
       if (mySeq !== turnRunSeq) {
@@ -1091,7 +1151,6 @@
       const AE = window.ActionEngine;
       const VW = window.VoxelWorld;
 
-      // 自動睡眠スキップは canSleep:true の室内限定。屋外や他建物内ならフラグを解除して通常ターンへ
       if (AE && AE.state && (AE.state.sleepTurnsLeft > 0)) {
         const curPos = (typeof AE.getRobotPos === 'function')
           ? AE.getRobotPos()
@@ -1126,7 +1185,6 @@
       if (mySeq !== turnRunSeq) return;
 
       if (!res.ok) {
-        // 通信失敗時は気球・宝箱の初見発見フラグを開始前へ巻き戻し、次の成功ターンで発見反応を維持する
         if (AE && AE.state && beforeSnapshot && beforeSnapshot.actionState) {
           AE.state.discoveredBalloon = Boolean(beforeSnapshot.actionState.discoveredBalloon);
           AE.state.justDiscoveredBalloon = Boolean(beforeSnapshot.actionState.justDiscoveredBalloon);
@@ -1134,6 +1192,10 @@
           AE.state.justDiscoveredChest = deepClone(beforeSnapshot.actionState.justDiscoveredChest) || null;
         }
         resetRobotMotionOnStop();
+
+        // #2 429等を日本語の分かりやすい案内へ変換して表示
+        const errUi = formatCommErrorForUser(res.reason, res.lastModelId || '');
+
         ST.lastTurnAudit = {
           hasData: true, turnNo: ST.turnSequenceNo + 1, time: new Date().toLocaleTimeString('ja-JP'),
           day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: 'text',
@@ -1146,20 +1208,16 @@
           rawResponse: res.lastRaw || '-', parsedJson: null,
           actionId: '-', dirName: '-', nVal: 1, targetVal: '-',
           emotionId: 'normal', motionLabel: getMotionDisplayName('normal'),
-          thoughtText: '', actionLabel: '❌ 通信エラーで輪っか停止（回復なし）',
-          physicalResult: '通信失敗のため行動・回復ともに停止', error: res.reason,
+          thoughtText: '',
+          actionLabel: errUi.isRateLimit ? '⏳ 利用上限(429)のため停止（回復なし）' : '❌ 通信エラーで輪っか停止（回復なし）',
+          physicalResult: errUi.isRateLimit ? 'API上限到達のため行動停止（別モデル切替で再開可）' : '通信失敗のため行動・回復ともに停止',
+          error: errUi.auditErrorText,
           usageSummary: res.usageSummary || ''
         };
         if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
-          SYS.ui.setTrueLoopState('error', `❌ 通信エラーで停止：${res.reason}`);
+          SYS.ui.setTrueLoopState('error', errUi.loopBarText);
         }
-        const isJsonErr = String(res.reason || '').includes('HTTP 200');
-        showStopMessage(
-          isJsonErr ? '⚠️ 返答JSON解析失敗（停止）' : '❌ Ai通信エラー（輪っか停止）',
-          isJsonErr
-            ? `Groqとの通信(200)は成功しましたが、返答JSONを読み取れなかったため停止しました。\n理由：${res.reason}`
-            : `Groq APIと通信できなかったため停止しました。\n理由：${res.reason}`
-        );
+        showStopMessage(errUi.toastTitle, errUi.boxDetail);
         return;
       }
 
@@ -1167,14 +1225,11 @@
         ? SYS.input.normalizeDecision(res.data || {})
         : Object.assign({ action: 'move', dir: '前', n: 1, target: 'なし', emotion: 'normal', thought: '……' }, res.data || {});
 
-      // 第1段階：まず思考を頭上吹き出し＆コメント枠へ宣言（物理反映はまだ行わない）
       announceThoughtPhase(normalizedDec, res.modelId || '-', false);
 
-      // 方式B：宣言を読んでから演技・物理反映へ移るための時間差
       await sleepMs(THOUGHT_PAUSE_MS);
       if (mySeq !== turnRunSeq || !ST.commEnabled) return;
 
-      // 第2段階：キャラ演技＆物理結果を反映（回復演出があれば完了まで待機）
       const turnOut = applyDecisionToWorld(
         normalizedDec,
         { modelId: res.modelId || '-', raw: res.raw || '-', usageSummary: res.usageSummary || '' },
@@ -1203,7 +1258,7 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '10.4-zero-turn-recovery-gauge-anim',
+    version: '10.5-audit-survival-lookfar-429ja',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     resetPhysicalHistory,
     getTimeMachineStatus,
