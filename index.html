@@ -146,11 +146,15 @@
     .diary-report-card { background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
     .diary-report-card.important { background: #fffbeb; border-color: #fcd34d; }
     .diary-report-card.outcome { background: #fef2f2; border-color: #fca5a5; }
+    .diary-report-card.learned-rules { background: #eff6ff; border-color: #93c5fd; }
     .diary-report-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 900; color: #1e293b; }
     .diary-report-card.important .diary-report-head { color: #92400e; }
     .diary-report-card.outcome .diary-report-head { color: #991b1b; }
+    .diary-report-card.learned-rules .diary-report-head { color: #1e40af; }
     .diary-report-cnt { font-size: 9.5px; font-weight: 800; color: #64748b; background: rgba(255,255,255,0.8); padding: 1px 6px; border-radius: 999px; border: 1px solid #e2e8f0; }
     .diary-report-list { font-size: 10.5px; font-weight: 700; color: #334155; line-height: 1.48; display: flex; flex-direction: column; gap: 2px; }
+    .diary-rules-list { list-style: disc; padding-left: 16px; margin: 2px 0 0; font-size: 10.5px; font-weight: 700; color: #1e293b; line-height: 1.5; display: flex; flex-direction: column; gap: 3px; }
+    .diary-rules-list li.diary-rules-empty { list-style: none; margin-left: -16px; color: #64748b; }
 
     .traits-locked-banner { background: #1e293b; color: #cbd5e1; border: 1.5px solid #475569; border-radius: 10px; padding: 7px 10px; font-size: 10.5px; font-weight: 800; line-height: 1.4; }
     .lab-panel.locked-dark-panel { background: #0f172a; border-color: #334155; color: #94a3b8; opacity: 0.72; pointer-events: none; filter: grayscale(0.45); }
@@ -408,7 +412,7 @@
         <div class="diary-log-box" id="diary-action-logs" data-allow-inner-scroll="1"></div>
       </div>
 
-      <!-- タブ2：今の状態（6ゲージ＋持ち物） -->
+      <!-- タブ2：今の状態（6ゲージ＋持ち物＋覚えたルール一覧） -->
       <div id="diary-tab-panel-status" class="diary-tab-panel" style="display:none;">
         <div style="font-size:11px; font-weight:900; color:#334155; flex-shrink:0;">❤️ 今の状態（6ゲージ）</div>
         <div class="diary-six-grid" id="diary-six-grid">
@@ -422,6 +426,17 @@
 
         <div style="font-size:11px; font-weight:bold; color:#0369a1; flex-shrink:0;">🎒 持ち物（1枠最大125個）</div>
         <div class="bag-grid" id="bag-grid" style="flex-shrink:0;"></div>
+
+        <!-- #3 AIが実際に習得しているルール一覧（記憶削除に完全連動） -->
+        <div class="diary-report-card learned-rules" id="diary-learned-rules-card">
+          <div class="diary-report-head">
+            <span>📘 覚えたルール一覧（AIが認識中）</span>
+            <span class="diary-report-cnt" id="cnt-learned-rules">0 / 4件</span>
+          </div>
+          <ul class="diary-rules-list" id="diary-learned-rules-list">
+            <li class="diary-rules-empty">（まだ覚えたルールはありません）</li>
+          </ul>
+        </div>
       </div>
 
       <!-- タブ3：キャラの特徴（暗転・使用停止中） -->
@@ -642,5 +657,95 @@
 <script src="ai_camera.js"></script>
 <script src="ai_core.js"></script>
 <script src="ai_monitor_ui.js"></script>
+
+<script>
+  (function initLearnedRulesDiarySync() {
+    const FALLBACK_RULES = [
+      { id: 'home',     label: '[H1]自分の家', summary: '5ターン眠って体力・元気・充実を各+25回復' },
+      { id: 'exchange', label: '[F1]交換所',   summary: '土×5で水・おにぎり、宝石×1で湧き水と交換' },
+      { id: 'storage',  label: '[F2]保管庫',   summary: '持ち物をまとめて預け入れ・取り出し' },
+      { id: 'balloon',  label: '[V1]気球',     summary: '目的地上空へ飛行・降下着陸・足場のある側面から降車' }
+    ];
+
+    function collectLearnedRules() {
+      const AE = window.ActionEngine;
+      if (AE && typeof AE.getLearnedRulesList === 'function') {
+        const res = AE.getLearnedRulesList();
+        if (res && Array.isArray(res.items)) return res;
+      }
+      const learned = (AE && AE.state && AE.state.learnedFacilities) ? AE.state.learnedFacilities : {};
+      const items = FALLBACK_RULES.filter(r => Boolean(learned[r.id]));
+      return { items, total: FALLBACK_RULES.length };
+    }
+
+    window.renderLearnedRulesList = function() {
+      const listEl = document.getElementById('diary-learned-rules-list');
+      const cntEl = document.getElementById('cnt-learned-rules');
+      if (!listEl) return;
+
+      const data = collectLearnedRules();
+      const items = Array.isArray(data.items) ? data.items : [];
+      const total = Number.isFinite(data.total) ? data.total : FALLBACK_RULES.length;
+
+      if (cntEl) cntEl.textContent = `${items.length} / ${total}件`;
+      listEl.innerHTML = '';
+
+      if (!items.length) {
+        const li = document.createElement('li');
+        li.className = 'diary-rules-empty';
+        li.textContent = '（まだ覚えたルールはありません）';
+        listEl.appendChild(li);
+        return;
+      }
+
+      items.forEach(item => {
+        const li = document.createElement('li');
+        li.textContent = `${item.label}：${item.summary}`;
+        listEl.appendChild(li);
+      });
+    };
+
+    function installHooks() {
+      if (typeof window.switchDiaryMainTab === 'function' && !window.switchDiaryMainTab._rulesWrapped) {
+        const origSwitch = window.switchDiaryMainTab;
+        const wrappedSwitch = function(tabName) {
+          const r = origSwitch.apply(this, arguments);
+          window.renderLearnedRulesList();
+          return r;
+        };
+        wrappedSwitch._rulesWrapped = true;
+        window.switchDiaryMainTab = wrappedSwitch;
+      }
+
+      if (typeof window.syncRobotBagUI === 'function' && !window.syncRobotBagUI._rulesWrapped) {
+        const origSync = window.syncRobotBagUI;
+        const wrappedSync = function() {
+          const r = origSync.apply(this, arguments);
+          window.renderLearnedRulesList();
+          return r;
+        };
+        wrappedSync._rulesWrapped = true;
+        window.syncRobotBagUI = wrappedSync;
+      }
+
+      const diaryBtn = document.getElementById('diary-btn');
+      if (diaryBtn && !diaryBtn._rulesBound) {
+        diaryBtn._rulesBound = true;
+        diaryBtn.addEventListener('click', () => {
+          setTimeout(window.renderLearnedRulesList, 0);
+        });
+      }
+
+      window.renderLearnedRulesList();
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', installHooks);
+    } else {
+      installHooks();
+    }
+    window.addEventListener('load', installHooks);
+  })();
+</script>
 </body>
 </html>
