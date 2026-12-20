@@ -1143,6 +1143,28 @@
     return getMaxAddableQty(itemId) >= Math.max(1, Math.floor(qty));
   }
 
+  function getBagAddableQtyAfterRemove(removeItemId, removeQty, addItemId) {
+    const slots = (AE.state.bag || []).map(s => (s ? { id: s.id, count: Math.max(0, Math.floor(Number(s.count) || 0)) } : null)).filter(Boolean);
+    let rem = Math.max(0, Math.floor(Number(removeQty) || 0));
+    if (removeItemId && rem > 0) {
+      for (let i = slots.length - 1; i >= 0 && rem > 0; i--) {
+        if (slots[i].id !== removeItemId) continue;
+        const take = Math.min(rem, slots[i].count);
+        slots[i].count -= take;
+        rem -= take;
+        if (slots[i].count <= 0) slots.splice(i, 1);
+      }
+    }
+    const cap = getBagSlotCap();
+    const maxSt = getMaxStackForItem(addItemId);
+    let room = 0;
+    slots.forEach(s => {
+      if (s && s.id === addItemId && s.count < maxSt) room += (maxSt - s.count);
+    });
+    room += Math.max(0, cap - slots.length) * maxSt;
+    return room;
+  }
+
   function addBagItem(itemId, qty = 1) {
     const want = Math.max(0, Math.floor(Number(qty) || 0));
     if (!itemId || want <= 0) return 0;
@@ -1410,10 +1432,21 @@
     return audit;
   }
 
+  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
+
+  function normalizeEngineActionName(rawAction) {
+    const actionRaw = String(rawAction ?? '').trim().toLowerCase();
+    if (!actionRaw) return { actionRaw: '', action: '' };
+    const action = (actionRaw === 'swim' || actionRaw === 'fly') ? 'move'
+      : (['read', 'exchange', 'store', 'take', 'use', 'check', 'open', 'fill'].includes(actionRaw) ? 'interact' : actionRaw);
+    return { actionRaw, action };
+  }
+
   function auditUnexpectedInventoryDelta(actionName, bagBefore, storageBefore, posNow) {
     if (AE.state.lastTransferAudit) return;
     const nonInventoryActions = ['move', 'point', 'posture', 'push', 'play', 'sleep'];
-    if (!nonInventoryActions.includes(actionName)) return;
+    const isInvalidAction = !actionName || !VALID_ACTION_IDS.includes(actionName);
+    if (!isInvalidAction && !nonInventoryActions.includes(actionName)) return;
 
     const bagAfter = getBagCountsMap();
     const stAfter = normalizeStorageObj(AE.state.storage);
@@ -6459,6 +6492,64 @@
     };
   }
 
+  // --- 施設：交換所のあふれアイテム落下先（周囲8マス安全探索） ---
+  function findExchangeDropSpot(pos, ex, dropItemId) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos) return null;
+    const B = VW.CONST.BLOCK;
+
+    const dirMap = {
+      E: { dx: 1, dz: 0 },
+      W: { dx: -1, dz: 0 },
+      S: { dx: 0, dz: 1 },
+      N: { dx: 0, dz: -1 }
+    };
+    const ordered = [];
+    const pushUnique = (dx, dz) => {
+      if (!ordered.some(o => o.dx === dx && o.dz === dz)) ordered.push({ dx, dz });
+    };
+
+    const frontKey = (ex && typeof ex.frontDir === 'string' && dirMap[ex.frontDir.toUpperCase()])
+      ? ex.frontDir.toUpperCase()
+      : ((ex && Array.isArray(ex.entrances) && ex.entrances[0] && dirMap[String(ex.entrances[0]).toUpperCase()])
+        ? String(ex.entrances[0]).toUpperCase()
+        : 'E');
+    if (dirMap[frontKey]) pushUnique(dirMap[frontKey].dx, dirMap[frontKey].dz);
+    ['E', 'S', 'N', 'W'].forEach(k => pushUnique(dirMap[k].dx, dirMap[k].dz));
+    [
+      { dx: 1, dz: 1 }, { dx: 1, dz: -1 },
+      { dx: -1, dz: 1 }, { dx: -1, dz: -1 }
+    ].forEach(o => pushUnique(o.dx, o.dz));
+
+    let best = null;
+    for (let i = 0; i < ordered.length; i++) {
+      const tx = pos.x + ordered[i].dx;
+      const tz = pos.z + ordered[i].dz;
+      if (!VW.isLandXZ(tx, tz)) continue;
+      if (VW.isBuilding(tx, pos.y, tz)) continue;
+      if (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) continue;
+      if (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz)) continue;
+
+      const pf = findPlaceTargetFloorY(tx, pos.y, tz, true);
+      if (!pf.ok) continue;
+      const fy = pf.floorY;
+      const belowBlk = VW.get(tx, fy - 1, tz);
+      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING || belowBlk === B.AIR) {
+        continue;
+      }
+
+      const itemsAtCell = (VW.items || []).filter(it => it && it.count > 0 && it.x === tx && it.y === fy && it.z === tz);
+      const hasOtherItem = itemsAtCell.some(it => it.id !== dropItemId);
+      const sameHeight = (fy === pos.y);
+      const tier = (hasOtherItem ? 2 : 0) + (sameHeight ? 0 : 1);
+      if (!best || tier < best.tier) {
+        best = { x: tx, y: fy, z: tz, tier, sameHeight, hasOtherItem };
+        if (tier === 0) break;
+      }
+    }
+    return best;
+  }
+
   // --- 施設：交換所の室内取引処理 ---
   function runInsideExchange(pos, stats, ex, targetRaw, lifeObj) {
     const VW = window.VoxelWorld;
@@ -6481,32 +6572,66 @@
     const exchangeMemo = `外の地面を掘って集めた土×${needTotal}を${exLbl}へ持ち込むと水かおにぎり、宝石×1で湧き水と交換できる`;
 
     if ((wantSpring && heldGems > 0) || (!wantWater && !wantFood && heldGems > 0 && (heldSoils + curDep < needTotal))) {
+      const addableSpring = getBagAddableQtyAfterRemove('gem', 1, 'spring_item');
+      const dropSpot = (addableSpring >= 1) ? null : findExchangeDropSpot(pos, ex, 'spring_item');
+      if (addableSpring < 1 && !dropSpot) {
+        saveState();
+        recordTransferAudit({
+          containerType: 'exchange', containerId: ex.id, containerName: ex.name || '交換所',
+          action: 'exchange', aiDir: '室内', distXZ, dy, posCheckOk, dirCheckOk: true,
+          executed: false, blockedLegally: true, exchangeTotalOk: true,
+          reason: '持ち物満杯かつ周囲8マスに空きなし',
+          bagBeforeMap, containerBeforeMap: { soil: depBefore }, containerAfterMap: { soil: depBefore },
+          fromPos: pos, toPos: { x: ex.x, y: ex.y || 0, z: ex.z }
+        });
+        return {
+          ok: false, fulfillmentGain: 0, motionHint: 'idle',
+          importantMemo: exchangeMemo,
+          actionLabel: '🏪 持ち物も周囲もいっぱいで交換できなかった',
+          physicalResult: '持ち物がいっぱいで交換所の周囲にも物を置ける空きマスがないため、宝石を使わず交換を中止した'
+        };
+      }
       removeBagItem('gem', 1);
       const added = addBagItem('spring_item', 1);
-      if (added <= 0) VW.addItem('spring_item', pos.x + 1, pos.y, pos.z, 1);
+      const dropped = 1 - added;
+      if (dropped > 0 && dropSpot) {
+        VW.addItem('spring_item', dropSpot.x, dropSpot.y, dropSpot.z, dropped);
+        markKindRecognized('item:spring_item');
+        recordSpatialPlace({
+          key: `item:spring_item:${dropSpot.x},${dropSpot.y},${dropSpot.z}`,
+          kind: 'item',
+          id: 'spring_item',
+          code: (ITEM_TAGS.spring_item && ITEM_TAGS.spring_item.code) || '',
+          name: formatItemName('spring_item', false),
+          label: formatItemName('spring_item', true),
+          x: dropSpot.x, y: dropSpot.y, z: dropSpot.z,
+          anchorX: dropSpot.x, anchorY: dropSpot.y, anchorZ: dropSpot.z,
+          actionType: 'exchange_drop'
+        });
+      }
       if (normalizeGoalKey(AE.state.currentGoalTarget) === 'bld:exchange') clearCurrentGoal();
       saveState();
       recordTransferAudit({
         containerType: 'exchange', containerId: ex.id, containerName: ex.name || '交換所',
         action: 'exchange', aiDir: '室内', distXZ, dy, posCheckOk, dirCheckOk: true,
-        executed: true, exchangeTotalOk: true,
+        executed: true, partial: dropped > 0, exchangeTotalOk: true,
         bagBeforeMap, containerBeforeMap: { soil: depBefore }, containerAfterMap: { soil: AE.state.exchangeSoilDeposited || 0 },
         fromPos: pos, toPos: { x: ex.x, y: ex.y || 0, z: ex.z }
       });
+      const dropNote = dropped > 0 ? '（持ち物がいっぱいのため交換所の外に置いた）' : '';
       return {
         ok: true, fulfillmentGain: 0, motionHint: 'joy',
         flashExchangeKey: 'spring',
         importantMemo: exchangeMemo,
         outcomeMemo: '成功：交換所で宝石を湧き水と交換した',
         actionLabel: '⛲ 交換所で宝石を湧き水と交換した',
-        physicalResult: '交換所で宝石1個を「湧き水のもと」1個と交換した'
+        physicalResult: `交換所で宝石1個を「湧き水のもと」1個と交換した${dropNote}`
       };
     }
 
     if (heldSoils > 0 || curDep >= needTotal) {
-      const removed = removeBagItem('soil', heldSoils);
-      const totalNow = curDep + removed;
-      if (totalNow >= needTotal) {
+      const potentialTotal = curDep + heldSoils;
+      if (potentialTotal >= needTotal) {
         let chosenId = 'onigiri';
         if (wantWater) chosenId = 'water_bottle';
         else if (wantFood) chosenId = 'onigiri';
@@ -6515,11 +6640,50 @@
           const hu = lifeObj ? (lifeObj.hunger ?? 100) : 100;
           chosenId = (th <= hu) ? 'water_bottle' : 'onigiri';
         }
-        const itemCount = Math.floor(totalNow / needTotal);
+        const itemCount = Math.floor(potentialTotal / needTotal);
+        const addableAfter = getBagAddableQtyAfterRemove('soil', heldSoils, chosenId);
+        const expectedDropped = Math.max(0, itemCount - addableAfter);
+        const dropSpot = (expectedDropped > 0) ? findExchangeDropSpot(pos, ex, chosenId) : null;
+
+        if (expectedDropped > 0 && !dropSpot) {
+          saveState();
+          recordTransferAudit({
+            containerType: 'exchange', containerId: ex.id, containerName: ex.name || '交換所',
+            action: 'exchange', aiDir: '室内', distXZ, dy, posCheckOk, dirCheckOk: true,
+            executed: false, blockedLegally: true, exchangeTotalOk: true,
+            reason: '持ち物満杯かつ周囲8マスに空きなし',
+            bagBeforeMap, containerBeforeMap: { soil: depBefore }, containerAfterMap: { soil: depBefore },
+            fromPos: pos, toPos: { x: ex.x, y: ex.y || 0, z: ex.z }
+          });
+          return {
+            ok: false, fulfillmentGain: 0, motionHint: 'idle',
+            importantMemo: exchangeMemo,
+            actionLabel: '🏪 持ち物も周囲もいっぱいで交換できなかった',
+            physicalResult: '持ち物がいっぱいで交換所の周囲にも物を置ける空きマスがないため、土を使わず交換を中止した'
+          };
+        }
+
+        const removed = removeBagItem('soil', heldSoils);
+        const totalNow = curDep + removed;
+        const actualItemCount = Math.floor(totalNow / needTotal);
         AE.state.exchangeSoilDeposited = totalNow % needTotal;
-        const added = addBagItem(chosenId, itemCount);
-        const dropped = itemCount - added;
-        if (dropped > 0) VW.addItem(chosenId, pos.x + 1, pos.y, pos.z, dropped);
+        const added = addBagItem(chosenId, actualItemCount);
+        const dropped = actualItemCount - added;
+        if (dropped > 0 && dropSpot) {
+          VW.addItem(chosenId, dropSpot.x, dropSpot.y, dropSpot.z, dropped);
+          markKindRecognized(`item:${chosenId}`);
+          recordSpatialPlace({
+            key: `item:${chosenId}:${dropSpot.x},${dropSpot.y},${dropSpot.z}`,
+            kind: 'item',
+            id: chosenId,
+            code: (ITEM_TAGS[chosenId] && ITEM_TAGS[chosenId].code) || '',
+            name: formatItemName(chosenId, false),
+            label: formatItemName(chosenId, true),
+            x: dropSpot.x, y: dropSpot.y, z: dropSpot.z,
+            anchorX: dropSpot.x, anchorY: dropSpot.y, anchorZ: dropSpot.z,
+            actionType: 'exchange_drop'
+          });
+        }
         if (normalizeGoalKey(AE.state.currentGoalTarget) === 'bld:exchange') clearCurrentGoal();
         saveState();
         recordTransferAudit({
@@ -6530,15 +6694,18 @@
           fromPos: pos, toPos: { x: ex.x, y: ex.y || 0, z: ex.z }
         });
         const itemName = formatItemName(chosenId, false);
+        const dropNote = dropped > 0 ? `（持ち物に入りきらない${dropped}個は交換所の外に置いた）` : '';
         return {
           ok: true, fulfillmentGain: 0, motionHint: 'joy',
           flashExchangeKey: chosenId === 'water_bottle' ? 'water' : 'onigiri',
           importantMemo: exchangeMemo,
-          outcomeMemo: `成功：交換所で土を使って${itemName}×${itemCount}を手に入れた`,
-          actionLabel: `🏪 交換所で${itemName}×${itemCount}を手に入れた`,
-          physicalResult: `交換所で持ち込んだ土を使って${itemName}を${itemCount}個手に入れた`
+          outcomeMemo: `成功：交換所で土を使って${itemName}×${actualItemCount}を手に入れた`,
+          actionLabel: `🏪 交換所で${itemName}×${actualItemCount}を手に入れた`,
+          physicalResult: `交換所で持ち込んだ土を使って${itemName}を${actualItemCount}個手に入れた${dropNote}`
         };
       }
+      const removed = removeBagItem('soil', heldSoils);
+      const totalNow = curDep + removed;
       AE.state.exchangeSoilDeposited = totalNow;
       saveState();
       recordTransferAudit({
@@ -7084,13 +7251,40 @@
     };
   }
 
+  function buildInvalidActionResult(actionRaw) {
+    const shownName = actionRaw || '(未指定)';
+    return {
+      ok: false,
+      invalidAction: true,
+      invalidActionName: shownName,
+      moved: false,
+      fulfillmentGain: 0,
+      motionHint: 'idle',
+      outcomeMemo: `失敗：未対応の行動「${shownName}」は実行できなかった`,
+      actionLabel: `⚠️ 未対応の行動「${shownName}」のため実行できなかった`,
+      physicalResult: `「${shownName}」という動きはできなかった`
+    };
+  }
+
   // --- 基本アクション実行コア ---
   function executeActionCore(cmd = {}) {
     const VW = window.VoxelWorld;
     const B = VW.CONST.BLOCK;
-    const actionRaw = String(cmd.action || 'move').toLowerCase();
-    const action = (actionRaw === 'swim' || actionRaw === 'fly') ? 'move'
-      : (['read', 'exchange', 'store', 'take', 'use', 'check', 'open', 'fill'].includes(actionRaw) ? 'interact' : actionRaw);
+    const { actionRaw, action } = normalizeEngineActionName(cmd.action);
+
+    if (!action || !VALID_ACTION_IDS.includes(action)) {
+      if (!cmd.skipGoalSwitch) consumePendingGoalDecision();
+      AE.state.justLearnedFacility = null;
+      AE.state.justExitedBuilding = null;
+      AE.state.justBoardedBalloon = false;
+      AE.state.justPlacedChestId = null;
+      AE.state.justDiscoveredBalloon = false;
+      AE.state.justDiscoveredChest = null;
+      AE.state.lastMemoryChangeNotice = '';
+      AE.state.lastAiMovePlan = null;
+      saveState();
+      return buildInvalidActionResult(actionRaw);
+    }
 
     const baseRotY = snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
     const relDirStr = (typeof cmd.dir === 'string') ? cmd.dir : (cmd.dir?.rel || '前');
@@ -9381,19 +9575,22 @@
     }
 
     // 11. play
+    if (action === 'play') {
+      saveState();
+      return {
+        ok: true, fulfillmentGain: CONST.PLAY_FULFILLMENT_RECOVERY, motionHint: 'play',
+        actionLabel: '🎵 気ままに遊んだ',
+        physicalResult: 'その場で気ままに遊んで気分が少し弾んだ'
+      };
+    }
+
     saveState();
-    return {
-      ok: true, fulfillmentGain: CONST.PLAY_FULFILLMENT_RECOVERY, motionHint: 'play',
-      actionLabel: '🎵 気ままに遊んだ',
-      physicalResult: 'その場で気ままに遊んで気分が少し弾んだ'
-    };
+    return buildInvalidActionResult(actionRaw);
   }
 
   // --- 毎ターン入出庫検算リセット＋想定外アイテム増減検知ラッパー ---
   function executeAction(cmd = {}) {
-    const actionRaw = String(cmd.action || 'move').toLowerCase();
-    const normalizedAct = (actionRaw === 'swim' || actionRaw === 'fly') ? 'move'
-      : (['read', 'exchange', 'store', 'take', 'use', 'check', 'open', 'fill'].includes(actionRaw) ? 'interact' : actionRaw);
+    const { action: normalizedAct } = normalizeEngineActionName(cmd.action);
 
     const bagBeforeTurn = getBagCountsMap();
     const storageBeforeTurn = normalizeStorageObj(AE.state.storage);
