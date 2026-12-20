@@ -264,8 +264,8 @@ window.isResidentsVisible = function() { return false; };
 function getGaugeStatusInfo(val) {
   const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
   if (v >= 70) return { level: 5, label: '良好', en: 'GOOD',     isLow: false, isLimit: false };
-  if (v >= 40) return { level: 4, label: '普通', en: 'OK',       isLow: false, isLimit: false };
-  if (v >= 20) return { level: 3, label: '注意', en: 'WARN',     isLow: false, isLimit: false };
+  if (v >= 50) return { level: 4, label: '普通', en: 'OK',       isLow: false, isLimit: false };
+  if (v >= 30) return { level: 3, label: '注意', en: 'WARN',     isLow: false, isLimit: false };
   if (v >= 1)  return { level: 2, label: '危険', en: 'DANGER',   isLow: true,  isLimit: false };
   return              { level: 1, label: '限界', en: 'CRITICAL', isLow: true,  isLimit: true  };
 }
