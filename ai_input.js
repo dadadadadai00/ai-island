@@ -676,20 +676,21 @@
     return map[low] || '前';
   }
 
+  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
+
   function normalizeAction(rawAction, rawTarget = '') {
-    const s = String(rawAction || '').trim().toLowerCase();
+    const s = String(rawAction ?? '').trim().toLowerCase();
     const t = String(rawTarget || '').trim();
-    const valid = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
     if (s === 'posture' && (t.includes('確認') || t.includes('発見') || t.toLowerCase().includes('point'))) {
       return 'point';
     }
-    if (valid.includes(s)) return s;
+    if (VALID_ACTION_IDS.includes(s)) return s;
     if (s === 'discover' || s === 'recognize' || s === 'arm_point' || s === 'indicate' || s === 'confirm') return 'point';
     if (s === 'swim' || s === 'fly') return 'move';
     if (s === 'look' || s === 'observe' || s === 'watch') return 'posture';
     if (s === 'get' || s === 'loot' || s === 'grab') return 'pickup';
     if (s === 'read' || s === 'exchange' || s === 'store' || s === 'take' || s === 'use' || s === 'check' || s === 'open' || s === 'fill') return 'interact';
-    return 'move';
+    return s;
   }
 
   function normalizeEmotion(rawEmotion) {
@@ -837,7 +838,7 @@
     const thought = sanitizeThoughtText(obj.thought, target !== 'なし' ? target : goalTarget);
 
     const AE = window.ActionEngine;
-    if (AE && typeof AE.setPendingGoalDecision === 'function') {
+    if (VALID_ACTION_IDS.includes(action) && AE && typeof AE.setPendingGoalDecision === 'function') {
       AE.setPendingGoalDecision({ goal, goalTarget, thought, action, dir, target });
     }
 
