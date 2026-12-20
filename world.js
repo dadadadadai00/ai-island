@@ -1,10 +1,12 @@
 // ============================================================================
-// 【新土台 3/3：world.js（#6 睡眠2段階説明・#7 コマンド監査中央拡大・前半 1/2）】
+// 【新土台 2/2：world.js（5ターン統合報告書ボタン・裏エラー表示・状態再現ショートカット 反映版）】
 // ・家([H1]自分の家)・施設([F1]交換所/[F2]保管庫)・乗り物([V1]気球)を1×1×1サイズで統一
 // ・目的地(青矢印)と気球着陸予定地点(緑矢印＋地面リング)の3D識別表示を維持
 // ・遠距離確認・観察・目標切替の「立ったままキョロキョロ(look_far)」ポーズを維持
-// ・#6 自分の家タップ時の説明を5T(+50)/10T(+100)へ更新（後半2/2）
-// ・#7 コマンド監査ウィンドウを右端アイコン回避でスマホ中央配置＆全体拡大（後半2/2）
+// ・#6 自分の家タップ時の説明を5T(+50)/10T(+100)へ更新
+// ・#7 コマンド監査ウィンドウを右端アイコン回避でスマホ中央配置＆全体拡大
+// ・【新】📋パネル最下部ボタンを「5ターン統合報告書をコピペ」へ1本化＆裏エラー件数表示
+// ・【新】手動テストパッドに状態再現ショートカット3種（満タン / 危険25 / 土5+宝石1）を追加
 // ============================================================================
 const container = document.getElementById('canvas-container');
 const scene = new THREE.Scene();
@@ -2364,7 +2366,7 @@ function updateReachableRangeVisual(force = false, ignoreDefer = false) {
   }
 }
 window.updateReachableRangeVisual = updateReachableRangeVisual;
-// --- 【world.js 前半 1/2 ここまで】 ---
+
 function rebuildTerrainAndItems() {
   const VW = window.VoxelWorld;
   if (!VW) return;
@@ -4171,7 +4173,7 @@ function updateEnvironmentAndUI() {
 }
 
 // ============================================================================
-// 【#7 右端縦列アイコン：コマンド監査ON/OFFボタン＆スマホ中央・拡大パネル＋コピペ】
+// 【右端縦列アイコン：コマンド監査＆5ターン統合報告書(1ボタン化)＆裏エラー監視】
 // ============================================================================
 let selectedCommandAuditId = '';
 
@@ -4201,6 +4203,35 @@ function fallbackTextareaCopy(str) {
   }
 }
 
+function getCapturedErrorsSafe() {
+  if (typeof window.getCapturedRuntimeErrors === 'function') {
+    const arr = window.getCapturedRuntimeErrors();
+    return Array.isArray(arr) ? arr : [];
+  }
+  if (window.AICommCore && typeof window.AICommCore.getCapturedRuntimeErrors === 'function') {
+    const arr = window.AICommCore.getCapturedRuntimeErrors();
+    return Array.isArray(arr) ? arr : [];
+  }
+  return [];
+}
+
+function syncCommandAuditButtonAppearance() {
+  const btn = document.getElementById('btn-command-audit');
+  if (!btn) return;
+  const errCount = getCapturedErrorsSafe().length;
+  btn.classList.toggle('cam-active', commandAuditEnabled);
+  if (errCount > 0) {
+    btn.style.boxShadow = '0 0 0 3px #ef4444, 0 4px 12px rgba(239,68,68,0.45)';
+    btn.title = `1ターン実行可能コマンド監査 / 💥裏エラー${errCount}件あり`;
+  } else if (commandAuditEnabled) {
+    btn.style.boxShadow = '0 0 0 2.5px #38bdf8, 0 4px 12px rgba(0,0,0,0.28)';
+    btn.title = '1ターン実行可能コマンド監査 (ON)';
+  } else {
+    btn.style.boxShadow = '';
+    btn.title = '1ターン実行可能コマンド監査 (ON/OFF)';
+  }
+}
+
 function ensureCommandAuditUI() {
   if (!document.getElementById('btn-command-audit')) {
     const refBtn = document.getElementById('cam-fpv-btn') || document.getElementById('cam-ug-btn') || document.getElementById('diary-btn');
@@ -4223,7 +4254,7 @@ function ensureCommandAuditUI() {
       const next = !commandAuditEnabled;
       window.setCommandAuditEnabled(next);
       if (typeof showToast === 'function') {
-        showToast(next ? '📋 コマンド監査 ON（緑:正常 / 黄:注意 / 赤:バグ）' : '📋 コマンド監査 OFF');
+        showToast(next ? '📋 コマンド監査＆5ターン統合報告書 ON' : '📋 コマンド監査 OFF');
       }
     };
   }
@@ -4239,7 +4270,7 @@ function ensureCommandAuditUI() {
       'transform:translate(-50%, -50%);',
       'z-index:1250;',
       'width:min(340px, calc(100vw - 82px));',
-      'max-height:58vh;',
+      'max-height:60vh;',
       'background:rgba(15,23,42,0.93);',
       'color:#f8fafc;',
       'border:1.5px solid rgba(125,211,252,0.65);',
@@ -4273,9 +4304,26 @@ function ensureCommandAuditUI() {
     closeBtn.onclick = () => window.setCommandAuditEnabled(false);
     header.append(titleWrap, closeBtn);
 
+    // 裏エラー発生時のみ表示される赤バー
+    const errBar = document.createElement('div');
+    errBar.id = 'command-audit-error-bar';
+    errBar.style.cssText = 'display:none;align-items:center;justify-content:space-between;gap:6px;padding:7px 10px;background:rgba(153,27,27,0.92);border-bottom:1px solid rgba(248,113,113,0.65);font-size:12px;color:#fee2e2;';
+    const errText = document.createElement('span');
+    errText.id = 'command-audit-error-text';
+    errText.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;';
+    const errClearBtn = document.createElement('button');
+    errClearBtn.type = 'button';
+    errClearBtn.textContent = '消去';
+    errClearBtn.style.cssText = 'background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:6px;padding:3px 7px;font-size:11px;font-weight:700;cursor:pointer;flex-shrink:0;';
+    errClearBtn.onclick = () => {
+      if (typeof window.clearCapturedRuntimeErrors === 'function') window.clearCapturedRuntimeErrors();
+      updateCommandAuditPanel();
+    };
+    errBar.append(errText, errClearBtn);
+
     const listWrap = document.createElement('div');
     listWrap.id = 'command-audit-list';
-    listWrap.style.cssText = 'overflow-y:auto;padding:8px 10px;display:flex;flex-direction:column;gap:6px;max-height:36vh;';
+    listWrap.style.cssText = 'overflow-y:auto;padding:8px 10px;display:flex;flex-direction:column;gap:6px;max-height:34vh;';
 
     const reasonBox = document.createElement('div');
     reasonBox.id = 'command-audit-reason';
@@ -4288,35 +4336,37 @@ function ensureCommandAuditUI() {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.id = 'command-audit-copy-btn';
-    copyBtn.textContent = '📋 原因追求レポートをコピペ';
+    copyBtn.textContent = '📋 5ターン統合報告書をコピペ';
     copyBtn.style.cssText = 'width:100%;padding:11px 10px;border:none;border-radius:10px;background:#2563eb;color:#ffffff;font-size:13.5px;font-weight:700;cursor:pointer;';
     copyBtn.onclick = () => {
-      const AE = window.ActionEngine;
-      if (!AE || typeof AE.buildCommandAuditCopyText !== 'function') {
-        if (typeof showToast === 'function') showToast('⚠️ コマンド監査データがありません');
+      let txt = '';
+      if (window.AICommCore && typeof window.AICommCore.buildIntegratedDebugReport === 'function') {
+        txt = window.AICommCore.buildIntegratedDebugReport();
+      } else if (typeof window.buildIntegratedDebugReport === 'function') {
+        txt = window.buildIntegratedDebugReport();
+      } else if (window.ActionEngine && typeof window.ActionEngine.buildCommandAuditCopyText === 'function') {
+        txt = window.ActionEngine.buildCommandAuditCopyText();
+      }
+      if (!txt) {
+        if (typeof showToast === 'function') showToast('⚠️ 報告書データがありません');
         return;
       }
-      const txt = AE.buildCommandAuditCopyText();
       copyTextWithFallback(txt).then(ok => {
         if (typeof showToast === 'function') {
-          showToast(ok ? '📋 コマンド監査レポートをコピーしました' : '⚠️ コピーに失敗しました');
+          showToast(ok ? '📋 5ターン統合報告書をコピーしました' : '⚠️ コピーに失敗しました');
         }
       });
     };
     footer.appendChild(copyBtn);
 
-    panel.append(header, listWrap, reasonBox, footer);
+    panel.append(header, errBar, listWrap, reasonBox, footer);
     document.body.appendChild(panel);
   }
 }
 
 function syncCommandAuditVisibility() {
   ensureCommandAuditUI();
-  const btn = document.getElementById('btn-command-audit');
-  if (btn) {
-    btn.classList.toggle('cam-active', commandAuditEnabled);
-    btn.style.boxShadow = commandAuditEnabled ? '0 0 0 2.5px #38bdf8, 0 4px 12px rgba(0,0,0,0.28)' : '';
-  }
+  syncCommandAuditButtonAppearance();
   const panel = document.getElementById('command-audit-panel');
   if (panel) {
     panel.style.display = commandAuditEnabled ? 'flex' : 'none';
@@ -4327,17 +4377,42 @@ function syncCommandAuditVisibility() {
 }
 
 function updateCommandAuditPanel() {
-  if (!commandAuditEnabled) return;
   ensureCommandAuditUI();
+  syncCommandAuditButtonAppearance();
+  if (!commandAuditEnabled) return;
+
   const AE = window.ActionEngine;
   const countsEl = document.getElementById('command-audit-counts');
+  const errBar = document.getElementById('command-audit-error-bar');
+  const errText = document.getElementById('command-audit-error-text');
   const listEl = document.getElementById('command-audit-list');
   const reasonEl = document.getElementById('command-audit-reason');
+  const copyBtn = document.getElementById('command-audit-copy-btn');
   if (!countsEl || !listEl || !reasonEl || !AE || typeof AE.getCommandAuditData !== 'function') return;
+
+  const errs = getCapturedErrorsSafe();
+  if (errBar && errText) {
+    if (errs.length > 0) {
+      const lastErr = errs[errs.length - 1];
+      errBar.style.display = 'flex';
+      errText.textContent = `💥 裏エラー${errs.length}件 (${lastErr.loc}: ${lastErr.msg})`;
+    } else {
+      errBar.style.display = 'none';
+    }
+  }
+
+  const tmCount = (window.AICommCore && typeof window.AICommCore.getTimeMachineStatus === 'function')
+    ? (window.AICommCore.getTimeMachineStatus().historyCount || 0) : 0;
+  if (copyBtn) {
+    const errSuffix = errs.length > 0 ? `・💥${errs.length}` : '';
+    copyBtn.textContent = `📋 5ターン統合報告書をコピペ (履歴${tmCount}T${errSuffix})`;
+    copyBtn.style.background = errs.length > 0 ? '#dc2626' : '#2563eb';
+  }
 
   const data = AE.getCommandAuditData();
   const c = data.counts || { green: 0, yellow: 0, red: 0, total: 0 };
-  countsEl.textContent = `🟢${c.green} 🟡${c.yellow} 🔴${c.red}（計${c.total}件）`;
+  const errTag = errs.length > 0 ? ` / 💥${errs.length}` : '';
+  countsEl.textContent = `🟢${c.green} 🟡${c.yellow} 🔴${c.red}（計${c.total}件${errTag}）`;
 
   listEl.innerHTML = '';
   const items = Array.isArray(data.items) ? data.items : [];
@@ -4513,8 +4588,8 @@ function ensureDebugSettingsUI() {
 
   block.appendChild(createDebugSettingRow(
     'setting-debug-manual-pad',
-    '🎮 デバッグ手動操作パッド（高空・落下・地下テスト用）',
-    'AI通信とは完全分離。1手戻る・記憶・記憶へで繰り返しテスト可能',
+    '🎮 デバッグ手動操作パッド（移動・状態再現テスト用）',
+    '1手戻る・記憶・状態ショートカット（満タン/危険25/土5宝1）で繰り返しテスト可能',
     debugPadEnabled,
     (v) => { window.setDebugPadEnabled(v); if (typeof showToast === 'function') showToast(v ? '🎮 手動操作パッド ON' : '🎮 手動操作パッド OFF'); }
   ));
@@ -4528,7 +4603,7 @@ function ensureDebugSettingsUI() {
   body.appendChild(block);
 }
 
-// --- デバッグ手動操作パッド（初期 display:none / 1手戻る・記憶・記憶へ対応） ---
+// --- デバッグ手動操作パッド（初期 display:none / 1手戻る・記憶・状態再現ショートカット3種） ---
 let debugPadStepN = 1;
 const DEBUG_PAD_MAX_UNDO = 20;
 const debugPadUndoStack = [];
@@ -4628,6 +4703,46 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
     showToast(toastMsg);
   }
   return true;
+}
+
+function applyDebugQuickState(presetId) {
+  const AE = window.ActionEngine;
+  pushDebugUndoSnapshot(captureDebugSnapshot());
+  cancelGaugeRecoveryAnimation();
+
+  let msg = '';
+  if (presetId === 'full_diet') {
+    if (typeof life !== 'undefined' && life) {
+      life.thirst = 100;
+      life.hunger = 100;
+      if (typeof life.clamp === 'function') life.clamp();
+    }
+    msg = '💧 水分100・空腹100にしました（飲食非表示テスト用）';
+  } else if (presetId === 'danger_low') {
+    if (typeof life !== 'undefined' && life) {
+      life.health = 25;
+      life.thirst = 25;
+      life.hunger = 25;
+      if (typeof life.clamp === 'function') life.clamp();
+    }
+    msg = '❤️ 体力/水分/空腹を25（危険）にしました';
+  } else if (presetId === 'add_mats') {
+    let addedSoil = 0, addedGem = 0;
+    if (AE && typeof AE.addBagItem === 'function') {
+      addedSoil = AE.addBagItem('soil', 5);
+      addedGem = AE.addBagItem('gem', 1);
+      if (typeof AE.saveState === 'function') AE.saveState();
+    }
+    msg = `🎒 持ち物へ 土+${addedSoil}・宝石+${addedGem} を付与しました`;
+  }
+
+  if (typeof saveWorldState === 'function') saveWorldState();
+  if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+  updateEnvironmentAndUI();
+  updateReachableRangeVisual(true, true);
+  updateDebugManualPadStatus();
+  updateCommandAuditPanel();
+  if (msg && typeof showToast === 'function') showToast(msg);
 }
 
 function updateDebugManualPadStatus() {
@@ -4794,6 +4909,14 @@ function ensureDebugManualPadUI() {
   actRow2.appendChild(mkBtn('⛏️掘る', '#16a34a', () => runDebugManualCommand({ action: 'dig', dir: '前', target: 'なし', n: 1 })));
   actRow2.appendChild(mkBtn('✨確認', '#7c3aed', () => runDebugManualCommand({ action: 'point', dir: '前', target: 'なし', n: 1 })));
   pad.appendChild(actRow2);
+
+  // 【新】状態再現ショートカット3種（満タン / 危険25 / 土5宝1）
+  const presetRow = document.createElement('div');
+  presetRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);';
+  presetRow.appendChild(mkBtn('💧満タン', '#0284c7', () => applyDebugQuickState('full_diet')));
+  presetRow.appendChild(mkBtn('❤️危険25', '#dc2626', () => applyDebugQuickState('danger_low')));
+  presetRow.appendChild(mkBtn('🎒土5宝1', '#b45309', () => applyDebugQuickState('add_mats')));
+  pad.appendChild(presetRow);
 
   const histRow = document.createElement('div');
   histRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.35);';
