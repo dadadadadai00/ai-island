@@ -1066,6 +1066,55 @@ function updateTargetIndicators(t) {
 const itemGroup = new THREE.Group();
 scene.add(itemGroup);
 
+// --- 3Dグループの安全な後片付け（入れ子・配列マテリアル対応／共有テクスチャは解放しない） ---
+function clearGroupWithDispose(group) {
+  if (!group || !Array.isArray(group.children) || group.children.length === 0) return;
+
+  const geometries = new Set();
+  const materials = new Set();
+  const isSharedObj = (obj) => Boolean(obj && obj.userData && (obj.userData.shared || obj.userData.keepAlive));
+
+  const collectFromNode = (node) => {
+    if (!node || isSharedObj(node)) return;
+
+    if (node.geometry && typeof node.geometry.dispose === 'function' && !isSharedObj(node.geometry)) {
+      geometries.add(node.geometry);
+    }
+
+    if (node.material) {
+      const matList = Array.isArray(node.material) ? node.material : [node.material];
+      for (let i = 0; i < matList.length; i++) {
+        const m = matList[i];
+        if (m && typeof m.dispose === 'function' && !isSharedObj(m)) {
+          materials.add(m);
+        }
+      }
+    }
+
+    if (Array.isArray(node.children) && node.children.length > 0) {
+      for (let i = 0; i < node.children.length; i++) {
+        collectFromNode(node.children[i]);
+      }
+    }
+  };
+
+  for (let i = 0; i < group.children.length; i++) {
+    collectFromNode(group.children[i]);
+  }
+
+  while (group.children.length) {
+    group.remove(group.children[0]);
+  }
+
+  geometries.forEach(geo => {
+    try { geo.dispose(); } catch (e) {}
+  });
+  materials.forEach(mat => {
+    // テクスチャ（mat.map 等）は気球・看板・室内ゴンドラ等で共有キャッシュしているため解放しない
+    try { mat.dispose(); } catch (e) {}
+  });
+}
+
 function tagFacilityClickable(rootObj, facilityType, extraData = null) {
   rootObj.traverse(obj => {
     obj.userData = obj.userData || {};
@@ -1126,7 +1175,7 @@ scene.add(placedSpringsGroup);
 let placedSpringRipples = [];
 
 function buildPlacedSprings() {
-  while (placedSpringsGroup.children.length) placedSpringsGroup.remove(placedSpringsGroup.children[0]);
+  clearGroupWithDispose(placedSpringsGroup);
   placedSpringRipples = [];
   const VW = window.VoxelWorld;
   if (!VW || typeof VW.getPlacedSprings !== 'function') return;
@@ -1173,7 +1222,7 @@ const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
 
 function buildExchangeSpot() {
-  while (exchangeSpotGroup.children.length) exchangeSpotGroup.remove(exchangeSpotGroup.children[0]);
+  clearGroupWithDispose(exchangeSpotGroup);
   const VW = window.VoxelWorld;
   if (!VW || !VW.EXCHANGE_SPOT || VW.EXCHANGE_SPOT.fallenOut) return;
   const ex = VW.EXCHANGE_SPOT;
@@ -1209,7 +1258,7 @@ const storageSpotGroup = new THREE.Group();
 scene.add(storageSpotGroup);
 
 function buildStorageSpot() {
-  while (storageSpotGroup.children.length) storageSpotGroup.remove(storageSpotGroup.children[0]);
+  clearGroupWithDispose(storageSpotGroup);
   const VW = window.VoxelWorld;
   if (!VW || !VW.STORAGE_SPOT || VW.STORAGE_SPOT.fallenOut) return;
   const st = VW.STORAGE_SPOT;
@@ -1247,7 +1296,7 @@ const homeSpotGroup = new THREE.Group();
 scene.add(homeSpotGroup);
 
 function buildHomeSpot() {
-  while (homeSpotGroup.children.length) homeSpotGroup.remove(homeSpotGroup.children[0]);
+  clearGroupWithDispose(homeSpotGroup);
   const VW = window.VoxelWorld;
   if (!VW || !VW.HOME_SPOT || VW.HOME_SPOT.fallenOut) return;
   const hm = VW.HOME_SPOT;
@@ -1454,7 +1503,7 @@ function isBalloonInflatedState() {
 }
 
 function buildBalloonSpot() {
-  while (balloonSpotGroup.children.length) balloonSpotGroup.remove(balloonSpotGroup.children[0]);
+  clearGroupWithDispose(balloonSpotGroup);
   balloonMeshRoot = null;
   balloonBulbPivot = null;
   balloonRopeMeshes = [];
@@ -1754,7 +1803,7 @@ const chestGroup = new THREE.Group();
 scene.add(chestGroup);
 
 function buildChests() {
-  while (chestGroup.children.length) chestGroup.remove(chestGroup.children[0]);
+  clearGroupWithDispose(chestGroup);
   const VW = window.VoxelWorld;
   if (!VW || typeof VW.getChests !== 'function') return;
 
@@ -1840,7 +1889,7 @@ function getSignFaceTexture() {
 }
 
 function buildSignBoard() {
-  while (signBoardGroup.children.length) signBoardGroup.remove(signBoardGroup.children[0]);
+  clearGroupWithDispose(signBoardGroup);
   const VW = window.VoxelWorld;
   if (!VW || typeof VW.getSignPos !== 'function') return;
   const sp = VW.getSignPos();
@@ -2371,7 +2420,7 @@ function rebuildTerrainAndItems() {
   const VW = window.VoxelWorld;
   if (!VW) return;
 
-  while (itemGroup.children.length) itemGroup.remove(itemGroup.children[0]);
+  clearGroupWithDispose(itemGroup);
   subVoxelsMeta = [];
   humanLabelSprites = [];
 
