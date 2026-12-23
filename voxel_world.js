@@ -39,7 +39,8 @@
       SPRING:     11, // 設置型1×1×1湧き水
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
       CHEST:      13, // 宝箱グループ（1×1×1・よじ登り＆運搬対応・操作は同高度周囲8方向）
-      WET_4:      14  // 地下5段目(y=-21..-25・掘削可能)
+      WET_4:      14, // 地下5段目(y=-21..-25・掘削可能)
+      NATURE:     15  // 自然オブジェクト（木・岩・1×1×1 または 高さ2の2×1×1・掘削不可）
     },
     BLOCK_COLOR: {
       1:  0xa7f3d0,
@@ -55,7 +56,8 @@
       11: 0x38bdf8,
       12: 0xf59e0b,
       13: 0xb45309,
-      14: 0x603813
+      14: 0x603813,
+      15: 0x22c55e
     }
   };
 
@@ -73,8 +75,142 @@
     { id: 'wood',               code: 'I10', name: '木' },
     { id: 'oil',                code: 'I11', name: 'オイル' },
     { id: 'grass',              code: 'I12', name: '草' },
-    { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル' }
+    { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル' },
+    { id: 'coconut',            code: 'I14', name: 'ヤシの実' },
+    { id: 'branch',             code: 'I15', name: '枝' },
+    { id: 'fiber',              code: 'I16', name: '繊維' }
   ];
+
+  // 自然の湧き水（地上平地1か所・既存プール型湧き水コードはそのまま温存）
+  const DEFAULT_NATURAL_SPRING_POS = VW.DEFAULT_NATURAL_SPRING_POS = { x: 6, y: 0, z: 0 };
+
+  // 自然オブジェクト共通カタログ（後から木・果実・岩を1エントリで増やせるデータ駆動構造）
+  const NATURE_CATALOG = VW.NATURE_CATALOG = {
+    apple_tree: {
+      typeId: 'apple_tree',
+      name: 'りんごの木',
+      icon: '🍎',
+      category: '木',
+      size: { w: 1, h: 1, d: 1 },
+      aliases: ['りんごの木', 'リンゴの木', 'りんご', 'リンゴ', 'apple_tree'],
+      harvest: {
+        itemId: 'apple',
+        normalIntervalDays: 5,
+        normalQty: 1,
+        boostMonths: [8, 9, 10, 11],
+        boostQty: 10,
+        requiredItemId: null,
+        consumeRequiredItem: false,
+        initialReady: true
+      }
+    },
+    palm_tree: {
+      typeId: 'palm_tree',
+      name: 'ヤシの木',
+      icon: '🌴',
+      category: '木',
+      size: { w: 1, h: 2, d: 1 },
+      aliases: ['ヤシの木', 'やしの木', 'ヤシ', 'やし', 'palm_tree'],
+      harvest: {
+        itemId: 'coconut',
+        normalIntervalDays: 5,
+        normalQty: 1,
+        boostMonths: [],
+        boostQty: 1,
+        requiredItemId: 'branch',
+        consumeRequiredItem: false,
+        requiredFailText: '高いところに実があって手が届かなかった',
+        initialReady: true
+      }
+    },
+    sakura_tree: {
+      typeId: 'sakura_tree',
+      name: '桜の木',
+      icon: '🌸',
+      category: '木',
+      size: { w: 1, h: 1, d: 1 },
+      aliases: ['桜の木', 'さくらの木', '桜', 'さくら', 'sakura_tree'],
+      observe: {
+        bloomMonths: [3, 4, 5],
+        recovery: { energy: 50, fulfillment: 50 },
+        bloomResultText: '満開の桜をゆっくり眺めて心が弾んだ（元気・充実+50）',
+        nonBloomResultText: 'いまは花は咲いておらず、静かな木のようすを眺めた'
+      },
+      searchAround: {
+        radius: 1,
+        itemId: 'branch',
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: '桜の木の周囲の地面'
+      }
+    },
+    cedar_tree: {
+      typeId: 'cedar_tree',
+      name: '杉の木',
+      icon: '🌲',
+      category: '木',
+      size: { w: 1, h: 2, d: 1 },
+      aliases: ['杉の木', 'すぎの木', '杉', 'すぎ', 'cedar_tree'],
+      observe: {
+        dropItemId: 'fiber',
+        dailyLimit: 1,
+        dropResultText: '杉の木の幹を観察して、丈夫な繊維を手に入れた',
+        limitResultText: '杉の木の幹を観察したが、今日はもう取れそうな繊維がなかった'
+      }
+    },
+    rock: {
+      typeId: 'rock',
+      name: '岩',
+      icon: '🪨',
+      category: '岩',
+      size: { w: 1, h: 1, d: 1 },
+      aliases: ['岩', 'いわ', '大きな岩', 'rock'],
+      searchAround: {
+        radius: 1,
+        itemId: 'stone',
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: '岩の周囲の地面'
+      }
+    }
+  };
+
+  function createDefaultNaturalSprings() {
+    return [{ x: DEFAULT_NATURAL_SPRING_POS.x, y: DEFAULT_NATURAL_SPRING_POS.y, z: DEFAULT_NATURAL_SPRING_POS.z }];
+  }
+
+  function createDefaultNatureObjects() {
+    const spots = [
+      { id: 'nature_apple_1',  code: 'N1', typeId: 'apple_tree',  x:  5, y: 0, z:  4 },
+      { id: 'nature_palm_1',   code: 'N2', typeId: 'palm_tree',   x:  8, y: 0, z:  5 },
+      { id: 'nature_sakura_1', code: 'N3', typeId: 'sakura_tree', x: -1, y: 0, z:  5 },
+      { id: 'nature_cedar_1',  code: 'N4', typeId: 'cedar_tree',  x: -5, y: 0, z:  3 },
+      { id: 'nature_rock_1',   code: 'N5', typeId: 'rock',        x: -4, y: 0, z: -3 }
+    ];
+    return spots.map(sp => {
+      const spec = NATURE_CATALOG[sp.typeId] || {};
+      const harv = spec.harvest || null;
+      return {
+        id: sp.id,
+        code: sp.code,
+        typeId: sp.typeId,
+        name: spec.name || sp.typeId,
+        icon: spec.icon || '🌿',
+        w: (spec.size && spec.size.w) || 1,
+        h: (spec.size && spec.size.h) || 1,
+        d: (spec.size && spec.size.d) || 1,
+        x: sp.x,
+        y: sp.y,
+        z: sp.z,
+        stockCount: harv && harv.initialReady ? Math.max(1, Number(harv.normalQty) || 1) : 0,
+        lastRestockDay: 1,
+        lastHarvestDay: 0,
+        lastBoostMonthKey: '',
+        lastSearchSuccessDay: 0,
+        lastObserveDropDay: 0
+      };
+    });
+  }
 
   // 6面（東西南北・天地）の共通ベクトル定義
   const FACE_VECTORS = VW.FACE_VECTORS = {
@@ -347,6 +483,81 @@
 
   VW.items = [];
   VW.chests = createDefaultChests();
+  VW.naturalSprings = createDefaultNaturalSprings();
+  VW.natureObjects = createDefaultNatureObjects();
+
+  function isNaturalSpringAt(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const list = Array.isArray(VW.naturalSprings) ? VW.naturalSprings : [];
+    return list.some(sp => sp && Math.round(sp.x) === ix && Math.round(sp.y) === iy && Math.round(sp.z) === iz);
+  }
+
+  function getNatureSpec(typeIdOrObj) {
+    if (!typeIdOrObj) return null;
+    const key = (typeof typeIdOrObj === 'string') ? typeIdOrObj : typeIdOrObj.typeId;
+    return (key && NATURE_CATALOG[key]) ? NATURE_CATALOG[key] : null;
+  }
+
+  function getNatureObjects() {
+    return Array.isArray(VW.natureObjects) ? VW.natureObjects : [];
+  }
+
+  function getNatureObjectAt(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const list = getNatureObjects();
+    for (let i = 0; i < list.length; i++) {
+      const obj = list[i];
+      if (!obj) continue;
+      const h = Math.max(1, Math.floor(Number(obj.h) || 1));
+      if (ix === Math.round(obj.x) && iz === Math.round(obj.z) && iy >= Math.round(obj.y) && iy < Math.round(obj.y) + h) {
+        return obj;
+      }
+    }
+    return null;
+  }
+
+  function formatNatureLabel(obj, withCode = true) {
+    if (!obj) return '自然物';
+    const spec = getNatureSpec(obj);
+    const name = obj.name || (spec && spec.name) || '自然物';
+    const code = obj.code ? String(obj.code).toUpperCase() : '';
+    return (withCode && code) ? `[${code}]${name}` : name;
+  }
+
+  function findNatureObjectByTarget(rawTarget) {
+    const raw = String(rawTarget || '').trim();
+    if (!raw || raw === 'なし') return null;
+    const upper = raw.toUpperCase();
+    const list = getNatureObjects();
+    for (let i = 0; i < list.length; i++) {
+      const obj = list[i];
+      if (!obj) continue;
+      const code = String(obj.code || '').toUpperCase();
+      if (code && (upper === code || upper.includes(`[${code}]`) || new RegExp(`(^|[^A-Z0-9])${code}([^A-Z0-9]|$)`).test(upper))) {
+        return obj;
+      }
+    }
+    for (let i = 0; i < list.length; i++) {
+      const obj = list[i];
+      if (!obj) continue;
+      const spec = getNatureSpec(obj);
+      const name = obj.name || (spec && spec.name) || '';
+      if (name && raw.includes(name)) return obj;
+      if (spec && Array.isArray(spec.aliases) && spec.aliases.some(a => a && raw.includes(a))) return obj;
+    }
+    return null;
+  }
+
+  function findAdjacentNatureObjects8(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    return getNatureObjects().filter(obj => {
+      if (!obj) return false;
+      if (Math.round(obj.y) !== iy) return false;
+      const dx = Math.abs(ix - Math.round(obj.x));
+      const dz = Math.abs(iz - Math.round(obj.z));
+      return dx <= 1 && dz <= 1 && (dx !== 0 || dz !== 0);
+    });
+  }
 
   // --- 番号ID・名称の共通検索＆表記ヘルパー ---
   function normalizeCodeToken(raw) {
@@ -822,7 +1033,7 @@
   function isSolid(x, y, z) { return get(x, y, z) !== B.AIR; }
   function isOpaqueTerrain(x, y, z) {
     const id = get(x, y, z);
-    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN && id !== B.CHEST;
+    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN && id !== B.CHEST && id !== B.NATURE;
   }
   function isLooseSoil(x, y, z) { return get(x, y, z) === B.LOOSE_SOIL; }
   function isBuilding(x, y, z) { return get(x, y, z) === B.BUILDING; }
@@ -830,6 +1041,7 @@
   function isSpringBlock(x, y, z) { return get(x, y, z) === B.SPRING; }
   function isSignBlock(x, y, z) { return get(x, y, z) === B.SIGN; }
   function isChestBlock(x, y, z) { return get(x, y, z) === B.CHEST; }
+  function isNatureBlock(x, y, z) { return get(x, y, z) === B.NATURE; }
 
   function getSignPos() {
     if (!isLegacyFacilitiesEnabled()) return null;
@@ -862,7 +1074,7 @@
 
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
-    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST) return false;
+    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE) return false;
     return true;
   }
 
@@ -885,7 +1097,9 @@
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-          if (grid[idxOf(x, y, z)] === B.SPRING) list.push({ x, y, z });
+          if (grid[idxOf(x, y, z)] === B.SPRING) {
+            list.push({ x, y, z, style: isNaturalSpringAt(x, y, z) ? 'natural' : 'pool' });
+          }
         }
       }
     }
@@ -1235,10 +1449,45 @@
             grid[idx] = B.AIR;
           } else if (blk === B.SIGN && !legacyOn) {
             grid[idx] = B.AIR;
+          } else if (blk === B.NATURE && !getNatureObjectAt(x, y, z)) {
+            grid[idx] = B.AIR;
           }
         }
       }
     }
+
+    if (!Array.isArray(VW.naturalSprings)) VW.naturalSprings = createDefaultNaturalSprings();
+    VW.naturalSprings.forEach(sp => {
+      if (!sp) return;
+      const sx = Math.round(Number(sp.x) || 0);
+      const sy = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(sp.y) || 0)));
+      const sz = Math.round(Number(sp.z) || 0);
+      sp.x = sx;
+      sp.y = sy;
+      sp.z = sz;
+      if (inBounds(sx, sy, sz)) set(sx, sy, sz, B.SPRING);
+    });
+
+    if (!Array.isArray(VW.natureObjects)) VW.natureObjects = createDefaultNatureObjects();
+    VW.natureObjects.forEach((obj, idx) => {
+      if (!obj) return;
+      const spec = getNatureSpec(obj) || {};
+      obj.code = obj.code ? String(obj.code).toUpperCase() : `N${idx + 1}`;
+      obj.name = obj.name || spec.name || '自然物';
+      obj.icon = obj.icon || spec.icon || '🌿';
+      obj.w = (spec.size && spec.size.w) || obj.w || 1;
+      obj.h = (spec.size && spec.size.h) || obj.h || 1;
+      obj.d = (spec.size && spec.size.d) || obj.d || 1;
+      obj.x = Math.round(Number(obj.x) || 0);
+      obj.y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(obj.y) || 0)));
+      obj.z = Math.round(Number(obj.z) || 0);
+      const hCells = Math.max(1, Math.floor(Number(obj.h) || 1));
+      for (let dy = 0; dy < hCells; dy++) {
+        if (inBounds(obj.x, obj.y + dy, obj.z)) {
+          set(obj.x, obj.y + dy, obj.z, B.NATURE);
+        }
+      }
+    });
 
     if (!legacyOn) return;
 
@@ -1320,6 +1569,9 @@
       }
     }
 
+    VW.naturalSprings = createDefaultNaturalSprings();
+    VW.natureObjects = createDefaultNatureObjects();
+
     if (isLegacyFacilitiesEnabled()) {
       set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
       VW.chests = createDefaultChests();
@@ -1337,7 +1589,7 @@
         const wy = y * CONST.SUB_SIZE + 0.10;
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           const id = grid[idxOf(x, y, z)];
-          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST) continue;
+          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE) continue;
           const forceGreenBottom = (y === -2);
           if (!forceGreenBottom && !isExposed(x, y, z)) continue;
           cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
@@ -1360,7 +1612,7 @@
     }
     rle.push(cur, cnt);
     return {
-      v: 13,
+      v: 14,
       rle,
       buildings: BUILDINGS.map(b => {
         const out = {
@@ -1375,7 +1627,9 @@
         return out;
       }),
       items: JSON.parse(JSON.stringify(VW.items || [])),
-      chests: JSON.parse(JSON.stringify(VW.chests || []))
+      chests: JSON.parse(JSON.stringify(VW.chests || [])),
+      naturalSprings: JSON.parse(JSON.stringify(VW.naturalSprings || [])),
+      natureObjects: JSON.parse(JSON.stringify(VW.natureObjects || []))
     };
   }
 
@@ -1470,6 +1724,43 @@
       VW.chests = isLegacyFacilitiesEnabled() ? createDefaultChests() : [];
     }
 
+    if (Array.isArray(saved.naturalSprings)) {
+      VW.naturalSprings = saved.naturalSprings.filter(Boolean).map(sp => ({
+        x: Math.round(Number(sp.x) || 0),
+        y: Math.round(Number(sp.y) || 0),
+        z: Math.round(Number(sp.z) || 0)
+      }));
+    } else {
+      VW.naturalSprings = createDefaultNaturalSprings();
+    }
+
+    if (Array.isArray(saved.natureObjects) && saved.natureObjects.length > 0) {
+      VW.natureObjects = saved.natureObjects.filter(Boolean).map((obj, idx) => {
+        const spec = getNatureSpec(obj.typeId) || {};
+        return {
+          id: String(obj.id || `nature_${idx + 1}`),
+          code: String(obj.code || `N${idx + 1}`).toUpperCase(),
+          typeId: String(obj.typeId || 'rock'),
+          name: String(obj.name || spec.name || '自然物'),
+          icon: String(obj.icon || spec.icon || '🌿'),
+          w: (spec.size && spec.size.w) || Math.max(1, Math.floor(Number(obj.w) || 1)),
+          h: (spec.size && spec.size.h) || Math.max(1, Math.floor(Number(obj.h) || 1)),
+          d: (spec.size && spec.size.d) || Math.max(1, Math.floor(Number(obj.d) || 1)),
+          x: Math.round(Number(obj.x) || 0),
+          y: Math.round(Number(obj.y) || 0),
+          z: Math.round(Number(obj.z) || 0),
+          stockCount: Math.max(0, Math.floor(Number(obj.stockCount) || 0)),
+          lastRestockDay: Math.max(1, Math.floor(Number(obj.lastRestockDay) || 1)),
+          lastHarvestDay: Math.max(0, Math.floor(Number(obj.lastHarvestDay) || 0)),
+          lastBoostMonthKey: String(obj.lastBoostMonthKey || ''),
+          lastSearchSuccessDay: Math.max(0, Math.floor(Number(obj.lastSearchSuccessDay) || 0)),
+          lastObserveDropDay: Math.max(0, Math.floor(Number(obj.lastObserveDropDay) || 0))
+        };
+      });
+    } else {
+      VW.natureObjects = createDefaultNatureObjects();
+    }
+
     enforceStaticStructures();
     settleGravityStructures();
     checkAndCollapseSprings();
@@ -1480,6 +1771,15 @@
 
   VW.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
   VW.getActiveBuildings = getActiveBuildings;
+  VW.isNaturalSpringAt = isNaturalSpringAt;
+  VW.getNatureSpec = getNatureSpec;
+  VW.getNatureObjects = getNatureObjects;
+  VW.getNatureObjectAt = getNatureObjectAt;
+  VW.formatNatureLabel = formatNatureLabel;
+  VW.findNatureObjectByTarget = findNatureObjectByTarget;
+  VW.findAdjacentNatureObjects8 = findAdjacentNatureObjects8;
+  VW.isNatureBlock = isNatureBlock;
+  VW.createDefaultNatureObjects = createDefaultNatureObjects;
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;
   VW.getBuildingUnvisitedCode = getBuildingUnvisitedCode;

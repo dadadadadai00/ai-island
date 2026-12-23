@@ -20,6 +20,7 @@
     SLEEP_LONG_TURNS: 10,
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
+    FRUIT_RECOVERY: 50,      // テスト用：果実（リンゴ・ヤシの実）は5ゲージ各+50回復（経験除く）
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -96,13 +97,16 @@
     gem:                { id: 'gem',                code: 'I4',  name: '宝石',         tags: ['持てる', '置ける', '投げられる', '交換できる', '保管できる', '貴重'] },
     spring_item:        { id: 'spring_item',        code: 'I5',  name: '湧き水のもと', tags: ['持てる', '置ける', '設置できる', '保管できる'] },
     seed:               { id: 'seed',               code: 'I6',  name: '種',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
-    apple:              { id: 'apple',              code: 'I7',  name: 'リンゴ',       tags: ['持てる', '置ける', '投げられる', '食べられる', '保管できる'] },
+    apple:              { id: 'apple',              code: 'I7',  name: 'リンゴ',       tags: ['持てる', '置ける', '投げられる', '食べられる', '果実', '保管できる', '自然'] },
     flower:             { id: 'flower',             code: 'I8',  name: '花',           tags: ['持てる', '置ける', '投げられる', '保管できる', 'きれい'] },
-    stone:              { id: 'stone',              code: 'I9',  name: '石',           tags: ['持てる', '置ける', '投げられる', '保管できる', '硬い'] },
+    stone:              { id: 'stone',              code: 'I9',  name: '石',           tags: ['持てる', '置ける', '投げられる', '保管できる', '硬い', '自然'] },
     wood:               { id: 'wood',               code: 'I10', name: '木',           tags: ['持てる', '置ける', '投げられる', '保管できる', '浮かぶ'] },
     oil:                { id: 'oil',                code: 'I11', name: 'オイル',       tags: ['持てる', '置ける', '投げられる', '保管できる', 'すべる'] },
     grass:              { id: 'grass',              code: 'I12', name: '草',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
-    empty_water_bottle: { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル', tags: ['持てる', '置ける', '投げられる', '保管できる'] }
+    empty_water_bottle: { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル', tags: ['持てる', '置ける', '投げられる', '保管できる'] },
+    coconut:            { id: 'coconut',            code: 'I14', name: 'ヤシの実',     tags: ['持てる', '置ける', '投げられる', '食べられる', '果実', '保管できる', '自然'] },
+    branch:             { id: 'branch',             code: 'I15', name: '枝',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
+    fiber:              { id: 'fiber',              code: 'I16', name: '繊維',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] }
   };
 
   // --- 日記帳「今の状態」タブ向け：AIが実際に習得しているルール一覧（記憶削除に完全連動） ---
@@ -318,6 +322,10 @@
     if (VW && typeof VW.getChestByCode === 'function') {
       const ch = VW.getChestByCode(s);
       if (ch && ch.id) return `chest:${ch.id}`;
+    }
+    if (VW && typeof VW.findNatureObjectByTarget === 'function') {
+      const nat = VW.findNatureObjectByTarget(s);
+      if (nat && nat.id) return `nature:${nat.id}`;
     }
     const low = s.toLowerCase();
     if (s.includes('気球') || /\[?v1\]?/i.test(s)) return 'bld:balloon';
@@ -566,6 +574,12 @@
     if (VW.isSpringBlock && VW.isSpringBlock(x, y, z)) {
       return { kind: 'spring', id: `spring_${x}_${y}_${z}`, label: '湧き水' };
     }
+    if (VW.isNatureBlock && VW.isNatureBlock(x, y, z) && typeof VW.getNatureObjectAt === 'function') {
+      const nat = VW.getNatureObjectAt(x, y, z);
+      if (nat) {
+        return { kind: 'nature', id: nat.id, label: VW.formatNatureLabel(nat, true), obj: nat };
+      }
+    }
     if (VW.isSignBlock && VW.isSignBlock(x, y, z)) {
       return { kind: 'sign', id: 'sign', label: '木の板' };
     }
@@ -609,6 +623,7 @@
       if (rec.kind === 'building' && real.kind === 'building' && real.id === rec.id) stillMatches = true;
       else if (rec.kind === 'chest' && real.kind === 'chest' && real.id === rec.id) stillMatches = true;
       else if (rec.kind === 'spring' && real.kind === 'spring') stillMatches = true;
+      else if (rec.kind === 'nature' && real.kind === 'nature' && real.id === rec.id) stillMatches = true;
       else if (rec.kind === 'sign' && real.kind === 'sign') stillMatches = true;
       else if (rec.kind === 'item' && real.kind === 'item' && real.id === rec.id) stillMatches = true;
 
@@ -992,16 +1007,389 @@
     if (t.includes('水ボトル') || t.includes('ペットボトル') || t === 'water' || t === 'bottle' || t === '水') return 'water_bottle';
     if (t.includes('おにぎり') || t === 'food' || t === 'rice' || t === 'riceball') return 'onigiri';
     if (t.includes('湧き水') || t === 'spring' || t === 'well') return 'spring_item';
+    if (t.includes('ヤシの実') || t.includes('やしの実') || t === 'coconut') return 'coconut';
+    if (t.includes('繊維') || t.includes('せんい') || t === 'fiber') return 'fiber';
+    if (t.includes('枝') || t.includes('えだ') || t === 'branch' || t === 'stick') return 'branch';
     if (t.includes('種') || t.includes('たね') || t === 'seed') return 'seed';
     if (t.includes('土') || t === 'dirt' || t === 'earth') return 'soil';
     if (t.includes('宝石') || t === 'jewel' || t === 'crystal') return 'gem';
-    if (t.includes('リンゴ') || t.includes('りんご') || t === 'apple') return 'apple';
+    if ((t.includes('リンゴ') || t.includes('りんご') || t === 'apple') && !t.includes('の木')) return 'apple';
     if (t.includes('花') || t === 'flower') return 'flower';
     if (t.includes('石') || t === 'stone') return 'stone';
-    if (t.includes('木') || t === 'wood') return 'wood';
+    if ((t.includes('木') || t === 'wood') && !t.includes('の木')) return 'wood';
     if (t.includes('オイル') || t === 'oil') return 'oil';
     if (t.includes('草') || t === 'grass') return 'grass';
     return '';
+  }
+
+  function isFruitItem(itemId) {
+    return hasTag(itemId, '果実');
+  }
+
+  function hasAnyGaugeBelow100(lifeObj) {
+    const g = lifeObj || (typeof life !== 'undefined' ? life : null);
+    if (!g) return false;
+    return ['health', 'thirst', 'hunger', 'energy', 'fulfillment'].some(k => Math.round(Number(g[k] ?? 100)) < 100);
+  }
+
+  function canEatItemWithGauges(itemId, lifeObj) {
+    if (!itemId || !hasTag(itemId, '食べられる')) return false;
+    const g = lifeObj || (typeof life !== 'undefined' ? life : null);
+    if (isFruitItem(itemId)) {
+      return hasAnyGaugeBelow100(g);
+    }
+    const curH = (g && Number.isFinite(Number(g.hunger))) ? Math.round(Number(g.hunger)) : 100;
+    return curH < 100;
+  }
+
+  function findFirstConsumableEdibleInBag(lifeObj) {
+    const slots = AE.state.bag || [];
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s && s.count > 0 && canEatItemWithGauges(s.id, lifeObj)) return s.id;
+    }
+    return '';
+  }
+
+  // --- 自然オブジェクト共通ロジック（季節・収穫補充・1日1個上限・桜観察vs周囲探索の分離） ---
+  function getCurrentCalendarSafe() {
+    const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? Math.max(1, Math.floor(GAME_DAY)) : 1;
+    const step = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
+    if (typeof getCalendarInfo === 'function') return getCalendarInfo(day, step);
+    return { day, step, year: 1, month: 3, dayOfMonth: 1, seasonKey: 'spring', seasonLabel: '春', age: 0 };
+  }
+
+  function isSakuraBloomingNow(obj) {
+    const VW = window.VoxelWorld;
+    const spec = (VW && typeof VW.getNatureSpec === 'function') ? VW.getNatureSpec(obj) : null;
+    if (!spec || !spec.observe || !Array.isArray(spec.observe.bloomMonths)) return false;
+    const cal = getCurrentCalendarSafe();
+    return spec.observe.bloomMonths.includes(cal.month);
+  }
+
+  function syncNatureObjectStock(obj) {
+    const VW = window.VoxelWorld;
+    if (!VW || !obj) return obj;
+    const spec = (typeof VW.getNatureSpec === 'function') ? VW.getNatureSpec(obj) : null;
+    if (!spec || !spec.harvest) return obj;
+    const harv = spec.harvest;
+    const cal = getCurrentCalendarSafe();
+    const today = cal.day;
+    const boostMonths = Array.isArray(harv.boostMonths) ? harv.boostMonths : [];
+    const inBoost = boostMonths.includes(cal.month);
+    const normalQty = Math.max(1, Math.floor(Number(harv.normalQty) || 1));
+    const boostQty = Math.max(normalQty, Math.floor(Number(harv.boostQty) || normalQty));
+    const interval = Math.max(1, Math.floor(Number(harv.normalIntervalDays) || 5));
+
+    if (inBoost) {
+      const monthKey = `${cal.year}-${cal.month}`;
+      if (obj.lastBoostMonthKey !== monthKey) {
+        obj.stockCount = boostQty;
+        obj.lastBoostMonthKey = monthKey;
+        obj.lastRestockDay = today;
+      }
+      return obj;
+    }
+
+    if (obj.lastBoostMonthKey) {
+      obj.lastBoostMonthKey = '';
+      if (obj.stockCount > normalQty) obj.stockCount = normalQty;
+    }
+
+    if ((Number(obj.stockCount) || 0) <= 0) {
+      const refDay = Math.max(Number(obj.lastRestockDay) || 1, Number(obj.lastHarvestDay) || 0);
+      if ((today - refDay) >= interval) {
+        obj.stockCount = normalQty;
+        obj.lastRestockDay = today;
+      }
+    }
+    return obj;
+  }
+
+  function syncAllNatureObjects() {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getNatureObjects !== 'function') return [];
+    const list = VW.getNatureObjects();
+    list.forEach(obj => syncNatureObjectStock(obj));
+    return list;
+  }
+
+  function isGroundSearchIntent(rawTarget) {
+    const raw = String(rawTarget || '').trim();
+    if (!raw || raw === 'なし') return false;
+    const low = raw.toLowerCase();
+    return raw.includes('周囲') || raw.includes('周り') || raw.includes('まわり')
+      || raw.includes('地面') || raw.includes('足元') || raw.includes('下')
+      || raw.includes('枝') || raw.includes('石') || raw.includes('探')
+      || low.includes('ground') || low.includes('around') || low.includes('search')
+      || low.includes('branch') || low.includes('stone');
+  }
+
+  function isDirectTreeObserveIntent(rawTarget, obj) {
+    const raw = String(rawTarget || '').trim();
+    if (!raw || raw === 'なし') return false;
+    if (isGroundSearchIntent(raw)) return false;
+    const low = raw.toLowerCase();
+    const code = (obj && obj.code) ? String(obj.code).toUpperCase() : '';
+    if (code && raw.toUpperCase().includes(code)) return true;
+    return raw.includes('観察') || raw.includes('見る') || raw.includes('眺め')
+      || raw.includes('桜') || raw.includes('さくら') || raw.includes('花')
+      || raw.includes('杉') || raw.includes('すぎ') || raw.includes('木')
+      || low.includes('observe') || low.includes('watch') || low.includes('sakura') || low.includes('cedar');
+  }
+
+  function recordNatureSpatialMemory(obj, actionType = 'interact') {
+    const VW = window.VoxelWorld;
+    if (!VW || !obj) return;
+    recordSpatialPlace({
+      key: `nature:${obj.id}`,
+      kind: 'nature',
+      id: obj.id,
+      code: obj.code || '',
+      name: obj.name || '自然物',
+      label: VW.formatNatureLabel(obj, true),
+      x: obj.x,
+      y: obj.y,
+      z: obj.z,
+      anchorX: obj.x,
+      anchorY: obj.y,
+      anchorZ: obj.z,
+      actionType
+    });
+  }
+
+  function grantNatureItemToRobot(itemId, pos, qty = 1) {
+    const VW = window.VoxelWorld;
+    const added = addBagItem(itemId, qty);
+    if (added >= qty) return { bagged: added, dropped: 0 };
+    const rem = qty - added;
+    if (VW && pos && !AE.state.inWater && VW.isLandXZ(pos.x, pos.z)) {
+      VW.addItem(itemId, pos.x, pos.y, pos.z, rem);
+      return { bagged: added, dropped: rem };
+    }
+    return { bagged: added, dropped: 0 };
+  }
+
+  function runNatureSearchAround(obj, spec, pos, today) {
+    const VW = window.VoxelWorld;
+    const sa = spec && spec.searchAround;
+    if (!sa) return null;
+    const lbl = VW.formatNatureLabel(obj, true);
+    const groundLabel = sa.groundLabel || `${obj.name}の周囲の地面`;
+    markTargetRecognized(`nature:${obj.id}`, `nature:${obj.typeId}`);
+    recordNatureSpatialMemory(obj, 'search_around');
+
+    if (Number(obj.lastSearchSuccessDay) === today) {
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'look',
+        actionLabel: `🔍 ${groundLabel}を調べた（本日分取得済）`,
+        physicalResult: `${groundLabel}をよく調べたが、今日はもうめぼしいものは見当たらなかった`
+      };
+    }
+
+    const randVal = (typeof AE._debugRandomOverride === 'function')
+      ? Number(AE._debugRandomOverride())
+      : Math.random();
+    const chance = Number.isFinite(Number(sa.chance)) ? Number(sa.chance) : 0.5;
+    if (randVal < chance) {
+      obj.lastSearchSuccessDay = today;
+      const grant = grantNatureItemToRobot(sa.itemId, pos, 1);
+      const itemLabel = formatItemName(sa.itemId, true);
+      const itemShort = formatItemName(sa.itemId, false);
+      const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'pickup',
+        importantMemo: `${lbl}の周囲の地面を調べると${itemShort}が見つかることがある`,
+        outcomeMemo: `成功：${groundLabel}で${itemLabel}を見つけた`,
+        actionLabel: `✨ ${groundLabel}で${itemLabel}を見つけた！`,
+        physicalResult: `${groundLabel}を調べて、${itemLabel}を1個手に入れた${dropNote}`
+      };
+    }
+
+    saveState();
+    return {
+      ok: true,
+      motionHint: 'look',
+      actionLabel: `🔍 ${groundLabel}を調べたが見つからなかった`,
+      physicalResult: `${groundLabel}を探してみたが、いまは何も見つからなかった`
+    };
+  }
+
+  function runNatureInteract(pos, stats, targetRaw, dir, baseRotY, lifeObj) {
+    const VW = window.VoxelWorld;
+    if (!VW || AE.state.inWater || typeof VW.findAdjacentNatureObjects8 !== 'function') return null;
+    syncAllNatureObjects();
+    const adjList = VW.findAdjacentNatureObjects8(pos.x, pos.y, pos.z);
+    if (!adjList.length) return null;
+
+    const raw = String(targetRaw || '').trim();
+    const cal = getCurrentCalendarSafe();
+    const today = cal.day;
+
+    // 1. 方向指定されているセルに自然オブジェクトがあるか確認
+    let dirObj = null;
+    if (dir && dir.rel !== 'なし' && dir.dy === 0 && (dir.dx !== 0 || dir.dz !== 0)) {
+      const tx = pos.x + dir.dx;
+      const tz = pos.z + dir.dz;
+      dirObj = adjList.find(o => o.x === tx && o.z === tz) || null;
+    }
+
+    // 2. target指定で一致する隣接自然オブジェクトを確認
+    const targetObjAll = (typeof VW.findNatureObjectByTarget === 'function') ? VW.findNatureObjectByTarget(raw) : null;
+    const targetAdjObj = targetObjAll ? (adjList.find(o => o.id === targetObjAll.id) || null) : null;
+
+    // 3. 周囲1マス探索（桜の枝探し・岩の石探し）の明示判定
+    //    ・targetに「周囲/地面/足元/枝/石/探す」等が含まれる
+    //    ・または桜の隣で dir:下 を指定し、木そのものへの観察ワードが無い
+    //    ・または桜/岩の隣で、木/岩以外の空き地面方向を指定し target が空/なし
+    const searchEligibleAdj = adjList.filter(o => {
+      const sp = VW.getNatureSpec(o);
+      return Boolean(sp && sp.searchAround);
+    });
+    const explicitGroundSearch = isGroundSearchIntent(raw)
+      || Boolean(dir && dir.rel === '下' && !isDirectTreeObserveIntent(raw, targetAdjObj || dirObj || adjList[0]));
+    const emptyDirGroundSearch = Boolean(
+      !raw || raw === 'なし'
+    ) && Boolean(dir && dir.rel !== 'なし' && dir.dy === 0 && (dir.dx !== 0 || dir.dz !== 0) && !dirObj);
+
+    if ((explicitGroundSearch || emptyDirGroundSearch) && searchEligibleAdj.length > 0) {
+      let chosenSearchObj = null;
+      if (raw.includes('枝') || raw.includes('桜') || raw.toUpperCase().includes('N3')) {
+        chosenSearchObj = searchEligibleAdj.find(o => o.typeId === 'sakura_tree') || null;
+      } else if (raw.includes('石') || raw.includes('岩') || raw.toUpperCase().includes('N5')) {
+        chosenSearchObj = searchEligibleAdj.find(o => o.typeId === 'rock') || null;
+      }
+      if (!chosenSearchObj && targetAdjObj && searchEligibleAdj.some(o => o.id === targetAdjObj.id)) {
+        chosenSearchObj = targetAdjObj;
+      }
+      if (!chosenSearchObj) chosenSearchObj = searchEligibleAdj[0];
+      const sp = VW.getNatureSpec(chosenSearchObj);
+      return runNatureSearchAround(chosenSearchObj, sp, pos, today);
+    }
+
+    // 4. オブジェクト本体へのinteract（観察・収穫・岩の探索）
+    const chosenObj = targetAdjObj || dirObj || adjList[0];
+    if (!chosenObj) return null;
+    const spec = VW.getNatureSpec(chosenObj);
+    if (!spec) return null;
+
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, chosenObj.x, chosenObj.z, 1));
+    }
+    const lbl = VW.formatNatureLabel(chosenObj, true);
+    markTargetRecognized(`nature:${chosenObj.id}`, `nature:${chosenObj.typeId}`);
+    recordNatureSpatialMemory(chosenObj, 'interact');
+    if (normalizeGoalKey(AE.state.currentGoalTarget) === `nature:${chosenObj.id}`) {
+      clearCurrentGoal();
+    }
+
+    // 4-A. 岩のように searchAround のみを持つオブジェクトは本体interactでも周囲探索を実行
+    if (!spec.harvest && !spec.observe && spec.searchAround) {
+      return runNatureSearchAround(chosenObj, spec, pos, today);
+    }
+
+    // 4-B. 桜の木（本体へのinteract＝必ず「観察」のみ。枝探しとは完全に分離）
+    if (spec.observe && Array.isArray(spec.observe.bloomMonths)) {
+      const blooming = spec.observe.bloomMonths.includes(cal.month);
+      if (blooming) {
+        const rec = spec.observe.recovery || { energy: 50, fulfillment: 50 };
+        saveState();
+        return {
+          ok: true,
+          energyGain: Number(rec.energy) || 50,
+          fulfillmentGain: Number(rec.fulfillment) || 50,
+          motionHint: 'joy',
+          importantMemo: `春の${lbl}を観察すると元気と充実が大きく回復する`,
+          outcomeMemo: `成功：満開の${lbl}を観察した`,
+          actionLabel: `🌸 ${lbl}を観察した（元気・充実+${Number(rec.energy) || 50}）`,
+          physicalResult: spec.observe.bloomResultText || '満開の桜をゆっくり眺めて心が弾んだ（元気・充実+50）'
+        };
+      }
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'look_far',
+        actionLabel: `🌳 ${lbl}を観察した（花なし）`,
+        physicalResult: spec.observe.nonBloomResultText || 'いまは花は咲いておらず、静かな木のようすを眺めた'
+      };
+    }
+
+    // 4-C. 杉の木（本体観察で繊維を1日1個まで取得）
+    if (spec.observe && spec.observe.dropItemId) {
+      const dropId = spec.observe.dropItemId;
+      const itemLabel = formatItemName(dropId, true);
+      const itemShort = formatItemName(dropId, false);
+      if (Number(chosenObj.lastObserveDropDay) === today) {
+        saveState();
+        return {
+          ok: true,
+          motionHint: 'look_far',
+          actionLabel: `🌲 ${lbl}を観察した（本日分取得済）`,
+          physicalResult: spec.observe.limitResultText || `${lbl}を観察したが、今日はもう取れそうな${itemShort}がなかった`
+        };
+      }
+      chosenObj.lastObserveDropDay = today;
+      const grant = grantNatureItemToRobot(dropId, pos, 1);
+      const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'pickup',
+        importantMemo: `${lbl}を観察すると${itemShort}が手に入る`,
+        outcomeMemo: `成功：${lbl}から${itemLabel}を得た`,
+        actionLabel: `🌲 ${lbl}から${itemLabel}を手に入れた！`,
+        physicalResult: `${spec.observe.dropResultText || `${lbl}を観察して${itemLabel}を手に入れた`}${dropNote}`
+      };
+    }
+
+    // 4-D. 収穫系（りんごの木・ヤシの木・将来の果樹）
+    if (spec.harvest) {
+      const harv = spec.harvest;
+      const stockNow = Math.max(0, Math.floor(Number(chosenObj.stockCount) || 0));
+      if (stockNow <= 0) {
+        saveState();
+        return {
+          ok: false,
+          motionHint: 'look_far',
+          actionLabel: `${chosenObj.icon || '🌳'} ${lbl}にはまだ実がなかった`,
+          physicalResult: `${lbl}を見上げて確かめたが、まだ実がなっていなかった`
+        };
+      }
+      if (harv.requiredItemId && countBagItem(harv.requiredItemId) <= 0) {
+        saveState();
+        return {
+          ok: false,
+          motionHint: 'look_far',
+          actionLabel: `${chosenObj.icon || '🌴'} ${lbl}は高くて手が届かなかった`,
+          physicalResult: harv.requiredFailText || '高いところに実があって手が届かなかった'
+        };
+      }
+      chosenObj.stockCount = Math.max(0, stockNow - 1);
+      chosenObj.lastHarvestDay = today;
+      const grant = grantNatureItemToRobot(harv.itemId, pos, 1);
+      const itemLabel = formatItemName(harv.itemId, true);
+      const itemShort = formatItemName(harv.itemId, false);
+      const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      const toolNote = harv.requiredItemId ? `${formatItemName(harv.requiredItemId, false)}を使って` : '';
+      const remNote = chosenObj.stockCount > 0 ? `（木に残り${chosenObj.stockCount}個）` : '';
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'pickup',
+        importantMemo: harv.requiredItemId
+          ? `${formatItemName(harv.requiredItemId, false)}を持って${lbl}を調べると${itemShort}を採れる`
+          : `${lbl}を調べると${itemShort}を収穫できる`,
+        outcomeMemo: `成功：${lbl}から${itemLabel}を1個収穫した`,
+        actionLabel: `${chosenObj.icon || '🍎'} ${lbl}から${itemLabel}を収穫した！${remNote}`,
+        physicalResult: `${toolNote}${lbl}から${itemLabel}を1個収穫した${remNote}${dropNote}`
+      };
+    }
+
+    return null;
   }
 
   function resolveItemAliases(raw) {
@@ -1035,6 +1423,9 @@
       ['water_bottle',       ['水ボトル', 'ペットボトル', 'water_bottle', 'water']],
       ['spring_item',        ['湧き水のもと', '湧き水', 'spring_item', 'spring']],
       ['onigiri',            ['おにぎり', 'onigiri']],
+      ['coconut',            ['ヤシの実', 'やしの実', 'coconut']],
+      ['fiber',              ['繊維', 'せんい', 'fiber']],
+      ['branch',             ['枝', 'えだ', 'branch']],
       ['gem',                ['宝石', 'gem']],
       ['seed',               ['種', 'たね', 'seed']],
       ['soil',               ['土', 'soil']],
@@ -1990,7 +2381,7 @@
     if (!VW || !VW.inBounds(x, y, z)) return false;
     const B = VW.CONST.BLOCK;
     const blk = VW.get(x, y, z);
-    if (blk === B.AIR || blk === B.BUILDING || blk === B.CHEST || blk === B.SIGN || blk === B.SPRING || blk === B.GEM) return false;
+    if (blk === B.AIR || blk === B.BUILDING || blk === B.CHEST || blk === B.SIGN || blk === B.SPRING || blk === B.GEM || blk === B.NATURE) return false;
     return Boolean(VW.isDiggable(x, y, z) && isCellExposedForDig(x, y, z));
   }
 
@@ -2043,10 +2434,11 @@
       if (VW.isBuilding(tx, pos.y, tz)) continue;
       if (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) continue;
       if (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz)) continue;
+      if (VW.isNatureBlock && VW.isNatureBlock(tx, pos.y, tz)) continue;
       const pf = findPlaceTargetFloorY(tx, pos.y, tz, true);
       if (!pf.ok) continue;
       const belowBlk = VW.get(tx, pf.floorY - 1, tz);
-      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING) continue;
+      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING || belowBlk === B.NATURE) continue;
       return rel;
     }
     return '';
@@ -2085,7 +2477,7 @@
       if (floorY - pos.y !== -1) continue;
       if (wd.dx !== 0 && wd.dz !== 0 && isDiagonalCornerBlocked(pos.x, pos.z, tx, tz, pos.y, floorY)) continue;
       const belowBlk = VW.get(tx, floorY - 1, tz);
-      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING) continue;
+      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.SPRING || belowBlk === B.NATURE) continue;
       return HORIZ_REL_DIRS_8[i];
     }
     return '';
@@ -2344,6 +2736,18 @@
         const label = f.isPlacedSpring ? '湧き水' : (f.isVehicle ? formatBldLabel(f, true, false) : `${formatBldLabel(f, true, false)}の入口`);
         found.push({ dist, text: `${rel}(${formatDistantStepDistance(dist)})に${label}` });
       });
+
+      (typeof VW.getNatureObjects === 'function' ? VW.getNatureObjects() : []).forEach(obj => {
+        if (!obj) return;
+        const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
+        if (dist <= 1 || dist > 15) return;
+        const eyeTargetY = obj.y + ((obj.h || 1) * 0.5);
+        if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, eyeTargetY, obj.z, stats.wRank, 1)) return;
+        const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
+        const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
+        const label = VW.formatNatureLabel(obj, true);
+        found.push({ dist, text: `${rel}(${formatDistantStepDistance(dist)})に${label}` });
+      });
     }
 
     if (wantCategory === 'any' || wantCategory === 'pickup') {
@@ -2458,6 +2862,34 @@
       });
     });
 
+    (typeof VW.getNatureObjects === 'function' ? VW.getNatureObjects() : []).forEach(obj => {
+      if (!obj) return;
+      const kindKey = `nature:${obj.typeId}`;
+      const key = `nature:${obj.id}`;
+      if (isKindRecognized(kindKey) || isTargetRecognized(key)) return;
+      const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
+      if (dist > 18) return;
+      const eyeTargetY = obj.y + ((obj.h || 1) * 0.5);
+      if (dist > 1 && !VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, eyeTargetY, obj.z, stats.wRank, 1)) return;
+      const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
+      const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
+      const lbl = VW.formatNatureLabel(obj, true);
+      list.push({
+        key,
+        kindKey,
+        kind: 'nature',
+        id: obj.id,
+        typeId: obj.typeId,
+        code: obj.code || '',
+        name: obj.name,
+        label: lbl,
+        discoverWord: `${obj.name}発見!`,
+        x: obj.x, y: obj.y, z: obj.z,
+        rel,
+        dist
+      });
+    });
+
     list.sort((a, b) => a.dist - b.dist);
     return list;
   }
@@ -2497,6 +2929,9 @@
     }
     if (goalObj.kind === 'chest' && goalObj.chest) {
       return { x: goalObj.chest.x, y: goalObj.chest.y, z: goalObj.chest.z };
+    }
+    if (goalObj.kind === 'nature' && goalObj.nature) {
+      return { x: goalObj.nature.x, y: goalObj.nature.y, z: goalObj.nature.z };
     }
     if (Number.isFinite(goalObj.memX) && Number.isFinite(goalObj.memY) && Number.isFinite(goalObj.memZ)) {
       return { x: goalObj.memX, y: goalObj.memY, z: goalObj.memZ };
@@ -2780,8 +3215,9 @@
     const isDangerHunger = curHunger < 30;
     const isEmergency = isDangerHealth || isDangerThirst || isDangerHunger;
 
-    // #1 満タン時は飲食不可 / #5 交換所・保管庫の室内は飲食・遊び・休憩不可
-    const canEatNow = hasEdible && !isHungerFull && !isUtilityIndoor;
+    // #1 満タン時は飲食不可（果実は5ゲージいずれか100未満なら可） / #5 交換所・保管庫の室内は飲食・遊び・休憩不可
+    const consumableEdibleId = findFirstConsumableEdibleInBag(lifeNow);
+    const canEatNow = Boolean(consumableEdibleId && !isUtilityIndoor);
     const canDrinkNow = hasDrinkable && !isThirstFull && !isUtilityIndoor;
 
     const makeRestOrAlt = (avoidPlay = false, isInside = false) => {
@@ -2798,7 +3234,10 @@
         return fallbackWhenNone || 'その場に座って考える(posture / target:座り)';
       }
       if (canEatNow && canDrinkNow) return '持ち物を食べる・飲む(eat/drink)';
-      if (canEatNow) return `${formatItemName(firstEdibleId, false)}を食べる(eat / target:${formatItemName(firstEdibleId, false)})`;
+      if (canEatNow) {
+        const eatTargetId = consumableEdibleId || firstEdibleId;
+        return `${formatItemName(eatTargetId, false)}を食べる(eat / target:${formatItemName(eatTargetId, false)})`;
+      }
       if (canDrinkNow) return '水を飲む(drink)';
       if (fallbackWhenNone) return fallbackWhenNone;
       return avoidPlay ? 'その場に座ってくつろぐ(posture / target:座り)' : '気ままに遊ぶ(play)';
@@ -2901,9 +3340,12 @@
         pushEmerg(`水を飲むため${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
       }
 
-      if (isDangerHunger && canEatNow) {
-        const fName = formatItemName(firstEdibleId, false);
-        pushEmerg(`${fName}を食べて満腹度を回復する(eat / target:${fName} ※0ターン)`);
+      if ((isDangerHunger || (consumableEdibleId && isFruitItem(consumableEdibleId) && (isDangerHealth || isDangerThirst))) && canEatNow) {
+        const eatTargetId = consumableEdibleId || firstEdibleId;
+        const fName = formatItemName(eatTargetId, false);
+        pushEmerg(isFruitItem(eatTargetId)
+          ? `${fName}を食べて回復する(eat / target:${fName} ※0ターン)`
+          : `${fName}を食べて満腹度を回復する(eat / target:${fName} ※0ターン)`);
       } else if (isDangerHunger && isUtilityIndoor && hasEdible) {
         pushEmerg(`食べるため${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
       }
@@ -3500,6 +3942,54 @@
         }
       }
 
+      const adjNatures = (!AE.state.inWater && typeof VW.findAdjacentNatureObjects8 === 'function')
+        ? VW.findAdjacentNatureObjects8(pos.x, pos.y, pos.z)
+        : [];
+      if (adjNatures.length > 0 && sets.length < 2) {
+        const nat = adjNatures[0];
+        const nSpec = VW.getNatureSpec(nat) || {};
+        const nRect = VW.getFootprintRect(nat.x, nat.z, 1);
+        const nRel = worldVecToRelativeDir(nRect.centerWX - selfRect.centerWX, nRect.centerWZ - selfRect.centerWZ, rotY);
+        const nLbl = VW.formatNatureLabel(nat, true);
+        if (nat.typeId === 'sakura_tree') {
+          sets.push({
+            subject: `${nRel}の${nLbl}`,
+            options: [
+              `①${nLbl}そのものを観察する(interact / dir:${nRel} / target:${nLbl})`,
+              `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
+              '③別の場所へ移動する(move)',
+              '④まわりを見わたす(posture / target:観察)',
+              `⑤${makeRestOrAlt(false, false)}`
+            ]
+          });
+        } else if (nat.typeId === 'rock') {
+          sets.push({
+            subject: `${nRel}の${nLbl}`,
+            options: [
+              `①${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
+              `②${nLbl}のようすをみる(posture / dir:${nRel} / target:観察)`,
+              '③別の場所へ移動する(move)',
+              diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④まわりを見わたす(posture / target:観察)',
+              `⑤${makeRestOrAlt(false, false)}`
+            ]
+          });
+        } else {
+          const actLabel = (nSpec.observe && nSpec.observe.dropItemId)
+            ? `①${nLbl}を観察して調べる(interact / dir:${nRel} / target:${nLbl})`
+            : `①${nLbl}を調べる(interact / dir:${nRel} / target:${nLbl})`;
+          sets.push({
+            subject: `${nRel}の${nLbl}`,
+            options: [
+              actLabel,
+              `②${nLbl}のようすをみる(posture / dir:${nRel} / target:観察)`,
+              '③別の場所へ移動する(move)',
+              diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④まわりを見わたす(posture / target:観察)',
+              `⑤${makeRestOrAlt(false, false)}`
+            ]
+          });
+        }
+      }
+
       const signPos = findReachableSign(pos, stats);
       if (signPos && sets.length < 2) {
         const tRect = VW.getFootprintRect(signPos.x, signPos.z, 1);
@@ -3523,7 +4013,8 @@
           const gDisp = distGoalObj.label || distGoalObj.name || curGoalTargetRaw;
           const gCode = (distGoalObj.building ? (getBuildingDisplayInfo(distGoalObj.building).code || distGoalObj.building.code)
             : (distGoalObj.chest ? distGoalObj.chest.code
-              : (distGoalObj.code || ''))) || curGoalTargetRaw;
+              : (distGoalObj.nature ? distGoalObj.nature.code
+                : (distGoalObj.code || '')))) || curGoalTargetRaw;
           const gRect = VW.getFootprintRect(goalCoord.x, goalCoord.z, 1);
           const gRel = worldVecToRelativeDir(gRect.centerWX - selfRect.centerWX, gRect.centerWZ - selfRect.centerWZ, rotY);
           const gDist = getStepDistXZ(pos.x, pos.z, stats.wRank, goalCoord.x, goalCoord.z, 1);
@@ -3550,7 +4041,7 @@
     const remainSlots = Math.max(0, 2 - sets.length);
     if (remainSlots > 0) {
       const bagMap = getBagCountsMap();
-      const itemPriority = ['empty_water_bottle', 'seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'stone', 'wood', 'oil', 'grass'];
+      const itemPriority = ['apple', 'coconut', 'branch', 'fiber', 'stone', 'empty_water_bottle', 'seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'wood', 'oil', 'grass'];
       const heldIds = itemPriority.filter(id => (bagMap[id] || 0) > 0);
       const exitsIn = insideBld ? getAvailableBuildingExitRels(pos, rotY) : null;
       const canExitInside = Boolean(exitsIn && exitsIn.allExits.length > 0);
@@ -3615,6 +4106,24 @@
               ? `室内で食べて満腹度を回復する(eat / target:${name} ※0ターン)`
               : `持ったまま${leaveOpt}`;
             const opt2 = !isHungerFull
+              ? leaveOpt
+              : ((insideBld.canSleep && insideRuleLearned) ? '自分の家で5ターン眠る(sleep / n:5)' : 'その場に座ってくつろぐ(posture / target:座り)');
+            sets.push({
+              subject: `持ち物の${lbl}`,
+              options: [
+                `①${opt1}`,
+                `②${opt2}`,
+                `③${makeRestOrAlt(true, true)}`,
+                `④${insideLookOrLiftOpt}`,
+                (insideBld.canSleep && insideRuleLearned) ? '⑤自分の家で眠る(sleep / n:5 または n:10)' : '⑤気ままに遊ぶ(play)'
+              ]
+            });
+          } else if (isFruitItem(id)) {
+            const canEatFruit = canEatItemWithGauges(id, lifeNow);
+            const opt1 = canEatFruit
+              ? `室内で食べる(eat / target:${name} ※0ターン)`
+              : `持ったまま${leaveOpt}`;
+            const opt2 = canEatFruit
               ? leaveOpt
               : ((insideBld.canSleep && insideRuleLearned) ? '自分の家で5ターン眠る(sleep / n:5)' : 'その場に座ってくつろぐ(posture / target:座り)');
             sets.push({
@@ -3735,6 +4244,18 @@
             sets.push({
               subject: `持ち物の${lbl}`,
               options: onigiriOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
+            });
+          } else if (isFruitItem(id)) {
+            const fruitOpts = [];
+            if (canEatItemWithGauges(id, lifeNow)) fruitOpts.push(`食べてみる(eat / target:${name} ※0ターン)`);
+            fruitOpts.push('持ったまま別の場所へ移動する(move)');
+            fruitOpts.push(groundPlaceLabel(name));
+            fruitOpts.push(`遠くや凹みへ投げる(throw / target:${name})`);
+            fruitOpts.push(altStoreOrExplore);
+            if (fruitOpts.length < 5) fruitOpts.push('まわりを見わたす(posture / target:観察)');
+            sets.push({
+              subject: `持ち物の${lbl}`,
+              options: fruitOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
             });
           } else if (id === 'water_bottle') {
             const waterOpts = [];
@@ -3864,6 +4385,10 @@
 
     if (VW.isSolid(tx, ty, tz)) {
       if (VW.isSignBlock && VW.isSignBlock(tx, ty, tz)) return '文字の板';
+      if (VW.isNatureBlock && VW.isNatureBlock(tx, ty, tz)) {
+        const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(tx, ty, tz) : null;
+        return nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
+      }
       if (VW.isChestBlock && VW.isChestBlock(tx, ty, tz)) {
         const ch = VW.getChestAt(tx, ty, tz);
         if (ch && isChestVisibleExposed(ch)) return formatChestLabel(ch, true);
@@ -3882,6 +4407,7 @@
 
   function getRelativeSurroundings() {
     const VW = window.VoxelWorld;
+    if (VW) syncAllNatureObjects();
     const stats = getBodyStats();
     const pos = getRobotPos();
     const rotY = snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
@@ -4199,6 +4725,48 @@
       }
     }
 
+    (typeof VW.getNatureObjects === 'function' ? VW.getNatureObjects() : []).forEach(obj => {
+      if (!obj) return;
+      const spec = VW.getNatureSpec ? VW.getNatureSpec(obj) : null;
+      const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
+      const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
+      const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
+      const dy = obj.y - pos.y;
+      const heightTag = dy >= 3 ? '(高い所)' : (dy <= -3 ? '(低い所)' : '');
+      const nKey = `nature:${obj.id}`;
+      const unrecTag = (!isKindRecognized(`nature:${obj.typeId}`) && !isTargetRecognized(nKey)) ? '(初見)' : '';
+      const lbl = VW.formatNatureLabel(obj, true);
+      const adj8 = !AE.state.inWater && Math.round(obj.y) === Math.round(pos.y)
+        && Math.max(Math.abs(obj.x - pos.x), Math.abs(obj.z - pos.z)) === 1;
+
+      if (adj8) {
+        visibleKeysSet.add(nKey);
+        let hint = 'interactで調べられる';
+        if (obj.typeId === 'sakura_tree') {
+          const bloomTag = isSakuraBloomingNow() ? '満開の花・' : '';
+          hint = `${bloomTag}interact/target:${lbl}で木を観察・target:周囲の地面で周囲1マスを調べる`;
+        } else if (spec && spec.harvest) {
+          const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
+          const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
+          const fruitTag = stk > 0 ? `実が${stk}個見える・` : '実なし・';
+          hint = `${hTag}${fruitTag}interactで調べられる`;
+        } else if (spec && spec.observe) {
+          const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
+          hint = `${hTag}interactで観察できる`;
+        } else if (spec && spec.searchAround) {
+          hint = 'interactで周囲1マスの地面を調べられる';
+        }
+        reachable.push(`${relDir}:${lbl}(${hint})${unrecTag}`);
+        return;
+      }
+
+      const eyeTargetY = obj.y + ((obj.h || 1) * 0.5);
+      if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, eyeTargetY, obj.z, stats.wRank, 1)) return;
+      visibleKeysSet.add(nKey);
+      const sameHNote = (dist <= 1 && dy !== 0) ? '高さ違い・同高度へ移動が必要' : formatDistantStepDistance(dist);
+      distant.push(`${relDir}(${sameHNote})${heightTag}:${lbl}${unrecTag}`);
+    });
+
     const drops = [];
     const seenDrop = new Set();
     (VW.items || []).forEach(it => {
@@ -4263,6 +4831,11 @@
 
       if (VW.isSolid(tx, pos.y, tz)) {
         if (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz)) { adjLabels.push(`${rel}:文字の板`); return; }
+        if (VW.isNatureBlock && VW.isNatureBlock(tx, pos.y, tz)) {
+          const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(tx, pos.y, tz) : null;
+          adjLabels.push(`${rel}:${nObj ? VW.formatNatureLabel(nObj, true) : '自然物'}`);
+          return;
+        }
         if (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) {
           const ch = VW.getChestAt(tx, pos.y, tz);
           if (ch && isChestVisibleExposed(ch)) {
@@ -4393,6 +4966,7 @@
     if (VW.isBuilding(cx, curY, cz) || VW.isBuilding(cx, destY, cz)) return true;
     if (VW.isChestBlock && (VW.isChestBlock(cx, curY, cz) || VW.isChestBlock(cx, destY, cz))) return true;
     if (VW.isSignBlock && (VW.isSignBlock(cx, curY, cz) || VW.isSignBlock(cx, destY, cz))) return true;
+    if (VW.isNatureBlock && (VW.isNatureBlock(cx, curY, cz) || VW.isNatureBlock(cx, destY, cz))) return true;
 
     if (destY <= curY) return VW.isSolid(cx, curY, cz);
     return VW.isSolid(cx, topY, cz);
@@ -4660,6 +5234,11 @@
     const maxClimbUp = carryingChest ? 0 : (((curPosture === 'crawl') ? 1 : stats.climbMax) + extraClimb);
 
     if (VW.isSignBlock && VW.isSignBlock(nextX, curY, nextZ)) return { ok: false, reason: '目の前に木の板が立っていて進めなかった（interactで読める）' };
+    if (VW.isNatureBlock && VW.isNatureBlock(nextX, curY, nextZ)) {
+      const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(nextX, curY, nextZ) : null;
+      const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
+      return { ok: false, reason: `目の前に${nLbl}があって進めなかった（interactで調べられる）` };
+    }
     if (VW.isBuilding(nextX, curY, nextZ)) {
       const bld = VW.getBuildingAt(nextX, curY, nextZ);
       const bName = bld ? getBuildingDisplayInfo(bld).name : '建物';
@@ -4707,6 +5286,11 @@
       return { ok: false, reason: `${bName}の壁にぶつかって登れなかった` };
     }
     if (openY > curY && VW.isSignBlock && VW.isSignBlock(nextX, openY - 1, nextZ)) return { ok: false, reason: '目の前に木の板があって登れなかった' };
+    if (openY > curY && VW.isNatureBlock && VW.isNatureBlock(nextX, openY - 1, nextZ)) {
+      const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(nextX, openY - 1, nextZ) : null;
+      const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
+      return { ok: false, reason: `目の前に${nLbl}があって登れなかった` };
+    }
 
     const destY = (openY === curY) ? VW.findFloorBelowCell(nextX, curY, nextZ) : openY;
 
@@ -5001,6 +5585,20 @@
         }
       }
 
+      const natureObj = (typeof VW.findNatureObjectByTarget === 'function') ? VW.findNatureObjectByTarget(raw) : null;
+      if (natureObj && canSeeCoord(natureObj.x, natureObj.y, natureObj.z, 1)) {
+        return {
+          kind: 'nature',
+          code: natureObj.code || '',
+          name: natureObj.name,
+          label: VW.formatNatureLabel(natureObj, true),
+          nature: natureObj,
+          anchorX: natureObj.x,
+          anchorY: natureObj.y,
+          anchorZ: natureObj.z
+        };
+      }
+
       const itemId = resolveItemAlias(raw);
       if (itemId && Array.isArray(VW.items)) {
         let bestIt = null, bestDist = 9999;
@@ -5054,6 +5652,9 @@
       if (goal.memKind === 'chest') {
         return isChestHorizAdjacent8(x, y, z, goal.memX, goal.memY, goal.memZ);
       }
+      if (goal.memKind === 'nature') {
+        return Math.max(Math.abs(x - goal.memX), Math.abs(z - goal.memZ)) <= 1 && Math.round(y) === Math.round(goal.memY);
+      }
       return Math.max(Math.abs(x - goal.anchorX), Math.abs(z - goal.anchorZ)) <= 1 && Math.abs(y - goal.anchorY) <= 1;
     }
     if (goal.kind === 'building') {
@@ -5066,6 +5667,11 @@
       const c = goal.chest;
       if (!c) return false;
       return isChestHorizAdjacent8(x, y, z, c.x, c.y, c.z);
+    }
+    if (goal.kind === 'nature') {
+      const n = goal.nature;
+      if (!n) return false;
+      return Math.max(Math.abs(x - n.x), Math.abs(z - n.z)) <= 1 && Math.round(y) === Math.round(n.y);
     }
     if (goal.kind === 'sign') return Boolean(goal.signPos && getStepDistXZ(x, z, stats.wRank, goal.signPos.x, goal.signPos.z, 1) <= 1 && Math.abs(y - goal.signPos.y) <= stats.hRank);
     if (goal.kind === 'spring') return Boolean(goal.spring && Math.max(Math.abs(x - goal.spring.x), Math.abs(z - goal.spring.z)) <= 1 && Math.round(y) === Math.round(goal.spring.y));
@@ -6198,6 +6804,7 @@
           || (c.kind === 'balloon' && raw.includes('気球'))
           || (c.kind === 'chest' && (raw.includes('宝箱') || raw.includes('箱')))
           || (c.kind === 'building' && (raw.includes('建物') || raw.includes(c.name)))
+          || (c.kind === 'nature' && raw.includes(c.name))
           || (c.kind === 'item' && raw.includes(c.name))
         ) || null;
       }
@@ -6220,6 +6827,10 @@
       if (picked.kind === 'chest') {
         if (!AE.state.discoveredChests) AE.state.discoveredChests = {};
         AE.state.discoveredChests[picked.id] = true;
+      }
+      if (picked.kind === 'nature' && typeof VW.getNatureObjects === 'function') {
+        const foundNature = VW.getNatureObjects().find(o => o && o.id === picked.id);
+        if (foundNature) recordNatureSpatialMemory(foundNature, 'point');
       }
 
       const pickedTargetCode = picked.code ? `[${picked.code}]` : picked.label;
@@ -7258,6 +7869,15 @@
           physicalResult: `${bName}の壁側には入口がなく何もできなかった（入口がある面へ回る必要がある）`
         };
       }
+    }
+
+    const targetRawStr = String(targetRaw || '').trim();
+    const explicitSpringTarget = Boolean(
+      targetRawStr && (targetRawStr.includes('湧き水') || targetRawStr.includes('水ボトル') || targetRawStr.toLowerCase().includes('spring'))
+    );
+    if (!AE.state.inWater && !(nearSpring && explicitSpringTarget)) {
+      const natureRes = runNatureInteract(pos, stats, targetRaw, dir, baseRotY, lifeObj);
+      if (natureRes) return natureRes;
     }
 
     if (nearSpring) {
@@ -8944,9 +9564,9 @@
         return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${useDir.rel}は海の上で置けなかった`, physicalResult: `${useDir.rel}は海の上なので置けなかった` };
       }
 
-      if (VW.isBuilding(tx, pos.y, tz) || (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) || (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz))) {
+      if (VW.isBuilding(tx, pos.y, tz) || (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) || (VW.isSignBlock && VW.isSignBlock(tx, pos.y, tz)) || (VW.isNatureBlock && VW.isNatureBlock(tx, pos.y, tz))) {
         saveState();
-        return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${useDir.rel}には置けなかった`, physicalResult: `${useDir.rel}の1マス先には建物や箱があり、物を置けなかった` };
+        return { ok: false, motionHint: 'idle', actionLabel: `🟫 ${useDir.rel}には置けなかった`, physicalResult: `${useDir.rel}の1マス先には木や岩・建物などがあり、物を置けなかった` };
       }
 
       const pf = findPlaceTargetFloorY(tx, pos.y, tz, true);
@@ -8960,9 +9580,9 @@
       const floorY = pf.floorY;
 
       const belowBlk = VW.get(tx, floorY - 1, tz);
-      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN) {
+      if (belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN || belowBlk === B.NATURE) {
         saveState();
-        return { ok: false, motionHint: 'idle', actionLabel: '🟫 建物や箱の上には置けなかった', physicalResult: '建物や箱の上には物を置けなかった' };
+        return { ok: false, motionHint: 'idle', actionLabel: '🟫 木や岩・建物の上には置けなかった', physicalResult: '木や岩・建物などの上には物を置けなかった' };
       }
       if (belowBlk === B.SPRING) {
         saveState();
@@ -9338,7 +9958,7 @@
             }
             const bl = VW.get(cand.x, fy - 1, cand.z);
             if (VW.inBounds(cand.x, fy, cand.z) && !VW.isSolid(cand.x, fy, cand.z)
-                && bl !== B.SPRING && bl !== B.BUILDING && bl !== B.CHEST && bl !== B.SIGN) {
+                && bl !== B.SPRING && bl !== B.BUILDING && bl !== B.CHEST && bl !== B.SIGN && bl !== B.NATURE) {
               chosenLand = { x: cand.x, y: fy, z: cand.z, isVoid: false };
               break;
             }
@@ -9397,7 +10017,7 @@
           const fy = VW.findFloorBelowCell(nx, targetY, nz);
           if (fy >= VW.CONST.MIN_Y) {
             const bl = VW.get(nx, fy - 1, nz);
-            if (VW.inBounds(nx, fy, nz) && !VW.isSolid(nx, fy, nz) && bl !== B.SPRING && bl !== B.BUILDING && bl !== B.CHEST && bl !== B.SIGN) {
+            if (VW.inBounds(nx, fy, nz) && !VW.isSolid(nx, fy, nz) && bl !== B.SPRING && bl !== B.BUILDING && bl !== B.CHEST && bl !== B.SIGN && bl !== B.NATURE) {
               VW.set(nx, fy, nz, B.LOOSE_SOIL);
               movedSoil = true;
             }
@@ -9437,18 +10057,8 @@
       return { ok: false, motionHint: 'push', actionLabel: `🦵 ${useDir.rel}に押せるものがなかった`, physicalResult: `${useDir.rel}の隣1マスに押して動かせるものがなかった` };
     }
 
-    // 7. eat（#1 満腹度100の時は消費せずブロック）
+    // 7. eat（#1 満タン時は消費せずブロック／果実は5ゲージいずれか100未満なら可・各+50回復）
     if (action === 'eat') {
-      const curHungerNow = (lifeObj && Number.isFinite(Number(lifeObj.hunger))) ? Math.round(Number(lifeObj.hunger)) : 100;
-      if (curHungerNow >= 100) {
-        saveState();
-        return {
-          ok: false, motionHint: 'idle',
-          actionLabel: '🍽️ お腹がいっぱいで食べなかった',
-          physicalResult: '満腹度がすでに100のため食べられなかった（無駄消費防止）'
-        };
-      }
-
       const wantEatId = resolveItemAlias(target);
       if (wantEatId && !hasTag(wantEatId, '食べられる')) {
         const badName = formatItemName(wantEatId, false);
@@ -9456,43 +10066,89 @@
         return { ok: false, motionHint: 'idle', actionLabel: `🍽️ ${badName}は食べられなかった`, physicalResult: `${badName}をかじってみたが、硬くて食べ物ではなかった` };
       }
 
-      const eatId = (wantEatId && countBagItem(wantEatId) > 0) ? wantEatId : findFirstBagItemByTag('食べられる');
-      if (eatId) {
-        removeBagItem(eatId, 1);
-        const itemName = formatItemName(eatId, false);
-        if (normalizeGoalKey(AE.state.currentGoalTarget) === 'eat') clearCurrentGoal();
-        saveState();
+      const buildEatSuccessResult = (id, fromDrop = false) => {
+        const itemName = formatItemName(id, false);
+        const fruit = isFruitItem(id);
+        const icon = id === 'apple' ? '🍎' : (id === 'coconut' ? '🥥' : '🍙');
+        if (fruit) {
+          const rec = CONST.FRUIT_RECOVERY;
+          return {
+            ok: true, isZeroTurnRecovery: true,
+            healthGain: rec, thirstGain: rec, hungerGain: rec, energyGain: rec, fulfillmentGain: rec,
+            motionHint: 'eat',
+            importantMemo: `${itemName}を食べると体力・水分・満腹度・元気・充実が大きく回復する`,
+            actionLabel: fromDrop
+              ? `${icon} 足元の${itemName}を食べた（0ターン・5ゲージ+${rec}）`
+              : `${icon} ${itemName}を食べた（0ターン・5ゲージ+${rec}）`,
+            physicalResult: fromDrop
+              ? `近くの${itemName}を食べて、体力・水分・満腹度・元気・充実が回復した`
+              : `${itemName}を食べて、体力・水分・満腹度・元気・充実が回復した`
+          };
+        }
         return {
           ok: true, isZeroTurnRecovery: true,
           hungerGain: CONST.ONIGIRI_RECOVERY, healthGain: 0, fulfillmentGain: 0, motionHint: 'eat',
           importantMemo: `${itemName}を食べると満腹度が回復する`,
-          actionLabel: `🍙 ${itemName}を食べた（0ターン）`,
-          physicalResult: `${itemName}を食べてお腹が満たされた`
+          actionLabel: fromDrop ? `🍙 足元の${itemName}を食べた（0ターン）` : `🍙 ${itemName}を食べた（0ターン）`,
+          physicalResult: fromDrop ? `近くの${itemName}を食べてお腹が満たされた` : `${itemName}を食べてお腹が満たされた`
         };
+      };
+
+      let blockedByFullId = '';
+      let eatId = '';
+      if (wantEatId && countBagItem(wantEatId) > 0) {
+        if (canEatItemWithGauges(wantEatId, lifeObj)) eatId = wantEatId;
+        else blockedByFullId = wantEatId;
+      } else {
+        eatId = findFirstConsumableEdibleInBag(lifeObj);
+        if (!eatId) {
+          const anyBagEdible = findFirstBagItemByTag('食べられる');
+          if (anyBagEdible) blockedByFullId = anyBagEdible;
+        }
       }
+
+      if (eatId) {
+        removeBagItem(eatId, 1);
+        if (normalizeGoalKey(AE.state.currentGoalTarget) === 'eat') clearCurrentGoal();
+        saveState();
+        return buildEatSuccessResult(eatId, false);
+      }
+
       if (!insideBldNow && !AE.state.inWater) {
         for (let i = VW.items.length - 1; i >= 0; i--) {
           const it = VW.items[i];
           if (!it || it.count <= 0 || !hasTag(it.id, '食べられる')) continue;
+          if (wantEatId && it.id !== wantEatId) continue;
           if (getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1) <= 1 && Math.abs(it.y - pos.y) <= stats.hRank + 1) {
-            const itemName = formatItemName(it.id, false);
+            if (!canEatItemWithGauges(it.id, lifeObj)) {
+              if (!blockedByFullId) blockedByFullId = it.id;
+              continue;
+            }
             const ix = it.x, iy = it.y, iz = it.z;
             const remAfter = (it.count || 1) - 1;
+            const eatenId = it.id;
             VW.removeItemAt(i, 1);
-            markKindRecognized(`item:${it.id}`);
-            if (remAfter <= 0) removeSpatialPlace(`item:${it.id}:${ix},${iy},${iz}`);
+            markKindRecognized(`item:${eatenId}`);
+            if (remAfter <= 0) removeSpatialPlace(`item:${eatenId}:${ix},${iy},${iz}`);
             if (normalizeGoalKey(AE.state.currentGoalTarget) === 'eat') clearCurrentGoal();
             saveState();
-            return {
-              ok: true, isZeroTurnRecovery: true,
-              hungerGain: CONST.ONIGIRI_RECOVERY, healthGain: 0, fulfillmentGain: 0, motionHint: 'eat',
-              importantMemo: `${itemName}を食べると満腹度が回復する`,
-              actionLabel: `🍙 足元の${itemName}を食べた（0ターン）`,
-              physicalResult: `近くの${itemName}を食べてお腹が満たされた`
-            };
+            return buildEatSuccessResult(eatenId, true);
           }
         }
       }
+
+      if (blockedByFullId) {
+        const fruitFull = isFruitItem(blockedByFullId);
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: fruitFull ? '🍽️ すべて満タンで食べなかった' : '🍽️ お腹がいっぱいで食べなかった',
+          physicalResult: fruitFull
+            ? '5ゲージすべてがすでに100のため食べられなかった（無駄消費防止）'
+            : '満腹度がすでに100のため食べられなかった（無駄消費防止）'
+        };
+      }
+
       saveState();
       return { ok: false, motionHint: 'idle', actionLabel: '🍽️ 食べられるものがなかった', physicalResult: '持ち物にも足元にも食べられるものがなかった' };
     }
@@ -10025,10 +10681,17 @@
         interactImp = stTotal > 0;
       }
     } else if (!inWater) {
+      const adjNature8 = (typeof VW.findAdjacentNatureObjects8 === 'function')
+        ? VW.findAdjacentNatureObjects8(pos.x, pos.y, pos.z)
+        : [];
       if (adjChests8.length > 0) {
         canInteract = true;
         interactDetail = `${formatChestCodeTag(adjChests8[0], true)}開閉・確認可`;
         interactImp = !adjChests8[0].opened;
+      } else if (adjNature8.length > 0) {
+        canInteract = true;
+        interactDetail = `${VW.formatNatureLabel(adjNature8[0], true)}の観察・採取可`;
+        interactImp = true;
       } else if (nearSpring) {
         canInteract = true;
         interactDetail = countBagItem('empty_water_bottle') > 0 ? '湧き水で空ボトル補充可' : '湧き水利用可';
@@ -10129,20 +10792,23 @@
     }
     res.pickup = { canRun: canPickup, detail: pickupDetail, important: pickupImp };
 
-    // 7. eat（#1 満腹度100は非表示 / #5 交換所・保管庫は不可）
-    const bagEdible = (!carrying && !isUtilityIndoor) ? findFirstBagItemByTag('食べられる') : '';
+    // 7. eat（#1 満タン時は非表示／果実は5ゲージいずれか100未満なら可 / #5 交換所・保管庫は不可）
+    const bagEdible = (!carrying && !isUtilityIndoor) ? findFirstConsumableEdibleInBag(lifeNow) : '';
     const dropEdible = (!carrying && !insideBld && !inWater)
       ? (VW.items || []).find(it => it && it.count > 0 && hasTag(it.id, '食べられる')
+          && canEatItemWithGauges(it.id, lifeNow)
           && getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1) <= 1
           && Math.abs(it.y - pos.y) <= stats.hRank + 1)
       : null;
-    const canEat = Boolean(!isUtilityIndoor && curHunger < 100 && (bagEdible || dropEdible));
+    const canEat = Boolean(!isUtilityIndoor && (bagEdible || dropEdible));
+    const eatItemId = bagEdible || (dropEdible ? dropEdible.id : '');
+    const eatFruit = eatItemId && isFruitItem(eatItemId);
     res.eat = {
       canRun: canEat,
       detail: canEat
-        ? `${formatItemName(bagEdible || dropEdible.id, false)}を食べる(0T)`
-        : (isUtilityIndoor ? '施設内不可' : (curHunger >= 100 ? '満腹度100のため非表示' : '食べ物なし')),
-      important: canEat && curHunger < 30
+        ? `${formatItemName(eatItemId, false)}を食べる(0T)`
+        : (isUtilityIndoor ? '施設内不可' : (findFirstBagItemByTag('食べられる') ? 'ゲージ満タンのため非表示' : '食べ物なし')),
+      important: canEat && (curHunger < 30 || (eatFruit && (curHealth < 30 || curThirst < 30)))
     };
 
     // 8. drink（#1 水分100は非表示 / #5 交換所・保管庫は不可）
@@ -10443,6 +11109,11 @@
   AE.getItemExpiryDays = getItemExpiryDays;
   AE.expireTimedItemsOnNewDay = expireTimedItemsOnNewDay;
   AE.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
+  AE.syncAllNatureObjects = syncAllNatureObjects;
+  AE.isFruitItem = isFruitItem;
+  AE.canEatItemWithGauges = canEatItemWithGauges;
+  AE.findFirstConsumableEdibleInBag = findFirstConsumableEdibleInBag;
+  AE.isSakuraBloomingNow = isSakuraBloomingNow;
   AE.countBagItem = countBagItem;
   AE.addBagItem = addBagItem;
   AE.removeBagItem = removeBagItem;

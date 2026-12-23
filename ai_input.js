@@ -52,7 +52,10 @@
       wood:               '木',
       oil:                'オイル',
       grass:              '草',
-      empty_water_bottle: '空の水ボトル'
+      empty_water_bottle: '空の水ボトル',
+      coconut:            'ヤシの実',
+      branch:             '枝',
+      fiber:              '繊維'
     },
 
     ITEM_CODES: {
@@ -68,7 +71,10 @@
       wood:               'I10',
       oil:                'I11',
       grass:              'I12',
-      empty_water_bottle: 'I13'
+      empty_water_bottle: 'I13',
+      coconut:            'I14',
+      branch:             'I15',
+      fiber:              'I16'
     },
 
     BUILDING_META: {
@@ -145,6 +151,20 @@
     const hasThreats = Boolean(AE && typeof AE.getNearbyThreats === 'function' && AE.getNearbyThreats().length > 0);
     const isThirstFull = getCurrentGaugeInt('thirst', 100) >= 100;
     const isHungerFull = getCurrentGaugeInt('hunger', 100) >= 100;
+    const isAnyGaugeBelow100 = ['health', 'thirst', 'hunger', 'energy', 'fulfillment'].some(k => getCurrentGaugeInt(k, 100) < 100);
+    const canEatFruitNow = (() => {
+      if (!isAnyGaugeBelow100 || carryingChest || isUtilityFacilityIndoor) return false;
+      if (AE && typeof AE.findFirstConsumableEdibleInBag === 'function' && typeof AE.isFruitItem === 'function') {
+        const lifeNow = (typeof life !== 'undefined' && life) ? life : {};
+        const bagEd = AE.findFirstConsumableEdibleInBag(lifeNow);
+        if (bagEd && AE.isFruitItem(bagEd)) return true;
+      }
+      const VW = window.VoxelWorld;
+      if (VW && Array.isArray(VW.items) && AE && typeof AE.isFruitItem === 'function') {
+        if (VW.items.some(it => it && it.count > 0 && AE.isFruitItem(it.id))) return true;
+      }
+      return false;
+    })();
 
     return {
       legacyOn,
@@ -160,7 +180,8 @@
       hasSpringContext,
       hasThreats,
       isThirstFull,
-      isHungerFull
+      isHungerFull,
+      canEatFruitNow
     };
   }
 
@@ -225,9 +246,9 @@
         : 'pickup(拾う/周囲8マスの落ち物・崩れた土)');
     }
 
-    // #1 満腹度100はeat非表示・水分100はdrink非表示 / #5 交換所・保管庫の室内は飲食不可
+    // #1 満腹度100はeat非表示（果実は5ゲージいずれか100未満なら可）・水分100はdrink非表示 / #5 交換所・保管庫の室内は飲食不可
     if (!ctx.carryingChest && !ctx.isUtilityFacilityIndoor) {
-      if (!ctx.isHungerFull) {
+      if (!ctx.isHungerFull || ctx.canEatFruitNow) {
         list.push('eat(食べる/回復・アイテム消費は0ターン)');
       }
       if (!ctx.isThirstFull) {
@@ -781,7 +802,7 @@
     return (best && best.code) ? String(best.code).toUpperCase() : 'C1';
   }
 
-  // #4 裸の番号(F1/F2/H1/V1/C1等)を必ず「番号＋建物名セット」へ自動補完
+  // #4 裸の番号(F1/F2/H1/V1/C1/N1等)を必ず「番号＋名称セット」へ自動補完
   function expandBareBuildingCodesToLabeledNames(text) {
     let out = String(text || '');
     out = out.replace(/(^|[^A-Za-z0-9])\[?F1\]?(?:\s*交換所)?(?![A-Za-z0-9])/gi, '$1[F1]交換所');
@@ -791,6 +812,16 @@
     out = out.replace(/(^|[^A-Za-z0-9])\[?(C\d+)\]?(?:\s*宝箱)?(?![A-Za-z0-9])/gi, (m, pre, code) => {
       return `${pre}[${String(code).toUpperCase()}]宝箱`;
     });
+    const VW = window.VoxelWorld;
+    if (VW && typeof VW.getNatureObjects === 'function') {
+      VW.getNatureObjects().forEach(obj => {
+        if (!obj || !obj.code || !obj.name) return;
+        const codeUp = String(obj.code).toUpperCase();
+        const escapedName = String(obj.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`(^|[^A-Za-z0-9])\\[?${codeUp}\\]?(?:\\s*${escapedName})?(?![A-Za-z0-9])`, 'gi');
+        out = out.replace(re, `$1[${codeUp}]${obj.name}`);
+      });
+    }
     return out;
   }
 
@@ -863,9 +894,9 @@
   function isAutoGoalTargetCandidate(rawTarget) {
     const s = String(rawTarget || '').trim();
     if (!s || s === 'なし' || s.toLowerCase() === 'none') return false;
-    if (/降り|おり|外|出る|出口|観察|すべて|全部|取り出|預け|立ち|しゃが|座り|ジャンプ/.test(s)) return false;
-    if (/\[?(?:B|F|H|V|C)\d+\]?/i.test(s)) return true;
-    if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板/.test(s)) return true;
+    if (/降り|おり|外|出る|出口|観察|すべて|全部|取り出|預け|立ち|しゃが|座り|ジャンプ|周囲|地面|足元/.test(s)) return false;
+    if (/\[?(?:B|F|H|V|C|N)\d+\]?/i.test(s)) return true;
+    if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板|りんごの木|リンゴの木|ヤシの木|桜の木|杉の木|岩/.test(s)) return true;
     return false;
   }
 

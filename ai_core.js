@@ -478,6 +478,9 @@
           expRes.expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
         }
       }
+      if (window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
+        window.ActionEngine.syncAllNatureObjects();
+      }
     }
   }
 

@@ -658,7 +658,10 @@ const BAG_ICON_MAP = {
   stone:              { icon: '🪨', label: '丸い石' },
   wood:               { icon: '🪵', label: '流木' },
   oil:                { icon: '🛢️', label: 'オイル' },
-  grass:              { icon: '🌿', label: '草ブロック' }
+  grass:              { icon: '🌿', label: '草ブロック' },
+  coconut:            { icon: '🥥', label: 'ヤシの実' },
+  branch:             { icon: '🪵', label: '枝' },
+  fiber:              { icon: '🧵', label: '繊維' }
 };
 
 let currentChestModalId = null;
