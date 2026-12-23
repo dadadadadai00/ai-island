@@ -108,24 +108,46 @@
     return Math.max(0, Math.min(100, Math.round(raw)));
   }
 
+  function isLegacyFacilitiesEnabled() {
+    const VW = window.VoxelWorld;
+    if (VW && typeof VW.isLegacyFacilitiesEnabled === 'function') {
+      return VW.isLegacyFacilitiesEnabled();
+    }
+    return !(VW && VW.CONST && VW.CONST.LEGACY_FACILITIES_ENABLED === false);
+  }
+
+  function getBaseTurnDrainAmount() {
+    const AE = window.ActionEngine;
+    if (AE && typeof AE.getBodyStats === 'function') {
+      const bs = AE.getBodyStats();
+      const total = Number(bs.baseTurnDrain || 0) + Number(bs.baseActionDrain || 0);
+      if (Number.isFinite(total) && total > 0) return total;
+    }
+    return 1;
+  }
+
   function getPromptContextFlags(promptText = '') {
     const AE = window.ActionEngine;
     const aeSt = (AE && AE.state) ? AE.state : {};
-    const insideId = aeSt.insideBuildingId || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
-    const isInsideBalloon = insideId === 'balloon';
-    const isClosedIndoor = Boolean(insideId && insideId !== 'balloon');
-    const isUtilityFacilityIndoor = Boolean(insideId === 'exchange' || insideId === 'storage');
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const insideId = legacyOn
+      ? (aeSt.insideBuildingId || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null)
+      : null;
+    const isInsideBalloon = legacyOn && insideId === 'balloon';
+    const isClosedIndoor = legacyOn && Boolean(insideId && insideId !== 'balloon');
+    const isUtilityFacilityIndoor = legacyOn && Boolean(insideId === 'exchange' || insideId === 'storage');
     const isInWater = Boolean(aeSt.inWater);
-    const carryingChest = Boolean(aeSt.carriedChest);
-    const isRuleUnlearned = Boolean(insideId && !(aeSt.learnedFacilities && aeSt.learnedFacilities[insideId]));
-    const hasChestContext = carryingChest || promptText.includes('宝箱') || /\[C\d+\]/.test(promptText);
-    const hasBalloonContext = isInsideBalloon || promptText.includes('気球') || promptText.includes('[V1]');
+    const carryingChest = legacyOn && Boolean(aeSt.carriedChest);
+    const isRuleUnlearned = legacyOn && Boolean(insideId && !(aeSt.learnedFacilities && aeSt.learnedFacilities[insideId]));
+    const hasChestContext = legacyOn && (carryingChest || promptText.includes('宝箱') || /\[C\d+\]/.test(promptText));
+    const hasBalloonContext = legacyOn && (isInsideBalloon || promptText.includes('気球') || promptText.includes('[V1]'));
     const hasSpringContext = promptText.includes('湧き水');
     const hasThreats = Boolean(AE && typeof AE.getNearbyThreats === 'function' && AE.getNearbyThreats().length > 0);
     const isThirstFull = getCurrentGaugeInt('thirst', 100) >= 100;
     const isHungerFull = getCurrentGaugeInt('hunger', 100) >= 100;
 
     return {
+      legacyOn,
       insideId,
       isInsideBalloon,
       isClosedIndoor,
@@ -153,6 +175,8 @@
       list.push('move(退室/出口ドアdirで外へ)');
     } else if (ctx.carryingChest) {
       list.push(`move(宝箱運搬/平地・下り・[F2]保管庫入室のみ最大${wMax}マス可/1段登り・海・気球・他建物不可)`);
+    } else if (!ctx.legacyOn) {
+      list.push(`move(移動/target番号や対象名で最大${wMax}マス最短移動/target:なしで水平dir移動)`);
     } else {
       list.push(`move(移動・入室・搭乗/target番号で最大${wMax}マス最短移動/target:なしで水平dir移動)`);
     }
@@ -168,9 +192,13 @@
     } else if (ctx.insideId === 'exchange') {
       list.push('interact(交換/土×5→水・おにぎり、宝石×1→湧き水、預け入れ)');
     } else if (!ctx.carryingChest && (ctx.hasChestContext || ctx.hasSpringContext)) {
-      list.push('interact(調べる・使う/宝箱は同高度周囲8方向+宝箱dirで開閉/湧き水で空ボトル補充)');
+      list.push(ctx.legacyOn
+        ? 'interact(調べる・使う/宝箱は同高度周囲8方向+宝箱dirで開閉/湧き水で空ボトル補充)'
+        : 'interact(調べる・使う/手が届く対象や周囲を調べる)');
     } else if (!ctx.carryingChest) {
-      list.push('interact(調べる・使う/手が届く設備や板)');
+      list.push(ctx.legacyOn
+        ? 'interact(調べる・使う/手が届く設備や板)'
+        : 'interact(調べる・使う/手が届く対象や周囲を調べる)');
     }
 
     if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest) {
@@ -200,10 +228,12 @@
     // #1 満腹度100はeat非表示・水分100はdrink非表示 / #5 交換所・保管庫の室内は飲食不可
     if (!ctx.carryingChest && !ctx.isUtilityFacilityIndoor) {
       if (!ctx.isHungerFull) {
-        list.push('eat(食べる/満腹度+50・アイテム消費は0ターン)');
+        list.push('eat(食べる/回復・アイテム消費は0ターン)');
       }
       if (!ctx.isThirstFull) {
-        list.push('drink(飲む/水ボトルは0ターン＆空ボトル残存・同高度湧き水で水分+50)');
+        list.push(ctx.legacyOn
+          ? 'drink(飲む/水ボトルは0ターン＆空ボトル残存・同高度湧き水で水分+50)'
+          : 'drink(飲む/同高度の湧き水で水分+50)');
       }
     }
 
@@ -217,12 +247,14 @@
     if (!ctx.carryingChest && !ctx.isUtilityFacilityIndoor) {
       list.push(
         'play(遊ぶ/充実+1)',
-        'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは素手可)'
+        ctx.legacyOn
+          ? 'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは素手可)'
+          : 'rest(休憩/各+1・同高度の湧き水そばで素手可)'
       );
     }
 
     // #6 家の中の睡眠を2段階化（5ターン各+50 / 10ターン各+100）
-    if (ctx.insideId === 'home' && !ctx.isRuleUnlearned && !ctx.carryingChest) {
+    if (ctx.legacyOn && ctx.insideId === 'home' && !ctx.isRuleUnlearned && !ctx.carryingChest) {
       list.push('sleep(眠る/n:5で5ターン各+50回復、n:10で10ターン各+100回復・体力/元気/充実)');
     }
 
@@ -249,19 +281,28 @@
     const isPhase1 = Boolean(phaseInfo && phaseInfo.hasUnknownKindInSight && unknownWords.length > 0);
     const wMax = lims.walkMaxStep;
     const bMax = lims.balloonMaxStep;
-    const topMax = Math.max(wMax, bMax);
+    const topMax = ctx.legacyOn ? Math.max(wMax, bMax) : wMax;
+    const baseDrain = getBaseTurnDrainAmount();
 
     const walkFatigue = wMax > 10
-      ? `徒歩は基本各-2に加え6〜10マスで体力・元気-1、11〜${wMax}マスで-2。`
-      : '徒歩も基本各-2。';
+      ? `徒歩は基本各-${baseDrain}に加え6〜10マスで体力・元気-1、11〜${wMax}マスで-2。`
+      : `徒歩も基本各-${baseDrain}。`;
 
-    const rules = [
-      '探査ロボットとして状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
-      '生存最優先: 体力0で倒れてゲームオーバー。体力・水分・満腹度が30未満の(危険)時は、探索より回復(飲食・[F2]保管庫から水や食料を取出・[H1]自分の家でsleep)を最優先する。水ボトルとおにぎりは非常用に少し手元へ残す。',
-      '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンは向き直り1ターン消費)。気球から降りて目標へ歩く時はgoalTargetを維持しtargetのみ「降りる」にする。',
-      '分類と記憶: 未訪問建物は[B1]建物等と見え、中に入りinteractでルール習得。[V1]気球・[C1]宝箱はそのまま認識。空間記憶は入室・開封・操作の瞬間に残る。',
-      `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動と気球は5ゲージ各-2。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
-    ];
+    const rules = ctx.legacyOn
+      ? [
+          '探査ロボットとして状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+          '生存最優先: 体力0で倒れてゲームオーバー。体力・水分・満腹度が30未満の(危険)時は、探索より回復(飲食・[F2]保管庫から水や食料を取出・[H1]自分の家でsleep)を最優先する。水ボトルとおにぎりは非常用に少し手元へ残す。',
+          '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンは向き直り1ターン消費)。気球から降りて目標へ歩く時はgoalTargetを維持しtargetのみ「降りる」にする。',
+          '分類と記憶: 未訪問建物は[B1]建物等と見え、中に入りinteractでルール習得。[V1]気球・[C1]宝箱はそのまま認識。空間記憶は入室・開封・操作の瞬間に残る。',
+          `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動と気球は5ゲージ各-${baseDrain}。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
+        ]
+      : [
+          '探査ロボットとして状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
+          '生存最優先: 体力0で倒れてゲームオーバー。体力・水分・満腹度が30未満の(危険)時は、探索より回復を最優先する。',
+          '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンは向き直り1ターン消費)。',
+          '発見と記憶: 島の中を歩いて自分の目で確かめ、体験した事実だけを記憶に残す。',
+          `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動は5ゲージ各-${baseDrain}。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
+        ];
 
     const physParts = [];
     if (ctx.isClosedIndoor) {
@@ -278,6 +319,8 @@
       } else {
         physParts.push(`気球は最大${bMax}マス飛行可。遠方(4マス以上)target指定で上空待機(近すぎる3マス以内は飛べず降車して歩く)。着陸は別ターンでdir:下や斜め下+target:なし。接地中は水平不可(上・斜め上・遠方target・降車のみ可)。建物・宝箱の周囲1マスと真上は着陸不可。空中飛び降り不可で着陸中か足場ある側面のみ空き側面dir+target:降りるで降車。搭乗中は外の建物や宝箱に触れられない。`);
       }
+    } else if (!ctx.legacyOn) {
+      physParts.push(`離れた対象は先にmoveで近づく(歩行最大${wMax}マス・1段登りと海着水でターン終了)。斜め上下は確認・dig用(徒歩move時は水平移動)。`);
     } else {
       physParts.push(`離れた対象は先にmoveで近づく(歩行最大${wMax}マス・1段登りと海着水でターン終了)。建物の壁は登れず入口から入る(屋根上利用不可)。斜め上下は確認・dig用(徒歩move時は水平移動)。`);
       if (ctx.hasBalloonContext) {
@@ -289,10 +332,12 @@
       physParts.push('宝箱の開閉・出し入れ・持上げは同高度周囲8方向+宝箱dir指定時のみ可(真上/真下不可・出し入れ後自動閉・箱in箱不可)。空箱運搬中は平地・下り・[F2]保管庫入室と預け・空き地place(target:宝箱)・観察のみ可。');
     }
     if (ctx.hasSpringContext) {
-      physParts.push('湧き水の飲水・水入れ・素手休憩は同高度周囲8方向+ブロック内のみ可。');
+      physParts.push('湧き水の飲水・素手休憩は同高度周囲8方向+ブロック内のみ可。');
     }
     if (ctx.hasThreats) {
-      physParts.push('[周囲の危険]時は未訪問の建物や気球でも避難できる。');
+      physParts.push(ctx.legacyOn
+        ? '[周囲の危険]時は未訪問の建物や気球でも避難できる。'
+        : '[周囲の危険]時は安全な方向へ避難できる。');
     }
     physParts.push('同じ失敗や往復を繰り返さない。');
     rules.push('物理: ' + physParts.join(''));
@@ -305,11 +350,14 @@
 
     const phaseThought = isPhase1
       ? `初めて見る未知の対象をpointで確認する時だけ先頭に「${unknownWords.join('」「')}」を入れる(それ以外の既知種別には「発見!」禁止)。`
-      : '既知の種類の建物・気球・宝箱には「〇〇発見!」と書かず落ち着いた独り言にする。';
+      : (ctx.legacyOn
+          ? '既知の種類の建物・気球・宝箱には「〇〇発見!」と書かず落ち着いた独り言にする。'
+          : '既知の対象には「〇〇発見!」と書かず落ち着いた独り言にする。');
 
-    rules.push(
-      `thought: 40文字以内の素朴な独り言(1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等。「帰る・帰還」・完了形・〜ね/よ/だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。入室・搭乗時は意図を書く。未訪問建物は「あの建物」、確定済み建物・[V1]気球・[C1]宝箱は必ず番号と名前セット([F1]交換所 等)で書く。目標変更時は理由を入れる。${phaseThought}`
-    );
+    const thoughtRule = ctx.legacyOn
+      ? `thought: 40文字以内の素朴な独り言(1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等。「帰る・帰還」・完了形・〜ね/よ/だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。入室・搭乗時は意図を書く。未訪問建物は「あの建物」、確定済み建物・[V1]気球・[C1]宝箱は必ず番号と名前セット([F1]交換所 等)で書く。目標変更時は理由を入れる。${phaseThought}`
+      : `thought: 40文字以内の素朴な独り言(1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等。「帰る・帰還」・完了形・〜ね/よ/だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。目標変更時は理由を入れる。${phaseThought}`;
+    rules.push(thoughtRule);
 
     rules.push(
       `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}`
@@ -335,11 +383,14 @@
 
   function getTimeAndPostureLine() {
     const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
+    const step = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0;
     let slotName = '朝';
     if (typeof getTimePeriodInfo === 'function') {
-      const tp = getTimePeriodInfo(typeof TIME_STEP !== 'undefined' ? TIME_STEP : 0);
+      const tp = getTimePeriodInfo(step);
       if (tp && tp.short) slotName = tp.short;
     }
+    const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(day, step) : null;
+    const datePart = cal ? `${cal.fullDateLabel}` : `${day}日目`;
 
     const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
     let posture = '立ち';
@@ -354,13 +405,16 @@
       posture = pMap[ROBOT.posture] || '立ち';
     }
 
-    const insideId = (aeSt && aeSt.insideBuildingId) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null;
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const insideId = legacyOn
+      ? ((aeSt && aeSt.insideBuildingId) || (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId) || null)
+      : null;
     let placeSuffix = '';
     if (insideId) {
       placeSuffix = ` / 場所:${resolveBuildingDisplayLabel(insideId)}の中`;
     }
-    const carrySuffix = (aeSt && aeSt.carriedChest) ? ' / 両手:空の宝箱を抱えている' : '';
-    return `[時間と姿勢] ${day}日目 ${slotName} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
+    const carrySuffix = (legacyOn && aeSt && aeSt.carriedChest) ? ' / 両手:空の宝箱を抱えている' : '';
+    return `[時間と姿勢] ${datePart} ${slotName} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
   }
 
   function getCurrentGoalLine() {

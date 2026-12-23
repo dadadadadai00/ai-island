@@ -1224,7 +1224,8 @@ scene.add(exchangeSpotGroup);
 function buildExchangeSpot() {
   clearGroupWithDispose(exchangeSpotGroup);
   const VW = window.VoxelWorld;
-  if (!VW || !VW.EXCHANGE_SPOT || VW.EXCHANGE_SPOT.fallenOut) return;
+  if (!VW || (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled())) return;
+  if (!VW.EXCHANGE_SPOT || VW.EXCHANGE_SPOT.fallenOut) return;
   const ex = VW.EXCHANGE_SPOT;
   const wx = VW.voxelToWorldX(ex.x);
   const wy = VW.voxelToWorldY(Number.isFinite(ex.y) ? ex.y : (ex.baseY || 0));
@@ -1260,7 +1261,8 @@ scene.add(storageSpotGroup);
 function buildStorageSpot() {
   clearGroupWithDispose(storageSpotGroup);
   const VW = window.VoxelWorld;
-  if (!VW || !VW.STORAGE_SPOT || VW.STORAGE_SPOT.fallenOut) return;
+  if (!VW || (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled())) return;
+  if (!VW.STORAGE_SPOT || VW.STORAGE_SPOT.fallenOut) return;
   const st = VW.STORAGE_SPOT;
   const wx = VW.voxelToWorldX(st.x);
   const wy = VW.voxelToWorldY(Number.isFinite(st.y) ? st.y : (st.baseY || 0));
@@ -1298,7 +1300,8 @@ scene.add(homeSpotGroup);
 function buildHomeSpot() {
   clearGroupWithDispose(homeSpotGroup);
   const VW = window.VoxelWorld;
-  if (!VW || !VW.HOME_SPOT || VW.HOME_SPOT.fallenOut) return;
+  if (!VW || (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled())) return;
+  if (!VW.HOME_SPOT || VW.HOME_SPOT.fallenOut) return;
   const hm = VW.HOME_SPOT;
   const wx = VW.voxelToWorldX(hm.x);
   const wy = VW.voxelToWorldY(Number.isFinite(hm.y) ? hm.y : (hm.baseY || 0));
@@ -1508,7 +1511,8 @@ function buildBalloonSpot() {
   balloonBulbPivot = null;
   balloonRopeMeshes = [];
   const VW = window.VoxelWorld;
-  if (!VW || !VW.BALLOON_SPOT || VW.BALLOON_SPOT.fallenOut) return;
+  if (!VW || (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled())) return;
+  if (!VW.BALLOON_SPOT || VW.BALLOON_SPOT.fallenOut) return;
   const bl = VW.BALLOON_SPOT;
   const wx = VW.voxelToWorldX(bl.x);
   const wy = VW.voxelToWorldY(Number.isFinite(bl.y) ? bl.y : (bl.baseY || 0));
@@ -1752,6 +1756,7 @@ function syncInteriorRoomVisual(isRobotFpv, insideId, opts = null) {
   interiorBasketGroup.visible = false;
 
   if (!isRobotFpv || !insideId || !VW || !Array.isArray(VW.BUILDINGS)) return null;
+  if (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled()) return null;
   const bld = VW.BUILDINGS.find(b => b && b.id === insideId && !b.fallenOut);
   if (!bld) return null;
 
@@ -1805,7 +1810,8 @@ scene.add(chestGroup);
 function buildChests() {
   clearGroupWithDispose(chestGroup);
   const VW = window.VoxelWorld;
-  if (!VW || typeof VW.getChests !== 'function') return;
+  if (!VW || (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled())) return;
+  if (typeof VW.getChests !== 'function') return;
 
   const woodMat   = new THREE.MeshLambertMaterial({ color: 0x92400e });
   const lidMat    = new THREE.MeshLambertMaterial({ color: 0xb45309 });
@@ -1891,7 +1897,8 @@ function getSignFaceTexture() {
 function buildSignBoard() {
   clearGroupWithDispose(signBoardGroup);
   const VW = window.VoxelWorld;
-  if (!VW || typeof VW.getSignPos !== 'function') return;
+  if (!VW || (typeof VW.isLegacyFacilitiesEnabled === 'function' && !VW.isLegacyFacilitiesEnabled())) return;
+  if (typeof VW.getSignPos !== 'function') return;
   const sp = VW.getSignPos();
   if (!sp) return;
 
@@ -4200,8 +4207,19 @@ function updateEnvironmentAndUI() {
   const aeSt = (window.ActionEngine && window.ActionEngine.state) ? window.ActionEngine.state : null;
   const stageNo = Math.max(1, Math.floor(Number((aeSt && aeSt.stage) || 1)));
   const gemScore = Math.max(0, Math.floor(Number((aeSt && aeSt.gemScore) || 0)));
+  const legacyOn = !(window.VoxelWorld && typeof window.VoxelWorld.isLegacyFacilitiesEnabled === 'function')
+    || window.VoxelWorld.isLegacyFacilitiesEnabled();
+  const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
   const daysEl = document.getElementById('ui-days');
-  if (daysEl) daysEl.innerText = `🌱 S${stageNo} ${GAME_DAY}日目 💎${gemScore}点`;
+  if (daysEl) {
+    if (!legacyOn && cal) {
+      daysEl.innerText = `${cal.shortHeaderLabel} / ${GAME_DAY}日目`;
+    } else if (cal) {
+      daysEl.innerText = `${cal.seasonIcon} S${stageNo} ${cal.dateLabel}(${cal.seasonLabel}) ${cal.age}歳 💎${gemScore}点`;
+    } else {
+      daysEl.innerText = `🌱 S${stageNo} ${GAME_DAY}日目 💎${gemScore}点`;
+    }
+  }
 
   const tp = getTimePeriodInfo(TIME_STEP);
   let starOpacity = tp.starOpacity;
@@ -4662,6 +4680,8 @@ function captureDebugSnapshot() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
   const snap = {
+    gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
+    timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
     voxelState: (VW && typeof VW.exportState === 'function') ? VW.exportState() : null,
     actionState: (AE && typeof AE.exportState === 'function') ? AE.exportState() : null,
     robot: null,
@@ -4712,6 +4732,9 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   clearWalkAnimationState();
   clearEmotionRevertTimer();
 
+  if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = Math.max(1, Math.floor(snap.gameDay));
+  if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = Math.max(0, Math.floor(snap.timeStep));
+
   if (snap.voxelState && VW && typeof VW.importState === 'function') {
     VW.importState(snap.voxelState);
   }
@@ -4754,12 +4777,46 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   return true;
 }
 
+function advanceDebugCalendarDays(deltaDays, customLabel = '') {
+  const AE = window.ActionEngine;
+  const addDays = Math.max(1, Math.floor(Number(deltaDays) || 1));
+  GAME_DAY = Math.max(1, Math.floor(Number(GAME_DAY) || 1)) + addDays;
+  TIME_STEP = 0;
+
+  if (AE && typeof AE.expireTimedItemsOnNewDay === 'function') {
+    const expRes = AE.expireTimedItemsOnNewDay(GAME_DAY);
+    if (expRes && Array.isArray(expRes.expiredNotes) && expRes.expiredNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
+      expRes.expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
+    }
+  }
+  const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
+  const label = cal ? `${cal.seasonIcon} ${cal.fullDateLabel}（${GAME_DAY}日目・${cal.age}歳）` : `${GAME_DAY}日目`;
+  if (typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
+    DIARY_LOGS.push(`⏩ [検証] ${label}へ進めた`);
+  }
+  return customLabel ? `${customLabel} → ${label}` : `📅 ${label}へ進めました`;
+}
+
+function computeDaysToNextAugustFirst() {
+  const cfg = (typeof CALENDAR_CONFIG !== 'undefined' && CALENDAR_CONFIG)
+    ? CALENDAR_CONFIG
+    : { DAYS_PER_MONTH: 5, MONTHS_PER_YEAR: 12 };
+  const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
+  if (!cal) return 25;
+  const targetMonth = 8;
+  let monthsAhead = (targetMonth - cal.month + cfg.MONTHS_PER_YEAR) % cfg.MONTHS_PER_YEAR;
+  if (monthsAhead === 0) monthsAhead = cfg.MONTHS_PER_YEAR;
+  const daysToEndOfCurMonth = cfg.DAYS_PER_MONTH - cal.dayOfMonth + 1;
+  return daysToEndOfCurMonth + (monthsAhead - 1) * cfg.DAYS_PER_MONTH;
+}
+
 function applyDebugQuickState(presetId) {
   const AE = window.ActionEngine;
   pushDebugUndoSnapshot(captureDebugSnapshot());
   cancelGaugeRecoveryAnimation();
 
   let msg = '';
+  let needTerrainRebuild = false;
   if (presetId === 'full_diet') {
     if (typeof life !== 'undefined' && life) {
       life.thirst = 100;
@@ -4767,6 +4824,16 @@ function applyDebugQuickState(presetId) {
       if (typeof life.clamp === 'function') life.clamp();
     }
     msg = '💧 水分100・空腹100にしました（飲食非表示テスト用）';
+  } else if (presetId === 'full_recover') {
+    if (typeof life !== 'undefined' && life) {
+      life.health = 100;
+      life.thirst = 100;
+      life.hunger = 100;
+      life.energy = 100;
+      life.fulfillment = 100;
+      if (typeof life.clamp === 'function') life.clamp();
+    }
+    msg = '💚 全ゲージを100に回復しました';
   } else if (presetId === 'danger_low') {
     if (typeof life !== 'undefined' && life) {
       life.health = 25;
@@ -4783,8 +4850,20 @@ function applyDebugQuickState(presetId) {
       if (typeof AE.saveState === 'function') AE.saveState();
     }
     msg = `🎒 持ち物へ 土+${addedSoil}・宝石+${addedGem} を付与しました`;
+  } else if (presetId === 'day_plus_1') {
+    msg = advanceDebugCalendarDays(1, '📅 +1日');
+    needTerrainRebuild = true;
+  } else if (presetId === 'month_plus_1') {
+    const dpm = (typeof CALENDAR_CONFIG !== 'undefined' && CALENDAR_CONFIG && CALENDAR_CONFIG.DAYS_PER_MONTH) ? CALENDAR_CONFIG.DAYS_PER_MONTH : 5;
+    msg = advanceDebugCalendarDays(dpm, `🗓️ 翌月(+${dpm}日)`);
+    needTerrainRebuild = true;
+  } else if (presetId === 'jump_august') {
+    const delta = computeDaysToNextAugustFirst();
+    msg = advanceDebugCalendarDays(delta, '🍎 8月へ');
+    needTerrainRebuild = true;
   }
 
+  if (needTerrainRebuild) rebuildTerrainAndItems();
   if (typeof saveWorldState === 'function') saveWorldState();
   if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
   updateEnvironmentAndUI();
@@ -4802,7 +4881,9 @@ function updateDebugManualPadStatus() {
     const insideId = getCurrentInsideBuildingId();
     const locText = insideId === 'balloon' ? '🎈気球中'
       : (insideId === 'home' ? '🏠家' : (insideId === 'exchange' ? '🏪交換所' : (insideId === 'storage' ? '📦保管庫' : (AE && AE.state && AE.state.inWater ? '🌊海' : '🏝️地上'))));
-    stEl.textContent = `${locText} (${pos.x}, y:${pos.y}, ${pos.z}) / ${debugPadStepN}マス`;
+    const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
+    const calTag = cal ? ` ${cal.dateLabel}(${cal.seasonLabel})` : '';
+    stEl.textContent = `${locText}${calTag} (${pos.x},${pos.y},${pos.z})/${debugPadStepN}歩`;
   }
 
   const undoBtn = document.getElementById('debug-pad-undo-btn');
@@ -4951,20 +5032,39 @@ function ensureDebugManualPadUI() {
   actRow1.appendChild(mkBtn('↘前下', '#0f766e', () => runDebugManualCommand({ action: 'move', dir: '前下', target: 'なし' })));
   pad.appendChild(actRow1);
 
+  const legacyOn = !(window.VoxelWorld && typeof window.VoxelWorld.isLegacyFacilitiesEnabled === 'function')
+    || window.VoxelWorld.isLegacyFacilitiesEnabled();
+
   const actRow2 = document.createElement('div');
   actRow2.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;';
-  actRow2.appendChild(mkBtn('🎈気球', '#db2777', () => runDebugManualCommand({ action: 'move', dir: '前', target: 'V1', n: 15 })));
-  actRow2.appendChild(mkBtn('🚪降車', '#d97706', () => runDebugManualCommand({ action: 'move', dir: 'なし', target: '降りる', n: 1 })));
+  if (legacyOn) {
+    actRow2.appendChild(mkBtn('🎈気球', '#db2777', () => runDebugManualCommand({ action: 'move', dir: '前', target: 'V1', n: 15 })));
+    actRow2.appendChild(mkBtn('🚪降車', '#d97706', () => runDebugManualCommand({ action: 'move', dir: 'なし', target: '降りる', n: 1 })));
+  } else {
+    actRow2.appendChild(mkBtn('🔍調', '#0284c7', () => runDebugManualCommand({ action: 'interact', dir: '前', target: 'なし', n: 1 })));
+    actRow2.appendChild(mkBtn('🤲拾', '#d97706', () => runDebugManualCommand({ action: 'pickup', dir: '前', target: 'なし', n: 1 })));
+  }
   actRow2.appendChild(mkBtn('⛏️掘る', '#16a34a', () => runDebugManualCommand({ action: 'dig', dir: '前', target: 'なし', n: 1 })));
   actRow2.appendChild(mkBtn('✨確認', '#7c3aed', () => runDebugManualCommand({ action: 'point', dir: '前', target: 'なし', n: 1 })));
   pad.appendChild(actRow2);
 
-  // 【新】状態再現ショートカット3種（満タン / 危険25 / 土5宝1）
+  // 【新】スマホ検証用：日付送り＆全回復ショートカット（+1日 / 翌月+5日 / 8月へ / 全回復）
+  const calRow = document.createElement('div');
+  calRow.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);';
+  calRow.appendChild(mkBtn('+1日', '#0369a1', () => applyDebugQuickState('day_plus_1')));
+  calRow.appendChild(mkBtn('+5日', '#0284c7', () => applyDebugQuickState('month_plus_1')));
+  calRow.appendChild(mkBtn('🍎8月へ', '#ea580c', () => applyDebugQuickState('jump_august')));
+  calRow.appendChild(mkBtn('💚全回復', '#15803d', () => applyDebugQuickState('full_recover')));
+  pad.appendChild(calRow);
+
+  // 状態再現ショートカット（満タン / 危険25 / 既存施設ON時は土5宝1）
   const presetRow = document.createElement('div');
-  presetRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);';
+  presetRow.style.cssText = `display:grid;grid-template-columns:repeat(${legacyOn ? 3 : 2},1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);`;
   presetRow.appendChild(mkBtn('💧満タン', '#0284c7', () => applyDebugQuickState('full_diet')));
   presetRow.appendChild(mkBtn('❤️危険25', '#dc2626', () => applyDebugQuickState('danger_low')));
-  presetRow.appendChild(mkBtn('🎒土5宝1', '#b45309', () => applyDebugQuickState('add_mats')));
+  if (legacyOn) {
+    presetRow.appendChild(mkBtn('🎒土5宝1', '#b45309', () => applyDebugQuickState('add_mats')));
+  }
   pad.appendChild(presetRow);
 
   const histRow = document.createElement('div');

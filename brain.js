@@ -75,6 +75,14 @@ const TRAITS_SYSTEM_LOCKED = window.TRAITS_SYSTEM_LOCKED = true;
 
 let currentDiaryMainTab = 'report';
 const TURNS_PER_DAY = 25;
+const CALENDAR_CONFIG = window.CALENDAR_CONFIG = {
+  TURNS_PER_DAY: 25,
+  DAYS_PER_MONTH: 5,
+  MONTHS_PER_YEAR: 12,
+  DAYS_PER_YEAR: 60,     // 5日×12ヶ月＝1年60日
+  START_MONTH: 3,        // 3月1日（春）スタート
+  LIFESPAN_AGE_MAX: 100  // 1年（60日＝1500ターン）で100歳に到達する土台
+};
 const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
 const RANGE_OVERLAY_STORAGE_KEY = 'ais_island_range_overlay_v1';
@@ -108,6 +116,55 @@ function normalizeMemoryReport(raw) {
   }
   return base;
 }
+
+function getSeasonInfoByMonth(month) {
+  const m = ((Math.floor(Number(month) || 1) - 1) % 12 + 12) % 12 + 1;
+  if (m >= 3 && m <= 5)  return { key: 'spring', label: '春', icon: '🌸', en: 'SPRING' };
+  if (m >= 6 && m <= 8)  return { key: 'summer', label: '夏', icon: '☀️', en: 'SUMMER' };
+  if (m >= 9 && m <= 11) return { key: 'autumn', label: '秋', icon: '🍂', en: 'AUTUMN' };
+  return                        { key: 'winter', label: '冬', icon: '❄️', en: 'WINTER' };
+}
+window.getSeasonInfoByMonth = getSeasonInfoByMonth;
+
+function getCalendarInfo(day = GAME_DAY, step = TIME_STEP) {
+  const cfg = CALENDAR_CONFIG;
+  const safeDay = Math.max(1, Math.floor(Number(day) || 1));
+  const safeStep = Math.max(0, Math.min(cfg.TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
+  const elapsedDays = safeDay - 1;
+  const year = Math.floor(elapsedDays / cfg.DAYS_PER_YEAR) + 1;
+  const totalMonthsFromStart = Math.floor(elapsedDays / cfg.DAYS_PER_MONTH);
+  const month = ((cfg.START_MONTH - 1 + totalMonthsFromStart) % cfg.MONTHS_PER_YEAR) + 1;
+  const dayOfMonth = (elapsedDays % cfg.DAYS_PER_MONTH) + 1;
+  const season = getSeasonInfoByMonth(month);
+  const totalTurns = elapsedDays * cfg.TURNS_PER_DAY + safeStep;
+  const yearTurns = cfg.DAYS_PER_YEAR * cfg.TURNS_PER_DAY;
+  const rawAge = (totalTurns / yearTurns) * cfg.LIFESPAN_AGE_MAX;
+  const age = Math.max(0, Math.min(cfg.LIFESPAN_AGE_MAX, Math.floor(rawAge)));
+  const ageExact = Math.max(0, Math.min(cfg.LIFESPAN_AGE_MAX, Number(rawAge.toFixed(1))));
+  const dateLabel = `${month}月${dayOfMonth}日`;
+  const fullDateLabel = `${year}年目 ${dateLabel}(${season.label})`;
+  const shortHeaderLabel = `${season.icon} ${dateLabel}(${season.label}) ${age}歳`;
+  return {
+    day: safeDay,
+    step: safeStep,
+    elapsedDays,
+    year,
+    month,
+    dayOfMonth,
+    seasonKey: season.key,
+    seasonLabel: season.label,
+    seasonIcon: season.icon,
+    seasonEn: season.en,
+    totalTurns,
+    age,
+    ageExact,
+    lifespanMax: cfg.LIFESPAN_AGE_MAX,
+    dateLabel,
+    fullDateLabel,
+    shortHeaderLabel
+  };
+}
+window.getCalendarInfo = getCalendarInfo;
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
@@ -353,7 +410,7 @@ function getDirNameFromRot(rotY) { return getDirObjFromRot(rotY).name; }
 function getDirEnFromRot(rotY) { return getDirObjFromRot(rotY).en; }
 
 let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
-let DIARY_LOGS = ['🌱 1日目：新しい朝が始まった。'];
+let DIARY_LOGS = ['🌸 1年目 3月1日(春)：新しい朝が始まった。'];
 
 function createZeroRobotState() {
   return {
@@ -1253,9 +1310,21 @@ function renderDiaryModal() {
     }
   }
 
-  // タブ2：今の状態（6ゲージ＋持ち物）
+  // タブ2：今の状態（カレンダー・年齢＋6ゲージ＋持ち物）
   const sixGrid = document.getElementById('diary-six-grid');
   if (sixGrid) {
+    const cal = getCalendarInfo(GAME_DAY, TIME_STEP);
+    let calBar = document.getElementById('diary-calendar-summary');
+    if (!calBar && sixGrid.parentElement) {
+      calBar = document.createElement('div');
+      calBar.id = 'diary-calendar-summary';
+      calBar.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:6px 8px;flex-shrink:0;';
+      sixGrid.parentElement.insertBefore(calBar, sixGrid);
+    }
+    if (calBar) {
+      const tpNow = getTimePeriodInfo(TIME_STEP);
+      calBar.textContent = `${cal.seasonIcon} ${cal.fullDateLabel} ${tpNow.short}（通算${cal.day}日目・${TIME_STEP + 1}/${TURNS_PER_DAY}T）｜🎂 年齢：${cal.age}歳 / ${cal.lifespanMax}歳`;
+    }
     const hInf = getGaugeStatusInfo(st.health);
     const tInf = getGaugeStatusInfo(st.thirst);
     const uInf = getGaugeStatusInfo(st.hunger);
