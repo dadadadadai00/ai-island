@@ -661,7 +661,9 @@ const BAG_ICON_MAP = {
   grass:              { icon: '🌿', label: '草ブロック' },
   coconut:            { icon: '🥥', label: 'ヤシの実' },
   branch:             { icon: '🪵', label: '枝' },
-  fiber:              { icon: '🧵', label: '繊維' }
+  fiber:              { icon: '🧵', label: '繊維' },
+  fishing_rod:        { icon: '🎣', label: '釣り竿' },
+  fish:               { icon: '🐟', label: '魚' }
 };
 
 let currentChestModalId = null;

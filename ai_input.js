@@ -55,7 +55,9 @@
       empty_water_bottle: '空の水ボトル',
       coconut:            'ヤシの実',
       branch:             '枝',
-      fiber:              '繊維'
+      fiber:              '繊維',
+      fishing_rod:        '釣り竿',
+      fish:               '魚'
     },
 
     ITEM_CODES: {
@@ -74,7 +76,9 @@
       empty_water_bottle: 'I13',
       coconut:            'I14',
       branch:             'I15',
-      fiber:              'I16'
+      fiber:              'I16',
+      fishing_rod:        'I17',
+      fish:               'I18'
     },
 
     BUILDING_META: {
