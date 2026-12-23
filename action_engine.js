@@ -1083,6 +1083,45 @@
     return spec.observe.bloomMonths.includes(cal.month);
   }
 
+  function normalizeSakuraBloomRecoverDays(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    Object.keys(raw).forEach(k => {
+      const d = Math.floor(Number(raw[k]) || 0);
+      if (d > 0) out[String(k)] = d;
+    });
+    return out;
+  }
+
+  function isSakuraBloomRecoveredToday(obj, today = getCurrentGameDaySafe()) {
+    if (!obj || !AE.state) return false;
+    const map = (AE.state.sakuraBloomRecoverDays && typeof AE.state.sakuraBloomRecoverDays === 'object')
+      ? AE.state.sakuraBloomRecoverDays
+      : {};
+    const key = String(obj.id || obj.typeId || 'sakura_tree');
+    return Number(map[key]) === Math.max(1, Math.floor(Number(today) || 1));
+  }
+
+  function markSakuraBloomRecoveredToday(obj, today = getCurrentGameDaySafe()) {
+    if (!obj || !AE.state) return;
+    if (!AE.state.sakuraBloomRecoverDays || typeof AE.state.sakuraBloomRecoverDays !== 'object') {
+      AE.state.sakuraBloomRecoverDays = {};
+    }
+    const key = String(obj.id || obj.typeId || 'sakura_tree');
+    AE.state.sakuraBloomRecoverDays[key] = Math.max(1, Math.floor(Number(today) || 1));
+  }
+
+  // 自然物向けの共通視線判定（高さ2以上の木は対象自身の幹を自己遮蔽せず、上段も見上げられる）
+  function hasLineOfSightToNature(pos, eyeY, obj, stats) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos || !obj) return false;
+    const h = Math.max(1, Math.floor(Number(obj.h) || 1));
+    const wRank = stats ? stats.wRank : 1;
+    if (VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, obj.y + 0.5, obj.z, wRank, 1, obj.y, h)) return true;
+    if (h >= 2 && VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, obj.y + h - 0.5, obj.z, wRank, 1, obj.y, h)) return true;
+    return false;
+  }
+
   function syncNatureObjectStock(obj) {
     const VW = window.VoxelWorld;
     if (!VW || !obj) return obj;
@@ -1500,11 +1539,24 @@
       return runNatureSearchAround(chosenObj, spec, pos, today);
     }
 
-    // 4-B. 桜の木（本体へのinteract＝必ず「観察」のみ。枝探しとは完全に分離）
+    // 4-B. 桜の木（本体へのinteract＝必ず「観察」のみ。枝探しとは完全に分離・満開回復は1日1回上限）
     if (spec.observe && Array.isArray(spec.observe.bloomMonths)) {
       const blooming = spec.observe.bloomMonths.includes(cal.month);
       if (blooming) {
+        if (isSakuraBloomRecoveredToday(chosenObj, today)) {
+          saveState();
+          return {
+            ok: true,
+            energyGain: 0,
+            fulfillmentGain: 0,
+            firstSuccessReaction: false,
+            motionHint: 'look_far',
+            actionLabel: `🌸 ${lbl}を静かに眺めた（本日回復済）`,
+            physicalResult: '満開の桜をもう一度静かに眺めた（今日はもう十分に楽しんだ）'
+          };
+        }
         const rec = spec.observe.recovery || { energy: 50, fulfillment: 50 };
+        markSakuraBloomRecoveredToday(chosenObj, today);
         const firstRule = consumeFirstSuccessReaction('rule', 'nature_sakura_bloom');
         saveState();
         return {
@@ -2272,7 +2324,8 @@
         day: 1,
         caught: 0,
         attempts: 0
-      }
+      },
+      sakuraBloomRecoverDays: {}
     };
   }
 
@@ -2406,6 +2459,7 @@
       AE.state.lastTransferAudit = null;
       AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(saved.firstSuccessReactions);
       AE.state.fishingDaily = normalizeFishingDaily(saved.fishingDaily, getCurrentGameDaySafe());
+      AE.state.sakuraBloomRecoverDays = normalizeSakuraBloomRecoverDays(saved.sakuraBloomRecoverDays);
     } else {
       AE.state = base;
     }
@@ -3027,8 +3081,7 @@
         if (!obj) return;
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
         if (dist <= 1 || dist > 15) return;
-        const eyeTargetY = obj.y + ((obj.h || 1) * 0.5);
-        if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, eyeTargetY, obj.z, stats.wRank, 1)) return;
+        if (!hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
         const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
         const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
         const label = VW.formatNatureLabel(obj, true);
@@ -3155,8 +3208,7 @@
       if (isKindRecognized(kindKey) || isTargetRecognized(key)) return;
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
       if (dist > 18) return;
-      const eyeTargetY = obj.y + ((obj.h || 1) * 0.5);
-      if (dist > 1 && !VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, eyeTargetY, obj.z, stats.wRank, 1)) return;
+      if (dist > 1 && !hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
       const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
       const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       const lbl = VW.formatNatureLabel(obj, true);
@@ -4238,16 +4290,30 @@
         const nRel = worldVecToRelativeDir(nRect.centerWX - selfRect.centerWX, nRect.centerWZ - selfRect.centerWZ, rotY);
         const nLbl = VW.formatNatureLabel(nat, true);
         if (nat.typeId === 'sakura_tree') {
-          sets.push({
-            subject: `${nRel}の${nLbl}`,
-            options: [
-              `①${nLbl}そのものを観察する(interact / dir:${nRel} / target:${nLbl})`,
-              `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
-              '③別の場所へ移動する(move)',
-              '④まわりを見わたす(posture / target:観察)',
-              `⑤${makeRestOrAlt(false, false)}`
-            ]
-          });
+          const sakuraRecoveredToday = isSakuraBloomingNow(nat) && isSakuraBloomRecoveredToday(nat);
+          if (sakuraRecoveredToday) {
+            sets.push({
+              subject: `${nRel}の${nLbl}（本日は観察済）`,
+              options: [
+                '①別の場所へ移動する(move)',
+                `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
+                `③${nLbl}をもう一度静かに眺める(interact / dir:${nRel} / target:${nLbl})`,
+                '④まわりを見わたす(posture / target:観察)',
+                `⑤${makeRestOrAlt(false, false)}`
+              ]
+            });
+          } else {
+            sets.push({
+              subject: `${nRel}の${nLbl}`,
+              options: [
+                `①${nLbl}そのものを観察する(interact / dir:${nRel} / target:${nLbl})`,
+                `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
+                '③別の場所へ移動する(move)',
+                '④まわりを見わたす(posture / target:観察)',
+                `⑤${makeRestOrAlt(false, false)}`
+              ]
+            });
+          }
         } else if (nat.typeId === 'rock') {
           sets.push({
             subject: `${nRel}の${nLbl}`,
@@ -4256,6 +4322,17 @@
               `②${nLbl}のようすをみる(posture / dir:${nRel} / target:観察)`,
               '③別の場所へ移動する(move)',
               diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④まわりを見わたす(posture / target:観察)',
+              `⑤${makeRestOrAlt(false, false)}`
+            ]
+          });
+        } else if (nSpec.harvest && Math.max(0, Math.floor(Number(nat.stockCount) || 0)) <= 0) {
+          sets.push({
+            subject: `${nRel}の${nLbl}（いまは実なし）`,
+            options: [
+              '①別の場所へ移動する(move)',
+              '②まわりを見わたす(posture / target:観察)',
+              diggableRel ? `③周囲の土を掘る(dig / 例:dir:${diggableRel})` : '③気ままに遊ぶ(play)',
+              `④${nLbl}をもう一度確かめる(interact / dir:${nRel} / target:${nLbl})`,
               `⑤${makeRestOrAlt(false, false)}`
             ]
           });
@@ -5060,7 +5137,9 @@
         visibleKeysSet.add(nKey);
         let hint = 'interactで調べられる';
         if (obj.typeId === 'sakura_tree') {
-          const bloomTag = isSakuraBloomingNow() ? '満開の花・' : '';
+          const bloomTag = isSakuraBloomingNow(obj)
+            ? (isSakuraBloomRecoveredToday(obj) ? '満開の花(本日観察済)・' : '満開の花・')
+            : '';
           hint = `${bloomTag}interact/target:${lbl}で木を観察・target:周囲の地面で周囲1マスを調べる`;
         } else if (spec && spec.harvest) {
           const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
@@ -5077,8 +5156,7 @@
         return;
       }
 
-      const eyeTargetY = obj.y + ((obj.h || 1) * 0.5);
-      if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, eyeTargetY, obj.z, stats.wRank, 1)) return;
+      if (!hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
       visibleKeysSet.add(nKey);
       const sameHNote = (dist <= 1 && dy !== 0) ? '高さ違い・同高度へ移動が必要' : formatDistantStepDistance(dist);
       distant.push(`${relDir}(${sameHNote})${heightTag}:${lbl}${unrecTag}`);
@@ -5903,7 +5981,13 @@
       }
 
       const natureObj = (typeof VW.findNatureObjectByTarget === 'function') ? VW.findNatureObjectByTarget(raw) : null;
-      if (natureObj && canSeeCoord(natureObj.x, natureObj.y, natureObj.z, 1)) {
+      const canSeeNatureObj = Boolean(
+        natureObj && !isClosedIndoor && (
+          (getStepDistXZ(pos.x, pos.z, stats.wRank, natureObj.x, natureObj.z, 1) <= 1 && Math.abs(pos.y - natureObj.y) <= 3)
+          || hasLineOfSightToNature(pos, eyeY, natureObj, stats)
+        )
+      );
+      if (canSeeNatureObj) {
         return {
           kind: 'nature',
           code: natureObj.code || '',
@@ -11084,9 +11168,14 @@
         interactDetail = `${formatChestCodeTag(adjChests8[0], true)}開閉・確認可`;
         interactImp = !adjChests8[0].opened;
       } else if (adjNature8.length > 0) {
+        const nat0 = adjNature8[0];
+        const nat0Spec = (typeof VW.getNatureSpec === 'function') ? (VW.getNatureSpec(nat0) || {}) : {};
+        const isEmptyFruitTree = Boolean(nat0Spec.harvest && Math.max(0, Math.floor(Number(nat0.stockCount) || 0)) <= 0);
         canInteract = true;
-        interactDetail = `${VW.formatNatureLabel(adjNature8[0], true)}の観察・採取可`;
-        interactImp = true;
+        interactDetail = isEmptyFruitTree
+          ? `${VW.formatNatureLabel(nat0, true)}の確認可（いまは実なし）`
+          : `${VW.formatNatureLabel(nat0, true)}の観察・採取可`;
+        interactImp = !isEmptyFruitTree;
       } else if (canFishAtPos(pos)) {
         canInteract = true;
         interactDetail = '海辺で魚釣り可';
@@ -11514,6 +11603,8 @@
   AE.canEatItemWithGauges = canEatItemWithGauges;
   AE.findFirstConsumableEdibleInBag = findFirstConsumableEdibleInBag;
   AE.isSakuraBloomingNow = isSakuraBloomingNow;
+  AE.isSakuraBloomRecoveredToday = isSakuraBloomRecoveredToday;
+  AE.hasLineOfSightToNature = hasLineOfSightToNature;
   AE.tryAutoCraftFishingRod = tryAutoCraftFishingRod;
   AE.canFishAtPos = canFishAtPos;
   AE.findAdjacentSeaDirs = findAdjacentSeaDirs;
