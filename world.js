@@ -1169,7 +1169,7 @@ function attachUnifiedEntrance(parentGroup, faceKey, awningHex = 0xf59e0b) {
   parentGroup.add(sideGroup);
 }
 
-// --- 設置型1×1×1湧き水 ---
+// --- 設置型1×1×1湧き水（既存プール型を温存＋自然の湧き水スタイル対応） ---
 const placedSpringsGroup = new THREE.Group();
 scene.add(placedSpringsGroup);
 let placedSpringRipples = [];
@@ -1200,6 +1200,70 @@ function buildPlacedSprings() {
     const g = new THREE.Group();
     g.position.set(wx, wy, wz);
 
+    if (sp.style === 'natural') {
+      // 自然の湧き水：苔むした石縁と澄んだ水面
+      const basinFloor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.095, 0.102, 0.032, 12),
+        new THREE.MeshLambertMaterial({ color: 0x475569 })
+      );
+      basinFloor.position.y = 0.016;
+      g.add(basinFloor);
+
+      const naturalWater = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.088, 0.084, 0.056, 14),
+        new THREE.MeshLambertMaterial({
+          color: 0x22d3ee,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.26,
+          transparent: true,
+          opacity: 0.86
+        })
+      );
+      naturalWater.position.y = 0.044;
+      g.add(naturalWater);
+
+      const stoneColors = [0x64748b, 0x94a3b8, 0x57534e, 0x78716c];
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + 0.18;
+        const r = 0.082 + (i % 2) * 0.008;
+        const stone = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.026 + (i % 3) * 0.005, 0),
+          new THREE.MeshLambertMaterial({ color: stoneColors[i % stoneColors.length] })
+        );
+        stone.scale.set(1.1, 0.78, 0.95);
+        stone.position.set(Math.cos(ang) * r, 0.036 + (i % 2) * 0.008, Math.sin(ang) * r);
+        stone.rotation.set(i * 0.5, i * 0.9, 0);
+        g.add(stone);
+      }
+      // 湧き出し口の石と苔
+      const sourceRock = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.042, 0),
+        new THREE.MeshLambertMaterial({ color: 0x64748b })
+      );
+      sourceRock.scale.set(1.15, 0.95, 0.9);
+      sourceRock.position.set(-0.058, 0.064, -0.052);
+      const mossCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.028, 8, 6),
+        new THREE.MeshLambertMaterial({ color: 0x4d7c0f })
+      );
+      mossCap.scale.set(1.2, 0.45, 1.0);
+      mossCap.position.set(-0.058, 0.095, -0.052);
+      g.add(sourceRock, mossCap);
+
+      const ripple = new THREE.Mesh(
+        new THREE.RingGeometry(0.024, 0.052, 16),
+        new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+      );
+      ripple.rotation.x = -Math.PI / 2;
+      ripple.position.y = 0.078;
+      g.add(ripple);
+
+      placedSpringsGroup.add(g);
+      placedSpringRipples.push({ mesh: ripple, phaseOffset: idx * 0.37 });
+      return;
+    }
+
+    // 既存プール型湧き水（温存）
     const baseRim = new THREE.Mesh(new THREE.BoxGeometry(0.198, 0.16, 0.198), rimMat);
     baseRim.position.y = 0.08;
     const waterCube = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.195, 0.165), waterMat);
@@ -1214,6 +1278,222 @@ function buildPlacedSprings() {
     g.add(baseRim, waterCube, ripple);
     placedSpringsGroup.add(g);
     placedSpringRipples.push({ mesh: ripple, phaseOffset: idx * 0.37 });
+  });
+}
+
+// --- 自然オブジェクト（りんごの木・ヤシの木・桜の木・杉の木・岩／共通データ拡張対応） ---
+const natureObjectsGroup = new THREE.Group();
+scene.add(natureObjectsGroup);
+
+function buildNatureObjects() {
+  clearGroupWithDispose(natureObjectsGroup);
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getNatureObjects !== 'function') return;
+  if (window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
+    window.ActionEngine.syncAllNatureObjects();
+  }
+
+  const objs = VW.getNatureObjects();
+  if (!objs.length) return;
+
+  const cal = (typeof getCalendarInfo === 'function')
+    ? getCalendarInfo(
+        (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
+        (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0
+      )
+    : { month: 3, seasonKey: 'spring' };
+  const curMonth = cal ? cal.month : 3;
+
+  objs.forEach(obj => {
+    if (!obj) return;
+    const wx = VW.voxelToWorldX(obj.x);
+    const wy = VW.voxelToWorldY(obj.y);
+    const wz = VW.voxelToWorldZ(obj.z);
+
+    const g = new THREE.Group();
+    g.position.set(wx, wy, wz);
+
+    if (obj.typeId === 'apple_tree') {
+      // 1×1×1 りんごの木（実の個数に応じて赤いリンゴを表示）
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.022, 0.030, 0.11, 8),
+        new THREE.MeshLambertMaterial({ color: 0x7c4a2d })
+      );
+      trunk.position.y = 0.055;
+      const canopyMain = new THREE.Mesh(
+        new THREE.SphereGeometry(0.076, 12, 10),
+        new THREE.MeshLambertMaterial({ color: 0x22c55e })
+      );
+      canopyMain.scale.set(1.06, 0.92, 1.06);
+      canopyMain.position.y = 0.142;
+      const canopyTop = new THREE.Mesh(
+        new THREE.SphereGeometry(0.054, 10, 8),
+        new THREE.MeshLambertMaterial({ color: 0x16a34a })
+      );
+      canopyTop.position.set(0.015, 0.178, -0.01);
+      g.add(trunk, canopyMain, canopyTop);
+
+      const stock = Math.max(0, Math.min(10, Math.floor(Number(obj.stockCount) || 0)));
+      if (stock > 0) {
+        const appleMat = new THREE.MeshLambertMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.15 });
+        const radius = stock === 1 ? 0.022 : 0.018;
+        for (let i = 0; i < stock; i++) {
+          const ang = (i / Math.max(1, stock)) * Math.PI * 2 + 0.4;
+          const ringR = (i % 2 === 0) ? 0.068 : 0.054;
+          const ay = (i % 3 === 0) ? 0.128 : ((i % 3 === 1) ? 0.154 : 0.172);
+          const appleMesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 8, 8), appleMat);
+          appleMesh.position.set(Math.cos(ang) * ringR, ay, Math.sin(ang) * ringR);
+          g.add(appleMesh);
+        }
+      }
+    } else if (obj.typeId === 'palm_tree') {
+      // 2×1×1（高さ2）ヤシの木
+      const segMatA = new THREE.MeshLambertMaterial({ color: 0x92400e });
+      const segMatB = new THREE.MeshLambertMaterial({ color: 0xb45309 });
+      for (let s = 0; s < 5; s++) {
+        const seg = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.024 - s * 0.002, 0.028 - s * 0.002, 0.072, 8),
+          (s % 2 === 0) ? segMatA : segMatB
+        );
+        const leanX = Math.sin((s / 4) * 1.0) * 0.022;
+        seg.position.set(leanX, 0.036 + s * 0.068, 0);
+        seg.rotation.z = -0.08 * (s / 4);
+        g.add(seg);
+      }
+      const crownX = 0.020;
+      const crownY = 0.365;
+      const frondMat = new THREE.MeshLambertMaterial({ color: 0x16a34a });
+      for (let f = 0; f < 6; f++) {
+        const ang = (f / 6) * Math.PI * 2;
+        const frondGroup = new THREE.Group();
+        frondGroup.position.set(crownX, crownY, 0);
+        frondGroup.rotation.y = ang;
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.010, 0.115), frondMat);
+        blade.position.set(0, 0.008, 0.056);
+        blade.rotation.x = 0.28;
+        const tip = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.008, 0.058), frondMat);
+        tip.position.set(0, -0.016, 0.125);
+        tip.rotation.x = 0.72;
+        frondGroup.add(blade, tip);
+        g.add(frondGroup);
+      }
+      const stock = Math.max(0, Math.min(4, Math.floor(Number(obj.stockCount) || 0)));
+      if (stock > 0) {
+        const cocoMat = new THREE.MeshLambertMaterial({ color: 0x713f12 });
+        for (let i = 0; i < stock; i++) {
+          const ang = (i / Math.max(1, stock)) * Math.PI * 2 + 0.5;
+          const coco = new THREE.Mesh(new THREE.SphereGeometry(0.021, 8, 8), cocoMat);
+          coco.scale.set(0.95, 1.15, 0.95);
+          coco.position.set(crownX + Math.cos(ang) * 0.028, crownY - 0.024, Math.sin(ang) * 0.028);
+          g.add(coco);
+        }
+      }
+    } else if (obj.typeId === 'sakura_tree') {
+      // 1×1×1 桜の木（春3〜5月は満開ピンク、夏は緑、秋は紅葉、冬は枝のみ）
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.020, 0.030, 0.11, 8),
+        new THREE.MeshLambertMaterial({ color: 0x5c3a2e })
+      );
+      trunk.position.y = 0.055;
+      g.add(trunk);
+
+      const isSpringBloom = (curMonth >= 3 && curMonth <= 5);
+      const isWinterBare = (curMonth === 12 || curMonth <= 2);
+      const isAutumn = (curMonth >= 9 && curMonth <= 11);
+
+      if (isWinterBare) {
+        const twigMat = new THREE.MeshLambertMaterial({ color: 0x5c3a2e });
+        for (let b = 0; b < 4; b++) {
+          const ang = (b / 4) * Math.PI * 2 + 0.3;
+          const twig = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.010, 0.075, 6), twigMat);
+          twig.position.set(Math.cos(ang) * 0.028, 0.135, Math.sin(ang) * 0.028);
+          twig.rotation.z = Math.cos(ang) * -0.55;
+          twig.rotation.x = Math.sin(ang) * 0.55;
+          g.add(twig);
+        }
+      } else {
+        const c1 = isSpringBloom ? 0xf9a8d4 : (isAutumn ? 0xf59e0b : 0x4ade80);
+        const c2 = isSpringBloom ? 0xfbcfe8 : (isAutumn ? 0xfb923c : 0x22c55e);
+        const c3 = isSpringBloom ? 0xfce7f3 : (isAutumn ? 0xfbbf24 : 0x86efac);
+        const p1 = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 10), new THREE.MeshLambertMaterial({ color: c1 }));
+        p1.scale.set(1.12, 0.82, 1.12);
+        p1.position.y = 0.140;
+        const p2 = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), new THREE.MeshLambertMaterial({ color: c2 }));
+        p2.position.set(0.032, 0.162, 0.018);
+        const p3 = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), new THREE.MeshLambertMaterial({ color: c3 }));
+        p3.position.set(-0.030, 0.168, -0.020);
+        g.add(p1, p2, p3);
+
+        if (isSpringBloom) {
+          const petalMat = new THREE.MeshBasicMaterial({ color: 0xfbcfe8 });
+          for (let pt = 0; pt < 5; pt++) {
+            const ang = (pt / 5) * Math.PI * 2;
+            const petal = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.004, 0.014), petalMat);
+            petal.position.set(Math.cos(ang) * 0.072, 0.004, Math.sin(ang) * 0.072);
+            g.add(petal);
+          }
+        }
+      }
+    } else if (obj.typeId === 'cedar_tree') {
+      // 2×1×1（高さ2）杉の木
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.022, 0.032, 0.14, 8),
+        new THREE.MeshLambertMaterial({ color: 0x6b3e26 })
+      );
+      trunk.position.y = 0.07;
+      const tier1 = new THREE.Mesh(
+        new THREE.ConeGeometry(0.088, 0.15, 8),
+        new THREE.MeshLambertMaterial({ color: 0x166534 })
+      );
+      tier1.position.y = 0.17;
+      const tier2 = new THREE.Mesh(
+        new THREE.ConeGeometry(0.072, 0.14, 8),
+        new THREE.MeshLambertMaterial({ color: 0x15803d })
+      );
+      tier2.position.y = 0.255;
+      const tier3 = new THREE.Mesh(
+        new THREE.ConeGeometry(0.052, 0.12, 8),
+        new THREE.MeshLambertMaterial({ color: 0x16a34a })
+      );
+      tier3.position.y = 0.335;
+      g.add(trunk, tier1, tier2, tier3);
+    } else if (obj.typeId === 'rock') {
+      // 1×1×1 岩
+      const mainRock = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.078, 0),
+        new THREE.MeshLambertMaterial({ color: 0x64748b })
+      );
+      mainRock.scale.set(1.12, 0.88, 1.04);
+      mainRock.position.set(0, 0.068, 0);
+      mainRock.rotation.set(0.3, 0.5, 0.2);
+
+      const subRock = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.048, 0),
+        new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
+      );
+      subRock.scale.set(1.0, 0.82, 1.1);
+      subRock.position.set(0.045, 0.042, 0.032);
+      subRock.rotation.set(0.8, 0.2, 0.4);
+
+      const moss = new THREE.Mesh(
+        new THREE.SphereGeometry(0.032, 8, 6),
+        new THREE.MeshLambertMaterial({ color: 0x4d7c0f })
+      );
+      moss.scale.set(1.2, 0.4, 1.0);
+      moss.position.set(-0.025, 0.125, -0.015);
+      g.add(mainRock, subRock, moss);
+    } else {
+      // 将来の追加自然オブジェクト用フォールバック
+      const fallbackH = obj.h || 1;
+      const fallbackMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.16 * fallbackH, 0.16),
+        new THREE.MeshLambertMaterial({ color: 0x22c55e })
+      );
+      fallbackMesh.position.y = 0.08 * fallbackH;
+      g.add(fallbackMesh);
+    }
+
+    natureObjectsGroup.add(g);
   });
 }
 
@@ -2515,6 +2795,31 @@ function rebuildTerrainAndItems() {
       const core = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.16, 0.13), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
       core.position.y = 0.08;
       mesh.add(frame, core);
+    } else if (it.id === 'apple') {
+      mesh = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), new THREE.MeshLambertMaterial({ color: 0xef4444 }));
+      body.position.y = 0.068;
+      const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.016, 0.022), new THREE.MeshLambertMaterial({ color: 0x22c55e }));
+      leaf.position.set(0.02, 0.135, 0);
+      leaf.rotation.z = 0.4;
+      mesh.add(body, leaf);
+    } else if (it.id === 'coconut') {
+      mesh = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), new THREE.MeshLambertMaterial({ color: 0x713f12 }));
+      mesh.scale.set(0.95, 1.12, 0.95);
+      mesh.position.y = 0.075;
+    } else if (it.id === 'branch') {
+      mesh = new THREE.Group();
+      const mainTwig = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.19, 6), new THREE.MeshLambertMaterial({ color: 0x78350f }));
+      mainTwig.rotation.z = Math.PI / 2 - 0.15;
+      mainTwig.position.y = 0.026;
+      const subTwig = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.012, 0.075, 6), new THREE.MeshLambertMaterial({ color: 0x92400e }));
+      subTwig.position.set(0.025, 0.045, 0.018);
+      subTwig.rotation.set(0.5, 0.3, -0.7);
+      mesh.add(mainTwig, subTwig);
+    } else if (it.id === 'fiber') {
+      mesh = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.018, 6, 12), new THREE.MeshLambertMaterial({ color: 0xd6d3d1 }));
+      mesh.rotation.x = Math.PI / 2;
+      mesh.position.y = 0.024;
     } else if (it.id === 'flower') {
       mesh = new THREE.Group();
       const stem = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.04), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
@@ -2540,6 +2845,7 @@ function rebuildTerrainAndItems() {
   });
 
   buildPlacedSprings();
+  buildNatureObjects();
   buildExchangeSpot();
   buildStorageSpot();
   buildHomeSpot();
