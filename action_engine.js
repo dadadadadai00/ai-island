@@ -21,6 +21,11 @@
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
     FRUIT_RECOVERY: 50,      // テスト用：果実（リンゴ・ヤシの実）は5ゲージ各+50回復（経験除く）
+    FISH_RECOVERY: 50,       // テスト用：魚（生食）は5ゲージ各+50回復（経験除く）
+    FISHING_SUCCESS_CHANCE: 0.5,     // 海辺での魚釣り成功率（50%）
+    FISHING_DAILY_CATCH_LIMIT: 1,    // 1日に釣れる魚の上限（1匹）
+    FISHING_DAILY_ATTEMPT_LIMIT: 4,  // 外れ続け防止の1日試行上限（4回）
+    FISHING_ROD_DURABILITY: 0,       // 0=土台テスト中は壊れず何度でも使用可
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -28,9 +33,10 @@
     // テスト用仮設定：1ターン基本消費を -2 → -1 へ一時緩和（本番へ戻す時は BASE_ACTION_DRAIN を 1 に変更）
     BASE_TURN_DRAIN: 1,
     BASE_ACTION_DRAIN: 0,
-    // アイテム消滅ルール（裏側定義・温存）：おにぎり＝1日、水ボトル＝1年（60日）
+    // アイテム消滅ルール（裏側定義・温存）：おにぎり＝1日、魚＝1日、水ボトル＝1年（60日）
     ITEM_EXPIRY_DAYS: {
       onigiri: 1,
+      fish: 1,
       water_bottle: 60
     },
     DAMAGE_ENABLED: false,
@@ -106,7 +112,9 @@
     empty_water_bottle: { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル', tags: ['持てる', '置ける', '投げられる', '保管できる'] },
     coconut:            { id: 'coconut',            code: 'I14', name: 'ヤシの実',     tags: ['持てる', '置ける', '投げられる', '食べられる', '果実', '保管できる', '自然'] },
     branch:             { id: 'branch',             code: 'I15', name: '枝',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
-    fiber:              { id: 'fiber',              code: 'I16', name: '繊維',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] }
+    fiber:              { id: 'fiber',              code: 'I16', name: '繊維',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
+    fishing_rod:        { id: 'fishing_rod',        code: 'I17', name: '釣り竿',       tags: ['持てる', '置ける', '保管できる', '道具'] },
+    fish:               { id: 'fish',               code: 'I18', name: '魚',           tags: ['持てる', '置ける', '投げられる', '食べられる', '保管できる', '自然'] }
   };
 
   // --- 日記帳「今の状態」タブ向け：AIが実際に習得しているルール一覧（記憶削除に完全連動） ---
@@ -1009,6 +1017,8 @@
     if (t.includes('水ボトル') || t.includes('ペットボトル') || t === 'water' || t === 'bottle' || t === '水') return 'water_bottle';
     if (t.includes('おにぎり') || t === 'food' || t === 'rice' || t === 'riceball') return 'onigiri';
     if (t.includes('湧き水') || t === 'spring' || t === 'well') return 'spring_item';
+    if (t.includes('釣り竿') || t.includes('つりざお') || t.includes('釣竿') || t === 'fishing_rod' || t === 'rod' || t === 'さお') return 'fishing_rod';
+    if ((t.includes('魚') || t.includes('さかな') || t === 'fish') && !t.includes('魚釣り') && !t.includes('釣り')) return 'fish';
     if (t.includes('ヤシの実') || t.includes('やしの実') || t === 'coconut') return 'coconut';
     if (t.includes('繊維') || t.includes('せんい') || t === 'fiber') return 'fiber';
     if (t.includes('枝') || t.includes('えだ') || t === 'branch' || t === 'stick') return 'branch';
@@ -1028,6 +1038,10 @@
     return hasTag(itemId, '果実');
   }
 
+  function isFullGaugeFoodItem(itemId) {
+    return isFruitItem(itemId) || itemId === 'fish';
+  }
+
   function hasAnyGaugeBelow100(lifeObj) {
     const g = lifeObj || (typeof life !== 'undefined' ? life : null);
     if (!g) return false;
@@ -1037,7 +1051,7 @@
   function canEatItemWithGauges(itemId, lifeObj) {
     if (!itemId || !hasTag(itemId, '食べられる')) return false;
     const g = lifeObj || (typeof life !== 'undefined' ? life : null);
-    if (isFruitItem(itemId)) {
+    if (isFullGaugeFoodItem(itemId)) {
       return hasAnyGaugeBelow100(g);
     }
     const curH = (g && Number.isFinite(Number(g.hunger))) ? Math.round(Number(g.hunger)) : 100;
@@ -1166,10 +1180,199 @@
     if (added >= qty) return { bagged: added, dropped: 0 };
     const rem = qty - added;
     if (VW && pos && !AE.state.inWater && VW.isLandXZ(pos.x, pos.z)) {
-      VW.addItem(itemId, pos.x, pos.y, pos.z, rem);
+      const meta = getItemExpiryDays(itemId) > 0 ? { obtainedDay: getCurrentGameDaySafe() } : null;
+      VW.addItem(itemId, pos.x, pos.y, pos.z, rem, meta);
       return { bagged: added, dropped: rem };
     }
     return { bagged: added, dropped: 0 };
+  }
+
+  // --- 釣り竿の自動合成（枝・繊維・石が1つずつ揃い、釣り竿未所持のとき消費して1本作成） ---
+  function canAutoCraftFishingRod() {
+    if (countBagItem('fishing_rod') > 0) return false;
+    return countBagItem('branch') >= 1 && countBagItem('fiber') >= 1 && countBagItem('stone') >= 1;
+  }
+
+  function tryAutoCraftFishingRod() {
+    if (!canAutoCraftFishingRod()) return { crafted: false, firstCraft: false };
+    removeBagItem('branch', 1);
+    removeBagItem('fiber', 1);
+    removeBagItem('stone', 1);
+    const added = addBagItem('fishing_rod', 1);
+    if (added <= 0) {
+      // 万一持ち物枠が満杯で入らない場合は素材を戻して安全中止
+      addBagItem('branch', 1);
+      addBagItem('fiber', 1);
+      addBagItem('stone', 1);
+      return { crafted: false, firstCraft: false };
+    }
+    markKindRecognized('item:fishing_rod');
+    const firstCraft = consumeFirstSuccessReaction('rule', 'craft:fishing_rod');
+    return {
+      crafted: true,
+      firstCraft,
+      itemId: 'fishing_rod',
+      itemLabel: formatItemName('fishing_rod', true),
+      itemShort: formatItemName('fishing_rod', false)
+    };
+  }
+
+  function applyAutoCraftNoteToResult(res, craftInfo) {
+    if (!res || !craftInfo || !craftInfo.crafted) return res;
+    const craftLabel = craftInfo.itemLabel || '[I17]釣り竿';
+    res.craftedItemId = craftInfo.itemId || 'fishing_rod';
+    if (craftInfo.firstCraft) {
+      res.firstSuccessReaction = true;
+      res.motionHint = 'joy';
+    }
+    res.actionLabel = `${res.actionLabel || ''} → 🎣${craftLabel}完成！`;
+    res.physicalResult = `${res.physicalResult || ''}。持ち物の枝・繊維・石が揃って、${craftLabel}ができた！`;
+    res.importantMemo = '枝・繊維・石が1つずつ揃うと釣り竿ができる';
+    res.outcomeMemo = `成功：枝・繊維・石から${craftLabel}を作った`;
+    return res;
+  }
+
+  // --- 海辺での魚釣り（既存interactで完結・ネタバレゼロ・1日1匹＆最大4回試行） ---
+  function normalizeFishingDaily(raw, fallbackDay = 1) {
+    const defDay = Math.max(1, Math.floor(Number(fallbackDay) || 1));
+    if (!raw || typeof raw !== 'object') return { day: defDay, caught: 0, attempts: 0 };
+    return {
+      day: Math.max(1, Math.floor(Number(raw.day) || defDay)),
+      caught: Math.max(0, Math.floor(Number(raw.caught) || 0)),
+      attempts: Math.max(0, Math.floor(Number(raw.attempts) || 0))
+    };
+  }
+
+  function getFishingDailyState(today = getCurrentGameDaySafe()) {
+    const dayNow = Math.max(1, Math.floor(Number(today) || 1));
+    if (!AE.state.fishingDaily || typeof AE.state.fishingDaily !== 'object') {
+      AE.state.fishingDaily = { day: dayNow, caught: 0, attempts: 0 };
+    } else {
+      AE.state.fishingDaily = normalizeFishingDaily(AE.state.fishingDaily, dayNow);
+    }
+    if (AE.state.fishingDaily.day !== dayNow) {
+      AE.state.fishingDaily = { day: dayNow, caught: 0, attempts: 0 };
+    }
+    return AE.state.fishingDaily;
+  }
+
+  function findAdjacentSeaDirs(pos, baseRotY = null) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos || AE.state.inWater || AE.state.carriedChest) return [];
+    const insideBld = VW.getBuildingAt(pos.x, pos.y, pos.z);
+    if (insideBld) return [];
+    if (pos.y < VW.CONST.SEA_SURFACE_Y || pos.y > 2) return [];
+    const rotUse = Number.isFinite(baseRotY)
+      ? snapRotTo8Dir(baseRotY)
+      : snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
+    const list = [];
+    for (let i = 0; i < HORIZ_WORLD_DIRS_8.length; i++) {
+      const d = HORIZ_WORLD_DIRS_8[i];
+      const tx = pos.x + d.dx;
+      const tz = pos.z + d.dz;
+      if (VW.isSeaXZ(tx, tz)) {
+        const rel = worldVecToRelativeDir(d.dx, d.dz, rotUse);
+        list.push({ dx: d.dx, dz: d.dz, tx, tz, rel, rot: snapRotTo8Dir(Math.atan2(d.dx, d.dz)) });
+      }
+    }
+    return list;
+  }
+
+  function canFishAtPos(pos, today = getCurrentGameDaySafe()) {
+    if (countBagItem('fishing_rod') <= 0) return false;
+    const seaDirs = findAdjacentSeaDirs(pos);
+    if (!seaDirs.length) return false;
+    const daily = getFishingDailyState(today);
+    return daily.caught < CONST.FISHING_DAILY_CATCH_LIMIT && daily.attempts < CONST.FISHING_DAILY_ATTEMPT_LIMIT;
+  }
+
+  function isFishingIntent(rawTarget) {
+    const raw = String(rawTarget || '').trim();
+    if (!raw || raw === 'なし') return false;
+    const low = raw.toLowerCase();
+    return raw.includes('釣り') || raw.includes('つり') || raw.includes('釣竿') || raw.includes('さお')
+      || raw.includes('魚') || raw.includes('さかな') || raw.includes('海')
+      || raw.toUpperCase().includes('I17') || low.includes('fish') || low.includes('rod') || low.includes('sea');
+  }
+
+  function runSeaFishingInteract(pos, stats, targetRaw, dir, baseRotY) {
+    const seaDirs = findAdjacentSeaDirs(pos, baseRotY);
+    if (!seaDirs.length) return null;
+
+    const raw = String(targetRaw || '').trim();
+    const hasDirSea = Boolean(dir && dir.rel !== 'なし' && dir.dy === 0 && (dir.dx !== 0 || dir.dz !== 0)
+      && seaDirs.some(s => s.dx === Math.sign(dir.dx) && s.dz === Math.sign(dir.dz)));
+    const matchedSea = hasDirSea
+      ? seaDirs.find(s => s.dx === Math.sign(dir.dx) && s.dz === Math.sign(dir.dz))
+      : seaDirs[0];
+    const hasRod = countBagItem('fishing_rod') > 0;
+    const explicitFishing = isFishingIntent(raw);
+
+    if (!hasRod) {
+      if (!hasDirSea && !explicitFishing) return null;
+      if (typeof ROBOT !== 'undefined' && ROBOT && matchedSea) {
+        ROBOT.rotY = matchedSea.rot;
+      }
+      saveState();
+      return {
+        ok: false,
+        motionHint: 'look',
+        actionLabel: '🌊 手だけでは何も捕まえられなかった',
+        physicalResult: '海の水面をのぞき込んだが、手だけでは何も捕まえられなかった'
+      };
+    }
+
+    if (typeof ROBOT !== 'undefined' && ROBOT && matchedSea) {
+      ROBOT.rotY = matchedSea.rot;
+    }
+
+    const today = getCurrentGameDaySafe();
+    const daily = getFishingDailyState(today);
+    if (daily.caught >= CONST.FISHING_DAILY_CATCH_LIMIT || daily.attempts >= CONST.FISHING_DAILY_ATTEMPT_LIMIT) {
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'look_far',
+        actionLabel: '🎣 今日はもう魚がかかりそうになかった',
+        physicalResult: '海辺で釣り竿を垂らしたが、今日はもう魚がかかりそうになかった'
+      };
+    }
+
+    daily.attempts += 1;
+    const randVal = (typeof AE._debugRandomOverride === 'function')
+      ? Number(AE._debugRandomOverride())
+      : Math.random();
+    const chance = Number.isFinite(Number(CONST.FISHING_SUCCESS_CHANCE)) ? Number(CONST.FISHING_SUCCESS_CHANCE) : 0.5;
+
+    if (randVal < chance) {
+      daily.caught += 1;
+      const grant = grantNatureItemToRobot('fish', pos, 1);
+      markKindRecognized('item:fish');
+      const fishLabel = formatItemName('fish', true);
+      const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      const firstToolUse = consumeFirstSuccessReaction('itemUse', 'fishing_rod');
+      const firstFishRule = consumeFirstSuccessReaction('rule', 'sea_fishing');
+      const firstJoy = firstToolUse || firstFishRule;
+      saveState();
+      return {
+        ok: true,
+        firstSuccessReaction: firstJoy,
+        motionHint: firstJoy ? 'joy' : 'fishing',
+        importantMemo: '釣り竿を持って海辺で調べると魚が釣れることがある',
+        outcomeMemo: `成功：海辺で${fishLabel}を1匹釣った`,
+        actionLabel: `🎣 海辺で${fishLabel}を釣った！`,
+        physicalResult: `海辺で釣り竿を使って、${fishLabel}を1匹釣った${dropNote}`
+      };
+    }
+
+    saveState();
+    return {
+      ok: true,
+      firstSuccessReaction: false,
+      motionHint: 'fishing',
+      actionLabel: '🎣 海辺で釣り糸を垂らしたが釣れなかった',
+      physicalResult: '海辺で釣り竿を垂らしてみたが、いまは魚がかからなかった'
+    };
   }
 
   function runNatureSearchAround(obj, spec, pos, today) {
@@ -1202,8 +1405,9 @@
       const itemShort = formatItemName(sa.itemId, false);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
       const firstRule = consumeFirstSuccessReaction('rule', `nature_search:${obj.typeId}`);
+      const craftInfo = tryAutoCraftFishingRod();
       saveState();
-      return {
+      return applyAutoCraftNoteToResult({
         ok: true,
         firstSuccessReaction: firstRule,
         motionHint: firstRule ? 'joy' : 'pickup',
@@ -1211,7 +1415,7 @@
         outcomeMemo: `成功：${groundLabel}で${itemLabel}を見つけた`,
         actionLabel: `✨ ${groundLabel}で${itemLabel}を見つけた！`,
         physicalResult: `${groundLabel}を調べて、${itemLabel}を1個手に入れた${dropNote}`
-      };
+      }, craftInfo);
     }
 
     saveState();
@@ -1342,8 +1546,9 @@
       const grant = grantNatureItemToRobot(dropId, pos, 1);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
       const firstRule = consumeFirstSuccessReaction('rule', `nature_observe:${chosenObj.typeId}`);
+      const craftInfo = tryAutoCraftFishingRod();
       saveState();
-      return {
+      return applyAutoCraftNoteToResult({
         ok: true,
         firstSuccessReaction: firstRule,
         motionHint: firstRule ? 'joy' : 'pickup',
@@ -1351,7 +1556,7 @@
         outcomeMemo: `成功：${lbl}から${itemLabel}を得た`,
         actionLabel: `🌲 ${lbl}から${itemLabel}を手に入れた！`,
         physicalResult: `${spec.observe.dropResultText || `${lbl}を観察して${itemLabel}を手に入れた`}${dropNote}`
-      };
+      }, craftInfo);
     }
 
     // 4-D. 収穫系（りんごの木・ヤシの木・将来の果樹）
@@ -1367,7 +1572,13 @@
           physicalResult: `${lbl}を見上げて確かめたが、まだ実がなっていなかった`
         };
       }
-      if (harv.requiredItemId && countBagItem(harv.requiredItemId) <= 0) {
+      const reqToolIds = (Array.isArray(harv.requiredItemIds) && harv.requiredItemIds.length > 0)
+        ? harv.requiredItemIds
+        : (harv.requiredItemId ? [harv.requiredItemId] : []);
+      const usedToolId = reqToolIds.length > 0
+        ? (reqToolIds.find(id => countBagItem(id) > 0) || '')
+        : '';
+      if (reqToolIds.length > 0 && !usedToolId) {
         saveState();
         return {
           ok: false,
@@ -1382,23 +1593,24 @@
       const itemLabel = formatItemName(harv.itemId, true);
       const itemShort = formatItemName(harv.itemId, false);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
-      const toolNote = harv.requiredItemId ? `${formatItemName(harv.requiredItemId, false)}を使って` : '';
+      const toolNote = usedToolId ? `${formatItemName(usedToolId, false)}を使って` : '';
       const remNote = chosenObj.stockCount > 0 ? `（木に残り${chosenObj.stockCount}個）` : '';
-      const firstToolUse = harv.requiredItemId ? consumeFirstSuccessReaction('itemUse', harv.requiredItemId) : false;
+      const firstToolUse = usedToolId ? consumeFirstSuccessReaction('itemUse', usedToolId) : false;
       const firstHarvestRule = consumeFirstSuccessReaction('rule', `nature_harvest:${chosenObj.typeId}`);
       const firstJoy = firstToolUse || firstHarvestRule;
+      const craftInfo = tryAutoCraftFishingRod();
       saveState();
-      return {
+      return applyAutoCraftNoteToResult({
         ok: true,
         firstSuccessReaction: firstJoy,
         motionHint: firstJoy ? 'joy' : 'pickup',
-        importantMemo: harv.requiredItemId
-          ? `${formatItemName(harv.requiredItemId, false)}を持って${lbl}を調べると${itemShort}を採れる`
+        importantMemo: usedToolId
+          ? `${formatItemName(usedToolId, false)}を持って${lbl}を調べると${itemShort}を採れる`
           : `${lbl}を調べると${itemShort}を収穫できる`,
         outcomeMemo: `成功：${lbl}から${itemLabel}を1個収穫した`,
         actionLabel: `${chosenObj.icon || '🍎'} ${lbl}から${itemLabel}を収穫した！${remNote}`,
         physicalResult: `${toolNote}${lbl}から${itemLabel}を1個収穫した${remNote}${dropNote}`
-      };
+      }, craftInfo);
     }
 
     return null;
@@ -2055,6 +2267,11 @@
         discovery: {},
         rule: {},
         itemUse: {}
+      },
+      fishingDaily: {
+        day: 1,
+        caught: 0,
+        attempts: 0
       }
     };
   }
@@ -2188,6 +2405,7 @@
       AE.state.lastAiMovePlan = null;
       AE.state.lastTransferAudit = null;
       AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(saved.firstSuccessReactions);
+      AE.state.fishingDaily = normalizeFishingDaily(saved.fishingDaily, getCurrentGameDaySafe());
     } else {
       AE.state = base;
     }
@@ -4058,6 +4276,21 @@
         }
       }
 
+      const seaDirsNear = (!AE.state.inWater && !AE.state.carriedChest) ? findAdjacentSeaDirs(pos, rotY) : [];
+      if (seaDirsNear.length > 0 && canFishAtPos(pos) && sets.length < 2) {
+        const sRel = seaDirsNear[0].rel || '前';
+        sets.push({
+          subject: `${sRel}の海辺（持ち物に[I17]釣り竿あり）`,
+          options: [
+            `①海辺で釣り竿を使ってみる(interact / dir:${sRel} / target:釣り竿)`,
+            '②別の場所へ移動する(move)',
+            '③まわりを見わたす(posture / target:観察)',
+            diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④気ままに遊ぶ(play)',
+            `⑤${makeRestOrAlt(false, false)}`
+          ]
+        });
+      }
+
       const signPos = findReachableSign(pos, stats);
       if (signPos && sets.length < 2) {
         const tRect = VW.getFootprintRect(signPos.x, signPos.z, 1);
@@ -4109,7 +4342,7 @@
     const remainSlots = Math.max(0, 2 - sets.length);
     if (remainSlots > 0) {
       const bagMap = getBagCountsMap();
-      const itemPriority = ['apple', 'coconut', 'branch', 'fiber', 'stone', 'empty_water_bottle', 'seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'wood', 'oil', 'grass'];
+      const itemPriority = ['fishing_rod', 'fish', 'apple', 'coconut', 'branch', 'fiber', 'stone', 'empty_water_bottle', 'seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'wood', 'oil', 'grass'];
       const heldIds = itemPriority.filter(id => (bagMap[id] || 0) > 0);
       const exitsIn = insideBld ? getAvailableBuildingExitRels(pos, rotY) : null;
       const canExitInside = Boolean(exitsIn && exitsIn.allExits.length > 0);
@@ -4186,7 +4419,7 @@
                 (insideBld.canSleep && insideRuleLearned) ? '⑤自分の家で眠る(sleep / n:5 または n:10)' : '⑤気ままに遊ぶ(play)'
               ]
             });
-          } else if (isFruitItem(id)) {
+          } else if (isFullGaugeFoodItem(id)) {
             const canEatFruit = canEatItemWithGauges(id, lifeNow);
             const opt1 = canEatFruit
               ? `室内で食べる(eat / target:${name} ※0ターン)`
@@ -4313,7 +4546,7 @@
               subject: `持ち物の${lbl}`,
               options: onigiriOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
             });
-          } else if (isFruitItem(id)) {
+          } else if (isFullGaugeFoodItem(id)) {
             const fruitOpts = [];
             if (canEatItemWithGauges(id, lifeNow)) fruitOpts.push(`食べてみる(eat / target:${name} ※0ターン)`);
             fruitOpts.push('持ったまま別の場所へ移動する(move)');
@@ -4324,6 +4557,22 @@
             sets.push({
               subject: `持ち物の${lbl}`,
               options: fruitOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
+            });
+          } else if (id === 'fishing_rod') {
+            const rodSeaDirs = findAdjacentSeaDirs(pos, rotY);
+            const rodOpts = [];
+            if (rodSeaDirs.length > 0 && canFishAtPos(pos)) {
+              rodOpts.push(`海辺で釣り竿を使ってみる(interact / dir:${rodSeaDirs[0].rel || '前'} / target:${name})`);
+            } else {
+              rodOpts.push('持ったまま海辺など別の場所へ移動する(move)');
+            }
+            rodOpts.push('持ったまま別の場所へ運ぶ(move)');
+            rodOpts.push(groundPlaceLabel(name));
+            rodOpts.push(altStoreOrExplore);
+            rodOpts.push(makeRestOrAlt(false, false));
+            sets.push({
+              subject: `持ち物の${lbl}`,
+              options: rodOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
             });
           } else if (id === 'water_bottle') {
             const waterOpts = [];
@@ -7208,14 +7457,16 @@
       });
       const summaryTxt = takenList.map(t => `${t.name}×${t.count}`).join('・');
       const fullNote = blockedByFull ? '（持ち物がいっぱいになり残りは保管庫に置いた）' : '';
-      return {
+      const craftInfo = tryAutoCraftFishingRod();
+      if (craftInfo.crafted) saveState();
+      return applyAutoCraftNoteToResult({
         ok: true, fulfillmentGain: 0, motionHint: 'pickup',
         flashStorageItemId: takenList.length === 1 ? takenList[0].id : '__all__',
         importantMemo: '[F2]保管庫の中では複数種類や「すべて」、抱えた空の宝箱を預けたり取り出したりできる',
         outcomeMemo: `成功：保管庫から${summaryTxt}を取り出した`,
         actionLabel: `📦 保管庫から${summaryTxt}を取り出した`,
         physicalResult: `保管庫から${summaryTxt}を一気に取り出した${fullNote}（残り中身:${getStorageSummaryJa(false)}）`
-      };
+      }, craftInfo);
     }
 
     const storableIds = Object.keys(bagCounts).filter(id => hasTag(id, '保管できる') && bagCounts[id] > 0);
@@ -7734,9 +7985,10 @@
     const firstChestLoot = tookInitialTreasure
       ? consumeFirstSuccessReaction('rule', `chest_loot:${chest.id || 'default'}`)
       : false;
-    if (firstChestLoot) saveState();
+    const craftInfo = tryAutoCraftFishingRod();
+    if (firstChestLoot || craftInfo.crafted) saveState();
 
-    return {
+    return applyAutoCraftNoteToResult({
       ok: true,
       fulfillmentGain: 0,
       noExpGain: true,
@@ -7748,7 +8000,7 @@
       outcomeMemo: tookInitialTreasure ? `成功：宝箱から${summaryTxt}を取り出した${ptNote}` : '',
       actionLabel: `🤲 宝箱から${summaryTxt}を取り出した${tookInitialTreasure ? '！' : ''}${ptNote}`,
       physicalResult: `開いた宝箱から${summaryTxt}を取り出して持ち物に入れた${ptNote}${restNote}`
-    };
+    }, craftInfo);
   }
 
   // 調べる・使う：近距離（室内・宝箱・木の板）は look、離れた空振りは look_far
@@ -7963,6 +8215,11 @@
     const explicitSpringTarget = Boolean(
       targetRawStr && (targetRawStr.includes('湧き水') || targetRawStr.includes('水ボトル') || targetRawStr.toLowerCase().includes('spring'))
     );
+    const explicitFishingTarget = isFishingIntent(targetRawStr);
+    if (!AE.state.inWater && explicitFishingTarget) {
+      const fishResDirect = runSeaFishingInteract(pos, stats, targetRaw, dir, baseRotY);
+      if (fishResDirect) return fishResDirect;
+    }
     if (!AE.state.inWater && !(nearSpring && explicitSpringTarget)) {
       const natureRes = runNatureInteract(pos, stats, targetRaw, dir, baseRotY, lifeObj);
       if (natureRes) return natureRes;
@@ -7970,6 +8227,11 @@
 
     if (nearSpring) {
       return executeActionCore({ action: 'drink', dir: '前', n: 1, target: '湧き水', lifeObj, skipGoalSwitch: true });
+    }
+
+    if (!AE.state.inWater) {
+      const fishRes = runSeaFishingInteract(pos, stats, targetRaw, dir, baseRotY);
+      if (fishRes) return fishRes;
     }
 
     if (AE.state.inWater) {
@@ -9728,8 +9990,19 @@
         };
       }
 
+      let placedObtainedDay = null;
+      if (getItemExpiryDays(itemId) > 0 && Array.isArray(AE.state.bag)) {
+        for (let bi = AE.state.bag.length - 1; bi >= 0; bi--) {
+          if (AE.state.bag[bi] && AE.state.bag[bi].id === itemId && AE.state.bag[bi].count > 0) {
+            placedObtainedDay = Number.isFinite(Number(AE.state.bag[bi].obtainedDay))
+              ? Number(AE.state.bag[bi].obtainedDay)
+              : getCurrentGameDaySafe();
+            break;
+          }
+        }
+      }
       removeBagItem(itemId, 1);
-      VW.addItem(itemId, tx, floorY, tz, 1);
+      VW.addItem(itemId, tx, floorY, tz, 1, placedObtainedDay !== null ? { obtainedDay: placedObtainedDay } : null);
       markKindRecognized(`item:${itemId}`);
       recordSpatialPlace({
         key: `item:${itemId}:${tx},${floorY},${tz}`,
@@ -9881,19 +10154,21 @@
               ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, it.x, it.z, 1));
             }
             const itemId = it.id;
+            const itemObtainedDay = Number.isFinite(Number(it.obtainedDay)) ? Number(it.obtainedDay) : null;
             const ix = it.x, iy = it.y, iz = it.z;
             const remainAfter = (it.count || 1) - 1;
             VW.removeItemAt(i, 1);
-            addBagItem(itemId, 1);
+            addBagItem(itemId, 1, itemObtainedDay);
             markKindRecognized(`item:${itemId}`);
             if (remainAfter <= 0) removeSpatialPlace(`item:${itemId}:${ix},${iy},${iz}`);
+            const craftInfo = tryAutoCraftFishingRod();
             saveState();
             const itemName = formatItemName(itemId, false);
-            return {
+            return applyAutoCraftNoteToResult({
               ok: true, motionHint: 'pickup',
               actionLabel: `🤲 ${itemName}を拾った`,
               physicalResult: `近くの${itemName}を拾った`
-            };
+            }, craftInfo);
           }
         }
         return null;
@@ -10174,12 +10449,12 @@
 
       const buildEatSuccessResult = (id, fromDrop = false) => {
         const itemName = formatItemName(id, false);
-        const fruit = isFruitItem(id);
-        const icon = id === 'apple' ? '🍎' : (id === 'coconut' ? '🥥' : '🍙');
+        const fullFood = isFullGaugeFoodItem(id);
+        const icon = id === 'apple' ? '🍎' : (id === 'coconut' ? '🥥' : (id === 'fish' ? '🐟' : '🍙'));
         const firstItemUse = consumeFirstSuccessReaction('itemUse', id);
         if (firstItemUse) saveState();
-        if (fruit) {
-          const rec = CONST.FRUIT_RECOVERY;
+        if (fullFood) {
+          const rec = (id === 'fish') ? CONST.FISH_RECOVERY : CONST.FRUIT_RECOVERY;
           return {
             ok: true, isZeroTurnRecovery: true,
             healthGain: rec, thirstGain: rec, hungerGain: rec, energyGain: rec, fulfillmentGain: rec,
@@ -10249,12 +10524,12 @@
       }
 
       if (blockedByFullId) {
-        const fruitFull = isFruitItem(blockedByFullId);
+        const fullFoodBlocked = isFullGaugeFoodItem(blockedByFullId);
         saveState();
         return {
           ok: false, motionHint: 'idle',
-          actionLabel: fruitFull ? '🍽️ すべて満タンで食べなかった' : '🍽️ お腹がいっぱいで食べなかった',
-          physicalResult: fruitFull
+          actionLabel: fullFoodBlocked ? '🍽️ すべて満タンで食べなかった' : '🍽️ お腹がいっぱいで食べなかった',
+          physicalResult: fullFoodBlocked
             ? '5ゲージすべてがすでに100のため食べられなかった（無駄消費防止）'
             : '満腹度がすでに100のため食べられなかった（無駄消費防止）'
         };
@@ -10812,6 +11087,10 @@
         canInteract = true;
         interactDetail = `${VW.formatNatureLabel(adjNature8[0], true)}の観察・採取可`;
         interactImp = true;
+      } else if (canFishAtPos(pos)) {
+        canInteract = true;
+        interactDetail = '海辺で魚釣り可';
+        interactImp = true;
       } else if (nearSpring) {
         canInteract = true;
         interactDetail = countBagItem('empty_water_bottle') > 0 ? '湧き水で空ボトル補充可' : '湧き水利用可';
@@ -10912,7 +11191,7 @@
     }
     res.pickup = { canRun: canPickup, detail: pickupDetail, important: pickupImp };
 
-    // 7. eat（#1 満タン時は非表示／果実は5ゲージいずれか100未満なら可 / #5 交換所・保管庫は不可）
+    // 7. eat（#1 満タン時は非表示／果実・魚は5ゲージいずれか100未満なら可 / #5 交換所・保管庫は不可）
     const bagEdible = (!carrying && !isUtilityIndoor) ? findFirstConsumableEdibleInBag(lifeNow) : '';
     const dropEdible = (!carrying && !insideBld && !inWater)
       ? (VW.items || []).find(it => it && it.count > 0 && hasTag(it.id, '食べられる')
@@ -10922,13 +11201,13 @@
       : null;
     const canEat = Boolean(!isUtilityIndoor && (bagEdible || dropEdible));
     const eatItemId = bagEdible || (dropEdible ? dropEdible.id : '');
-    const eatFruit = eatItemId && isFruitItem(eatItemId);
+    const eatFullFood = eatItemId && isFullGaugeFoodItem(eatItemId);
     res.eat = {
       canRun: canEat,
       detail: canEat
         ? `${formatItemName(eatItemId, false)}を食べる(0T)`
         : (isUtilityIndoor ? '施設内不可' : (findFirstBagItemByTag('食べられる') ? 'ゲージ満タンのため非表示' : '食べ物なし')),
-      important: canEat && (curHunger < 30 || (eatFruit && (curHealth < 30 || curThirst < 30)))
+      important: canEat && (curHunger < 30 || (eatFullFood && (curHealth < 30 || curThirst < 30)))
     };
 
     // 8. drink（#1 水分100は非表示 / #5 交換所・保管庫は不可）
@@ -11231,9 +11510,13 @@
   AE.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
   AE.syncAllNatureObjects = syncAllNatureObjects;
   AE.isFruitItem = isFruitItem;
+  AE.isFullGaugeFoodItem = isFullGaugeFoodItem;
   AE.canEatItemWithGauges = canEatItemWithGauges;
   AE.findFirstConsumableEdibleInBag = findFirstConsumableEdibleInBag;
   AE.isSakuraBloomingNow = isSakuraBloomingNow;
+  AE.tryAutoCraftFishingRod = tryAutoCraftFishingRod;
+  AE.canFishAtPos = canFishAtPos;
+  AE.findAdjacentSeaDirs = findAdjacentSeaDirs;
   AE.countBagItem = countBagItem;
   AE.addBagItem = addBagItem;
   AE.removeBagItem = removeBagItem;

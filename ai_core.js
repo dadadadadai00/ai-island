@@ -433,7 +433,7 @@
       dig: 'swing_v', place: 'pickup', pickup: 'pickup', carry: 'carry',
       eat: 'pickup', drink: 'pickup',
       push: 'push', throw: 'swing_h', play: 'fun', look: 'peek', look_far: 'look_far',
-      jump: 'normal', swim: 'swing_h', dive: 'swing_h',
+      jump: 'normal', swim: 'swing_h', dive: 'swing_h', fishing: 'swing_h',
       scramble_climb: 'normal', struggle: 'struggle', blocked: 'anger',
       joy: 'joy', surprise: 'surprise', sleep: 'sleep', rest: 'normal'
     };

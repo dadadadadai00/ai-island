@@ -78,7 +78,9 @@
     { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル' },
     { id: 'coconut',            code: 'I14', name: 'ヤシの実' },
     { id: 'branch',             code: 'I15', name: '枝' },
-    { id: 'fiber',              code: 'I16', name: '繊維' }
+    { id: 'fiber',              code: 'I16', name: '繊維' },
+    { id: 'fishing_rod',        code: 'I17', name: '釣り竿' },
+    { id: 'fish',               code: 'I18', name: '魚' }
   ];
 
   // 自然の湧き水（地上平地1か所・既存プール型湧き水コードはそのまま温存）
@@ -118,6 +120,7 @@
         boostMonths: [],
         boostQty: 1,
         requiredItemId: 'branch',
+        requiredItemIds: ['branch', 'fishing_rod'],
         consumeRequiredItem: false,
         requiredFailText: '高いところに実があって手が届かなかった',
         initialReady: true

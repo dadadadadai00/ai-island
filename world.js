@@ -2820,6 +2820,27 @@ function rebuildTerrainAndItems() {
       mesh = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.018, 6, 12), new THREE.MeshLambertMaterial({ color: 0xd6d3d1 }));
       mesh.rotation.x = Math.PI / 2;
       mesh.position.y = 0.024;
+    } else if (it.id === 'fishing_rod') {
+      mesh = new THREE.Group();
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.014, 0.22, 6), new THREE.MeshLambertMaterial({ color: 0x92400e }));
+      pole.position.set(-0.02, 0.06, 0);
+      pole.rotation.z = -0.95;
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 0.10, 4), new THREE.MeshLambertMaterial({ color: 0xf8fafc }));
+      line.position.set(0.065, 0.068, 0);
+      const floatBall = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), new THREE.MeshLambertMaterial({ color: 0xef4444 }));
+      floatBall.position.set(0.065, 0.02, 0);
+      mesh.add(pole, line, floatBall);
+    } else if (it.id === 'fish') {
+      mesh = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
+      body.scale.set(1.35, 0.72, 0.55);
+      body.position.set(-0.01, 0.042, 0);
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.055, 4), new THREE.MeshLambertMaterial({ color: 0x0284c7 }));
+      tail.rotation.z = Math.PI / 2;
+      tail.position.set(0.072, 0.042, 0);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.009, 6, 6), new THREE.MeshLambertMaterial({ color: 0x0f172a }));
+      eye.position.set(-0.055, 0.052, 0.022);
+      mesh.add(body, tail, eye);
     } else if (it.id === 'flower') {
       mesh = new THREE.Group();
       const stem = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.16, 0.04), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
@@ -5156,6 +5177,29 @@ function applyDebugQuickState(presetId) {
       if (typeof AE.saveState === 'function') AE.saveState();
     }
     msg = `🎒 持ち物へ 土+${addedSoil}・宝石+${addedGem} を付与しました`;
+  } else if (presetId === 'add_fishing_mats') {
+    let addedBranch = 0, addedFiber = 0, addedStone = 0;
+    let craftRes = { crafted: false, firstCraft: false };
+    if (AE && typeof AE.addBagItem === 'function') {
+      addedBranch = AE.addBagItem('branch', 1);
+      addedFiber = AE.addBagItem('fiber', 1);
+      addedStone = AE.addBagItem('stone', 1);
+      if (typeof AE.tryAutoCraftFishingRod === 'function') {
+        craftRes = AE.tryAutoCraftFishingRod();
+      }
+      if (typeof AE.saveState === 'function') AE.saveState();
+    }
+    if (craftRes && craftRes.crafted) {
+      msg = `🎣 枝+${addedBranch}・繊維+${addedFiber}・石+${addedStone} → 釣り竿が自動完成しました！`;
+      if (craftRes.firstCraft && typeof window.playRobotTurnMotion === 'function') {
+        window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'joy', motionHint: 'joy', holdMs: 2400 });
+      }
+    } else {
+      const hasRodNote = (AE && typeof AE.countBagItem === 'function' && AE.countBagItem('fishing_rod') > 0)
+        ? '（釣り竿所持済のため重複作成なし）'
+        : '';
+      msg = `🎣 枝+${addedBranch}・繊維+${addedFiber}・石+${addedStone} を付与しました${hasRodNote}`;
+    }
   } else if (presetId === 'day_plus_1') {
     msg = advanceDebugCalendarDays(1, '📅 +1日');
     needTerrainRebuild = true;
@@ -5225,9 +5269,10 @@ function runDebugManualCommand(cmd) {
   const isLookFarMotion = Boolean(res && res.motionHint === 'look_far');
   const isFirstJoy = Boolean(res && (res.firstSuccessReaction || res.motionHint === 'joy'));
   const isPlayMotion = Boolean(res && res.motionHint === 'play');
+  const isFishingMotion = Boolean(res && res.motionHint === 'fishing');
   const resolvedManualEmo = isFirstJoy
     ? 'joy'
-    : (isPlayMotion ? 'fun' : (isLookFarMotion ? 'look_far' : 'normal'));
+    : (isPlayMotion ? 'fun' : (isFishingMotion ? 'swing_h' : (isLookFarMotion ? 'look_far' : 'normal')));
   if (hasSteps) deferRangeVisualUntilArrival = true;
   rebuildTerrainAndItems();
   if (hasSteps && typeof window.playRobotTurnMotion === 'function') {
@@ -5383,11 +5428,12 @@ function ensureDebugManualPadUI() {
   calRow.appendChild(mkBtn('💚全回復', '#15803d', () => applyDebugQuickState('full_recover')));
   pad.appendChild(calRow);
 
-  // 状態再現ショートカット（満タン / 危険25 / 既存施設ON時は土5宝1）
+  // 状態再現ショートカット（満タン / 危険25 / 🎣釣り素材 / 既存施設ON時は土5宝1）
   const presetRow = document.createElement('div');
-  presetRow.style.cssText = `display:grid;grid-template-columns:repeat(${legacyOn ? 3 : 2},1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);`;
+  presetRow.style.cssText = `display:grid;grid-template-columns:repeat(${legacyOn ? 4 : 3},1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);`;
   presetRow.appendChild(mkBtn('💧満タン', '#0284c7', () => applyDebugQuickState('full_diet')));
   presetRow.appendChild(mkBtn('❤️危険25', '#dc2626', () => applyDebugQuickState('danger_low')));
+  presetRow.appendChild(mkBtn('🎣釣り素材', '#0f766e', () => applyDebugQuickState('add_fishing_mats')));
   if (legacyOn) {
     presetRow.appendChild(mkBtn('🎒土5宝1', '#b45309', () => applyDebugQuickState('add_mats')));
   }
