@@ -5058,6 +5058,7 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   cancelGaugeRecoveryAnimation();
   clearWalkAnimationState();
   clearEmotionRevertTimer();
+  if (typeof window.cancelBagAcquireModalAnimation === 'function') window.cancelBagAcquireModalAnimation(true);
 
   if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = Math.max(1, Math.floor(snap.gameDay));
   if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = Math.max(0, Math.floor(snap.timeStep));
@@ -5141,6 +5142,7 @@ function applyDebugQuickState(presetId) {
   const AE = window.ActionEngine;
   pushDebugUndoSnapshot(captureDebugSnapshot());
   cancelGaugeRecoveryAnimation();
+  if (typeof window.cancelBagAcquireModalAnimation === 'function') window.cancelBagAcquireModalAnimation(true);
 
   let msg = '';
   let needTerrainRebuild = false;
@@ -5257,13 +5259,33 @@ function runDebugManualCommand(cmd) {
   const AE = window.ActionEngine;
   if (!AE || typeof AE.executeAction !== 'function') return;
 
+  if (typeof window.cancelBagAcquireModalAnimation === 'function') window.cancelBagAcquireModalAnimation(true);
+
   const beforeSnap = captureDebugSnapshot();
   pushDebugUndoSnapshot(beforeSnap);
+
+  const beforeBagSlots = (typeof window.captureNormalizedBagSlots === 'function')
+    ? window.captureNormalizedBagSlots()
+    : null;
 
   const res = AE.executeAction(Object.assign(
     { n: debugPadStepN, lifeObj: (typeof life !== 'undefined' ? life : null), isManualDebug: true, skipGoalSwitch: true },
     cmd
   ));
+  const afterBagSlots = (typeof window.captureNormalizedBagSlots === 'function')
+    ? window.captureNormalizedBagSlots()
+    : null;
+  const manualActName = String((cmd && cmd.action) || '').toLowerCase();
+  const triggerManualBagAnim = () => {
+    if (!beforeBagSlots || !afterBagSlots) return;
+    if (!res || !res.ok || res.gameOver || res.stageClear || res.gameClear || res.openChestAutoModal) return;
+    if (manualActName === 'drink' || manualActName === 'rest') return;
+    if (typeof window.playBagAcquireModalAnimation === 'function') {
+      window.playBagAcquireModalAnimation(beforeBagSlots, afterBagSlots, {
+        craftedItemId: res.craftedItemId || ''
+      });
+    }
+  };
   const hasSteps = Boolean(res && Array.isArray(res.stepPath) && res.stepPath.length > 0);
   const isPointMotion = Boolean(res && (res.motionHint === 'point' || res.pointDiscovery));
   const isLookFarMotion = Boolean(res && res.motionHint === 'look_far');
@@ -5281,7 +5303,8 @@ function runDebugManualCommand(cmd) {
       finalEmotion: resolvedManualEmo,
       motionHint: res.motionHint || 'normal',
       pointDiscovery: res.pointDiscovery || null,
-      holdMs: isFirstJoy ? 2400 : 1200
+      holdMs: isFirstJoy ? 2400 : 1200,
+      onArrival: triggerManualBagAnim
     });
   } else {
     deferRangeVisualUntilArrival = false;
@@ -5310,6 +5333,7 @@ function runDebugManualCommand(cmd) {
       });
     }
     updateReachableRangeVisual(true, true);
+    triggerManualBagAnim();
   }
   updateEnvironmentAndUI();
   updateDebugManualPadStatus();
