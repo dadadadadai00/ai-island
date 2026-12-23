@@ -579,6 +579,7 @@ function saveWorldState() {
 }
 
 function resetGameDirectly() {
+  if (typeof cancelBagAcquireModalAnimation === 'function') cancelBagAcquireModalAnimation(true);
   const keysToRemove = new Set([
     WORLD_SAVE_KEY,
     'ais_island_voxel_save_v3',
@@ -908,6 +909,17 @@ function closeChestModal() {
 }
 window.closeChestModal = closeChestModal;
 
+const bagAcquireAnimState = {
+  active: false,
+  autoOpened: false,
+  phase: 'idle',
+  displaySlots: null,
+  deltaMap: null,
+  noteText: '',
+  switchTimer: null,
+  closeTimer: null
+};
+
 function getNormalizedBagSlots() {
   const raw = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
     ? window.ActionEngine.state.bag : [];
@@ -925,6 +937,143 @@ function getNormalizedBagSlots() {
   return slots;
 }
 
+function captureNormalizedBagSlots() {
+  return getNormalizedBagSlots().map(s => ({ id: s.id, count: s.count }));
+}
+window.captureNormalizedBagSlots = captureNormalizedBagSlots;
+
+function computeBagAcquireDiff(beforeSlots, afterSlots) {
+  const beforeMap = Object.create(null);
+  const afterMap = Object.create(null);
+  (Array.isArray(beforeSlots) ? beforeSlots : []).forEach(s => {
+    if (s && s.id && Number(s.count) > 0) {
+      beforeMap[s.id] = (beforeMap[s.id] || 0) + Math.floor(Number(s.count));
+    }
+  });
+  (Array.isArray(afterSlots) ? afterSlots : []).forEach(s => {
+    if (s && s.id && Number(s.count) > 0) {
+      afterMap[s.id] = (afterMap[s.id] || 0) + Math.floor(Number(s.count));
+    }
+  });
+  const deltaMap = Object.create(null);
+  const gainedIds = [];
+  Object.keys(afterMap).forEach(id => {
+    const diff = (afterMap[id] || 0) - (beforeMap[id] || 0);
+    if (diff > 0) {
+      deltaMap[id] = diff;
+      gainedIds.push(id);
+    }
+  });
+  return { hasGain: gainedIds.length > 0, deltaMap, gainedIds };
+}
+
+function hasAnyOtherModalOpen(excludeId = 'modal-bag') {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+  const overlays = document.querySelectorAll('.modal-overlay');
+  for (let i = 0; i < overlays.length; i++) {
+    const el = overlays[i];
+    if (!el || el.id === excludeId) continue;
+    if (el.classList.contains('active') || el.style.display === 'flex') return true;
+  }
+  return false;
+}
+
+function clearBagAcquireTimers() {
+  if (bagAcquireAnimState.switchTimer) {
+    clearTimeout(bagAcquireAnimState.switchTimer);
+    bagAcquireAnimState.switchTimer = null;
+  }
+  if (bagAcquireAnimState.closeTimer) {
+    clearTimeout(bagAcquireAnimState.closeTimer);
+    bagAcquireAnimState.closeTimer = null;
+  }
+}
+
+function cancelBagAcquireModalAnimation(closeIfAuto = false) {
+  clearBagAcquireTimers();
+  const wasActive = bagAcquireAnimState.active;
+  const wasAutoOpened = bagAcquireAnimState.autoOpened;
+  bagAcquireAnimState.active = false;
+  bagAcquireAnimState.autoOpened = false;
+  bagAcquireAnimState.phase = 'idle';
+  bagAcquireAnimState.displaySlots = null;
+  bagAcquireAnimState.deltaMap = null;
+  bagAcquireAnimState.noteText = '';
+
+  const noteEl = (typeof document !== 'undefined') ? document.getElementById('bag-auto-note') : null;
+  if (noteEl) {
+    noteEl.style.display = 'none';
+    noteEl.innerText = '';
+  }
+
+  if (closeIfAuto && wasAutoOpened && isModalVisibleById('modal-bag')) {
+    closeModal('modal-bag');
+  } else if (wasActive && isModalVisibleById('modal-bag')) {
+    renderRobotBagModal();
+  }
+}
+window.cancelBagAcquireModalAnimation = cancelBagAcquireModalAnimation;
+
+function playBagAcquireModalAnimation(beforeSlots, afterSlots, opts = {}) {
+  const diff = computeBagAcquireDiff(beforeSlots, afterSlots);
+  if (!diff.hasGain) return false;
+  if (hasAnyOtherModalOpen('modal-bag')) return false;
+
+  const alreadyOpenManually = isModalVisibleById('modal-bag') && !bagAcquireAnimState.autoOpened;
+  clearBagAcquireTimers();
+
+  const switchDelayMs = Math.max(150, Number(opts && opts.switchDelayMs) || 700);
+  const autoCloseMs = Math.max(switchDelayMs + 800, Number(opts && opts.autoCloseMs) || 3000);
+  const isFishingRodCraft = Boolean(opts && opts.craftedItemId === 'fishing_rod');
+
+  const beforeNote = isFishingRodCraft
+    ? '🎒 素材が揃いました…'
+    : '🎒 アイテムを入手しました…';
+  const afterNote = alreadyOpenManually
+    ? (isFishingRodCraft ? '🎣 釣り竿が完成しました！' : '✨ 新しいアイテムが入りました！')
+    : (isFishingRodCraft ? '🎣 釣り竿が完成しました！（まもなく自動で閉じます）' : '⏱️ まもなく自動で閉じます');
+
+  const safeBefore = Array.isArray(beforeSlots)
+    ? beforeSlots.map(s => ({ id: String(s.id), count: Math.floor(Number(s.count) || 0) })).filter(s => s.id && s.count > 0)
+    : [];
+  const safeAfter = Array.isArray(afterSlots)
+    ? afterSlots.map(s => ({ id: String(s.id), count: Math.floor(Number(s.count) || 0) })).filter(s => s.id && s.count > 0)
+    : captureNormalizedBagSlots();
+
+  bagAcquireAnimState.active = true;
+  bagAcquireAnimState.autoOpened = !alreadyOpenManually;
+  bagAcquireAnimState.phase = 'before';
+  bagAcquireAnimState.displaySlots = safeBefore;
+  bagAcquireAnimState.deltaMap = null;
+  bagAcquireAnimState.noteText = beforeNote;
+
+  if (!alreadyOpenManually) {
+    closeFanMenu();
+    openModal('modal-bag');
+  } else {
+    renderRobotBagModal();
+  }
+
+  bagAcquireAnimState.switchTimer = setTimeout(() => {
+    bagAcquireAnimState.switchTimer = null;
+    if (!bagAcquireAnimState.active) return;
+    bagAcquireAnimState.phase = 'after';
+    bagAcquireAnimState.displaySlots = safeAfter;
+    bagAcquireAnimState.deltaMap = diff.deltaMap;
+    bagAcquireAnimState.noteText = afterNote;
+    renderRobotBagModal();
+  }, switchDelayMs);
+
+  bagAcquireAnimState.closeTimer = setTimeout(() => {
+    bagAcquireAnimState.closeTimer = null;
+    if (!bagAcquireAnimState.active) return;
+    cancelBagAcquireModalAnimation(!alreadyOpenManually);
+  }, autoCloseMs);
+
+  return true;
+}
+window.playBagAcquireModalAnimation = playBagAcquireModalAnimation;
+
 function getBagSlotCapacity() {
   if (window.ActionEngine && typeof window.ActionEngine.getBodyStats === 'function') {
     const bs = window.ActionEngine.getBodyStats();
@@ -933,23 +1082,40 @@ function getBagSlotCapacity() {
   return 10;
 }
 
-function renderBagGridInto(gridEl, audit = null) {
+function renderBagGridInto(gridEl, audit = null, animOpt = null) {
   if (!gridEl) return;
-  const slots = getNormalizedBagSlots();
+  const slots = (animOpt && Array.isArray(animOpt.slotsOverride))
+    ? animOpt.slotsOverride
+    : getNormalizedBagSlots();
+  const deltaMap = (animOpt && animOpt.deltaMap && typeof animOpt.deltaMap === 'object')
+    ? animOpt.deltaMap
+    : null;
   const cap = getBagSlotCapacity();
   const totalSlots = Math.max(10, Math.min(25, Math.max(cap, slots.length)));
+  const badgedDeltaIds = Object.create(null);
 
   gridEl.innerHTML = '';
   for (let i = 0; i < totalSlots; i++) {
     const slotEl = document.createElement('div');
     const entry = slots[i];
     const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
-    slotEl.className = 'bag-slot' + (entry ? ' filled' : '');
+    const gainDelta = (entry && deltaMap && Number(deltaMap[entry.id]) > 0) ? Math.floor(Number(deltaMap[entry.id])) : 0;
+    slotEl.className = 'bag-slot' + (entry ? ' filled' : '') + (gainDelta > 0 ? ' flash-active' : '');
     if (i >= cap && !entry) slotEl.style.opacity = '0.38';
     if (entry && info) {
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
       slotEl.title = `${info.label} ×${entry.count}`;
       if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'bag');
+      if (gainDelta > 0 && !badgedDeltaIds[entry.id]) {
+        badgedDeltaIds[entry.id] = true;
+        const hasExistingDelta = Boolean(slotEl.querySelector && slotEl.querySelector('.slot-audit-delta'));
+        if (!hasExistingDelta) {
+          const badge = document.createElement('span');
+          badge.className = 'slot-audit-delta plus';
+          badge.textContent = `+${gainDelta}`;
+          slotEl.appendChild(badge);
+        }
+      }
     }
     gridEl.appendChild(slotEl);
   }
@@ -957,11 +1123,26 @@ function renderBagGridInto(gridEl, audit = null) {
 
 function renderRobotBagModal() {
   const audit = renderTransferAuditBar('modal-bag', 'audit-bar-bag', 'bag', null);
-  const slots = getNormalizedBagSlots();
+  const animActive = Boolean(bagAcquireAnimState.active && Array.isArray(bagAcquireAnimState.displaySlots));
+  const slots = animActive ? bagAcquireAnimState.displaySlots : getNormalizedBagSlots();
   const cap = getBagSlotCapacity();
   const cntEl = document.getElementById('bag-modal-count');
   if (cntEl) cntEl.innerText = `${slots.length} / ${cap}枠`;
-  renderBagGridInto(document.getElementById('bag-modal-grid'), audit);
+  const noteEl = document.getElementById('bag-auto-note');
+  if (noteEl) {
+    if (animActive && bagAcquireAnimState.noteText) {
+      noteEl.innerText = bagAcquireAnimState.noteText;
+      noteEl.style.display = 'block';
+    } else {
+      noteEl.style.display = 'none';
+      noteEl.innerText = '';
+    }
+  }
+  renderBagGridInto(
+    document.getElementById('bag-modal-grid'),
+    animActive ? null : audit,
+    animActive ? { slotsOverride: slots, deltaMap: bagAcquireAnimState.deltaMap } : null
+  );
 }
 
 function formatShortExchangeLabel(name) {
@@ -1079,6 +1260,7 @@ window.syncRobotBagUI = syncRobotBagUI;
 
 function openRobotBagModal() {
   closeFanMenu();
+  cancelBagAcquireModalAnimation(false);
   renderRobotBagModal();
   openModal('modal-bag');
 }
@@ -1277,6 +1459,7 @@ function openModal(id) {
 
 function closeModal(id) {
   if (id === 'modal-chest') clearChestAutoCloseTimer();
+  if (id === 'modal-bag') cancelBagAcquireModalAnimation(false);
   if (id === 'modal-exchange') clearExchangeFlash();
   if (id === 'modal-storage') clearStorageFlash();
   if (typeof activePointers !== 'undefined') activePointers.clear();

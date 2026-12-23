@@ -136,6 +136,9 @@
     if (typeof window.cancelGaugeRecoveryAnimation === 'function') {
       window.cancelGaugeRecoveryAnimation();
     }
+    if (typeof window.cancelBagAcquireModalAnimation === 'function') {
+      window.cancelBagAcquireModalAnimation(true);
+    }
     if (typeof window.setDeferRangeVisual === 'function') {
       window.setDeferRangeVisual(false);
     }
@@ -286,6 +289,7 @@
     if (typeof window.cancelGaugeRecoveryAnimation === 'function') window.cancelGaugeRecoveryAnimation();
     if (typeof window.hideRobotSpeechBubble === 'function') window.hideRobotSpeechBubble();
     if (typeof window.closeChestModal === 'function') window.closeChestModal();
+    if (typeof window.cancelBagAcquireModalAnimation === 'function') window.cancelBagAcquireModalAnimation(true);
 
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;
@@ -805,9 +809,15 @@
       : Object.assign({ action: 'move', dir: '前', n: 1, target: 'なし', emotion: 'normal', thought: '……' }, decInput || {});
 
     const AE = window.ActionEngine;
+    const beforeBagSlots = (typeof window.captureNormalizedBagSlots === 'function')
+      ? window.captureNormalizedBagSlots()
+      : null;
     const actionRes = AE
       ? AE.executeAction({ action: dec.action, dir: dec.dir, n: dec.n, target: dec.target, lifeObj: life })
       : { ok: true, actionLabel: `🔄 ${dec.action}`, physicalResult: `${dec.action}を実行した` };
+    const afterBagSlots = (typeof window.captureNormalizedBagSlots === 'function')
+      ? window.captureNormalizedBagSlots()
+      : null;
 
     const isZeroTurn = Boolean(actionRes && actionRes.isZeroTurnRecovery);
     if (!isZeroTurn) {
@@ -869,6 +879,14 @@
       }
       if (actionRes && actionRes.openChestAutoModal && typeof window.openChestModal === 'function') {
         window.openChestModal(actionRes.openChestAutoModal, { autoCloseMs: 3000 });
+      }
+      if (actionRes && actionRes.ok && !actionRes.gameOver && !actionRes.openChestAutoModal
+          && dec.action !== 'drink' && dec.action !== 'rest'
+          && beforeBagSlots && afterBagSlots
+          && typeof window.playBagAcquireModalAnimation === 'function') {
+        window.playBagAcquireModalAnimation(beforeBagSlots, afterBagSlots, {
+          craftedItemId: actionRes.craftedItemId || ''
+        });
       }
       if (actionRes && actionRes.flashExchangeKey && typeof window.triggerExchangeFlash === 'function') {
         window.triggerExchangeFlash(actionRes.flashExchangeKey, 3000);
@@ -1146,6 +1164,9 @@
 
   async function runTurn() {
     if (isTurnBusy || stageClearTimerId) return;
+    if (typeof window.cancelBagAcquireModalAnimation === 'function') {
+      window.cancelBagAcquireModalAnimation(true);
+    }
     if (!ST.commEnabled) {
       cancelPendingTurnStages();
       resetRobotMotionOnStop();
