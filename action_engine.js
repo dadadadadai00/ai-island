@@ -1111,6 +1111,57 @@
     AE.state.sakuraBloomRecoverDays[key] = Math.max(1, Math.floor(Number(today) || 1));
   }
 
+  function normalizeNatureReachFailed(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    Object.keys(raw).forEach(k => {
+      if (raw[k]) out[String(k)] = true;
+    });
+    return out;
+  }
+
+  function isNatureReachFailed(obj) {
+    if (!obj || !AE.state) return false;
+    const map = (AE.state.natureReachFailed && typeof AE.state.natureReachFailed === 'object')
+      ? AE.state.natureReachFailed
+      : {};
+    const key = String(obj.id || obj.typeId || '');
+    return Boolean(key && map[key]);
+  }
+
+  function markNatureReachFailed(obj) {
+    if (!obj || !AE.state) return;
+    if (!AE.state.natureReachFailed || typeof AE.state.natureReachFailed !== 'object') {
+      AE.state.natureReachFailed = {};
+    }
+    const key = String(obj.id || obj.typeId || '');
+    if (key) AE.state.natureReachFailed[key] = true;
+  }
+
+  function getHarvestRequiredToolIds(harv) {
+    if (!harv || typeof harv !== 'object') return [];
+    if (Array.isArray(harv.requiredItemIds) && harv.requiredItemIds.length > 0) {
+      return harv.requiredItemIds;
+    }
+    return harv.requiredItemId ? [harv.requiredItemId] : [];
+  }
+
+  function hasHarvestRequiredTool(spec) {
+    const harv = spec && spec.harvest;
+    const reqToolIds = getHarvestRequiredToolIds(harv);
+    if (!reqToolIds.length) return true;
+    return reqToolIds.some(id => countBagItem(id) > 0);
+  }
+
+  function isNatureReachFailedKnownWithoutTool(obj, spec) {
+    if (!obj || !spec || !spec.harvest) return false;
+    const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
+    if (stk <= 0) return false;
+    const reqToolIds = getHarvestRequiredToolIds(spec.harvest);
+    if (!reqToolIds.length) return false;
+    return isNatureReachFailed(obj) && !hasHarvestRequiredTool(spec);
+  }
+
   // 自然物向けの共通視線判定（高さ2以上の木は対象自身の幹を自己遮蔽せず、上段も見上げられる）
   function hasLineOfSightToNature(pos, eyeY, obj, stats) {
     const VW = window.VoxelWorld;
@@ -1624,13 +1675,12 @@
           physicalResult: `${lbl}を見上げて確かめたが、まだ実がなっていなかった`
         };
       }
-      const reqToolIds = (Array.isArray(harv.requiredItemIds) && harv.requiredItemIds.length > 0)
-        ? harv.requiredItemIds
-        : (harv.requiredItemId ? [harv.requiredItemId] : []);
+      const reqToolIds = getHarvestRequiredToolIds(harv);
       const usedToolId = reqToolIds.length > 0
         ? (reqToolIds.find(id => countBagItem(id) > 0) || '')
         : '';
       if (reqToolIds.length > 0 && !usedToolId) {
+        markNatureReachFailed(chosenObj);
         saveState();
         return {
           ok: false,
@@ -2325,7 +2375,8 @@
         caught: 0,
         attempts: 0
       },
-      sakuraBloomRecoverDays: {}
+      sakuraBloomRecoverDays: {},
+      natureReachFailed: {}
     };
   }
 
@@ -2460,6 +2511,7 @@
       AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(saved.firstSuccessReactions);
       AE.state.fishingDaily = normalizeFishingDaily(saved.fishingDaily, getCurrentGameDaySafe());
       AE.state.sakuraBloomRecoverDays = normalizeSakuraBloomRecoverDays(saved.sakuraBloomRecoverDays);
+      AE.state.natureReachFailed = normalizeNatureReachFailed(saved.natureReachFailed);
     } else {
       AE.state = base;
     }
@@ -4336,6 +4388,17 @@
               `⑤${makeRestOrAlt(false, false)}`
             ]
           });
+        } else if (isNatureReachFailedKnownWithoutTool(nat, nSpec)) {
+          sets.push({
+            subject: `${nRel}の${nLbl}（そのままでは手が届かなかった）`,
+            options: [
+              '①別の場所へ移動する(move)',
+              '②まわりを見わたす(posture / target:観察)',
+              diggableRel ? `③周囲の土を掘る(dig / 例:dir:${diggableRel})` : '③その場に座ってくつろぐ(posture / target:座り)',
+              `④${nLbl}にもう一度手を伸ばしてみる(interact / dir:${nRel} / target:${nLbl})`,
+              `⑤${makeRestOrAlt(false, false)}`
+            ]
+          });
         } else {
           const actLabel = (nSpec.observe && nSpec.observe.dropItemId)
             ? `①${nLbl}の幹を調べる(interact / dir:${nRel} / target:${nLbl})`
@@ -5145,7 +5208,10 @@
           const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
           const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
           const fruitTag = stk > 0 ? `実が${stk}個見える・` : '実なし・';
-          hint = `${hTag}${fruitTag}interactで調べられる`;
+          const tailTag = isNatureReachFailedKnownWithoutTool(obj, spec)
+            ? 'そのままでは手が届かなかった'
+            : 'interactで調べられる';
+          hint = `${hTag}${fruitTag}${tailTag}`;
         } else if (spec && spec.observe) {
           const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
           hint = `${hTag}interactで幹を調べられる`;
@@ -11045,6 +11111,7 @@
     AE.state.isResting = false;
     AE.state.lastAiMovePlan = null;
     AE.state.lastTransferAudit = null;
+    AE.state.natureReachFailed = {};
     saveState();
     return AE.state.stage;
   }
@@ -11195,11 +11262,14 @@
         const nat0 = adjNature8[0];
         const nat0Spec = (typeof VW.getNatureSpec === 'function') ? (VW.getNatureSpec(nat0) || {}) : {};
         const isEmptyFruitTree = Boolean(nat0Spec.harvest && Math.max(0, Math.floor(Number(nat0.stockCount) || 0)) <= 0);
+        const isReachFailedNoTool = isNatureReachFailedKnownWithoutTool(nat0, nat0Spec);
         canInteract = true;
         interactDetail = isEmptyFruitTree
           ? `${VW.formatNatureLabel(nat0, true)}の確認可（いまは実なし）`
-          : `${VW.formatNatureLabel(nat0, true)}の観察・採取可`;
-        interactImp = !isEmptyFruitTree;
+          : (isReachFailedNoTool
+            ? `${VW.formatNatureLabel(nat0, true)}の確認可（そのままでは届かなかった）`
+            : `${VW.formatNatureLabel(nat0, true)}の観察・採取可`);
+        interactImp = !isEmptyFruitTree && !isReachFailedNoTool;
       } else if (canFishAtPos(pos)) {
         canInteract = true;
         interactDetail = '海辺で魚釣り可';
