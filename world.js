@@ -5223,26 +5223,46 @@ function runDebugManualCommand(cmd) {
   const hasSteps = Boolean(res && Array.isArray(res.stepPath) && res.stepPath.length > 0);
   const isPointMotion = Boolean(res && (res.motionHint === 'point' || res.pointDiscovery));
   const isLookFarMotion = Boolean(res && res.motionHint === 'look_far');
+  const isFirstJoy = Boolean(res && (res.firstSuccessReaction || res.motionHint === 'joy'));
+  const isPlayMotion = Boolean(res && res.motionHint === 'play');
+  const resolvedManualEmo = isFirstJoy
+    ? 'joy'
+    : (isPlayMotion ? 'fun' : (isLookFarMotion ? 'look_far' : 'normal'));
   if (hasSteps) deferRangeVisualUntilArrival = true;
   rebuildTerrainAndItems();
   if (hasSteps && typeof window.playRobotTurnMotion === 'function') {
     window.playRobotTurnMotion({
       stepPath: res.stepPath,
-      finalEmotion: isLookFarMotion ? 'look_far' : 'normal',
+      finalEmotion: resolvedManualEmo,
       motionHint: res.motionHint || 'normal',
       pointDiscovery: res.pointDiscovery || null,
-      holdMs: 1200
+      holdMs: isFirstJoy ? 2400 : 1200
     });
   } else {
     deferRangeVisualUntilArrival = false;
     syncRobot3DPosition(true);
     if (isPointMotion) {
-      window.triggerRobotArmPoint(2400);
+      if (isFirstJoy && typeof window.playRobotTurnMotion === 'function') {
+        window.playRobotTurnMotion({
+          stepPath: [],
+          finalEmotion: 'joy',
+          motionHint: res.motionHint || 'point',
+          pointDiscovery: res.pointDiscovery || null,
+          holdMs: 2600
+        });
+      } else {
+        window.triggerRobotArmPoint(2400);
+      }
       if (res.pointDiscovery && typeof showRobotSpeechBubble === 'function') {
         showRobotSpeechBubble(`✨ ${res.pointDiscovery.discoverWord} ${res.pointDiscovery.label}`, 2600);
       }
-    } else if (isLookFarMotion && typeof window.playRobotTurnMotion === 'function') {
-      window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'look_far', motionHint: 'look_far', holdMs: 2200 });
+    } else if (typeof window.playRobotTurnMotion === 'function') {
+      window.playRobotTurnMotion({
+        stepPath: [],
+        finalEmotion: resolvedManualEmo,
+        motionHint: res.motionHint || resolvedManualEmo,
+        holdMs: isFirstJoy ? 2400 : ((isPlayMotion || isLookFarMotion) ? 2200 : 1200)
+      });
     }
     updateReachableRangeVisual(true, true);
   }

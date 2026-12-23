@@ -878,10 +878,12 @@
       memo = `${lbl}の中では複数種類や「すべて」、抱えた空の宝箱を預けたり取り出したりできる`;
       desc = `${lbl}の中を調べてルールを覚えた！（placeで持ち物や空の宝箱を預け入れ、interact/target:取り出すで取り出せる）`;
     }
+    const firstRule = consumeFirstSuccessReaction('rule', `bld:${bld.id}`);
     return {
       ok: true,
       fulfillmentGain: 0,
-      motionHint: 'joy',
+      firstSuccessReaction: firstRule,
+      motionHint: firstRule ? 'joy' : 'look',
       learnedFacilityRule: AE.state.justLearnedFacility,
       importantMemo: memo,
       outcomeMemo: `成功：${lbl}のルールを覚えた`,
@@ -1199,10 +1201,12 @@
       const itemLabel = formatItemName(sa.itemId, true);
       const itemShort = formatItemName(sa.itemId, false);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      const firstRule = consumeFirstSuccessReaction('rule', `nature_search:${obj.typeId}`);
       saveState();
       return {
         ok: true,
-        motionHint: 'pickup',
+        firstSuccessReaction: firstRule,
+        motionHint: firstRule ? 'joy' : 'pickup',
         importantMemo: `${lbl}の周囲の地面を調べると${itemShort}が見つかることがある`,
         outcomeMemo: `成功：${groundLabel}で${itemLabel}を見つけた`,
         actionLabel: `✨ ${groundLabel}で${itemLabel}を見つけた！`,
@@ -1297,12 +1301,14 @@
       const blooming = spec.observe.bloomMonths.includes(cal.month);
       if (blooming) {
         const rec = spec.observe.recovery || { energy: 50, fulfillment: 50 };
+        const firstRule = consumeFirstSuccessReaction('rule', 'nature_sakura_bloom');
         saveState();
         return {
           ok: true,
           energyGain: Number(rec.energy) || 50,
           fulfillmentGain: Number(rec.fulfillment) || 50,
-          motionHint: 'joy',
+          firstSuccessReaction: firstRule,
+          motionHint: firstRule ? 'joy' : 'look_far',
           importantMemo: `春の${lbl}を観察すると元気と充実が大きく回復する`,
           outcomeMemo: `成功：満開の${lbl}を観察した`,
           actionLabel: `🌸 ${lbl}を観察した（元気・充実+${Number(rec.energy) || 50}）`,
@@ -1335,10 +1341,12 @@
       chosenObj.lastObserveDropDay = today;
       const grant = grantNatureItemToRobot(dropId, pos, 1);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      const firstRule = consumeFirstSuccessReaction('rule', `nature_observe:${chosenObj.typeId}`);
       saveState();
       return {
         ok: true,
-        motionHint: 'pickup',
+        firstSuccessReaction: firstRule,
+        motionHint: firstRule ? 'joy' : 'pickup',
         importantMemo: `${lbl}を観察すると${itemShort}が手に入る`,
         outcomeMemo: `成功：${lbl}から${itemLabel}を得た`,
         actionLabel: `🌲 ${lbl}から${itemLabel}を手に入れた！`,
@@ -1376,10 +1384,14 @@
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
       const toolNote = harv.requiredItemId ? `${formatItemName(harv.requiredItemId, false)}を使って` : '';
       const remNote = chosenObj.stockCount > 0 ? `（木に残り${chosenObj.stockCount}個）` : '';
+      const firstToolUse = harv.requiredItemId ? consumeFirstSuccessReaction('itemUse', harv.requiredItemId) : false;
+      const firstHarvestRule = consumeFirstSuccessReaction('rule', `nature_harvest:${chosenObj.typeId}`);
+      const firstJoy = firstToolUse || firstHarvestRule;
       saveState();
       return {
         ok: true,
-        motionHint: 'pickup',
+        firstSuccessReaction: firstJoy,
+        motionHint: firstJoy ? 'joy' : 'pickup',
         importantMemo: harv.requiredItemId
           ? `${formatItemName(harv.requiredItemId, false)}を持って${lbl}を調べると${itemShort}を採れる`
           : `${lbl}を調べると${itemShort}を収穫できる`,
@@ -2037,8 +2049,63 @@
       isResting: false,
       exchangeSoilDeposited: 0,
       lastAiMovePlan: null,
-      lastTransferAudit: null
+      lastTransferAudit: null,
+      firstSuccessReactions: {
+        climb: false,
+        discovery: {},
+        rule: {},
+        itemUse: {}
+      }
     };
+  }
+
+  function normalizeFirstSuccessReactions(raw) {
+    const out = { climb: false, discovery: {}, rule: {}, itemUse: {} };
+    if (!raw || typeof raw !== 'object') return out;
+    out.climb = Boolean(raw.climb);
+    ['discovery', 'rule', 'itemUse'].forEach(cat => {
+      if (raw[cat] && typeof raw[cat] === 'object') {
+        Object.keys(raw[cat]).forEach(k => {
+          if (raw[cat][k]) out[cat][String(k)] = true;
+        });
+      }
+    });
+    return out;
+  }
+
+  function ensureFirstSuccessReactions() {
+    if (!AE.state) return normalizeFirstSuccessReactions(null);
+    if (!AE.state.firstSuccessReactions || typeof AE.state.firstSuccessReactions !== 'object') {
+      AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(null);
+    } else {
+      AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(AE.state.firstSuccessReactions);
+    }
+    return AE.state.firstSuccessReactions;
+  }
+
+  function hasFirstSuccessReaction(category, key = '') {
+    const rec = ensureFirstSuccessReactions();
+    if (category === 'climb') return Boolean(rec.climb);
+    if (!['discovery', 'rule', 'itemUse'].includes(category)) return false;
+    const normKey = String(key || '').trim();
+    if (!normKey) return false;
+    return Boolean(rec[category] && rec[category][normKey]);
+  }
+
+  function consumeFirstSuccessReaction(category, key = '') {
+    const rec = ensureFirstSuccessReactions();
+    if (category === 'climb') {
+      if (rec.climb) return false;
+      rec.climb = true;
+      return true;
+    }
+    if (!['discovery', 'rule', 'itemUse'].includes(category)) return false;
+    const normKey = String(key || '').trim();
+    if (!normKey) return false;
+    if (!rec[category] || typeof rec[category] !== 'object') rec[category] = {};
+    if (rec[category][normKey]) return false;
+    rec[category][normKey] = true;
+    return true;
   }
 
   AE.state = createDefaultActionState();
@@ -2120,6 +2187,7 @@
       AE.state.isResting = Boolean(saved.isResting);
       AE.state.lastAiMovePlan = null;
       AE.state.lastTransferAudit = null;
+      AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(saved.firstSuccessReactions);
     } else {
       AE.state = base;
     }
@@ -6836,11 +6904,13 @@
       const pickedTargetCode = picked.code ? `[${picked.code}]` : picked.label;
       setCurrentGoal(incomingGoal || `${picked.label}を調べる`, pickedTargetCode);
 
+      const firstDiscovery = consumeFirstSuccessReaction('discovery', picked.key || picked.kindKey || picked.id);
       scanVisibleVoxelsToMemory(pos, stats);
       saveState();
 
       return {
         ok: true, fulfillmentGain: 0, motionHint: 'point',
+        firstSuccessReaction: firstDiscovery,
         pointDiscovery: {
           key: picked.key,
           kind: picked.kind,
@@ -6931,10 +7001,13 @@
     }
     recordSpringSpatialMemory(nearSpring, 'fill');
     if (['spring', 'drink'].includes(normalizeGoalKey(AE.state.currentGoalTarget))) clearCurrentGoal();
+    const firstItemUse = consumeFirstSuccessReaction('itemUse', 'empty_water_bottle');
     saveState();
     const qtyNote = filled > 1 ? `×${filled}` : '';
     return {
-      ok: true, fulfillmentGain: 0, motionHint: 'pickup',
+      ok: true, fulfillmentGain: 0,
+      firstSuccessReaction: firstItemUse,
+      motionHint: firstItemUse ? 'joy' : 'pickup',
       importantMemo: '湧き水で空の水ボトルに水を入れて水ボトルへ戻せる',
       outcomeMemo: `成功：空の水ボトルに水を入れた${qtyNote}`,
       actionLabel: `💧 空の水ボトルに水を入れた${qtyNote}`,
@@ -7347,6 +7420,7 @@
         });
       }
       if (normalizeGoalKey(AE.state.currentGoalTarget) === 'bld:exchange') clearCurrentGoal();
+      const firstExchange = consumeFirstSuccessReaction('rule', 'exchange:spring_item');
       saveState();
       recordTransferAudit({
         containerType: 'exchange', containerId: ex.id, containerName: ex.name || '交換所',
@@ -7357,7 +7431,9 @@
       });
       const dropNote = dropped > 0 ? '（持ち物がいっぱいのため交換所の外に置いた）' : '';
       return {
-        ok: true, fulfillmentGain: 0, motionHint: 'joy',
+        ok: true, fulfillmentGain: 0,
+        firstSuccessReaction: firstExchange,
+        motionHint: firstExchange ? 'joy' : 'pickup',
         flashExchangeKey: 'spring',
         importantMemo: exchangeMemo,
         outcomeMemo: '成功：交換所で宝石を湧き水と交換した',
@@ -7422,6 +7498,7 @@
           });
         }
         if (normalizeGoalKey(AE.state.currentGoalTarget) === 'bld:exchange') clearCurrentGoal();
+        const firstExchange = consumeFirstSuccessReaction('rule', `exchange:${chosenId}`);
         saveState();
         recordTransferAudit({
           containerType: 'exchange', containerId: ex.id, containerName: ex.name || '交換所',
@@ -7433,7 +7510,9 @@
         const itemName = formatItemName(chosenId, false);
         const dropNote = dropped > 0 ? `（持ち物に入りきらない${dropped}個は交換所の外に置いた）` : '';
         return {
-          ok: true, fulfillmentGain: 0, motionHint: 'joy',
+          ok: true, fulfillmentGain: 0,
+          firstSuccessReaction: firstExchange,
+          motionHint: firstExchange ? 'joy' : 'pickup',
           flashExchangeKey: chosenId === 'water_bottle' ? 'water' : 'onigiri',
           importantMemo: exchangeMemo,
           outcomeMemo: `成功：交換所で土を使って${itemName}×${actualItemCount}を手に入れた`,
@@ -7652,12 +7731,18 @@
     const restNote = restLoot.length > 0 ? `（蓋は閉じた・箱の残り:${getChestLootSummaryJa(chest, false)}）` : '（宝箱は空になり蓋が閉じた）';
     const ptNote = (CONST.EXP_AND_SCORE_ENABLED && totalGemPoints > 0) ? `（宝石価値 +${totalGemPoints}点 / 合計${AE.state.gemScore}点）` : '';
 
+    const firstChestLoot = tookInitialTreasure
+      ? consumeFirstSuccessReaction('rule', `chest_loot:${chest.id || 'default'}`)
+      : false;
+    if (firstChestLoot) saveState();
+
     return {
       ok: true,
       fulfillmentGain: 0,
       noExpGain: true,
       gemPointsGain: CONST.EXP_AND_SCORE_ENABLED ? totalGemPoints : 0,
-      motionHint: tookInitialTreasure ? 'joy' : 'pickup',
+      firstSuccessReaction: firstChestLoot,
+      motionHint: firstChestLoot ? 'joy' : 'pickup',
       openChestAutoModal: chest.id || 'chest_ground_1',
       importantMemo: tookInitialTreasure ? `宝箱から${summaryTxt}を取り出して持ち物に入れた${ptNote}` : '',
       outcomeMemo: tookInitialTreasure ? `成功：宝箱から${summaryTxt}を取り出した${ptNote}` : '',
@@ -7821,9 +7906,12 @@
       VW.set(signPos.x, signPos.y, signPos.z, B.AIR);
       AE.state.signRead = true;
       removeSpatialPlace('sign:tutorial');
+      const firstSign = consumeFirstSuccessReaction('rule', 'sign:tutorial');
       saveState();
       return {
-        ok: true, fulfillmentGain: 0, motionHint: 'look',
+        ok: true, fulfillmentGain: 0,
+        firstSuccessReaction: firstSign,
+        motionHint: firstSign ? 'joy' : 'look',
         importantMemo: '木の板の内容：外で掘った土を交換所へ持ち込むとおにぎりや水と交換でき、持ち物は保管庫に預けられる',
         outcomeMemo: '成功：木の板の文字を読んで島の仕組みを知った',
         actionLabel: '🪧 木の板の文字を読んだ（板は消えた）',
@@ -8573,7 +8661,7 @@
           let curX = pos.x, curY = pos.y, curZ = pos.z;
           let curPosture = startPosture;
           let moved = 0, fallDamageTotal = 0, rawFallDamageTotal = 0, lastKind = 'walk';
-          let didSplashDive = false, didEnterSea = false, didLandFromWater = false, landedRoof = false;
+          let didSplashDive = false, didEnterSea = false, didLandFromWater = false, landedRoof = false, didScrambleClimb = false;
           let enteredBuilding = null, enteredBuildingClimb = false, exitedBuilding = null;
           const stepPath = [];
 
@@ -8610,6 +8698,7 @@
               rawFallDamageTotal += computeFallDamageRaw(-(ev.diffSub || 0), stats);
               fallDamageTotal += computeFallDamage(-(ev.diffSub || 0), stats);
             }
+            if (ev.stepKind === 'scramble_climb') didScrambleClimb = true;
 
             curX = nx; curY = ev.destY; curZ = nz; curPosture = ev.nextPosture;
             lastKind = ev.stepKind;
@@ -8664,6 +8753,9 @@
           if (changeNotices.length > 0 && moveGoal.fromMemory) clearCurrentGoal();
           const chestDiscovered = checkChestDiscoveryAt({ x: curX, y: curY, z: curZ });
           const balloonDiscovered = checkBalloonDiscoveryInSight({ x: curX, y: curY, z: curZ }, stats);
+          const firstClimb = (!AE.state.inWater && !AE.state.carriedChest && !enteredBuilding && didScrambleClimb)
+            ? consumeFirstSuccessReaction('climb')
+            : false;
           saveState();
 
           const dmgText = fallDamageTotal > 0 ? '（衝撃で少し痛かった）' : '';
@@ -8704,7 +8796,8 @@
           return {
             ok: true, moved: true, moveSteps: moved, stepPath,
             fallDamage: fallDamageTotal, rawFallDamage: rawFallDamageTotal, fulfillmentGain: 0,
-            motionHint: AE.state.inWater ? 'swim' : (AE.state.carriedChest ? 'carry' : (enteredBuilding ? 'normal' : lastKind)),
+            firstSuccessReaction: firstClimb,
+            motionHint: AE.state.inWater ? 'swim' : (AE.state.carriedChest ? 'carry' : (enteredBuilding ? 'normal' : (firstClimb ? 'joy' : (lastKind === 'scramble_climb' ? 'normal' : lastKind)))),
             chestDiscovered,
             balloonDiscovered,
             importantMemo,
@@ -8738,7 +8831,7 @@
       let curX = pos.x, curY = pos.y, curZ = pos.z;
       let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
       let moved = 0, fallDamageTotal = 0, rawFallDamageTotal = 0, stopReason = '', lastKind = 'walk';
-      let didSplashDive = false, didEnterSea = false, didLandFromWater = false, landedRoof = false;
+      let didSplashDive = false, didEnterSea = false, didLandFromWater = false, landedRoof = false, didScrambleClimb = false;
       let enteredBuilding = null, enteredBuildingClimb = false, exitedBuilding = null;
       let stoppedBeforeBalloon = false;
       let hasDescended = false;
@@ -8802,6 +8895,7 @@
         fallDamageTotal += stepRes.actualDamage;
 
         if ((ev.diffSub || 0) < 0) hasDescended = true;
+        if (ev.stepKind === 'scramble_climb') didScrambleClimb = true;
 
         curX = nx; curY = ev.destY; curZ = nz; curPosture = ev.nextPosture;
         lastKind = ev.stepKind;
@@ -8855,6 +8949,9 @@
         const changeNotices = reconcileSpatialMemoryInSight({ x: curX, y: curY, z: curZ }, stats);
         const chestDiscovered = checkChestDiscoveryAt({ x: curX, y: curY, z: curZ });
         const balloonDiscovered = checkBalloonDiscoveryInSight({ x: curX, y: curY, z: curZ }, stats);
+        const firstClimb = (!AE.state.inWater && !AE.state.carriedChest && !enteredBuilding && didScrambleClimb)
+          ? consumeFirstSuccessReaction('climb')
+          : false;
         saveState();
 
         const dmgText = fallDamageTotal > 0 ? '（衝撃で少し痛かった）' : '';
@@ -8900,7 +8997,8 @@
         return {
           ok: true, moved: true, moveSteps: moved, stepPath,
           fallDamage: fallDamageTotal, rawFallDamage: rawFallDamageTotal, fulfillmentGain: 0,
-          motionHint: AE.state.inWater ? 'swim' : (AE.state.carriedChest ? 'carry' : (enteredBuilding ? 'normal' : lastKind)),
+          firstSuccessReaction: firstClimb,
+          motionHint: AE.state.inWater ? 'swim' : (AE.state.carriedChest ? 'carry' : (enteredBuilding ? 'normal' : (firstClimb ? 'joy' : (lastKind === 'scramble_climb' ? 'normal' : lastKind)))),
           chestDiscovered,
           balloonDiscovered,
           importantMemo,
@@ -9231,9 +9329,14 @@
       if (overheadDmg > 0) notes.push('上から土をかぶって痛かった');
 
       const totalGems = gemsBagged + gemsDropped;
+      const firstGemDig = (totalDigDamage <= 0 && totalGems > 0)
+        ? consumeFirstSuccessReaction('rule', 'dig_gem')
+        : false;
+      if (firstGemDig) saveState();
       return {
         ok: true, moved: digDropSub > 0, stepPath, fallDamage: totalDigDamage, fulfillmentGain: 0,
-        motionHint: totalDigDamage > 0 ? 'struggle' : (totalGems > 0 ? 'joy' : 'dig'),
+        firstSuccessReaction: firstGemDig,
+        motionHint: totalDigDamage > 0 ? 'struggle' : (firstGemDig ? 'joy' : 'dig'),
         actionLabel: `${totalGems > 0 ? '💎' : '✋'} ${modeLabel}を掘った`,
         physicalResult: `${modeLabel}を素手で掘った。${notes.join('、') || '少し削れた'}`
       };
@@ -9599,9 +9702,12 @@
         removeBagItem('spring_item', 1);
         VW.set(tx, floorY, tz, B.SPRING);
         recordSpringSpatialMemory({ x: tx, y: floorY, z: tz }, 'place');
+        const firstItemUse = consumeFirstSuccessReaction('itemUse', 'spring_item');
         saveState();
         return {
-          ok: true, fulfillmentGain: 0, motionHint: 'joy',
+          ok: true, fulfillmentGain: 0,
+          firstSuccessReaction: firstItemUse,
+          motionHint: firstItemUse ? 'joy' : 'place',
           importantMemo: '湧き水のもとを置くと同じ高さの周囲8方向から水分+50回復・空の水ボトル補充・素手休憩ができる',
           outcomeMemo: '成功：湧き水を設置した',
           actionLabel: `⛲ ${useDir.rel}に湧き水を設置した`,
@@ -10070,12 +10176,15 @@
         const itemName = formatItemName(id, false);
         const fruit = isFruitItem(id);
         const icon = id === 'apple' ? '🍎' : (id === 'coconut' ? '🥥' : '🍙');
+        const firstItemUse = consumeFirstSuccessReaction('itemUse', id);
+        if (firstItemUse) saveState();
         if (fruit) {
           const rec = CONST.FRUIT_RECOVERY;
           return {
             ok: true, isZeroTurnRecovery: true,
             healthGain: rec, thirstGain: rec, hungerGain: rec, energyGain: rec, fulfillmentGain: rec,
-            motionHint: 'eat',
+            firstSuccessReaction: firstItemUse,
+            motionHint: firstItemUse ? 'joy' : 'eat',
             importantMemo: `${itemName}を食べると体力・水分・満腹度・元気・充実が大きく回復する`,
             actionLabel: fromDrop
               ? `${icon} 足元の${itemName}を食べた（0ターン・5ゲージ+${rec}）`
@@ -10087,7 +10196,9 @@
         }
         return {
           ok: true, isZeroTurnRecovery: true,
-          hungerGain: CONST.ONIGIRI_RECOVERY, healthGain: 0, fulfillmentGain: 0, motionHint: 'eat',
+          hungerGain: CONST.ONIGIRI_RECOVERY, healthGain: 0, fulfillmentGain: 0,
+          firstSuccessReaction: firstItemUse,
+          motionHint: firstItemUse ? 'joy' : 'eat',
           importantMemo: `${itemName}を食べると満腹度が回復する`,
           actionLabel: fromDrop ? `🍙 足元の${itemName}を食べた（0ターン）` : `🍙 ${itemName}を食べた（0ターン）`,
           physicalResult: fromDrop ? `近くの${itemName}を食べてお腹が満たされた` : `${itemName}を食べてお腹が満たされた`
@@ -10201,9 +10312,12 @@
         }
         recordSpringSpatialMemory(nearSpring, 'drink');
         if (['spring', 'drink'].includes(normalizeGoalKey(AE.state.currentGoalTarget))) clearCurrentGoal();
+        const firstSpringDrink = consumeFirstSuccessReaction('rule', 'spring_drink');
         saveState();
         return {
-          ok: true, thirstGain: CONST.SPRING_RECOVERY, healthGain: 0, fulfillmentGain: 0, motionHint: 'drink',
+          ok: true, thirstGain: CONST.SPRING_RECOVERY, healthGain: 0, fulfillmentGain: 0,
+          firstSuccessReaction: firstSpringDrink,
+          motionHint: firstSpringDrink ? 'joy' : 'drink',
           importantMemo: '湧き水を同じ高さの周囲8方向から飲むと水分が+50回復する',
           actionLabel: '⛲ 湧き水を飲んだ（水分+50）',
           physicalResult: '湧き水を素手で飲んで喉が潤った（水分+50）'
@@ -10214,11 +10328,14 @@
         removeBagItem('water_bottle', 1);
         const emptyRes = giveEmptyWaterBottle(pos);
         if (normalizeGoalKey(AE.state.currentGoalTarget) === 'drink') clearCurrentGoal();
+        const firstItemUse = consumeFirstSuccessReaction('itemUse', 'water_bottle');
         saveState();
         const emptyNote = emptyRes.bagged ? '（空の水ボトルが残った）' : (emptyRes.dropped ? '（空の水ボトルが足元に落ちた）' : '');
         return {
           ok: true, isZeroTurnRecovery: true,
-          thirstGain: CONST.WATER_BOTTLE_RECOVERY, healthGain: 0, fulfillmentGain: 0, motionHint: 'drink',
+          thirstGain: CONST.WATER_BOTTLE_RECOVERY, healthGain: 0, fulfillmentGain: 0,
+          firstSuccessReaction: firstItemUse,
+          motionHint: firstItemUse ? 'joy' : 'drink',
           importantMemo: '水ボトルを飲むと水分+50回復し、空の水ボトルが残る',
           actionLabel: '💧 水ボトルを飲んだ（0ターン・水分+50）',
           physicalResult: `水ボトルの水を飲んで喉が潤った${emptyNote}`
@@ -10236,11 +10353,14 @@
             if (remAfter <= 0) removeSpatialPlace(`item:water_bottle:${ix},${iy},${iz}`);
             const emptyRes = giveEmptyWaterBottle(pos);
             if (normalizeGoalKey(AE.state.currentGoalTarget) === 'drink') clearCurrentGoal();
+            const firstItemUse = consumeFirstSuccessReaction('itemUse', 'water_bottle');
             saveState();
             const emptyNote = emptyRes.bagged ? '（空の水ボトルが残った）' : (emptyRes.dropped ? '（空の水ボトルが足元に落ちた）' : '');
             return {
               ok: true, isZeroTurnRecovery: true,
-              thirstGain: CONST.WATER_BOTTLE_RECOVERY, healthGain: 0, fulfillmentGain: 0, motionHint: 'drink',
+              thirstGain: CONST.WATER_BOTTLE_RECOVERY, healthGain: 0, fulfillmentGain: 0,
+              firstSuccessReaction: firstItemUse,
+              motionHint: firstItemUse ? 'joy' : 'drink',
               importantMemo: '水ボトルを飲むと水分+50回復し、空の水ボトルが残る',
               actionLabel: '💧 近くの水ボトルを飲んだ（0ターン・水分+50）',
               physicalResult: `近くにあった水ボトルの水を飲んで喉が潤った${emptyNote}`
@@ -11124,6 +11244,8 @@
   AE.saveState = saveState;
   AE.loadState = loadState;
   AE.resetState = resetState;
+  AE.hasFirstSuccessReaction = hasFirstSuccessReaction;
+  AE.consumeFirstSuccessReaction = consumeFirstSuccessReaction;
   AE.computeMetabolismBySizeAvg = computeMetabolismBySizeAvg;
   AE.getBodyStats = getBodyStats;
   AE.computeArcHorizontalDist = computeArcHorizontalDist;
