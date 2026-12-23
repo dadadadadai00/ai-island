@@ -24,6 +24,14 @@
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
     SLEEP_TURN_RECOVERY: 10, // #6 5ターン×10=+50 / 10ターン×10=+100
+    // テスト用仮設定：1ターン基本消費を -2 → -1 へ一時緩和（本番へ戻す時は BASE_ACTION_DRAIN を 1 に変更）
+    BASE_TURN_DRAIN: 1,
+    BASE_ACTION_DRAIN: 0,
+    // アイテム消滅ルール（裏側定義・温存）：おにぎり＝1日、水ボトル＝1年（60日）
+    ITEM_EXPIRY_DAYS: {
+      onigiri: 1,
+      water_bottle: 60
+    },
     DAMAGE_ENABLED: false,
     EXP_AND_SCORE_ENABLED: false,
     FUMBLE_ENABLED: false,
@@ -40,6 +48,21 @@
       exp:         { health: 0, thirst:  0, hunger:  0, energy:  0, fulfillment:  0, exp: 0 }
     }
   };
+
+  function isLegacyFacilitiesEnabled() {
+    const VW = window.VoxelWorld;
+    if (VW && typeof VW.isLegacyFacilitiesEnabled === 'function') {
+      return VW.isLegacyFacilitiesEnabled();
+    }
+    return !(VW && VW.CONST && VW.CONST.LEGACY_FACILITIES_ENABLED === false);
+  }
+
+  function getActiveBuildingsList() {
+    if (!isLegacyFacilitiesEnabled()) return [];
+    const VW = window.VoxelWorld;
+    if (VW && typeof VW.getActiveBuildings === 'function') return VW.getActiveBuildings();
+    return (VW && Array.isArray(VW.BUILDINGS)) ? VW.BUILDINGS.filter(b => b && !b.fallenOut) : [];
+  }
 
   function getMoveLimits() {
     const walkMaxStep = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 15));
@@ -91,6 +114,9 @@
   ];
 
   function getLearnedRulesList() {
+    if (!isLegacyFacilitiesEnabled()) {
+      return { items: [], total: 0 };
+    }
     const learned = (AE.state && AE.state.learnedFacilities && typeof AE.state.learnedFacilities === 'object')
       ? AE.state.learnedFacilities
       : {};
@@ -1051,19 +1077,40 @@
     return Math.max(1, Math.floor(Number(BAG_RULES.defaultBagSlots) || 10));
   }
 
+  function getItemExpiryDays(itemId) {
+    const tbl = CONST.ITEM_EXPIRY_DAYS;
+    if (!tbl || !itemId) return 0;
+    const d = Number(tbl[itemId]);
+    return (Number.isFinite(d) && d > 0) ? Math.floor(d) : 0;
+  }
+
+  function getCurrentGameDaySafe() {
+    return (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? Math.max(1, Math.floor(GAME_DAY)) : 1;
+  }
+
   function normalizeBagArray(rawBag) {
     const out = [];
     if (!Array.isArray(rawBag)) return out;
+    const fallbackDay = getCurrentGameDaySafe();
     rawBag.forEach(entry => {
       if (!entry) return;
-      let id = '', qty = 0;
+      let id = '', qty = 0, obtainedDay = null;
       if (typeof entry === 'string') { id = entry; qty = 1; }
-      else if (entry.id && Number(entry.count) > 0) { id = String(entry.id); qty = Math.floor(Number(entry.count)); }
+      else if (entry.id && Number(entry.count) > 0) {
+        id = String(entry.id);
+        qty = Math.floor(Number(entry.count));
+        if (Number.isFinite(Number(entry.obtainedDay))) {
+          obtainedDay = Math.max(1, Math.floor(Number(entry.obtainedDay)));
+        }
+      }
       if (!id || qty <= 0) return;
+      const hasExpiry = getItemExpiryDays(id) > 0;
+      const effDay = hasExpiry ? (obtainedDay || fallbackDay) : null;
       const maxSt = getMaxStackForItem(id);
       let rem = qty;
       for (let i = 0; i < out.length && rem > 0; i++) {
-        if (out[i].id === id && out[i].count < maxSt) {
+        const sameDay = !hasExpiry || (Number(out[i].obtainedDay) === effDay);
+        if (out[i].id === id && sameDay && out[i].count < maxSt) {
           const add = Math.min(rem, maxSt - out[i].count);
           out[i].count += add;
           rem -= add;
@@ -1071,7 +1118,9 @@
       }
       while (rem > 0) {
         const add = Math.min(rem, maxSt);
-        out.push({ id, count: add });
+        const slot = { id, count: add };
+        if (hasExpiry) slot.obtainedDay = effDay;
+        out.push(slot);
         rem -= add;
       }
     });
@@ -1131,9 +1180,12 @@
     const slots = AE.state.bag || [];
     const cap = getBagSlotCap();
     const maxSt = getMaxStackForItem(itemId);
+    const hasExpiry = getItemExpiryDays(itemId) > 0;
+    const today = getCurrentGameDaySafe();
     let room = 0;
     slots.forEach(s => {
-      if (s && s.id === itemId && s.count < maxSt) room += (maxSt - s.count);
+      const sameDay = !hasExpiry || (Number(s.obtainedDay || today) === today);
+      if (s && s.id === itemId && sameDay && s.count < maxSt) room += (maxSt - s.count);
     });
     room += Math.max(0, cap - slots.length) * maxSt;
     return room;
@@ -1144,7 +1196,7 @@
   }
 
   function getBagAddableQtyAfterRemove(removeItemId, removeQty, addItemId) {
-    const slots = (AE.state.bag || []).map(s => (s ? { id: s.id, count: Math.max(0, Math.floor(Number(s.count) || 0)) } : null)).filter(Boolean);
+    const slots = (AE.state.bag || []).map(s => (s ? Object.assign({ id: s.id, count: Math.max(0, Math.floor(Number(s.count) || 0)) }, s.obtainedDay ? { obtainedDay: s.obtainedDay } : {}) : null)).filter(Boolean);
     let rem = Math.max(0, Math.floor(Number(removeQty) || 0));
     if (removeItemId && rem > 0) {
       for (let i = slots.length - 1; i >= 0 && rem > 0; i--) {
@@ -1157,24 +1209,32 @@
     }
     const cap = getBagSlotCap();
     const maxSt = getMaxStackForItem(addItemId);
+    const hasExpiry = getItemExpiryDays(addItemId) > 0;
+    const today = getCurrentGameDaySafe();
     let room = 0;
     slots.forEach(s => {
-      if (s && s.id === addItemId && s.count < maxSt) room += (maxSt - s.count);
+      const sameDay = !hasExpiry || (Number(s.obtainedDay || today) === today);
+      if (s && s.id === addItemId && sameDay && s.count < maxSt) room += (maxSt - s.count);
     });
     room += Math.max(0, cap - slots.length) * maxSt;
     return room;
   }
 
-  function addBagItem(itemId, qty = 1) {
+  function addBagItem(itemId, qty = 1, obtainedDayOverride = null) {
     const want = Math.max(0, Math.floor(Number(qty) || 0));
     if (!itemId || want <= 0) return 0;
     if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
     const cap = getBagSlotCap();
     const maxSt = getMaxStackForItem(itemId);
+    const hasExpiry = getItemExpiryDays(itemId) > 0;
+    const effDay = hasExpiry
+      ? (Number.isFinite(Number(obtainedDayOverride)) ? Math.max(1, Math.floor(Number(obtainedDayOverride))) : getCurrentGameDaySafe())
+      : null;
     let rem = want;
     for (let i = 0; i < AE.state.bag.length && rem > 0; i++) {
       const s = AE.state.bag[i];
-      if (s.id === itemId && s.count < maxSt) {
+      const sameDay = !hasExpiry || (Number(s.obtainedDay || effDay) === effDay);
+      if (s.id === itemId && sameDay && s.count < maxSt) {
         const put = Math.min(rem, maxSt - s.count);
         s.count += put;
         rem -= put;
@@ -1182,10 +1242,60 @@
     }
     while (rem > 0 && AE.state.bag.length < cap) {
       const put = Math.min(rem, maxSt);
-      AE.state.bag.push({ id: itemId, count: put });
+      const slot = { id: itemId, count: put };
+      if (hasExpiry) slot.obtainedDay = effDay;
+      AE.state.bag.push(slot);
       rem -= put;
     }
     return want - rem;
+  }
+
+  function expireTimedItemsOnNewDay(currentDay = getCurrentGameDaySafe()) {
+    const dayNow = Math.max(1, Math.floor(Number(currentDay) || 1));
+    const expiredMap = {};
+    const recordExpired = (id, count) => {
+      if (!id || count <= 0) return;
+      expiredMap[id] = (expiredMap[id] || 0) + count;
+    };
+
+    if (Array.isArray(AE.state && AE.state.bag)) {
+      for (let i = AE.state.bag.length - 1; i >= 0; i--) {
+        const s = AE.state.bag[i];
+        if (!s || !s.id || s.count <= 0) continue;
+        const maxDays = getItemExpiryDays(s.id);
+        if (maxDays <= 0) continue;
+        const bornDay = Number.isFinite(Number(s.obtainedDay)) ? Math.max(1, Math.floor(Number(s.obtainedDay))) : 1;
+        if ((dayNow - bornDay) >= maxDays) {
+          recordExpired(s.id, s.count);
+          AE.state.bag.splice(i, 1);
+        }
+      }
+    }
+
+    const VW = window.VoxelWorld;
+    if (VW && Array.isArray(VW.items)) {
+      for (let i = VW.items.length - 1; i >= 0; i--) {
+        const it = VW.items[i];
+        if (!it || !it.id || it.count <= 0) continue;
+        const maxDays = getItemExpiryDays(it.id);
+        if (maxDays <= 0) continue;
+        const bornDay = Number.isFinite(Number(it.obtainedDay)) ? Math.max(1, Math.floor(Number(it.obtainedDay))) : 1;
+        if ((dayNow - bornDay) >= maxDays) {
+          recordExpired(it.id, it.count);
+          VW.items.splice(i, 1);
+        }
+      }
+    }
+
+    const expiredNotes = Object.keys(expiredMap).map(id => {
+      const name = formatItemName(id, false);
+      return `${name}×${expiredMap[id]}は日数が経って消滅した`;
+    });
+    if (expiredNotes.length > 0) {
+      saveState();
+      if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    }
+    return { expiredMap, expiredNotes };
   }
 
   function removeBagItem(itemId, qty = 1) {
@@ -1493,13 +1603,16 @@
   function createDefaultActionState() {
     resetSeenBitset();
     pendingGoalDecision = null;
+    const legacyOn = isLegacyFacilitiesEnabled();
     return {
       stage: 1,
       gemScore: 0,
-      bag: [
-        { id: 'onigiri', count: 5 },
-        { id: 'water_bottle', count: 5 }
-      ],
+      bag: legacyOn
+        ? [
+            { id: 'onigiri', count: 5, obtainedDay: 1 },
+            { id: 'water_bottle', count: 5, obtainedDay: 1 }
+          ]
+        : [],
       storage: {},
       storedChests: [],
       carriedChest: null,
@@ -1619,6 +1732,17 @@
     } else {
       AE.state = base;
     }
+    if (!isLegacyFacilitiesEnabled()) {
+      AE.state.carriedChest = null;
+      AE.state.insideBuildingId = null;
+      AE.state.onBuilding = false;
+      AE.state.justDiscoveredBalloon = false;
+      AE.state.justDiscoveredChest = null;
+      AE.state.justLearnedFacility = null;
+      AE.state.justExitedBuilding = null;
+      AE.state.justBoardedBalloon = false;
+      AE.state.justPlacedChestId = null;
+    }
     if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) {
       ROBOT.rotY = snapRotTo8Dir(ROBOT.rotY);
     }
@@ -1665,15 +1789,17 @@
   }
 
   function computeMetabolismBySizeAvg() {
+    const baseTurnDrain = Number.isFinite(Number(CONST.BASE_TURN_DRAIN)) ? Math.max(0, Math.floor(Number(CONST.BASE_TURN_DRAIN))) : 1;
+    const baseActionDrain = Number.isFinite(Number(CONST.BASE_ACTION_DRAIN)) ? Math.max(0, Math.floor(Number(CONST.BASE_ACTION_DRAIN))) : 0;
     return {
-      baseTurnDrain: 1,
-      baseActionDrain: 1,
+      baseTurnDrain,
+      baseActionDrain,
       walkStepDrain: 0,
-      baseHealthDrain: 1,
-      baseThirstDrain: 1,
-      baseHungerDrain: 1,
-      baseEnergyDrain: 1,
-      baseFulfillmentDrain: 1,
+      baseHealthDrain: baseTurnDrain,
+      baseThirstDrain: baseTurnDrain,
+      baseHungerDrain: baseTurnDrain,
+      baseEnergyDrain: baseTurnDrain,
+      baseFulfillmentDrain: baseTurnDrain,
       starveHealthDrain: CONST.DAMAGE_ENABLED ? 4 : 0,
       sleepHealthGain: CONST.SLEEP_TURN_RECOVERY,
       sleepEnergyGain: CONST.SLEEP_TURN_RECOVERY,
@@ -2020,7 +2146,7 @@
 
   function checkBalloonDiscoveryInSight(pos, stats) {
     const VW = window.VoxelWorld;
-    if (!VW || !VW.BALLOON_SPOT || VW.BALLOON_SPOT.fallenOut || AE.state.inWater) return false;
+    if (!isLegacyFacilitiesEnabled() || !VW || !VW.BALLOON_SPOT || VW.BALLOON_SPOT.fallenOut || AE.state.inWater) return false;
     if (AE.state.discoveredBalloon) return false;
     const bl = VW.BALLOON_SPOT;
     const eyeY = pos.y + Math.max(0.9, (stats ? stats.bodyHeight : 1) * 0.78);
@@ -2250,7 +2376,7 @@
     const selfRect = VW.getFootprintRect(pos.x, pos.z, stats.wRank);
     const list = [];
 
-    (VW.BUILDINGS || []).forEach(b => {
+    getActiveBuildingsList().forEach(b => {
       if (!b || b.fallenOut) return;
       if (insideBld && insideBld.id === b.id) return;
       const kindKey = b.isVehicle ? 'balloon' : 'building';
@@ -2487,7 +2613,7 @@
       cands.push({ key, code, label, distXZ, goalObj });
     };
 
-    (VW.BUILDINGS || []).forEach(b => {
+    getActiveBuildingsList().forEach(b => {
       if (!b || b.fallenOut || b.id === 'balloon') return;
       const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
       const code = getBuildingDisplayInfo(b).code || b.code || '';
@@ -3303,7 +3429,7 @@
         }
       }
 
-      if (Array.isArray(VW.BUILDINGS) && sets.length < 2) {
+      if (isLegacyFacilitiesEnabled() && Array.isArray(VW.BUILDINGS) && sets.length < 2) {
         const doorBld = VW.BUILDINGS.find(b => b && !b.fallenOut && (
           VW.isAtBuildingEntrance(pos.x, pos.y, pos.z, b)
           || (typeof VW.isAtBuildingDiagonalEntrance === 'function' && VW.isAtBuildingDiagonalEntrance(pos.x, pos.y, pos.z, b))
@@ -4791,7 +4917,7 @@
         bestBld = null;
       }
       if (!bestBld && raw.includes('建物')) {
-        const candidates = (VW.BUILDINGS || []).filter(b => b && !b.fallenOut && !b.isVehicle && (!curInsideBld || curInsideBld.id !== b.id) && canSeeCoord(b.x, b.y || 0, b.z, 1));
+        const candidates = getActiveBuildingsList().filter(b => b && !b.fallenOut && !b.isVehicle && (!curInsideBld || curInsideBld.id !== b.id) && canSeeCoord(b.x, b.y || 0, b.z, 1));
         let minD = 9999;
         candidates.forEach(b => {
           const d = getStepDistXZ(pos.x, pos.z, stats.wRank, b.x, b.z, 1) + Math.abs((b.y || 0) - pos.y);
@@ -5315,7 +5441,7 @@
       return { blink: true, status: 'green', reason: '認識済・1ターン到達＆アクセス可' };
     };
 
-    (VW.BUILDINGS || []).forEach(b => {
+    getActiveBuildingsList().forEach(b => {
       if (!b || b.fallenOut) return;
       const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
       if (!inScope(by)) return;
@@ -5768,7 +5894,7 @@
     const yellowMarkers = [];
     const redMarkers = [];
     let aiAirLine = null;
-    if (!VW) return { lines, yellowMarkers, redMarkers, aiAirLine };
+    if (!VW || !isLegacyFacilitiesEnabled()) return { lines, yellowMarkers, redMarkers, aiAirLine };
 
     const pos = getRobotPos();
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
@@ -7094,7 +7220,7 @@
       };
     }
 
-    if (!AE.state.inWater && Array.isArray(VW.BUILDINGS)) {
+    if (!AE.state.inWater && isLegacyFacilitiesEnabled() && Array.isArray(VW.BUILDINGS)) {
       const roofBld = VW.getBuildingAt(pos.x, pos.y - 1, pos.z);
       if (roofBld && !roofBld.fallenOut) {
         const bName = getBuildingDisplayInfo(roofBld).name;
@@ -10314,6 +10440,9 @@
   AE.getFallArcDebugData = getFallArcDebugData;
   AE.getMaxStackForItem = getMaxStackForItem;
   AE.getBagSlotCap = getBagSlotCap;
+  AE.getItemExpiryDays = getItemExpiryDays;
+  AE.expireTimedItemsOnNewDay = expireTimedItemsOnNewDay;
+  AE.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
   AE.countBagItem = countBagItem;
   AE.addBagItem = addBagItem;
   AE.removeBagItem = removeBagItem;

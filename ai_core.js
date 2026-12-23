@@ -469,7 +469,15 @@
       if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
         life.commitTodayExpToConfirmed();
       }
-      DIARY_LOGS.push(`🌅 ${GAME_DAY}日目の朝を迎えた（前日までの経験ポイントを確定）`);
+      const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
+      const dayTitle = cal ? `${cal.seasonIcon} ${cal.fullDateLabel}（${GAME_DAY}日目・${cal.age}歳）` : `🌅 ${GAME_DAY}日目`;
+      DIARY_LOGS.push(`${dayTitle}の朝を迎えた`);
+      if (window.ActionEngine && typeof window.ActionEngine.expireTimedItemsOnNewDay === 'function') {
+        const expRes = window.ActionEngine.expireTimedItemsOnNewDay(GAME_DAY);
+        if (expRes && Array.isArray(expRes.expiredNotes) && expRes.expiredNotes.length > 0) {
+          expRes.expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
+        }
+      }
     }
   }
 

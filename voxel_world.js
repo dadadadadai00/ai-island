@@ -12,6 +12,7 @@
   const VW = window.VoxelWorld = {};
 
   const CONST = VW.CONST = {
+    LEGACY_FACILITIES_ENABLED: false, // 自然環境テスト用：trueで既存建物・宝箱・看板・気球を一括復帰
     SUB_SIZE: 0.20,
     MIN_X: -10, MAX_X: 14, // 25分割（5×5大ブロック）
     MIN_Y: -25, MAX_Y: 24, // 50分割（地下第1層 -25..-1 / 地上第1層 0..24）
@@ -376,6 +377,15 @@
     return withCode ? `[${meta.code}]${meta.name}` : meta.name;
   }
 
+  function isLegacyFacilitiesEnabled() {
+    return Boolean(CONST.LEGACY_FACILITIES_ENABLED);
+  }
+
+  function getActiveBuildings() {
+    if (!isLegacyFacilitiesEnabled()) return [];
+    return BUILDINGS.filter(b => b && !b.fallenOut);
+  }
+
   function getBuildingUnvisitedCode(b) {
     if (!b || b.isVehicle) return '';
     if (b.unvisitedCode) return String(b.unvisitedCode).toUpperCase();
@@ -385,11 +395,12 @@
   }
 
   function getBuildingById(id) {
-    if (!id) return null;
+    if (!id || !isLegacyFacilitiesEnabled()) return null;
     return BUILDINGS.find(b => b && b.id === id) || null;
   }
 
   function getBuildingByCode(code) {
+    if (!isLegacyFacilitiesEnabled()) return null;
     const key = normalizeCodeToken(code);
     if (!key) return null;
     return BUILDINGS.find(b => {
@@ -401,6 +412,7 @@
   }
 
   function findBuildingByTarget(rawTarget) {
+    if (!isLegacyFacilitiesEnabled()) return null;
     const raw = String(rawTarget || '').trim();
     if (!raw || raw === 'なし') return null;
     const upper = raw.toUpperCase();
@@ -577,6 +589,7 @@
 
   // --- 建物（家・施設・乗り物）の座標・乗降面判定＆移動ヘルパー ---
   function getBuildingAt(x, y, z) {
+    if (!isLegacyFacilitiesEnabled()) return null;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     for (let i = 0; i < BUILDINGS.length; i++) {
       const b = BUILDINGS[i];
@@ -697,6 +710,7 @@
 
   // 気球着陸禁止判定：建物・宝箱から1分割ブロック間（周囲8方向＋真上）を空けないと着陸不可
   function isBalloonLandingForbidden(x, y, z, ignoreBuildingId = 'balloon') {
+    if (!isLegacyFacilitiesEnabled()) return false;
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
 
     for (let i = 0; i < BUILDINGS.length; i++) {
@@ -723,6 +737,7 @@
 
   // --- 宝箱グループ ---
   function getChests() {
+    if (!isLegacyFacilitiesEnabled()) return [];
     return Array.isArray(VW.chests) ? VW.chests : [];
   }
 
@@ -817,6 +832,7 @@
   function isChestBlock(x, y, z) { return get(x, y, z) === B.CHEST; }
 
   function getSignPos() {
+    if (!isLegacyFacilitiesEnabled()) return null;
     if (inBounds(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) && get(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z) === B.SIGN) {
       return { x: SIGN_SPOT.x, y: SIGN_SPOT.y, z: SIGN_SPOT.z };
     }
@@ -908,78 +924,80 @@
     const cStartY = new Map();
     let signStart = null;
 
-    let changed = true;
-    let safety = 0;
-    while (changed && safety < 80) {
-      changed = false;
-      safety++;
+    if (isLegacyFacilitiesEnabled()) {
+      let changed = true;
+      let safety = 0;
+      while (changed && safety < 80) {
+        changed = false;
+        safety++;
 
-      for (let i = 0; i < BUILDINGS.length; i++) {
-        const b = BUILDINGS[i];
-        if (!b || b.fallenOut || b.noGravity) continue;
-        const curY = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
-        if (curY >= CONST.MIN_Y && !isSolid(b.x, curY - 1, b.z)) {
-          if (!bStartY.has(b.id)) bStartY.set(b.id, curY);
-          if (get(b.x, curY, b.z) === B.BUILDING) set(b.x, curY, b.z, B.AIR);
-          let ny = curY - 1;
-          while (ny >= CONST.MIN_Y && !isSolid(b.x, ny - 1, b.z)) {
+        for (let i = 0; i < BUILDINGS.length; i++) {
+          const b = BUILDINGS[i];
+          if (!b || b.fallenOut || b.noGravity) continue;
+          const curY = Number.isFinite(b.y) ? Math.round(b.y) : Math.round(b.baseY || 0);
+          if (curY >= CONST.MIN_Y && !isSolid(b.x, curY - 1, b.z)) {
+            if (!bStartY.has(b.id)) bStartY.set(b.id, curY);
+            if (get(b.x, curY, b.z) === B.BUILDING) set(b.x, curY, b.z, B.AIR);
+            let ny = curY - 1;
+            while (ny >= CONST.MIN_Y && !isSolid(b.x, ny - 1, b.z)) {
+              ny--;
+            }
+            if (ny < CONST.MIN_Y) {
+              b.y = CONST.VOID_Y;
+              b.baseY = CONST.VOID_Y;
+              b.fallenOut = true;
+              result.fellOutBuildings.push({ id: b.id, code: b.code, category: b.category, name: b.name || '建物', x: b.x, fromY: bStartY.get(b.id), z: b.z });
+            } else {
+              b.y = ny;
+              b.baseY = ny;
+              set(b.x, ny, b.z, B.BUILDING);
+            }
+            changed = true;
+          }
+        }
+
+        const chests = getChests();
+        for (let i = chests.length - 1; i >= 0; i--) {
+          const c = chests[i];
+          if (!c) continue;
+          const curY = Math.round(Number(c.y) || 0);
+          if (curY >= CONST.MIN_Y && !isSolid(c.x, curY - 1, c.z)) {
+            if (!cStartY.has(c.id)) cStartY.set(c.id, curY);
+            if (get(c.x, curY, c.z) === B.CHEST) set(c.x, curY, c.z, B.AIR);
+            let ny = curY - 1;
+            while (ny >= CONST.MIN_Y && !isSolid(c.x, ny - 1, c.z)) {
+              ny--;
+            }
+            if (ny < CONST.MIN_Y) {
+              result.fellOutChests.push({ id: c.id, code: c.code || 'C1', name: '宝箱', x: c.x, fromY: cStartY.get(c.id), z: c.z });
+              chests.splice(i, 1);
+            } else {
+              c.y = ny;
+              set(c.x, ny, c.z, B.CHEST);
+            }
+            changed = true;
+          }
+        }
+
+        const sp = getSignPos();
+        if (sp && sp.y >= CONST.MIN_Y && !isSolid(sp.x, sp.y - 1, sp.z)) {
+          if (!signStart) signStart = { x: sp.x, y: sp.y, z: sp.z };
+          set(sp.x, sp.y, sp.z, B.AIR);
+          let ny = sp.y - 1;
+          while (ny >= CONST.MIN_Y && !isSolid(sp.x, ny - 1, sp.z)) {
             ny--;
           }
           if (ny < CONST.MIN_Y) {
-            b.y = CONST.VOID_Y;
-            b.baseY = CONST.VOID_Y;
-            b.fallenOut = true;
-            result.fellOutBuildings.push({ id: b.id, code: b.code, category: b.category, name: b.name || '建物', x: b.x, fromY: bStartY.get(b.id), z: b.z });
+            SIGN_SPOT.y = CONST.VOID_Y;
+            result.fellOutSigns.push({ x: sp.x, fromY: signStart.y, z: sp.z });
           } else {
-            b.y = ny;
-            b.baseY = ny;
-            set(b.x, ny, b.z, B.BUILDING);
+            set(sp.x, ny, sp.z, B.SIGN);
+            SIGN_SPOT.x = sp.x;
+            SIGN_SPOT.y = ny;
+            SIGN_SPOT.z = sp.z;
           }
           changed = true;
         }
-      }
-
-      const chests = getChests();
-      for (let i = chests.length - 1; i >= 0; i--) {
-        const c = chests[i];
-        if (!c) continue;
-        const curY = Math.round(Number(c.y) || 0);
-        if (curY >= CONST.MIN_Y && !isSolid(c.x, curY - 1, c.z)) {
-          if (!cStartY.has(c.id)) cStartY.set(c.id, curY);
-          if (get(c.x, curY, c.z) === B.CHEST) set(c.x, curY, c.z, B.AIR);
-          let ny = curY - 1;
-          while (ny >= CONST.MIN_Y && !isSolid(c.x, ny - 1, c.z)) {
-            ny--;
-          }
-          if (ny < CONST.MIN_Y) {
-            result.fellOutChests.push({ id: c.id, code: c.code || 'C1', name: '宝箱', x: c.x, fromY: cStartY.get(c.id), z: c.z });
-            chests.splice(i, 1);
-          } else {
-            c.y = ny;
-            set(c.x, ny, c.z, B.CHEST);
-          }
-          changed = true;
-        }
-      }
-
-      const sp = getSignPos();
-      if (sp && sp.y >= CONST.MIN_Y && !isSolid(sp.x, sp.y - 1, sp.z)) {
-        if (!signStart) signStart = { x: sp.x, y: sp.y, z: sp.z };
-        set(sp.x, sp.y, sp.z, B.AIR);
-        let ny = sp.y - 1;
-        while (ny >= CONST.MIN_Y && !isSolid(sp.x, ny - 1, sp.z)) {
-          ny--;
-        }
-        if (ny < CONST.MIN_Y) {
-          SIGN_SPOT.y = CONST.VOID_Y;
-          result.fellOutSigns.push({ x: sp.x, fromY: signStart.y, z: sp.z });
-        } else {
-          set(sp.x, ny, sp.z, B.SIGN);
-          SIGN_SPOT.x = sp.x;
-          SIGN_SPOT.y = ny;
-          SIGN_SPOT.z = sp.z;
-        }
-        changed = true;
       }
     }
 
@@ -1116,11 +1134,19 @@
     return true;
   }
 
-  function addItem(id, x, y, z, count = 1) {
+  function addItem(id, x, y, z, count = 1, meta = null) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
-    const hit = VW.items.find(it => it.id === id && it.x === ix && it.y === iy && it.z === iz);
+    const obtainedDay = (meta && Number.isFinite(Number(meta.obtainedDay))) ? Math.max(1, Math.floor(Number(meta.obtainedDay))) : null;
+    const hit = VW.items.find(it =>
+      it.id === id && it.x === ix && it.y === iy && it.z === iz
+      && ((obtainedDay === null && !it.obtainedDay) || (obtainedDay !== null && Number(it.obtainedDay) === obtainedDay))
+    );
     if (hit) hit.count += count;
-    else VW.items.push({ id, x: ix, y: iy, z: iz, count });
+    else {
+      const entry = { id, x: ix, y: iy, z: iz, count };
+      if (obtainedDay !== null) entry.obtainedDay = obtainedDay;
+      VW.items.push(entry);
+    }
   }
 
   function removeItemAt(index, count = 1) {
@@ -1131,38 +1157,40 @@
   }
 
   function getVitalFacilities() {
-    const list = BUILDINGS.filter(b => b && !b.fallenOut).map(b => {
-      const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
-      return {
-        id: b.id,
-        code: b.code,
-        unvisitedCode: getBuildingUnvisitedCode(b),
-        category: b.category,
-        group: b.group,
-        accessType: b.accessType,
-        interiorType: b.interiorType || 'room',
-        isVehicle: Boolean(b.isVehicle),
-        noGravity: Boolean(b.noGravity),
-        canSleep: Boolean(b.canSleep),
-        boardFaces: b.boardFaces || 'entrance',
-        exitFaces: b.exitFaces || 'entrance',
-        allowVerticalBoard: Boolean(b.allowVerticalBoard),
-        allowVerticalExit: Boolean(b.allowVerticalExit),
-        requireStopBeforeBoard: Boolean(b.requireStopBeforeBoard),
-        facingYaw: Number.isFinite(b.facingYaw) ? b.facingYaw : null,
-        icon: b.icon,
-        name: b.name,
-        x: b.x,
-        y: by,
-        z: b.z,
-        wRank: b.wRank,
-        entrances: b.entrances,
-        frontDir: b.frontDir,
-        needSoil: b.needSoil,
-        floorY: by,
-        eyeTargetY: by + 0.6
-      };
-    });
+    const list = isLegacyFacilitiesEnabled()
+      ? BUILDINGS.filter(b => b && !b.fallenOut).map(b => {
+          const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
+          return {
+            id: b.id,
+            code: b.code,
+            unvisitedCode: getBuildingUnvisitedCode(b),
+            category: b.category,
+            group: b.group,
+            accessType: b.accessType,
+            interiorType: b.interiorType || 'room',
+            isVehicle: Boolean(b.isVehicle),
+            noGravity: Boolean(b.noGravity),
+            canSleep: Boolean(b.canSleep),
+            boardFaces: b.boardFaces || 'entrance',
+            exitFaces: b.exitFaces || 'entrance',
+            allowVerticalBoard: Boolean(b.allowVerticalBoard),
+            allowVerticalExit: Boolean(b.allowVerticalExit),
+            requireStopBeforeBoard: Boolean(b.requireStopBeforeBoard),
+            facingYaw: Number.isFinite(b.facingYaw) ? b.facingYaw : null,
+            icon: b.icon,
+            name: b.name,
+            x: b.x,
+            y: by,
+            z: b.z,
+            wRank: b.wRank,
+            entrances: b.entrances,
+            frontDir: b.frontDir,
+            needSoil: b.needSoil,
+            floorY: by,
+            eyeTargetY: by + 0.6
+          };
+        })
+      : [];
     getPlacedSprings().forEach((sp, i) => {
       list.push({
         id: `spring_${sp.x}_${sp.y}_${sp.z}`,
@@ -1193,6 +1221,7 @@
   }
 
   function enforceStaticStructures() {
+    const legacyOn = isLegacyFacilitiesEnabled();
     for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
       for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
@@ -1200,14 +1229,18 @@
           const blk = grid[idx];
           if (blk === B.BEDROCK) {
             grid[idx] = B.WET_4;
-          } else if (blk === B.BUILDING && !getBuildingAt(x, y, z)) {
+          } else if (blk === B.BUILDING && (!legacyOn || !getBuildingAt(x, y, z))) {
             grid[idx] = B.AIR;
-          } else if (blk === B.CHEST && !getChestAt(x, y, z)) {
+          } else if (blk === B.CHEST && (!legacyOn || !getChestAt(x, y, z))) {
+            grid[idx] = B.AIR;
+          } else if (blk === B.SIGN && !legacyOn) {
             grid[idx] = B.AIR;
           }
         }
       }
     }
+
+    if (!legacyOn) return;
 
     BUILDINGS.forEach(b => {
       if (!b || b.fallenOut) return;
@@ -1287,9 +1320,12 @@
       }
     }
 
-    set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
-
-    VW.chests = createDefaultChests();
+    if (isLegacyFacilitiesEnabled()) {
+      set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
+      VW.chests = createDefaultChests();
+    } else {
+      VW.chests = [];
+    }
     enforceStaticStructures();
     VW.items = [];
   }
@@ -1379,13 +1415,19 @@
     }
 
     VW.items = Array.isArray(saved.items)
-      ? saved.items.map(it => ({
-        id: String(it.id || 'onigiri'),
-        x: Math.round(Number(it.x) || 0),
-        y: Math.round(Number(it.y) || 0),
-        z: Math.round(Number(it.z) || 0),
-        count: Math.max(1, Math.round(Number(it.count) || 1))
-      }))
+      ? saved.items.map(it => {
+          const out = {
+            id: String(it.id || 'onigiri'),
+            x: Math.round(Number(it.x) || 0),
+            y: Math.round(Number(it.y) || 0),
+            z: Math.round(Number(it.z) || 0),
+            count: Math.max(1, Math.round(Number(it.count) || 1))
+          };
+          if (Number.isFinite(Number(it.obtainedDay))) {
+            out.obtainedDay = Math.max(1, Math.floor(Number(it.obtainedDay)));
+          }
+          return out;
+        })
       : [];
 
     if (Array.isArray(saved.chests)) {
@@ -1425,7 +1467,7 @@
         return item;
       });
     } else {
-      VW.chests = createDefaultChests();
+      VW.chests = isLegacyFacilitiesEnabled() ? createDefaultChests() : [];
     }
 
     enforceStaticStructures();
@@ -1436,6 +1478,8 @@
 
   resetToDefault();
 
+  VW.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
+  VW.getActiveBuildings = getActiveBuildings;
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;
   VW.getBuildingUnvisitedCode = getBuildingUnvisitedCode;

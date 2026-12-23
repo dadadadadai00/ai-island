@@ -673,6 +673,11 @@
         const res = AE.getLearnedRulesList();
         if (res && Array.isArray(res.items)) return res;
       }
+      const legacyOn = !(window.VoxelWorld && typeof window.VoxelWorld.isLegacyFacilitiesEnabled === 'function')
+        || window.VoxelWorld.isLegacyFacilitiesEnabled();
+      if (!legacyOn) {
+        return { items: [], total: 0 };
+      }
       const learned = (AE && AE.state && AE.state.learnedFacilities) ? AE.state.learnedFacilities : {};
       const items = FALLBACK_RULES.filter(r => Boolean(learned[r.id]));
       return { items, total: FALLBACK_RULES.length };
