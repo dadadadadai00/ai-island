@@ -1189,7 +1189,7 @@
     if (code && raw.toUpperCase().includes(code)) return true;
     return raw.includes('観察') || raw.includes('見る') || raw.includes('眺め')
       || raw.includes('桜') || raw.includes('さくら') || raw.includes('花')
-      || raw.includes('杉') || raw.includes('すぎ') || raw.includes('木')
+      || raw.includes('杉') || raw.includes('すぎ') || raw.includes('木') || raw.includes('幹')
       || low.includes('observe') || low.includes('watch') || low.includes('sakura') || low.includes('cedar');
   }
 
@@ -1565,7 +1565,7 @@
           fulfillmentGain: Number(rec.fulfillment) || 50,
           firstSuccessReaction: firstRule,
           motionHint: firstRule ? 'joy' : 'look_far',
-          importantMemo: `春の${lbl}を観察すると元気と充実が大きく回復する`,
+          importantMemo: `春の${lbl}のそばで調べて眺めると元気と充実が大きく回復する`,
           outcomeMemo: `成功：満開の${lbl}を観察した`,
           actionLabel: `🌸 ${lbl}を観察した（元気・充実+${Number(rec.energy) || 50}）`,
           physicalResult: spec.observe.bloomResultText || '満開の桜をゆっくり眺めて心が弾んだ（元気・充実+50）'
@@ -1604,7 +1604,7 @@
         ok: true,
         firstSuccessReaction: firstRule,
         motionHint: firstRule ? 'joy' : 'pickup',
-        importantMemo: `${lbl}を観察すると${itemShort}が手に入る`,
+        importantMemo: `${lbl}のそばで幹を調べると${itemShort}が手に入る`,
         outcomeMemo: `成功：${lbl}から${itemLabel}を得た`,
         actionLabel: `🌲 ${lbl}から${itemLabel}を手に入れた！`,
         physicalResult: `${spec.observe.dropResultText || `${lbl}を観察して${itemLabel}を手に入れた`}${dropNote}`
@@ -4293,7 +4293,7 @@
           const sakuraRecoveredToday = isSakuraBloomingNow(nat) && isSakuraBloomRecoveredToday(nat);
           if (sakuraRecoveredToday) {
             sets.push({
-              subject: `${nRel}の${nLbl}（本日は観察済）`,
+              subject: `${nRel}の${nLbl}（本日は眺め済）`,
               options: [
                 '①別の場所へ移動する(move)',
                 `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
@@ -4306,7 +4306,7 @@
             sets.push({
               subject: `${nRel}の${nLbl}`,
               options: [
-                `①${nLbl}そのものを観察する(interact / dir:${nRel} / target:${nLbl})`,
+                `①${nLbl}そのものを近くで眺める(interact / dir:${nRel} / target:${nLbl})`,
                 `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`,
                 '③別の場所へ移動する(move)',
                 '④まわりを見わたす(posture / target:観察)',
@@ -4338,7 +4338,7 @@
           });
         } else {
           const actLabel = (nSpec.observe && nSpec.observe.dropItemId)
-            ? `①${nLbl}を観察して調べる(interact / dir:${nRel} / target:${nLbl})`
+            ? `①${nLbl}の幹を調べる(interact / dir:${nRel} / target:${nLbl})`
             : `①${nLbl}を調べる(interact / dir:${nRel} / target:${nLbl})`;
           sets.push({
             subject: `${nRel}の${nLbl}`,
@@ -4575,7 +4575,7 @@
       } else {
         const altStoreOrExplore = knowStorage
           ? '[F2]保管庫へ資材をしまう(place ※保管庫内)'
-          : 'まわりを見わたして使い道を探す(posture / target:観察)';
+          : makeRestOrAlt(false, false);
         const groundPlaceLabel = (name) => emptyGroundRel
           ? `${emptyGroundRel}の空き地へ置く(place / dir:${emptyGroundRel} / target:${name})`
           : '別の空き地を探して移動する(move)';
@@ -4645,7 +4645,7 @@
             }
             rodOpts.push('持ったまま別の場所へ運ぶ(move)');
             rodOpts.push(groundPlaceLabel(name));
-            rodOpts.push(altStoreOrExplore);
+            rodOpts.push(knowStorage ? altStoreOrExplore : 'まわりを見わたす(posture / target:観察)');
             rodOpts.push(makeRestOrAlt(false, false));
             sets.push({
               subject: `持ち物の${lbl}`,
@@ -4657,8 +4657,8 @@
             waterOpts.push('水ボトルを使ってひと休みする(rest / 水ボトル1本消費)');
             waterOpts.push('持ったまま別の場所へ移動する(move)');
             waterOpts.push(groundPlaceLabel(name));
-            waterOpts.push(altStoreOrExplore);
-            if (waterOpts.length < 5) waterOpts.push('まわりを見わたす(posture / target:観察)');
+            waterOpts.push(knowStorage ? altStoreOrExplore : 'まわりを見わたす(posture / target:観察)');
+            if (waterOpts.length < 5) waterOpts.push('気ままに遊ぶ(play)');
             sets.push({
               subject: `持ち物の${lbl}`,
               options: waterOpts.slice(0, 5).map((t, idx) => `${['①', '②', '③', '④', '⑤'][idx]}${t}`)
@@ -4692,8 +4692,8 @@
                 `①${emptyGroundRel ? `${emptyGroundRel}の平らな地面に設置する(place / dir:${emptyGroundRel} / target:${name})` : '設置できる平らな地面へ移動する(move)'}`,
                 '②設置場所を探して移動する(move)',
                 '③まわりを見わたす(posture / target:観察)',
-                `④${altStoreOrExplore}`,
-                `⑤${makeRestOrAlt(false, false)}`
+                `④${knowStorage ? altStoreOrExplore : makeRestOrAlt(false, false)}`,
+                `⑤${knowStorage ? makeRestOrAlt(false, false) : 'その場に座ってくつろぐ(posture / target:座り)'}`
               ]
             });
           } else {
@@ -5138,9 +5138,9 @@
         let hint = 'interactで調べられる';
         if (obj.typeId === 'sakura_tree') {
           const bloomTag = isSakuraBloomingNow(obj)
-            ? (isSakuraBloomRecoveredToday(obj) ? '満開の花(本日観察済)・' : '満開の花・')
+            ? (isSakuraBloomRecoveredToday(obj) ? '満開の花(本日眺め済)・' : '満開の花・')
             : '';
-          hint = `${bloomTag}interact/target:${lbl}で木を観察・target:周囲の地面で周囲1マスを調べる`;
+          hint = `${bloomTag}interact/target:${lbl}で木を近くで眺める・target:周囲の地面で周囲1マスを調べる`;
         } else if (spec && spec.harvest) {
           const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
           const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
@@ -5148,7 +5148,7 @@
           hint = `${hTag}${fruitTag}interactで調べられる`;
         } else if (spec && spec.observe) {
           const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
-          hint = `${hTag}interactで観察できる`;
+          hint = `${hTag}interactで幹を調べられる`;
         } else if (spec && spec.searchAround) {
           hint = 'interactで周囲1マスの地面を調べられる';
         }
@@ -9480,8 +9480,12 @@
 
       const curGKey = normalizeGoalKey(AE.state.currentGoalTarget);
       if (curGKey === 'observe' || curGKey === 'explore'
-          || (AE.state.currentGoal && (AE.state.currentGoal.includes('見渡') || AE.state.currentGoal.includes('見わた') || AE.state.currentGoal.includes('観察')))) {
+          || (!curGKey && AE.state.currentGoal && (AE.state.currentGoal.includes('見渡') || AE.state.currentGoal.includes('見わた') || AE.state.currentGoal.includes('観察')))) {
         clearCurrentGoal();
+      }
+      if (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture === 'sit') {
+        const canStandHere = Boolean(insideBldNow) || VW.getCeilingClearance(pos.x, pos.y, pos.z, stats.wRank) >= stats.standH;
+        if (canStandHere) ROBOT.posture = 'stand';
       }
       scanVisibleVoxelsToMemory(pos, stats);
       saveState();
