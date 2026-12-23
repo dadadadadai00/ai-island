@@ -367,7 +367,7 @@
       ? 'dir: 前/右前/右/右後/後/左後/左/左前/上/下/前上〜左前上/前下〜左前下/なし'
       : 'dir: 前/右前/右/右後/後/左後/左/左前/上/下/前上/右上/後上/左上/前下/右下/後下/左下/なし');
     rules.push('使えるaction: ' + buildActionsList(lims, phaseInfo, ctx).join(' / '));
-    rules.push('emotion: normal(通常)/joy(喜)/anger(怒)/sad(悲)/surprise(驚)');
+    rules.push('emotion: normal(通常)/joy(喜:初めての成功時のみ)/anger(怒)/sad(悲)/surprise(驚) ※普段や繰り返し行動はnormal');
 
     const phaseThought = isPhase1
       ? `初めて見る未知の対象をpointで確認する時だけ先頭に「${unknownWords.join('」「')}」を入れる(それ以外の既知種別には「発見!」禁止)。`

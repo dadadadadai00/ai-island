@@ -420,22 +420,28 @@
   }
 
   // #3 距離別モーション（look_far=立ってキョロキョロ / look=かがんでのぞき込む）
+  // 初回成功リアクション（よじ登り・発見・ルール習得・アイテム使用の1回目）のみ joy を再生し、
+  // 2回目以降の同じ成功では AI が emotion:'joy' を返しても通常モーション（play は fun）へ落とす
   function resolveFinalMotion(aiEmotion, actionRes) {
     if (actionRes && (actionRes.stageClear || actionRes.gameClear)) return 'joy';
     if (actionRes && actionRes.isSleepingTurn) return 'sleep';
     if (actionRes && actionRes.gameOver) return 'sad';
-    if (aiEmotion && aiEmotion !== 'normal' && typeof POSE_TABLE !== 'undefined' && POSE_TABLE[aiEmotion]) {
-      return aiEmotion;
-    }
+    if (actionRes && actionRes.firstSuccessReaction) return 'joy';
+
     const hint = String((actionRes && actionRes.motionHint) || '');
     const hintToPose = {
       dig: 'swing_v', place: 'pickup', pickup: 'pickup', carry: 'carry',
       eat: 'pickup', drink: 'pickup',
       push: 'push', throw: 'swing_h', play: 'fun', look: 'peek', look_far: 'look_far',
-      jump: 'joy', swim: 'swing_h', dive: 'swing_h',
-      scramble_climb: 'struggle', struggle: 'struggle', blocked: 'anger',
+      jump: 'normal', swim: 'swing_h', dive: 'swing_h',
+      scramble_climb: 'normal', struggle: 'struggle', blocked: 'anger',
       joy: 'joy', surprise: 'surprise', sleep: 'sleep', rest: 'normal'
     };
+
+    if (aiEmotion && aiEmotion !== 'normal' && aiEmotion !== 'joy' && typeof POSE_TABLE !== 'undefined' && POSE_TABLE[aiEmotion]) {
+      return aiEmotion;
+    }
+
     const mapped = hintToPose[hint] || 'normal';
     if (mapped === 'look_far') return 'look_far';
     return (typeof POSE_TABLE !== 'undefined' && POSE_TABLE[mapped]) ? mapped : 'normal';
@@ -1201,6 +1207,9 @@
           AE.state.justDiscoveredBalloon = Boolean(beforeSnapshot.actionState.justDiscoveredBalloon);
           AE.state.discoveredChests = deepClone(beforeSnapshot.actionState.discoveredChests) || {};
           AE.state.justDiscoveredChest = deepClone(beforeSnapshot.actionState.justDiscoveredChest) || null;
+          if (beforeSnapshot.actionState.firstSuccessReactions) {
+            AE.state.firstSuccessReactions = deepClone(beforeSnapshot.actionState.firstSuccessReactions) || AE.state.firstSuccessReactions;
+          }
         }
         resetRobotMotionOnStop();
 
@@ -1288,6 +1297,7 @@
 
   SYS.core = {
     buildPerceptionPayload, setEnabled, setVisionMode, resetPhysicalHistory, runTurn,
+    resolveFinalMotion,
     getTimeMachineStatus, rewindOneTurn, forwardOneTurn, replayLastDecision, clearTimeMachine
   };
 })();
