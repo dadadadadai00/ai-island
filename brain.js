@@ -183,10 +183,25 @@ function getExpressionSpec(key) {
 function normalizeSizeKey() { return 'tiny'; }
 function normalizeBodyKey() { return 'slim1'; }
 
+const safeStorageMem = Object.create(null);
 const safeStorage = {
-  getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-  setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
-  removeItem(k) { try { localStorage.removeItem(k); } catch (e) {} }
+  getItem(k) {
+    try {
+      const v = localStorage.getItem(k);
+      return v !== null ? v : (Object.prototype.hasOwnProperty.call(safeStorageMem, k) ? safeStorageMem[k] : null);
+    } catch (e) {
+      return Object.prototype.hasOwnProperty.call(safeStorageMem, k) ? safeStorageMem[k] : null;
+    }
+  },
+  setItem(k, v) {
+    const str = String(v);
+    safeStorageMem[k] = str;
+    try { localStorage.setItem(k, str); } catch (e) {}
+  },
+  removeItem(k) {
+    delete safeStorageMem[k];
+    try { localStorage.removeItem(k); } catch (e) {}
+  }
 };
 
 function isZoneFeatureEnabled() {
@@ -1394,7 +1409,8 @@ function saveSettings() {
   syncRobotBagUI();
   saveWorldState();
   closeModal('modal-settings');
-  showToast('⚙️ 設定を保存しました');
+  const activeModelId = getSelectedGroqModelId();
+  showToast(`⚙️ 設定を保存しました（次ターン: ${activeModelId}）`);
 }
 
 function showToast(msg) {

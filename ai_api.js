@@ -180,7 +180,8 @@
         const detail = usageSummary ? `${baseDetail} [${usageSummary}]` : baseDetail;
         return { ok: false, status: 200, detail, raw, usageSummary };
       }
-      return { ok: true, data: parsed, raw, modelId: cfg.id, usageSummary };
+      const actualModelId = (data && typeof data.model === 'string' && data.model.trim()) ? data.model.trim() : cfg.id;
+      return { ok: true, data: parsed, raw, modelId: actualModelId, usageSummary };
     } catch (e) {
       clearTimeout(timer);
       return { ok: false, status: 0, detail: e.name === 'AbortError' ? 'タイムアウト' : (e.message || '通信エラー'), usageSummary: '' };

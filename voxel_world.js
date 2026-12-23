@@ -1326,7 +1326,7 @@
     return false;
   }
 
-  function hasLineOfSight(sx, sy, sz, tx, ty, tz, selfW = 1, targetW = 1) {
+  function hasLineOfSight(sx, sy, sz, tx, ty, tz, selfW = 1, targetW = 1, targetBaseY = null, targetH = 1) {
     const dx = tx - sx, dy = ty - sy, dz = tz - sz;
     const dist = Math.hypot(dx, dy, dz);
     if (dist <= 1.05) return true;
@@ -1335,6 +1335,11 @@
     const rTgt = getFootprintRect(tx, tz, targetW);
     const selfCellY = Math.floor(sy);
     const tgtCellY = Math.floor(ty);
+    const hasCustomH = Number.isFinite(Number(targetBaseY)) && Number(targetH) > 1;
+    const tgtMinY = hasCustomH ? Math.floor(Number(targetBaseY)) : tgtCellY;
+    const tgtMaxY = hasCustomH
+      ? (tgtMinY + Math.max(1, Math.floor(Number(targetH))) - 1)
+      : tgtCellY;
     const steps = Math.max(4, Math.ceil(dist * 3));
 
     for (let i = 1; i < steps; i++) {
@@ -1344,7 +1349,7 @@
       const pz = Math.round(sz + dz * u);
 
       if (py === selfCellY && px >= rSelf.minX && px <= rSelf.maxX && pz >= rSelf.minZ && pz <= rSelf.maxZ) continue;
-      if (py === tgtCellY && px >= rTgt.minX && px <= rTgt.maxX && pz >= rTgt.minZ && pz <= rTgt.maxZ) continue;
+      if (py >= tgtMinY && py <= tgtMaxY && px >= rTgt.minX && px <= rTgt.maxX && pz >= rTgt.minZ && pz <= rTgt.maxZ) continue;
       if (!isLandXZ(px, pz)) continue;
       if (isSolid(px, py, pz)) return false;
     }
