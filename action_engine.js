@@ -5352,6 +5352,15 @@
     return VW.isSolid(tx, yCheck, tz);
   }
 
+  function isNaturalSpringBlockAt(x, y, z) {
+    const VW = window.VoxelWorld;
+    if (!VW) return false;
+    return Boolean(
+      typeof VW.isSpringBlock === 'function' && VW.isSpringBlock(x, y, z)
+      && typeof VW.isNaturalSpringAt === 'function' && VW.isNaturalSpringAt(x, y, z)
+    );
+  }
+
   function isSingleCornerCellBlocked(cx, cz, curY, destY) {
     const VW = window.VoxelWorld;
     if (VW.isWaterfallXZ(cx, cz)) return true;
@@ -5362,6 +5371,7 @@
     if (VW.isChestBlock && (VW.isChestBlock(cx, curY, cz) || VW.isChestBlock(cx, destY, cz))) return true;
     if (VW.isSignBlock && (VW.isSignBlock(cx, curY, cz) || VW.isSignBlock(cx, destY, cz))) return true;
     if (VW.isNatureBlock && (VW.isNatureBlock(cx, curY, cz) || VW.isNatureBlock(cx, destY, cz))) return true;
+    if (isNaturalSpringBlockAt(cx, curY, cz) || isNaturalSpringBlockAt(cx, destY, cz)) return true;
 
     if (destY <= curY) return VW.isSolid(cx, curY, cz);
     return VW.isSolid(cx, topY, cz);
@@ -5634,6 +5644,9 @@
       const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
       return { ok: false, reason: `目の前に${nLbl}があって進めなかった（interactで調べられる）` };
     }
+    if (isNaturalSpringBlockAt(nextX, curY, nextZ)) {
+      return { ok: false, reason: '目の前に湧き水があって進めなかった' };
+    }
     if (VW.isBuilding(nextX, curY, nextZ)) {
       const bld = VW.getBuildingAt(nextX, curY, nextZ);
       const bName = bld ? getBuildingDisplayInfo(bld).name : '建物';
@@ -5686,6 +5699,9 @@
       const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
       return { ok: false, reason: `目の前に${nLbl}があって登れなかった` };
     }
+    if (openY > curY && isNaturalSpringBlockAt(nextX, openY - 1, nextZ)) {
+      return { ok: false, reason: '目の前に湧き水があって登れなかった' };
+    }
 
     const destY = (openY === curY) ? VW.findFloorBelowCell(nextX, curY, nextZ) : openY;
 
@@ -5701,6 +5717,9 @@
         destY: clearY, nextPosture: 'fall', diffSub: clearY - curY,
         stepKind: 'void_clear_fall', splash: false
       };
+    }
+    if (isNaturalSpringBlockAt(nextX, destY - 1, nextZ)) {
+      return { ok: false, reason: '湧き水の上には乗れなかった' };
     }
 
     const diffSub = destY - curY;
@@ -5776,6 +5795,7 @@
         best = { x: tx, z: tz, destY: clearY, enterWater: false, enterSpring: false, onBuilding: false, nextPosture: 'fall', diffSub: clearY - startY, horizSteps: step, waterfallGameOver: false, voidClearFall: true };
         break;
       }
+      if (isNaturalSpringBlockAt(tx, landY - 1, tz)) break;
 
       const clear = VW.getCeilingClearance(tx, landY, tz, stats.wRank);
       let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
