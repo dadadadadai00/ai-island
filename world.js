@@ -1708,12 +1708,131 @@ function buildPlacedSprings() {
   });
 }
 
-// --- 自然オブジェクト（りんごの木・ヤシの木・桜の木・杉の木・岩／共通データ拡張対応） ---
+// --- 自然オブジェクト（りんごの木・ヤシの木・桜の木・杉の木・岩・温泉の源泉／共通データ拡張対応） ---
 const natureObjectsGroup = new THREE.Group();
 scene.add(natureObjectsGroup);
+let hotSpringSteams = [];
+let hotSpringElapsedTime = 0;
+
+function updateHotSpringSteamVisual(sp, t) {
+  if (!sp || !sp.mesh || !sp.mesh.material) return;
+  const raw = t * sp.speed + sp.phaseOffset;
+  const cyc = ((raw % 1.0) + 1.0) % 1.0;
+  const swayAng = cyc * Math.PI * 2 + sp.phaseOffset * 6.28;
+  sp.mesh.position.set(
+    sp.baseX + Math.sin(swayAng) * sp.swayR,
+    sp.baseY + cyc * sp.riseH,
+    sp.baseZ + Math.cos(swayAng) * sp.swayR * 0.75
+  );
+  const s = sp.baseScale * (0.72 + cyc * 0.85);
+  sp.mesh.scale.set(s, s * 0.92, s);
+  const fadeIn = Math.min(1, cyc / 0.22);
+  const fadeOut = Math.max(0, 1 - Math.max(0, (cyc - 0.55) / 0.45));
+  sp.mesh.material.opacity = sp.maxOpacity * fadeIn * fadeOut;
+}
+
+// 再利用可能な1×1×1温泉の源泉ビジュアル生成ヘルパー（全ジオメトリ・マテリアルを内部完結生成）
+function createHotSpringVisualMesh(opts = {}) {
+  const visualGroup = new THREE.Group();
+  const phaseSeed = Number.isFinite(Number(opts.phaseSeed)) ? Number(opts.phaseSeed) : 0;
+  const elapsedSec = Number.isFinite(Number(opts.elapsedSec)) ? Number(opts.elapsedSec) : hotSpringElapsedTime;
+  const steamCount = Math.max(3, Math.min(4, Math.floor(Number(opts.steamCount) || 4)));
+
+  // 温かみのある石底・石縁（自然の湧き水の苔石と差別化）
+  const basinFloor = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.095, 0.102, 0.030, 12),
+    new THREE.MeshLambertMaterial({ color: 0x57534e })
+  );
+  basinFloor.position.y = 0.015;
+  visualGroup.add(basinFloor);
+
+  // 温泉らしい乳白エメラルド系の湯色
+  const hotWater = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.086, 0.082, 0.054, 14),
+    new THREE.MeshLambertMaterial({
+      color: 0x99f6e4,
+      emissive: 0x2dd4bf,
+      emissiveIntensity: 0.22,
+      transparent: true,
+      opacity: 0.88
+    })
+  );
+  hotWater.position.y = 0.044;
+  visualGroup.add(hotWater);
+
+  // 石縁（8個の岩を1×1×1枠内へ配置）
+  const rimColors = [0x78716c, 0x57534e, 0xa8a29e, 0x6b5b4f];
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2 + 0.22;
+    const r = 0.080 + (i % 2) * 0.008;
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.025 + (i % 3) * 0.005, 0),
+      new THREE.MeshLambertMaterial({ color: rimColors[i % rimColors.length] })
+    );
+    rock.scale.set(1.12, 0.80, 0.96);
+    rock.position.set(Math.cos(ang) * r, 0.036 + (i % 2) * 0.009, Math.sin(ang) * r);
+    rock.rotation.set(i * 0.45, i * 0.85, 0.15);
+    visualGroup.add(rock);
+  }
+
+  // 湯口岩と湯の花アクセント
+  const ventRock = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(0.042, 0),
+    new THREE.MeshLambertMaterial({ color: 0x6b5b4f })
+  );
+  ventRock.scale.set(1.12, 0.96, 0.92);
+  ventRock.position.set(-0.054, 0.062, -0.050);
+  const mineralCap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.022, 8, 6),
+    new THREE.MeshLambertMaterial({ color: 0xe7e5e4 })
+  );
+  mineralCap.scale.set(1.2, 0.45, 1.0);
+  mineralCap.position.set(-0.050, 0.092, -0.046);
+  visualGroup.add(ventRock, mineralCap);
+
+  // 軽量な湯気（3〜4粒・各粒独立マテリアル・経過時間ベース位相）
+  const steamOffsets = [
+    { x: -0.024, z: -0.018, r: 0.019, riseH: 0.125, swayR: 0.010, speed: 0.34 },
+    { x:  0.022, z:  0.014, r: 0.017, riseH: 0.115, swayR: 0.009, speed: 0.30 },
+    { x: -0.008, z:  0.024, r: 0.020, riseH: 0.130, swayR: 0.011, speed: 0.36 },
+    { x:  0.016, z: -0.022, r: 0.016, riseH: 0.110, swayR: 0.008, speed: 0.32 }
+  ];
+  const steamParticles = [];
+  for (let p = 0; p < steamCount; p++) {
+    const cfg = steamOffsets[p % steamOffsets.length];
+    const puffMat = new THREE.MeshBasicMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0.40,
+      depthWrite: false
+    });
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(cfg.r, 7, 6), puffMat);
+    const entry = {
+      mesh: puff,
+      baseX: cfg.x,
+      baseY: 0.076,
+      baseZ: cfg.z,
+      riseH: cfg.riseH,
+      swayR: cfg.swayR,
+      speed: cfg.speed,
+      phaseOffset: ((phaseSeed + p / steamCount) % 1.0 + 1.0) % 1.0,
+      baseScale: 1.0,
+      maxOpacity: 0.44
+    };
+    updateHotSpringSteamVisual(entry, elapsedSec);
+    visualGroup.add(puff);
+    steamParticles.push(entry);
+    if (Array.isArray(opts.steamList)) {
+      opts.steamList.push(entry);
+    }
+  }
+
+  return { group: visualGroup, steamParticles };
+}
 
 function buildNatureObjects() {
   clearGroupWithDispose(natureObjectsGroup);
+  hotSpringSteams = [];
   const VW = window.VoxelWorld;
   if (!VW || typeof VW.getNatureObjects !== 'function') return;
   if (window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
@@ -1731,7 +1850,7 @@ function buildNatureObjects() {
     : { month: 3, seasonKey: 'spring' };
   const curMonth = cal ? cal.month : 3;
 
-  objs.forEach(obj => {
+  objs.forEach((obj, objIdx) => {
     if (!obj) return;
     const wx = VW.voxelToWorldX(obj.x);
     const wy = VW.voxelToWorldY(obj.y);
@@ -1909,6 +2028,15 @@ function buildNatureObjects() {
       moss.scale.set(1.2, 0.4, 1.0);
       moss.position.set(-0.025, 0.125, -0.015);
       g.add(mainRock, subRock, moss);
+    } else if (obj.typeId === 'hot_spring') {
+      // 1×1×1 温泉の源泉（再利用ヘルパー・石縁＋湯色＋軽量湯気4粒）
+      const hotSpringVisual = createHotSpringVisualMesh({
+        phaseSeed: objIdx * 0.29,
+        elapsedSec: hotSpringElapsedTime,
+        steamCount: 4,
+        steamList: hotSpringSteams
+      });
+      g.add(hotSpringVisual.group);
     } else {
       // 将来の追加自然オブジェクト用フォールバック
       const fallbackH = obj.h || 1;
@@ -6130,6 +6258,7 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+  hotSpringElapsedTime = t;
 
   updateRobotUnifiedAnimation(t);
   updateProductionBlinkAnimation(t);
@@ -6150,6 +6279,11 @@ function animate() {
       const rScale = 0.75 + cyc * 1.15;
       rp.mesh.scale.set(rScale, rScale, 1);
       rp.mesh.material.opacity = Math.max(0, 0.9 - cyc);
+    }
+  }
+  if (hotSpringSteams.length > 0) {
+    for (let i = 0; i < hotSpringSteams.length; i++) {
+      updateHotSpringSteamVisual(hotSpringSteams[i], t);
     }
   }
   turtleGroup.position.y = -10.4 + Math.sin(t * 0.7) * 0.18; turtleGroup.rotation.y = Math.sin(t * 0.25) * 0.06;

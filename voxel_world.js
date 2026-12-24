@@ -175,6 +175,21 @@
         dailyLimit: 1,
         groundLabel: '岩の周囲の地面'
       }
+    },
+    hot_spring: {
+      typeId: 'hot_spring',
+      name: '温泉の源泉',
+      icon: '♨️',
+      category: '温泉',
+      size: { w: 1, h: 1, d: 1 },
+      enterable: false,
+      bathState: 'source',
+      aliases: ['温泉の源泉', '温泉', '源泉', 'おんせん', 'げんせん', 'hot_spring'],
+      hotSpring: {
+        recovery: { energy: 50, fulfillment: 50 },
+        dailyLimit: 1,
+        warmResultText: 'あたたかいお湯と湯気にふれて心も体もほっと温まった（元気・充実+50）'
+      }
     }
   };
 
@@ -184,16 +199,17 @@
 
   function createDefaultNatureObjects() {
     const spots = [
-      { id: 'nature_apple_1',  code: 'N1', typeId: 'apple_tree',  x:  5, y: 0, z:  4 },
-      { id: 'nature_palm_1',   code: 'N2', typeId: 'palm_tree',   x:  8, y: 0, z:  5 },
-      { id: 'nature_sakura_1', code: 'N3', typeId: 'sakura_tree', x: -1, y: 0, z:  5 },
-      { id: 'nature_cedar_1',  code: 'N4', typeId: 'cedar_tree',  x: -5, y: 0, z:  3 },
-      { id: 'nature_rock_1',   code: 'N5', typeId: 'rock',        x: -4, y: 0, z: -3 }
+      { id: 'nature_apple_1',      code: 'N1', typeId: 'apple_tree',  x:  5, y: 0, z:  4 },
+      { id: 'nature_palm_1',       code: 'N2', typeId: 'palm_tree',   x:  8, y: 0, z:  5 },
+      { id: 'nature_sakura_1',     code: 'N3', typeId: 'sakura_tree', x: -1, y: 0, z:  5 },
+      { id: 'nature_cedar_1',      code: 'N4', typeId: 'cedar_tree',  x: -5, y: 0, z:  3 },
+      { id: 'nature_rock_1',       code: 'N5', typeId: 'rock',        x: -4, y: 0, z: -3 },
+      { id: 'nature_hot_spring_1', code: 'N6', typeId: 'hot_spring',  x: -6, y: 0, z: -6 }
     ];
     return spots.map(sp => {
       const spec = NATURE_CATALOG[sp.typeId] || {};
       const harv = spec.harvest || null;
-      return {
+      const entry = {
         id: sp.id,
         code: sp.code,
         typeId: sp.typeId,
@@ -212,6 +228,9 @@
         lastSearchSuccessDay: 0,
         lastObserveDropDay: 0
       };
+      if (spec.enterable !== undefined) entry.enterable = Boolean(spec.enterable);
+      if (spec.bathState) entry.bathState = String(spec.bathState);
+      return entry;
     });
   }
 
@@ -531,6 +550,7 @@
     const raw = String(rawTarget || '').trim();
     if (!raw || raw === 'なし') return null;
     const upper = raw.toUpperCase();
+    const lower = raw.toLowerCase();
     const list = getNatureObjects();
     for (let i = 0; i < list.length; i++) {
       const obj = list[i];
@@ -546,7 +566,7 @@
       const spec = getNatureSpec(obj);
       const name = obj.name || (spec && spec.name) || '';
       if (name && raw.includes(name)) return obj;
-      if (spec && Array.isArray(spec.aliases) && spec.aliases.some(a => a && raw.includes(a))) return obj;
+      if (spec && Array.isArray(spec.aliases) && spec.aliases.some(a => a && lower.includes(String(a).toLowerCase()))) return obj;
     }
     return null;
   }
@@ -1745,7 +1765,7 @@
     if (Array.isArray(saved.natureObjects) && saved.natureObjects.length > 0) {
       VW.natureObjects = saved.natureObjects.filter(Boolean).map((obj, idx) => {
         const spec = getNatureSpec(obj.typeId) || {};
-        return {
+        const entry = {
           id: String(obj.id || `nature_${idx + 1}`),
           code: String(obj.code || `N${idx + 1}`).toUpperCase(),
           typeId: String(obj.typeId || 'rock'),
@@ -1764,6 +1784,13 @@
           lastSearchSuccessDay: Math.max(0, Math.floor(Number(obj.lastSearchSuccessDay) || 0)),
           lastObserveDropDay: Math.max(0, Math.floor(Number(obj.lastObserveDropDay) || 0))
         };
+        if (obj.enterable !== undefined || spec.enterable !== undefined) {
+          entry.enterable = (obj.enterable !== undefined) ? Boolean(obj.enterable) : Boolean(spec.enterable);
+        }
+        if (obj.bathState || spec.bathState) {
+          entry.bathState = String(obj.bathState || spec.bathState);
+        }
+        return entry;
       });
     } else {
       VW.natureObjects = createDefaultNatureObjects();
