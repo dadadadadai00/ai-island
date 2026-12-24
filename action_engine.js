@@ -322,7 +322,7 @@
   function hasExplicitNatureName(rawText) {
     const s = String(rawText || '').trim();
     if (!s) return false;
-    return /りんご|リンゴ|ヤシ|桜|さくら|杉|すぎ|岩/.test(s);
+    return /りんご|リンゴ|ヤシ|桜|さくら|杉|すぎ|岩|温泉|源泉|おんせん|げんせん|hot_spring/i.test(s);
   }
 
   function sanitizeGoalTargetText(rawTarget) {
@@ -363,7 +363,7 @@
       const cm = s.toUpperCase().match(/C\d+/);
       return cm ? `chest:${cm[0]}` : 'chest:any';
     }
-    if (s.includes('湧き水') || low.includes('spring')) return 'spring';
+    if ((s.includes('湧き水') || low.includes('spring')) && !hasExplicitNatureName(s)) return 'spring';
     if (s.includes('水') || s.includes('飲') || low.includes('water') || low.includes('drink')) return 'drink';
     if (s.includes('おにぎり') || s.includes('食') || low.includes('food') || low.includes('eat')) return 'eat';
     if (s.includes('眠') || s.includes('睡眠') || low.includes('sleep')) return 'sleep';
@@ -1195,6 +1195,34 @@
     AE.state.sakuraBloomRecoverDays[key] = Math.max(1, Math.floor(Number(today) || 1));
   }
 
+  function normalizeHotSpringUseDays(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    Object.keys(raw).forEach(k => {
+      const d = Math.floor(Number(raw[k]) || 0);
+      if (d > 0) out[String(k)] = d;
+    });
+    return out;
+  }
+
+  function isHotSpringUsedToday(obj, today = getCurrentGameDaySafe()) {
+    if (!obj || !AE.state) return false;
+    const map = (AE.state.hotSpringUseDays && typeof AE.state.hotSpringUseDays === 'object')
+      ? AE.state.hotSpringUseDays
+      : {};
+    const key = String(obj.id || obj.typeId || 'hot_spring');
+    return Number(map[key]) === Math.max(1, Math.floor(Number(today) || 1));
+  }
+
+  function markHotSpringUsedToday(obj, today = getCurrentGameDaySafe()) {
+    if (!obj || !AE.state) return;
+    if (!AE.state.hotSpringUseDays || typeof AE.state.hotSpringUseDays !== 'object') {
+      AE.state.hotSpringUseDays = {};
+    }
+    const key = String(obj.id || obj.typeId || 'hot_spring');
+    AE.state.hotSpringUseDays[key] = Math.max(1, Math.floor(Number(today) || 1));
+  }
+
   function normalizeNatureReachFailed(raw) {
     const out = {};
     if (!raw || typeof raw !== 'object') return out;
@@ -1670,8 +1698,41 @@
     }
 
     // 4-A. 岩のように searchAround のみを持つオブジェクトは本体interactでも周囲探索を実行
-    if (!spec.harvest && !spec.observe && spec.searchAround) {
+    if (!spec.harvest && !spec.observe && !spec.hotSpring && spec.searchAround) {
       return runNatureSearchAround(chosenObj, spec, pos, today);
+    }
+
+    // 4-A2. 温泉の源泉（年中利用可・1日1回上限・元気+50/充実+50・初回のみjoy/翌日以降はlook_far）
+    if (spec.hotSpring) {
+      if (isHotSpringUsedToday(chosenObj, today)) {
+        saveState();
+        return {
+          ok: true,
+          energyGain: 0,
+          fulfillmentGain: 0,
+          firstSuccessReaction: false,
+          motionHint: 'look_far',
+          actionLabel: `♨️ ${lbl}の湯気を眺めた（本日温まり済）`,
+          physicalResult: '立ちのぼる湯気とあたたかいお湯のようすをもう一度確かめた（今日はもう十分に温まった）'
+        };
+      }
+      const rec = spec.hotSpring.recovery || { energy: 50, fulfillment: 50 };
+      const gainE = Number(rec.energy) || 50;
+      const gainF = Number(rec.fulfillment) || 50;
+      markHotSpringUsedToday(chosenObj, today);
+      const firstRule = consumeFirstSuccessReaction('rule', 'nature_hot_spring');
+      saveState();
+      return {
+        ok: true,
+        energyGain: gainE,
+        fulfillmentGain: gainF,
+        firstSuccessReaction: firstRule,
+        motionHint: firstRule ? 'joy' : 'look_far',
+        importantMemo: `${lbl}のそばで調べると湯気とお湯のぬくもりで元気と充実が大きく回復する`,
+        outcomeMemo: `成功：${lbl}のぬくもりで温まった`,
+        actionLabel: `♨️ ${lbl}のぬくもりで温まった（元気・充実+${gainE}）`,
+        physicalResult: spec.hotSpring.warmResultText || `あたたかいお湯と湯気にふれて心も体もほっと温まった（元気・充実+${gainE}）`
+      };
     }
 
     // 4-B. 桜の木（本体へのinteract＝必ず「観察」のみ。枝探しとは完全に分離・満開回復は1日1回上限）
@@ -1828,10 +1889,11 @@
     parts.forEach(p => addId(resolveItemAlias(p)));
 
     let workLower = cleaned.toLowerCase();
+    const skipSpringItemAlias = hasExplicitNatureName(cleaned) && !workLower.includes('spring_item') && !cleaned.includes('湧き水');
     const scanTable = [
       ['empty_water_bottle', ['空の水ボトル', '空ボトル', '空きボトル', 'empty_water_bottle', 'empty_bottle']],
       ['water_bottle',       ['水ボトル', 'ペットボトル', 'water_bottle', 'water']],
-      ['spring_item',        ['湧き水のもと', '湧き水', 'spring_item', 'spring']],
+      ['spring_item',        skipSpringItemAlias ? ['湧き水のもと', '湧き水', 'spring_item'] : ['湧き水のもと', '湧き水', 'spring_item', 'spring']],
       ['onigiri',            ['おにぎり', 'onigiri']],
       ['coconut',            ['ヤシの実', 'やしの実', 'coconut']],
       ['fiber',              ['繊維', 'せんい', 'fiber']],
@@ -2460,6 +2522,7 @@
         attempts: 0
       },
       sakuraBloomRecoverDays: {},
+      hotSpringUseDays: {},
       natureReachFailed: {}
     };
   }
@@ -2603,6 +2666,7 @@
       AE.state.firstSuccessReactions = normalizeFirstSuccessReactions(saved.firstSuccessReactions);
       AE.state.fishingDaily = normalizeFishingDaily(saved.fishingDaily, getCurrentGameDaySafe());
       AE.state.sakuraBloomRecoverDays = normalizeSakuraBloomRecoverDays(saved.sakuraBloomRecoverDays);
+      AE.state.hotSpringUseDays = normalizeHotSpringUseDays(saved.hotSpringUseDays);
       AE.state.natureReachFailed = normalizeNatureReachFailed(saved.natureReachFailed);
     } else {
       AE.state = base;
@@ -4488,6 +4552,30 @@
               `⑤${makeRestOrAlt(false, false, hasRestInSets())}`
             ]
           });
+        } else if (nat.typeId === 'hot_spring') {
+          if (isHotSpringUsedToday(nat)) {
+            sets.push({
+              subject: `${nRel}の${nLbl}（本日は温まり済）`,
+              options: [
+                '①別の場所へ移動する(move)',
+                '②まわりを見わたす(posture / target:観察)',
+                diggableRel ? `③周囲の土を掘る(dig / 例:dir:${diggableRel})` : '③その場に座ってくつろぐ(posture / target:座り)',
+                `④${nLbl}のようすをもう一度確かめる(interact / dir:${nRel} / target:${nLbl})`,
+                `⑤${makeRestOrAlt(false, false, hasRestInSets())}`
+              ]
+            });
+          } else {
+            sets.push({
+              subject: `${nRel}の${nLbl}`,
+              options: [
+                `①${nLbl}を調べる(interact / dir:${nRel} / target:${nLbl})`,
+                `②${nLbl}のようすをみる(posture / dir:${nRel} / target:観察)`,
+                '③別の場所へ移動する(move)',
+                diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④その場に座ってくつろぐ(posture / target:座り)',
+                `⑤${makeRestOrAlt(false, false, hasRestInSets())}`
+              ]
+            });
+          }
         } else if (nSpec.harvest && Math.max(0, Math.floor(Number(nat.stockCount) || 0)) <= 0) {
           sets.push({
             subject: `${nRel}の${nLbl}（いまは実なし）`,
@@ -5316,6 +5404,10 @@
             ? (isSakuraBloomRecoveredToday(obj) ? '満開の花(本日眺め済)・' : '満開の花・')
             : '';
           hint = `${bloomTag}interact/target:${lbl}で木を近くで眺める・target:周囲の地面で周囲1マスを調べる`;
+        } else if (obj.typeId === 'hot_spring') {
+          hint = isHotSpringUsedToday(obj)
+            ? '湯気が立っている(本日温まり済)・interactでようすを確かめられる'
+            : '湯気が立っている・interactで調べられる';
         } else if (spec && spec.harvest) {
           const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
           const hTag = (obj.h || 1) >= 2 ? `高さ${obj.h}・` : '';
@@ -5911,6 +6003,11 @@
         stepKind: 'void_clear_fall', splash: false
       };
     }
+    if (VW.isNatureBlock && VW.isNatureBlock(nextX, destY - 1, nextZ)) {
+      const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(nextX, destY - 1, nextZ) : null;
+      const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
+      return { ok: false, reason: `${nLbl}の上には乗れなかった` };
+    }
     if (isNaturalSpringBlockAt(nextX, destY - 1, nextZ)) {
       return { ok: false, reason: '湧き水の上には乗れなかった' };
     }
@@ -5988,6 +6085,7 @@
         best = { x: tx, z: tz, destY: clearY, enterWater: false, enterSpring: false, onBuilding: false, nextPosture: 'fall', diffSub: clearY - startY, horizSteps: step, waterfallGameOver: false, voidClearFall: true };
         break;
       }
+      if (VW.isNatureBlock && VW.isNatureBlock(tx, landY - 1, tz)) break;
       if (isNaturalSpringBlockAt(tx, landY - 1, tz)) break;
 
       const clear = VW.getCeilingClearance(tx, landY, tz, stats.wRank);
@@ -6180,7 +6278,7 @@
         }
       }
 
-      if (raw.includes('湧き水') || low.includes('spring')) {
+      if ((raw.includes('湧き水') || low.includes('spring')) && !hasExplicitNatureName(raw)) {
         const springs = (typeof VW.getPlacedSprings === 'function') ? VW.getPlacedSprings() : [];
         let bestSp = null, bestDist = 9999;
         springs.forEach(sp => {
@@ -7480,12 +7578,22 @@
         picked = candidates.find(c => c.code && c.code.toUpperCase() === wantCode) || null;
       }
       if (!picked && hasExplicitTarget) {
+        const isPureSpringAlias = (raw.includes('湧き水') || raw.toLowerCase().includes('spring')) && !hasExplicitNatureName(raw);
+        const natHintObj = (!isPureSpringAlias && typeof VW.findNatureObjectByTarget === 'function')
+          ? VW.findNatureObjectByTarget(raw)
+          : null;
         picked = candidates.find(c =>
           (c.label && raw.includes(c.label))
           || (c.kind === 'balloon' && raw.includes('気球'))
           || (c.kind === 'chest' && (raw.includes('宝箱') || raw.includes('箱')))
           || (c.kind === 'building' && (raw.includes('建物') || raw.includes(c.name)))
-          || (c.kind === 'nature' && raw.includes(c.name))
+          || (c.kind === 'nature' && (
+            raw.includes(c.name)
+            || Boolean(natHintObj && (
+              (natHintObj.id && c.id === natHintObj.id)
+              || (natHintObj.code && c.code && String(c.code).toUpperCase() === String(natHintObj.code).toUpperCase())
+            ))
+          ))
           || (c.kind === 'item' && raw.includes(c.name))
         ) || null;
       }
@@ -8585,7 +8693,9 @@
 
     const targetRawStr = String(targetRaw || '').trim();
     const explicitSpringTarget = Boolean(
-      targetRawStr && (targetRawStr.includes('湧き水') || targetRawStr.includes('水ボトル') || targetRawStr.toLowerCase().includes('spring'))
+      targetRawStr
+      && (targetRawStr.includes('湧き水') || targetRawStr.includes('水ボトル') || targetRawStr.toLowerCase().includes('spring'))
+      && !hasExplicitNatureName(targetRawStr)
     );
     const explicitFishingTarget = isFishingIntent(targetRawStr);
     if (!AE.state.inWater && explicitFishingTarget) {
@@ -11481,6 +11591,7 @@
     AE.state.isResting = false;
     AE.state.lastAiMovePlan = null;
     AE.state.lastTransferAudit = null;
+    AE.state.hotSpringUseDays = {};
     AE.state.natureReachFailed = {};
     saveState();
     return AE.state.stage;
@@ -11633,13 +11744,20 @@
         const nat0Spec = (typeof VW.getNatureSpec === 'function') ? (VW.getNatureSpec(nat0) || {}) : {};
         const isEmptyFruitTree = Boolean(nat0Spec.harvest && Math.max(0, Math.floor(Number(nat0.stockCount) || 0)) <= 0);
         const isReachFailedNoTool = isNatureReachFailedKnownWithoutTool(nat0, nat0Spec);
+        const isHotSpringObj = Boolean(nat0.typeId === 'hot_spring' || nat0Spec.hotSpring);
+        const isHotSpringDoneToday = isHotSpringObj && isHotSpringUsedToday(nat0);
+        const isSurvivalDanger = (curHealth < 30 || curThirst < 30 || curHunger < 30);
         canInteract = true;
         interactDetail = isEmptyFruitTree
           ? `${VW.formatNatureLabel(nat0, true)}の確認可（いまは実なし）`
           : (isReachFailedNoTool
             ? `${VW.formatNatureLabel(nat0, true)}の確認可（そのままでは届かなかった）`
-            : `${VW.formatNatureLabel(nat0, true)}の観察・採取可`);
-        interactImp = !isEmptyFruitTree && !isReachFailedNoTool;
+            : (isHotSpringObj
+              ? (isHotSpringDoneToday
+                ? `${VW.formatNatureLabel(nat0, true)}の確認可（本日は温まり済）`
+                : `${VW.formatNatureLabel(nat0, true)}を調べられる`)
+              : `${VW.formatNatureLabel(nat0, true)}の観察・採取可`));
+        interactImp = !isEmptyFruitTree && !isReachFailedNoTool && !isHotSpringDoneToday && !(isHotSpringObj && isSurvivalDanger);
       } else if (canFishAtPos(pos)) {
         canInteract = true;
         interactDetail = '海辺で魚釣り可';
@@ -12070,6 +12188,7 @@
   AE.findFirstConsumableEdibleInBag = findFirstConsumableEdibleInBag;
   AE.isSakuraBloomingNow = isSakuraBloomingNow;
   AE.isSakuraBloomRecoveredToday = isSakuraBloomRecoveredToday;
+  AE.isHotSpringUsedToday = isHotSpringUsedToday;
   AE.hasLineOfSightToNature = hasLineOfSightToNature;
   AE.tryAutoCraftFishingRod = tryAutoCraftFishingRod;
   AE.canFishAtPos = canFishAtPos;

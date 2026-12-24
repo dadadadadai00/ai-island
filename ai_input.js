@@ -902,7 +902,7 @@
     if (!s || s === 'なし' || s.toLowerCase() === 'none') return false;
     if (/降り|おり|外|出る|出口|観察|すべて|全部|取り出|預け|立ち|しゃが|座り|ジャンプ|周囲|地面|足元/.test(s)) return false;
     if (/\[?(?:B|F|H|V|C|N)\d+\]?/i.test(s)) return true;
-    if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板|りんごの木|リンゴの木|ヤシの木|桜の木|杉の木|岩/.test(s)) return true;
+    if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板|りんごの木|リンゴの木|ヤシの木|桜の木|杉の木|岩|温泉の源泉|温泉|源泉|おんせん|げんせん|hot_spring/i.test(s)) return true;
     return false;
   }
 
