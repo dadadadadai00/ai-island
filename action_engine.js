@@ -12,6 +12,7 @@
   const CONST = AE.CONST = {
     STORAGE_KEY: 'ais_island_action_state_v7',
     WALK_MAX_STEP: 15,      // テスト用3倍設定（本番ケースAへ戻す時は 5 へ変更）
+    CLIMB_STEP_COST: 2,     // 1段よじ登りの歩数コスト（残り1歩のときだけ1歩で登って終了）
     BALLOON_MAX_STEP: 15,   // 気球の1ターン最大移動マス数
     FIXED_MOVE_STEP: 15,    // 互換予約
     CHEST_MAX_SLOTS: 5,
@@ -5511,7 +5512,36 @@
   function isTurnEndingStep(ev, arcUsed = false) {
     if (!ev) return true;
     if (arcUsed || ev.enterBuilding || ev.exitBuilding || ev.voidClearFall || ev.waterfallGameOver) return true;
-    return ['scramble_climb', 'enter_building', 'exit_building', 'enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind);
+    return ['enter_building', 'exit_building', 'enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind);
+  }
+
+  function getClimbStepCost() {
+    return Math.max(1, Math.floor(Number(CONST.CLIMB_STEP_COST) || 2));
+  }
+
+  function resolveStepBudget(curSteps, maxSteps, stepRes, allowArcOverflow = false) {
+    const remaining = maxSteps - curSteps;
+    if (remaining <= 0 || !stepRes || !stepRes.ok) {
+      return { ok: false, cost: 0, turnEnds: true };
+    }
+    const ev = stepRes.ev;
+    const baseHoriz = Math.max(1, Number(stepRes.horizSteps) || 1);
+    const isClimbStep = Boolean(ev && ev.stepKind === 'scramble_climb');
+    if (isClimbStep) {
+      const climbCost = getClimbStepCost();
+      if (remaining >= climbCost) {
+        return { ok: true, cost: climbCost, turnEnds: Boolean(stepRes.turnEnds) };
+      }
+      // 特例：残り歩数が1歩（climbCost未満）のときも1段登りだけは実行し、登った時点でターン終了
+      return { ok: true, cost: remaining, turnEnds: true };
+    }
+    if (allowArcOverflow && stepRes.arcUsed) {
+      return { ok: true, cost: baseHoriz, turnEnds: true };
+    }
+    if (baseHoriz > remaining) {
+      return { ok: false, cost: 0, turnEnds: true };
+    }
+    return { ok: true, cost: baseHoriz, turnEnds: Boolean(stepRes.turnEnds) };
   }
 
   function computeStepRawDamage(ev, stats) {
@@ -6209,6 +6239,7 @@
     if (goal.kind === 'sign') return Boolean(goal.signPos && getStepDistXZ(x, z, stats.wRank, goal.signPos.x, goal.signPos.z, 1) <= 1 && Math.abs(y - goal.signPos.y) <= stats.hRank);
     if (goal.kind === 'spring') return Boolean(goal.spring && Math.max(Math.abs(x - goal.spring.x), Math.abs(z - goal.spring.z)) <= 1 && Math.round(y) === Math.round(goal.spring.y));
     if (goal.kind === 'item') return Boolean(goal.item && getStepDistXZ(x, z, stats.wRank, goal.item.x, goal.item.z, 1) <= 1 && Math.abs(y - goal.item.y) <= stats.hRank + 1);
+    if (goal.kind === 'free_point') return Boolean(x === goal.anchorX && z === goal.anchorZ && Math.round(y) === Math.round(goal.anchorY));
     return false;
   }
 
@@ -6218,6 +6249,44 @@
     if (cand.steps !== curBest.steps) return cand.steps < curBest.steps;
     if (cand.euclid !== curBest.euclid) return cand.euclid < curBest.euclid;
     return cand.turns < curBest.turns;
+  }
+
+  function createMinHeap(isBetterFn) {
+    const arr = [];
+    return {
+      get size() { return arr.length; },
+      push(item) {
+        arr.push(item);
+        let i = arr.length - 1;
+        while (i > 0) {
+          const p = (i - 1) >> 1;
+          if (!isBetterFn(arr[i], arr[p])) break;
+          const tmp = arr[p]; arr[p] = arr[i]; arr[i] = tmp;
+          i = p;
+        }
+      },
+      pop() {
+        if (!arr.length) return null;
+        const top = arr[0];
+        const last = arr.pop();
+        if (arr.length > 0) {
+          arr[0] = last;
+          let i = 0;
+          const len = arr.length;
+          while (true) {
+            const l = i * 2 + 1;
+            const r = l + 1;
+            let best = i;
+            if (l < len && isBetterFn(arr[l], arr[best])) best = l;
+            if (r < len && isBetterFn(arr[r], arr[best])) best = r;
+            if (best === i) break;
+            const tmp = arr[best]; arr[best] = arr[i]; arr[i] = tmp;
+            i = best;
+          }
+        }
+        return top;
+      }
+    };
   }
 
   function findTargetMovePath(startPos, startPosture, inWaterStart, goal, maxSteps, stats) {
@@ -6245,12 +6314,12 @@
     const makeKey = (n) => `${n.x},${n.y},${n.z},${n.posture},${n.inWater ? 1 : 0},${n.hasDescended ? 1 : 0},${n.stopped ? 1 : 0}`;
     visited.set(makeKey(startNode), { damage: 0, steps: 0, euclid: 0, turns: 0 });
 
-    const queue = [startNode];
-    let qIdx = 0;
+    const heap = createMinHeap(isNodeBetterForRoute);
+    heap.push(startNode);
 
-    while (qIdx < queue.length) {
-      const cur = queue[qIdx++];
-      if (cur.stopped || cur.steps >= maxSteps) continue;
+    while (heap.size > 0) {
+      const cur = heap.pop();
+      if (!cur || cur.stopped || cur.steps >= maxSteps) continue;
 
       const curBestRec = visited.get(makeKey(cur));
       if (curBestRec && !isNodeBetterForRoute(cur, curBestRec)
@@ -6270,6 +6339,9 @@
         }
         if (!cur.inWater && ev.enterWater) continue;
 
+        const budget = resolveStepBudget(cur.steps, maxSteps, stepRes, false);
+        if (!budget.ok) continue;
+
         const nextDamage = cur.damage + stepRes.rawDamage;
         if (nextDamage >= 100) continue;
 
@@ -6281,15 +6353,15 @@
           x: stepRes.nx, y: ev.destY, z: stepRes.nz,
           posture: ev.nextPosture, inWater: Boolean(ev.enterWater),
           hasDescended: cur.hasDescended || ((ev.diffSub || 0) < 0),
-          steps: cur.steps + stepRes.horizSteps,
+          steps: cur.steps + budget.cost,
           damage: nextDamage,
           euclid: cur.euclid + stepEuclid,
           turns: cur.turns + isTurn,
           lastDx: d.dx, lastDz: d.dz,
-          stopped: stepRes.turnEnds,
+          stopped: budget.turnEnds,
           enteredBld: ev.enterBuilding || null,
           parent: cur,
-          edge: { dx: d.dx, dz: d.dz, nx: stepRes.nx, nz: stepRes.nz, ev, horizSteps: stepRes.horizSteps }
+          edge: { dx: d.dx, dz: d.dz, nx: stepRes.nx, nz: stepRes.nz, ev, horizSteps: stepRes.horizSteps, stepCost: budget.cost }
         };
         if (nextNode.steps > maxSteps) continue;
 
@@ -6309,7 +6381,7 @@
         const prev = visited.get(key);
         if (prev && !isNodeBetterForRoute(nextNode, prev)) continue;
         visited.set(key, { damage: nextNode.damage, steps: nextNode.steps, euclid: nextNode.euclid, turns: nextNode.turns });
-        queue.push(nextNode);
+        heap.push(nextNode);
       }
     }
 
@@ -6685,8 +6757,9 @@
       if (!stepRes.ok) break;
       const ev = stepRes.ev;
       if (ev.voidClearFall || ev.waterfallGameOver) break;
-      if (usedSteps + stepRes.horizSteps > maxSteps) break;
       if (ev.enterBuilding && ev.enterBuilding.requireStopBeforeBoard && usedSteps > 0) break;
+      const budget = resolveStepBudget(usedSteps, maxSteps, stepRes, false);
+      if (!budget.ok) break;
 
       cumRawDamage += stepRes.rawDamage;
       const tier = classifyFallTierByRawDamage(cumRawDamage);
@@ -6694,7 +6767,7 @@
       if ((ev.diffSub || 0) < 0) hasDescended = true;
       simInWater = Boolean(ev.enterWater);
       curX = stepRes.nx; curY = ev.destY; curZ = stepRes.nz; curPosture = ev.nextPosture;
-      usedSteps += stepRes.horizSteps;
+      usedSteps += budget.cost;
 
       pts.push({
         x: curX, y: curY, z: curZ,
@@ -6703,7 +6776,7 @@
         isBuilding: Boolean(ev.enterBuilding)
       });
 
-      if (stepRes.turnEnds) break;
+      if (budget.turnEnds) break;
     }
 
     return pts;
@@ -6882,11 +6955,13 @@
       vl.points.forEach(pt => markReach(pt.x, pt.y, pt.z, Boolean(pt.inWater)));
     });
 
-    const queue = [startNode];
-    let qIdx = 0;
-    while (qIdx < queue.length) {
-      const cur = queue[qIdx++];
-      if (cur.stopped || cur.steps >= maxSteps) continue;
+    const heap = createMinHeap((a, b) => a.steps < b.steps);
+    heap.push(startNode);
+    while (heap.size > 0) {
+      const cur = heap.pop();
+      if (!cur || cur.stopped || cur.steps >= maxSteps) continue;
+      const curBest = stateMinSteps.get(sKey(cur));
+      if (curBest !== undefined && cur.steps > curBest) continue;
 
       for (let i = 0; i < HORIZ_WORLD_DIRS_8.length; i++) {
         const d = HORIZ_WORLD_DIRS_8[i];
@@ -6895,7 +6970,9 @@
         const ev = stepRes.ev;
         if (ev.voidClearFall || ev.waterfallGameOver) continue;
         if (ev.enterBuilding && ev.enterBuilding.requireStopBeforeBoard && cur.steps > 0) continue;
-        const nextSteps = cur.steps + stepRes.horizSteps;
+        const budget = resolveStepBudget(cur.steps, maxSteps, stepRes, false);
+        if (!budget.ok) continue;
+        const nextSteps = cur.steps + budget.cost;
         if (nextSteps > maxSteps) continue;
 
         const nextNode = {
@@ -6903,7 +6980,7 @@
           posture: ev.nextPosture, inWater: Boolean(ev.enterWater),
           hasDescended: cur.hasDescended || ((ev.diffSub || 0) < 0),
           steps: nextSteps,
-          stopped: stepRes.turnEnds
+          stopped: budget.turnEnds
         };
         markReach(nextNode.x, nextNode.y, nextNode.z, nextNode.inWater);
 
@@ -6911,7 +6988,7 @@
         const prevSteps = stateMinSteps.get(k);
         if (prevSteps !== undefined && prevSteps <= nextNode.steps) continue;
         stateMinSteps.set(k, nextNode.steps);
-        queue.push(nextNode);
+        heap.push(nextNode);
       }
     }
 
@@ -9186,7 +9263,7 @@
 
             curX = nx; curY = ev.destY; curZ = nz; curPosture = ev.nextPosture;
             lastKind = ev.stepKind;
-            moved += hSteps;
+            moved += Math.max(1, Number(st.stepCost) || hSteps);
 
             planPts.push({ x: curX, y: curY, z: curZ, inWater: Boolean(AE.state.inWater) });
             stepPath.push({
@@ -9300,7 +9377,7 @@
         }
       }
 
-      // 1-C. 通常の直線移動（徒歩時に斜め上下dirが来ても水平成分へ安全フォールバック）
+      // 1-C. 通常の自由移動・直線移動（徒歩時に斜め上下dirが来ても水平成分へ安全フォールバック）
       const dx = Math.sign(dir.dx || 0), dz = Math.sign(dir.dz || 0);
       if (dx === 0 && dz === 0) {
         saveState();
@@ -9312,8 +9389,152 @@
         : dir.rel;
 
       const reqSteps = Math.max(1, Math.min(maxStepAllowed, reqN));
+      const startPostureC = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
+      const curInsideBldForMove = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+
+      // 1-C-1. 地上(屋外)・AIの自由移動(target:なし & n>=2)：相対方向×n歩先を仮ゴールに自動迂回
+      if (!cmd.isManualDebug && !AE.state.inWater && !curInsideBldForMove && reqSteps >= 2) {
+        const firstStepCheck = evaluateSingleMoveStep(pos.x, pos.y, pos.z, dx, dz, startPostureC, false, false, stats);
+        const wantsDirectBuildingEntry = Boolean(firstStepCheck && firstStepCheck.ok && firstStepCheck.ev && firstStepCheck.ev.enterBuilding);
+        let maxLandK = 0;
+        if (!wantsDirectBuildingEntry) {
+          for (let k = 1; k <= reqSteps; k++) {
+            const tx = pos.x + dx * k;
+            const tz = pos.z + dz * k;
+            if (!VW.isLandXZ(tx, tz)) break;
+            maxLandK = k;
+          }
+        }
+        if (maxLandK >= 1) {
+          const gx = pos.x + dx * maxLandK;
+          const gz = pos.z + dz * maxLandK;
+          let anchorY = pos.y;
+          const topFloorY = VW.findFloorBelowCell(gx, VW.CONST.MAX_Y, gz);
+          if (topFloorY >= VW.CONST.MIN_Y
+              && !(VW.isNatureBlock && VW.isNatureBlock(gx, topFloorY - 1, gz))
+              && !isNaturalSpringBlockAt(gx, topFloorY - 1, gz)
+              && !VW.isBuilding(gx, topFloorY - 1, gz)) {
+            anchorY = topFloorY;
+          }
+          const freeGoal = {
+            kind: 'free_point',
+            code: '',
+            name: `${walkRelLabel}方向`,
+            label: `${walkRelLabel}方向`,
+            anchorX: gx,
+            anchorY,
+            anchorZ: gz
+          };
+          const freePathRes = findTargetMovePath(pos, startPostureC, false, freeGoal, reqSteps, stats);
+          if (freePathRes && freePathRes.steps.length > 0) {
+            const planPts = [{ x: pos.x, y: pos.y, z: pos.z, inWater: false }];
+            let curX = pos.x, curY = pos.y, curZ = pos.z;
+            let curPosture = startPostureC;
+            let movedFree = 0, fallDamageTotal = 0, rawFallDamageTotal = 0, lastKind = 'walk';
+            let landedRoof = false, didScrambleClimb = false, didDetour = false;
+            const stepPath = [];
+
+            for (let i = 0; i < freePathRes.steps.length; i++) {
+              const st = freePathRes.steps[i];
+              const ev = st.ev;
+              const nx = st.nx, nz = st.nz;
+              const hSteps = Math.max(1, Number(st.horizSteps) || 1);
+              const stepCost = Math.max(1, Number(st.stepCost) || hSteps);
+              const stepRotY = snapRotTo8Dir(Math.atan2(nx - curX, nz - curZ));
+              if (st.dx !== dx || st.dz !== dz) didDetour = true;
+
+              AE.state.onBuilding = Boolean(ev.onBuilding);
+              if (ev.onBuilding && (ev.diffSub || 0) < 0) landedRoof = true;
+
+              if (ev.stepKind === 'high_drop' || ev.stepKind === 'arc_fall') {
+                rawFallDamageTotal += computeFallDamageRaw(-(ev.diffSub || 0), stats);
+                fallDamageTotal += computeFallDamage(-(ev.diffSub || 0), stats);
+              }
+              if (ev.stepKind === 'scramble_climb') didScrambleClimb = true;
+
+              curX = nx; curY = ev.destY; curZ = nz; curPosture = ev.nextPosture;
+              lastKind = ev.stepKind;
+              movedFree += stepCost;
+
+              planPts.push({ x: curX, y: curY, z: curZ, inWater: false });
+              stepPath.push({
+                x: curX, y: curY, z: curZ, absX: curX, absZ: curZ, subY: curY,
+                posture: curPosture, inWater: false, inSpring: false,
+                rotY: stepRotY, stepKind: ev.stepKind, diffSub: ev.diffSub, horizSteps: hSteps,
+                splash: false, dodgeCell: ev.dodgeCell || null
+              });
+            }
+
+            AE.state.lastAiMovePlan = {
+              points: planPts,
+              isTargetRoute: false,
+              isAirRoute: false,
+              targetName: ''
+            };
+            if (typeof ROBOT !== 'undefined' && ROBOT && stepPath.length > 0) {
+              const finalRot = snapRotTo8Dir(stepPath[stepPath.length - 1].rotY);
+              ROBOT.rotY = finalRot;
+              stepPath[stepPath.length - 1].rotY = finalRot;
+            }
+            applyPosToRobot(curX, curY, curZ, curPosture);
+            scanVisibleVoxelsToMemory({ x: curX, y: curY, z: curZ }, stats);
+            const changeNotices = reconcileSpatialMemoryInSight({ x: curX, y: curY, z: curZ }, stats);
+            const chestDiscovered = checkChestDiscoveryAt({ x: curX, y: curY, z: curZ });
+            const balloonDiscovered = checkBalloonDiscoveryInSight({ x: curX, y: curY, z: curZ }, stats);
+            const firstClimb = (!AE.state.inWater && !AE.state.carriedChest && didScrambleClimb)
+              ? consumeFirstSuccessReaction('climb')
+              : false;
+            saveState();
+
+            const dmgText = fallDamageTotal > 0 ? '（衝撃で少し痛かった）' : '';
+            const discText = chestDiscovered ? '。宝箱が視界に入った' : '';
+            const chgText = changeNotices.length ? `。${changeNotices[0]}` : '';
+            const detourNote = didDetour ? '障害物を避けながら' : '';
+            let labelText = chestDiscovered
+              ? '🧰 宝箱が視界に入った'
+              : (AE.state.carriedChest
+                ? `🧰 宝箱を抱えて${walkRelLabel}へ運んだ${dmgText}`
+                : `👣 ${walkRelLabel}へ${detourNote}進んだ${dmgText}`);
+            let resultText = AE.state.carriedChest
+              ? `空の宝箱を抱えて${walkRelLabel}へ${detourNote}運んだ${dmgText}${discText}${chgText}`
+              : `${walkRelLabel}へ${detourNote}進んだ${dmgText}${discText}${chgText}`;
+            if (landedRoof) {
+              const roofBld = VW.getBuildingAt(curX, curY - 1, curZ);
+              const roofName = roofBld ? formatBldLabel(roofBld, true, false) : '建物';
+              labelText = `🏠 ${roofName}の屋根へ着地した${dmgText}`;
+              resultText = `${roofName}の屋根の上へ着地した${dmgText}`;
+            }
+
+            return {
+              ok: true, moved: true, moveSteps: movedFree, stepPath,
+              fallDamage: fallDamageTotal, rawFallDamage: rawFallDamageTotal, fulfillmentGain: 0,
+              firstSuccessReaction: firstClimb,
+              motionHint: AE.state.carriedChest ? 'carry' : (firstClimb ? 'joy' : (lastKind === 'scramble_climb' ? 'normal' : lastKind)),
+              chestDiscovered,
+              balloonDiscovered,
+              importantMemo: '',
+              actionLabel: labelText,
+              physicalResult: resultText
+            };
+          }
+
+          if (!(firstStepCheck && firstStepCheck.ok && firstStepCheck.ev && firstStepCheck.ev.voidClearFall)) {
+            const blkReason = (firstStepCheck && !firstStepCheck.ok && firstStepCheck.reason)
+              ? firstStepCheck.reason
+              : '安全な道が塞がっていて進めなかった';
+            saveState();
+            return {
+              ok: false, moved: false, moveSteps: 0, motionHint: 'blocked',
+              actionLabel: `🚫 ${walkRelLabel}へ進めなかった`,
+              physicalResult: `${walkRelLabel}へ進もうとしたが、${blkReason}`
+            };
+          }
+        }
+      }
+
+      // 1-C-2. 直線移動（手動テストパッド・n=1・水中・建物入退室・海方向など）
       let curX = pos.x, curY = pos.y, curZ = pos.z;
-      let curPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
+      let curPosture = startPostureC;
       let moved = 0, fallDamageTotal = 0, rawFallDamageTotal = 0, stopReason = '', lastKind = 'walk';
       let didSplashDive = false, didEnterSea = false, didLandFromWater = false, landedRoof = false, didScrambleClimb = false;
       let enteredBuilding = null, enteredBuildingClimb = false, exitedBuilding = null;
@@ -9333,6 +9554,9 @@
           break;
         }
 
+        const budget = resolveStepBudget(moved, reqSteps, stepRes, true);
+        if (!budget.ok) break;
+
         const nx = stepRes.nx, nz = stepRes.nz;
         const horizSteps = stepRes.horizSteps || 1;
         const stepRotY = snapRotTo8Dir(Math.atan2(nx - curX, nz - curZ));
@@ -9348,7 +9572,7 @@
           applyPosToRobot(nx, ev.destY, nz, 'fall');
           saveState();
           return {
-            ok: true, moved: true, moveSteps: moved + horizSteps, stepPath, fallDamage: 0, rawFallDamage: 0,
+            ok: true, moved: true, moveSteps: moved + budget.cost, stepPath, fallDamage: 0, rawFallDamage: 0,
             stageClear: true, gameClear: true, clearedStage: AE.state.stage || 1,
             motionHint: 'joy',
             actionLabel: `🎉 ステージ${AE.state.stage || 1}クリア！底を突き抜けた！`,
@@ -9383,7 +9607,7 @@
 
         curX = nx; curY = ev.destY; curZ = nz; curPosture = ev.nextPosture;
         lastKind = ev.stepKind;
-        moved += horizSteps;
+        moved += budget.cost;
 
         linePts.push({ x: curX, y: curY, z: curZ, inWater: Boolean(AE.state.inWater) });
         stepPath.push({
@@ -9393,7 +9617,7 @@
           dodgeCell: ev.dodgeCell || null
         });
 
-        if (stepRes.turnEnds) break;
+        if (budget.turnEnds) break;
       }
 
       if (moved > 0) {
