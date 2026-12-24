@@ -455,6 +455,299 @@ function fireStepSplashIfNeeded(st) {
   triggerWaterSplash(st.ex, WATER_SURFACE_Y + 0.02, st.ez, st.hRank, st.wRank, dropSubY);
 }
 
+// ============================================================================
+// 【見た目専用の安全角丸め曲線ヘルパー（二次ベジェ角フィレット＋弧長等速補間）】
+// ・物理の通過マス・判定は一切変えず、連続平地歩行と青ラインの角だけを安全に丸める
+// ============================================================================
+function isFlatCurveCellSafe(gx, gy, gz) {
+  const VW = window.VoxelWorld;
+  if (!VW) return false;
+  const ix = Math.round(gx), iy = Math.round(gy), iz = Math.round(gz);
+  if (!VW.isLandXZ(ix, iz)) return false;
+  if (!VW.inBounds(ix, iy, iz) || !VW.inBounds(ix, iy - 1, iz)) return false;
+  if (VW.isSolid(ix, iy, iz)) return false;
+  if (!VW.isSolid(ix, iy - 1, iz)) return false;
+  if (typeof VW.isNatureBlock === 'function' && (VW.isNatureBlock(ix, iy, iz) || VW.isNatureBlock(ix, iy - 1, iz))) return false;
+  if (typeof VW.getBuildingAt === 'function' && (VW.getBuildingAt(ix, iy, iz) || VW.getBuildingAt(ix, iy - 1, iz))) return false;
+  if (typeof VW.isChestBlock === 'function' && (VW.isChestBlock(ix, iy, iz) || VW.isChestBlock(ix, iy - 1, iz))) return false;
+  if (typeof VW.isSignBlock === 'function' && (VW.isSignBlock(ix, iy, iz) || VW.isSignBlock(ix, iy - 1, iz))) return false;
+  if (typeof VW.getPlacedSprings === 'function') {
+    const springs = VW.getPlacedSprings();
+    for (let i = 0; i < springs.length; i++) {
+      const sp = springs[i];
+      if (sp && Math.round(sp.x) === ix && Math.round(sp.z) === iz && (Math.round(sp.y) === iy || Math.round(sp.y) === iy - 1)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isWorldPointSafeForFlatCurve(wx, wz, gy, margin = 0.048) {
+  const VW = window.VoxelWorld;
+  const sub = (VW && VW.CONST && Number(VW.CONST.SUB_SIZE)) || 0.20;
+  const toGrid = (v) => Math.round(v / sub + 2);
+  if (!isFlatCurveCellSafe(toGrid(wx), gy, toGrid(wz))) return false;
+  if (margin > 0) {
+    if (!isFlatCurveCellSafe(toGrid(wx + margin), gy, toGrid(wz))) return false;
+    if (!isFlatCurveCellSafe(toGrid(wx - margin), gy, toGrid(wz))) return false;
+    if (!isFlatCurveCellSafe(toGrid(wx), gy, toGrid(wz + margin))) return false;
+    if (!isFlatCurveCellSafe(toGrid(wx), gy, toGrid(wz - margin))) return false;
+  }
+  return true;
+}
+
+function buildSafeRoundedFlatCurve(anchorPts, gy, opts = {}) {
+  const VW = window.VoxelWorld;
+  const sub = (VW && VW.CONST && Number(VW.CONST.SUB_SIZE)) || 0.20;
+  const maxRatio = Number.isFinite(opts.maxRadiusRatio) ? opts.maxRadiusRatio : 0.42;
+  const smallRatio = Number.isFinite(opts.smallRadiusRatio) ? opts.smallRadiusRatio : 0.12;
+  const cornerSubdivs = Math.max(2, Math.min(8, Math.round(opts.cornerSubdivs || 5)));
+
+  const clean = [];
+  (Array.isArray(anchorPts) ? anchorPts : []).forEach(p => {
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return;
+    if (clean.length > 0) {
+      const prev = clean[clean.length - 1];
+      if (Math.hypot(p.x - prev.x, p.z - prev.z) < 1e-4 && Math.abs(p.y - prev.y) < 1e-4) return;
+    }
+    clean.push({ x: p.x, y: p.y, z: p.z, isDodgeMid: Boolean(p.isDodgeMid) });
+  });
+
+  if (clean.length < 2) {
+    const p0 = clean[0] || { x: 0, y: 0, z: 0 };
+    return { samples: [p0], arcLengths: [0], totalLen: 0, cornerRadii: [] };
+  }
+
+  const samples = [{ x: clean[0].x, y: clean[0].y, z: clean[0].z }];
+  const cornerRadii = [];
+  const pushSample = (x, y, z) => {
+    const last = samples[samples.length - 1];
+    if (Math.hypot(x - last.x, z - last.z) < 1e-4 && Math.abs(y - last.y) < 1e-4) return;
+    samples.push({ x, y, z });
+  };
+
+  const toGrid = (v) => Math.round(v / sub + 2);
+  const checkCornerBezierSafe = (ax, az, px, pz, bx, bz, margin) => {
+    for (let s = 1; s <= 3; s++) {
+      const t = s * 0.25;
+      const omt = 1 - t;
+      const qx = omt * omt * ax + 2 * omt * t * px + t * t * bx;
+      const qz = omt * omt * az + 2 * omt * t * pz + t * t * bz;
+      if (!isWorldPointSafeForFlatCurve(qx, qz, gy, margin)) return false;
+    }
+    return true;
+  };
+
+  for (let i = 1; i < clean.length - 1; i++) {
+    const prev = clean[i - 1];
+    const cur = clean[i];
+    const next = clean[i + 1];
+
+    const vInX = cur.x - prev.x, vInZ = cur.z - prev.z;
+    const vOutX = next.x - cur.x, vOutZ = next.z - cur.z;
+    const len1 = Math.hypot(vInX, vInZ);
+    const len2 = Math.hypot(vOutX, vOutZ);
+
+    if (len1 < 1e-4 || len2 < 1e-4) {
+      cornerRadii.push(0);
+      pushSample(cur.x, cur.y, cur.z);
+      continue;
+    }
+
+    const uInX = vInX / len1, uInZ = vInZ / len1;
+    const uOutX = vOutX / len2, uOutZ = vOutZ / len2;
+    const dot = Math.max(-1, Math.min(1, uInX * uOutX + uInZ * uOutZ));
+
+    // 直線または180°折り返しは角丸めせず通過（ゼロ除算・不自然な膨らみを防止）
+    if (dot > 0.995 || dot < -0.95) {
+      cornerRadii.push(0);
+      pushSample(cur.x, cur.y, cur.z);
+      continue;
+    }
+
+    const isAcute = dot < -0.2;
+    const maxCapRatio = isAcute ? Math.min(maxRatio, 0.24) : maxRatio;
+    const lenFracCap = isAcute ? 0.35 : 0.45;
+    const rFull = Math.min(maxCapRatio * sub, len1 * lenFracCap, len2 * lenFracCap);
+
+    // 内角側セルの安全確認（曲がる内側方向に木・岩・湧き水・壁・海・段差がないか検査）
+    let bisX = -uInX + uOutX;
+    let bisZ = -uInZ + uOutZ;
+    const bisLen = Math.hypot(bisX, bisZ);
+    let innerSideSafe = true;
+    if (bisLen > 1e-4) {
+      bisX /= bisLen;
+      bisZ /= bisLen;
+      const probeDist = sub * 0.95;
+      const innerGX = toGrid(cur.x + bisX * probeDist);
+      const innerGZ = toGrid(cur.z + bisZ * probeDist);
+      if (!isFlatCurveCellSafe(innerGX, gy, innerGZ)) innerSideSafe = false;
+      // 90°/45°角の直交内角セルも明示チェック
+      const gxPrev = toGrid(prev.x), gzPrev = toGrid(prev.z);
+      const gxCur = toGrid(cur.x), gzCur = toGrid(cur.z);
+      const gxNext = toGrid(next.x), gzNext = toGrid(next.z);
+      const innerDiagX = gxPrev + (gxNext - gxCur);
+      const innerDiagZ = gzPrev + (gzNext - gzCur);
+      if (!cur.isDodgeMid && (innerDiagX !== gxCur || innerDiagZ !== gzCur)) {
+        if (!isFlatCurveCellSafe(innerDiagX, gy, innerDiagZ)) innerSideSafe = false;
+      }
+    }
+
+    let rChosen = 0;
+    if (innerSideSafe && rFull > 1e-4) {
+      const ax = cur.x - uInX * rFull, az = cur.z - uInZ * rFull;
+      const bx = cur.x + uOutX * rFull, bz = cur.z + uOutZ * rFull;
+      if (checkCornerBezierSafe(ax, az, cur.x, cur.z, bx, bz, 0.048)) {
+        rChosen = rFull;
+      }
+    }
+
+    if (rChosen === 0 && !isAcute && !cur.isDodgeMid) {
+      const rSmall = Math.min(smallRatio * sub, len1 * 0.25, len2 * 0.25);
+      if (rSmall > 1e-4) {
+        const ax = cur.x - uInX * rSmall, az = cur.z - uInZ * rSmall;
+        const bx = cur.x + uOutX * rSmall, bz = cur.z + uOutZ * rSmall;
+        if (checkCornerBezierSafe(ax, az, cur.x, cur.z, bx, bz, 0.042)) {
+          rChosen = rSmall;
+        }
+      }
+    }
+
+    cornerRadii.push(rChosen);
+    if (rChosen <= 1e-4) {
+      pushSample(cur.x, cur.y, cur.z);
+      continue;
+    }
+
+    const ax = cur.x - uInX * rChosen, az = cur.z - uInZ * rChosen;
+    const bx = cur.x + uOutX * rChosen, bz = cur.z + uOutZ * rChosen;
+    pushSample(ax, cur.y, az);
+    for (let s = 1; s <= cornerSubdivs; s++) {
+      const t = s / cornerSubdivs;
+      const omt = 1 - t;
+      const qx = omt * omt * ax + 2 * omt * t * cur.x + t * t * bx;
+      const qz = omt * omt * az + 2 * omt * t * cur.z + t * t * bz;
+      pushSample(qx, cur.y, qz);
+    }
+  }
+
+  const lastPt = clean[clean.length - 1];
+  pushSample(lastPt.x, lastPt.y, lastPt.z);
+  // 最終点を必ず物理終点へ厳密一致させる
+  samples[samples.length - 1] = { x: lastPt.x, y: lastPt.y, z: lastPt.z };
+
+  const arcLengths = [0];
+  let totalLen = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1], b = samples[i];
+    totalLen += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    arcLengths.push(totalLen);
+  }
+
+  return { samples, arcLengths, totalLen, cornerRadii };
+}
+
+function sampleFlatCurveAtArcDist(curve, dist) {
+  if (!curve || !Array.isArray(curve.samples) || !curve.samples.length) {
+    return { x: 0, y: 0, z: 0 };
+  }
+  const samples = curve.samples;
+  const arcLengths = curve.arcLengths;
+  const totalLen = curve.totalLen || 0;
+  if (samples.length === 1 || totalLen <= 1e-6) return samples[samples.length - 1];
+
+  const d = Math.max(0, Math.min(totalLen, Number(dist) || 0));
+  if (d <= 0) return samples[0];
+  if (d >= totalLen) return samples[samples.length - 1];
+
+  let lo = 0, hi = arcLengths.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arcLengths[mid] <= d) lo = mid;
+    else hi = mid;
+  }
+  const segStart = arcLengths[lo];
+  const segLen = arcLengths[hi] - segStart;
+  const t = (segLen > 1e-6) ? ((d - segStart) / segLen) : 0;
+  const pA = samples[lo], pB = samples[hi];
+  return {
+    x: pA.x + (pB.x - pA.x) * t,
+    y: pA.y + (pB.y - pA.y) * t,
+    z: pA.z + (pB.z - pA.z) * t
+  };
+}
+
+function buildWalkAnchorPointsFromRun(startWorld, runSteps) {
+  const anchors = [{ x: startWorld.x, y: startWorld.y, z: startWorld.z, isDodgeMid: false }];
+  let prevX = startWorld.x, prevY = startWorld.y, prevZ = startWorld.z;
+  for (let i = 0; i < runSteps.length; i++) {
+    const st = runSteps[i];
+    if (Number.isFinite(st.dodgeWX) && Number.isFinite(st.dodgeWZ)) {
+      const midX = (prevX + st.x) * 0.5;
+      const midZ = (prevZ + st.z) * 0.5;
+      anchors.push({
+        x: midX + (st.dodgeWX - midX) * 0.45,
+        y: (prevY + st.y) * 0.5,
+        z: midZ + (st.dodgeWZ - midZ) * 0.45,
+        isDodgeMid: true
+      });
+    }
+    anchors.push({ x: st.x, y: st.y, z: st.z, isDodgeMid: false });
+    prevX = st.x; prevY = st.y; prevZ = st.z;
+  }
+  return anchors;
+}
+
+function buildRoundedOverlayPointsForAiLine(points) {
+  const VW = window.VoxelWorld;
+  if (!VW || !Array.isArray(points) || points.length < 3) return points;
+  const sub = (VW.CONST && Number(VW.CONST.SUB_SIZE)) || 0.20;
+  const out = [];
+  let i = 0;
+
+  while (i < points.length) {
+    const pStart = points[i];
+    if (!pStart || pStart.inWater) {
+      if (pStart) out.push(pStart);
+      i++;
+      continue;
+    }
+    // 連続する同一高度の屋外平地区間を抽出
+    let j = i;
+    while (j + 1 < points.length) {
+      const nxt = points[j + 1];
+      if (!nxt || nxt.inWater || Math.round(nxt.y) !== Math.round(pStart.y)) break;
+      j++;
+    }
+    const runLen = j - i + 1;
+    if (runLen >= 3) {
+      const gy = Math.round(pStart.y);
+      const wy = VW.voxelToWorldY(gy);
+      const anchors = [];
+      for (let k = i; k <= j; k++) {
+        anchors.push({ x: VW.voxelToWorldX(points[k].x), y: wy, z: VW.voxelToWorldZ(points[k].z), isDodgeMid: false });
+      }
+      const curve = buildSafeRoundedFlatCurve(anchors, gy, { cornerSubdivs: 4 });
+      for (let s = 0; s < curve.samples.length; s++) {
+        const sp = curve.samples[s];
+        const ptObj = { x: sp.x / sub + 2, y: gy, z: sp.z / sub + 2, inWater: false };
+        if (out.length > 0 && s === 0) {
+          const prevOut = out[out.length - 1];
+          if (Math.hypot(prevOut.x - ptObj.x, prevOut.z - ptObj.z) < 1e-3 && prevOut.y === ptObj.y) continue;
+        }
+        out.push(ptObj);
+      }
+      i = j + 1;
+    } else {
+      out.push(pStart);
+      i++;
+    }
+  }
+
+  return out.length >= 2 ? out : points;
+}
+
 function startNextQueuedStep() {
   if (!walkQueue.length) {
     activeStep = null;
@@ -508,22 +801,44 @@ function startNextQueuedStep() {
     }
   }
 
+  let walkCurve = null;
+  let durationSec = computeStepDurationSec(kind, diffSub, horizDist, stats.hRank, stats.wRank, horizSteps, walkBatchTotalSteps);
+  if (kind === 'flat_curve' && Array.isArray(next.runSteps) && next.runSteps.length >= 2) {
+    const sub = (window.VoxelWorld && window.VoxelWorld.CONST && Number(window.VoxelWorld.CONST.SUB_SIZE)) || 0.20;
+    const gy = Number.isFinite(next.gy) ? Math.round(next.gy) : Math.round(sy / sub);
+    const anchors = buildWalkAnchorPointsFromRun({ x: sx, y: sy, z: sz }, next.runSteps);
+    walkCurve = buildSafeRoundedFlatCurve(anchors, gy, { cornerSubdivs: 5 });
+    let sumDur = 0;
+    let px = sx, pz = sz;
+    for (let i = 0; i < next.runSteps.length; i++) {
+      const rs = next.runSteps[i];
+      const segD = Math.hypot(rs.x - px, rs.z - pz);
+      sumDur += computeStepDurationSec('flat', 0, segD, stats.hRank, stats.wRank, 1, walkBatchTotalSteps);
+      px = rs.x; pz = rs.z;
+    }
+    durationSec = Math.max(0.14, sumDur);
+  }
+
   activeStep = {
     sx, sy, sz,
     ex: next.x, ey: next.y, ez: next.z,
     dodgeWX: Number.isFinite(next.dodgeWX) ? next.dodgeWX : null,
     dodgeWZ: Number.isFinite(next.dodgeWZ) ? next.dodgeWZ : null,
-    rotY: next.rotY, posture: next.posture,
+    rotY: next.rotY,
+    finalRotY: next.rotY,
+    isLastWalkStep: Boolean(next.isLastWalkStep || walkQueue.length === 0),
+    posture: next.posture,
     inWater: next.inWater,
     stepKind: kind, diffSub, horizSteps,
     isArcFlight: Boolean(next.isArcFlight),
     dySign: Number.isFinite(next.dySign) ? next.dySign : Math.sign(diffSub || 0),
     balloonCurve,
+    walkCurve,
     splash: Boolean(next.splash), splashFired: false,
     hRank: stats.hRank, wRank: stats.wRank,
     batchSteps: walkBatchTotalSteps,
     elapsed: 0,
-    duration: computeStepDurationSec(kind, diffSub, horizDist, stats.hRank, stats.wRank, horizSteps, walkBatchTotalSteps)
+    duration: durationSec
   };
 
   currentWalkPosture = next.posture;
@@ -531,6 +846,67 @@ function startNextQueuedStep() {
   currentWalkStepKind = kind;
   if (typeof updateEnvironmentAndUI === 'function') updateEnvironmentAndUI();
   return true;
+}
+
+function groupMappedWalkQueue(mappedSteps, startY) {
+  const VW = window.VoxelWorld;
+  const grouped = [];
+  let i = 0;
+  let prevY = startY;
+
+  const isOutdoorFlat = (st, baseY) => {
+    if (!st || st.inWater || st.stepKind !== 'flat') return false;
+    const sameH = (st.diffSub === 0) || (st.diffSub === null && Math.abs(st.y - baseY) < 0.01);
+    if (!sameH) return false;
+    if (VW && typeof VW.getBuildingAt === 'function' && Number.isFinite(st.gx) && Number.isFinite(st.gy) && Number.isFinite(st.gz)) {
+      if (VW.getBuildingAt(st.gx, st.gy, st.gz)) return false;
+    }
+    return true;
+  };
+
+  while (i < mappedSteps.length) {
+    const st = mappedSteps[i];
+    if (isOutdoorFlat(st, prevY)) {
+      let j = i;
+      while (j + 1 < mappedSteps.length) {
+        const nxt = mappedSteps[j + 1];
+        if (!isOutdoorFlat(nxt, st.y) || nxt.posture !== st.posture) break;
+        j++;
+      }
+      const runLen = j - i + 1;
+      if (runLen >= 2) {
+        const runSteps = mappedSteps.slice(i, j + 1);
+        const lastSt = runSteps[runSteps.length - 1];
+        grouped.push({
+          x: lastSt.x, y: lastSt.y, z: lastSt.z,
+          gx: lastSt.gx, gy: lastSt.gy, gz: lastSt.gz,
+          dodgeWX: null, dodgeWZ: null,
+          waypoints: null,
+          rotY: lastSt.rotY,
+          posture: st.posture,
+          inWater: false,
+          stepKind: 'flat_curve',
+          diffSub: 0,
+          horizSteps: runSteps.length,
+          isArcFlight: false,
+          dySign: 0,
+          splash: false,
+          runSteps
+        });
+        prevY = lastSt.y;
+        i = j + 1;
+        continue;
+      }
+    }
+    grouped.push(st);
+    prevY = st.y;
+    i++;
+  }
+
+  for (let k = 0; k < grouped.length; k++) {
+    grouped[k].isLastWalkStep = (k === grouped.length - 1);
+  }
+  return grouped;
 }
 
 window.playRobotTurnMotion = function(opts = {}) {
@@ -551,7 +927,8 @@ window.playRobotTurnMotion = function(opts = {}) {
 
   if (rawPath.length > 0 && VW) {
     clearArmPointAnim();
-    walkQueue = rawPath.map(st => {
+    activeStep = null;
+    const mappedSteps = rawPath.map(st => {
       const gx = Number.isFinite(st.x) ? st.x : st.absX;
       const gy = Number.isFinite(st.y) ? st.y : st.subY;
       const gz = Number.isFinite(st.z) ? st.z : st.absZ;
@@ -573,6 +950,7 @@ window.playRobotTurnMotion = function(opts = {}) {
       }
       return {
         x: rect.centerWX, y: wy, z: rect.centerWZ,
+        gx, gy, gz,
         dodgeWX, dodgeWZ,
         waypoints: worldWaypoints,
         rotY: Number.isFinite(st.rotY) ? st.rotY : (ROBOT.rotY || 0),
@@ -586,7 +964,8 @@ window.playRobotTurnMotion = function(opts = {}) {
         splash: Boolean(st.splash)
       };
     });
-    walkBatchTotalSteps = walkQueue.length;
+    walkQueue = groupMappedWalkQueue(mappedSteps, currentVisualPos.y);
+    walkBatchTotalSteps = rawPath.length;
     isWalkingSteps = true;
     deferRangeVisualUntilArrival = true;
     pendingArrivalMotion = { finalEmotion, holdMs, keepEmotion, onArrival, triggerPoint };
@@ -686,6 +1065,50 @@ function evaluateActiveStepTrajectory(st, u, scaleY) {
       localU: p,
       balloonTilt: tiltAmt,
       curveRotY: null
+    };
+  }
+
+  if (stepKind === 'flat_curve' && st.walkCurve && st.walkCurve.totalLen > 1e-5) {
+    const curve = st.walkCurve;
+    const totalLen = curve.totalLen;
+    const dist = Math.max(0, Math.min(totalLen, u * totalLen));
+    const pt = sampleFlatCurveAtArcDist(curve, dist);
+
+    const lookDist = Math.min(0.16, Math.max(0.06, totalLen * 0.14));
+    const aheadDist = Math.min(totalLen, dist + lookDist);
+    const ptAhead = sampleFlatCurveAtArcDist(curve, aheadDist);
+    let tanX = ptAhead.x - pt.x;
+    let tanZ = ptAhead.z - pt.z;
+    if (Math.hypot(tanX, tanZ) < 1e-4) {
+      const behindDist = Math.max(0, dist - lookDist);
+      const ptBehind = sampleFlatCurveAtArcDist(curve, behindDist);
+      tanX = pt.x - ptBehind.x;
+      tanZ = pt.z - ptBehind.z;
+    }
+
+    let curveRotY = Number.isFinite(st.finalRotY) ? st.finalRotY : st.rotY;
+    if (Math.hypot(tanX, tanZ) >= 1e-4) {
+      const tanYaw = Math.atan2(tanX, tanZ);
+      if (st.isLastWalkStep && u > 0.85 && Number.isFinite(st.finalRotY)) {
+        const blend = smooth01((u - 0.85) / 0.15);
+        let dYaw = st.finalRotY - tanYaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        curveRotY = tanYaw + dYaw * blend;
+      } else {
+        curveRotY = tanYaw;
+      }
+    }
+
+    const waterBlend = (st.posture === 'crawl') ? 1 : 0;
+    return {
+      x: pt.x,
+      y: pt.y,
+      z: pt.z,
+      waterBlend,
+      phaseTag: 'flat',
+      localU: u,
+      curveRotY
     };
   }
 
@@ -2548,7 +2971,8 @@ function rebuildRangeOverlayLines(overlayData, debugData, digData, airData, fall
     const aiLine = overlayData.aiLine;
     if (aiLine && Array.isArray(aiLine.points) && aiLine.points.length >= 2) {
       const isAir = Boolean(aiLine.isAirRoute);
-      addConnectedRangePolyline(aiLine.points, {
+      const renderAiPts = isAir ? aiLine.points : buildRoundedOverlayPointsForAiLine(aiLine.points);
+      addConnectedRangePolyline(renderAiPts, {
         width: isAir ? 0.072 : 0.088,
         height: isAir ? 0.024 : 0.010,
         yLift: isAir ? 0.10 : 0.038,
@@ -3671,13 +4095,14 @@ function updateRobotUnifiedAnimation(t) {
       currentVisualPos.set(traj.x, traj.y, traj.z);
       robotGroup.position.copy(currentVisualPos);
 
-      const desiredRotY = (activeStep.stepKind === 'balloon_move' && Number.isFinite(traj.curveRotY))
+      const desiredRotY = ((activeStep.stepKind === 'balloon_move' || activeStep.stepKind === 'flat_curve') && Number.isFinite(traj.curveRotY))
         ? traj.curveRotY
         : activeStep.rotY;
       let diffRot = desiredRotY - robotGroup.rotation.y;
       while (diffRot > Math.PI) diffRot -= Math.PI * 2;
       while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-      robotGroup.rotation.y += diffRot * (activeStep.stepKind === 'balloon_move' ? 0.22 : 0.30);
+      const walkTurnRate = (activeStep.stepKind === 'balloon_move') ? 10.5 : (activeStep.stepKind === 'flat_curve' ? 12.5 : 15.0);
+      robotGroup.rotation.y += diffRot * (1 - Math.exp(-walkTurnRate * dt));
 
       if (activeStep.stepKind === 'balloon_move' && balloonMeshRoot) {
         balloonMeshRoot.position.set(traj.x, traj.y, traj.z);
@@ -3718,7 +4143,8 @@ function updateRobotUnifiedAnimation(t) {
   let diffRot = (ROBOT.rotY || 0) - robotGroup.rotation.y;
   while (diffRot > Math.PI) diffRot -= Math.PI * 2;
   while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-  robotGroup.rotation.y += diffRot * 0.22;
+  robotGroup.rotation.y += diffRot * (1 - Math.exp(-11.0 * dt));
+  if (Math.abs(diffRot) > 0.0015) cameraDirty = true;
 
   const isSwim = (ROBOT.posture === 'swim' || ROBOT.posture === 'dive' || target.inWater);
   const isCrawl = (ROBOT.posture === 'crawl');
@@ -4223,7 +4649,11 @@ function updateAllCamerasTransform() {
       innerRobotCam.updateProjectionMatrix();
     }
 
-    const baseLookYaw = (roomCenter && roomCenter.interiorType === 'open_basket' && isWalkingSteps && activeStep && activeStep.stepKind === 'balloon_move')
+    const useLiveYaw = Boolean(
+      !roomCenter
+      || (roomCenter.interiorType === 'open_basket' && isWalkingSteps && activeStep && activeStep.stepKind === 'balloon_move')
+    );
+    const baseLookYaw = useLiveYaw
       ? robotGroup.rotation.y
       : (ROBOT.rotY || 0);
     const lookYaw = baseLookYaw + fpvYawOffset;
