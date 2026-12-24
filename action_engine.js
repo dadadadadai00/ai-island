@@ -394,6 +394,71 @@
     AE.state.currentGoal = nextTxt.slice(0, 32);
   }
 
+  function isConcreteGoalKey(goalKey) {
+    return Boolean(goalKey && goalKey !== 'observe' && goalKey !== 'explore');
+  }
+
+  function isSpecificObjectGoalKey(goalKey) {
+    if (!goalKey) return false;
+    return goalKey.startsWith('nature:')
+      || goalKey.startsWith('bld:')
+      || goalKey.startsWith('chest:')
+      || goalKey === 'spring';
+  }
+
+  function formatGoalTargetBrief(rawTarget) {
+    const s = sanitizeGoalTargetText(rawTarget);
+    if (!s) return '';
+    const VW = window.VoxelWorld;
+    if (VW) {
+      if (typeof VW.findNatureObjectByTarget === 'function') {
+        const nat = VW.findNatureObjectByTarget(s);
+        if (nat) return VW.formatNatureLabel(nat, true);
+      }
+      if (typeof VW.findBuildingByTarget === 'function') {
+        const b = VW.findBuildingByTarget(s);
+        if (b) return formatBldLabel(b, true, false);
+      }
+      if (typeof VW.getChestByCode === 'function') {
+        const ch = VW.getChestByCode(s);
+        if (ch) return VW.formatChestLabel(ch, true);
+      }
+    }
+    return s;
+  }
+
+  function resolveAlignedGoalTextForTarget(rawGoalText, targetKey, fallbackLabel) {
+    const gTxt = String(rawGoalText || '').trim();
+    const fallback = `${fallbackLabel}を調べる`;
+    if (!gTxt) return fallback;
+    if (gTxt.includes('外へ出') || gTxt.includes('外に出')) return fallback;
+    if (targetKey) {
+      const textKey = normalizeGoalKey(gTxt);
+      if (isSpecificObjectGoalKey(textKey) && textKey !== targetKey) {
+        return fallback;
+      }
+    }
+    return gTxt.slice(0, 32);
+  }
+
+  function applyPointGoalPolicy(incomingGoal, incomingGoalTarget, pointToken, pointLabel) {
+    const prevGoalKey = normalizeGoalKey(AE.state && AE.state.currentGoalTarget);
+    const incomingGoalKey = normalizeGoalKey(incomingGoalTarget);
+    const pointKey = normalizeGoalKey(pointToken) || normalizeGoalKey(pointLabel);
+
+    const hasPrevConcrete = isConcreteGoalKey(prevGoalKey);
+    const wantsSwitchToPoint = Boolean(pointKey && incomingGoalKey && incomingGoalKey === pointKey);
+    const isSameAsPrev = Boolean(hasPrevConcrete && pointKey && prevGoalKey === pointKey);
+
+    if (hasPrevConcrete && !isSameAsPrev && !wantsSwitchToPoint) {
+      return { keptPrevGoal: true };
+    }
+
+    const alignedText = resolveAlignedGoalTextForTarget(incomingGoal, pointKey, pointLabel);
+    setCurrentGoal(alignedText, pointToken);
+    return { keptPrevGoal: false };
+  }
+
   // ==========================================================================
   // 【31,250マス空間記憶マップ＆所定アクション座標記録・現地照合システム】
   // ==========================================================================
@@ -7333,7 +7398,7 @@
   }
 
   // --- 目標切替ターン：新目標の方向へ向き直り理由を伝える（立ったままキョロキョロ look_far） ---
-  function runGoalSwitchTurn(pos, stats, prevGoalText, newGoalText, newGoalTarget, reasonThought, dir, baseRotY) {
+  function runGoalSwitchTurn(pos, stats, prevGoalText, newGoalText, newGoalTarget, reasonThought, dir, baseRotY, prevGoalTarget = '') {
     const VW = window.VoxelWorld;
     const insideBld = (!AE.state.inWater && VW) ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     const isClosedIndoor = Boolean(insideBld && insideBld.id !== 'balloon');
@@ -7362,21 +7427,35 @@
     scanVisibleVoxelsToMemory(pos, stats);
     saveState();
 
-    const showGoal = AE.state.currentGoal || newGoalTarget;
+    const prevText = String(prevGoalText || '').trim();
+    const showGoal = String(AE.state.currentGoal || newGoalTarget || '').trim();
     const reasonNote = reasonThought ? `（${reasonThought}）` : '';
-    const prevNote = prevGoalText ? `「${prevGoalText}」から` : '';
+    let prevNote = prevText ? `「${prevText}」から` : '';
+    let nextLabel = showGoal;
+
+    if (prevText && showGoal && prevText === showGoal) {
+      const prevTgtDisp = formatGoalTargetBrief(prevGoalTarget);
+      const nextTgtDisp = formatGoalTargetBrief(AE.state.currentGoalTarget || newGoalTarget);
+      if (prevTgtDisp && nextTgtDisp && prevTgtDisp !== nextTgtDisp) {
+        prevNote = `「${prevTgtDisp}」から`;
+        nextLabel = showGoal.includes(nextTgtDisp) ? showGoal : `${nextTgtDisp}（${showGoal}）`;
+      } else {
+        prevNote = '';
+      }
+    }
+
     return {
       ok: true,
       isGoalSwitchTurn: true,
       fulfillmentGain: 0,
       motionHint: 'look_far',
-      actionLabel: `💭 目標を「${showGoal}」へ切り替えた`,
-      physicalResult: `${prevNote}目標を「${showGoal}」へ切り替えて向き直った${reasonNote}`
+      actionLabel: `💭 目標を「${nextLabel}」へ切り替えた`,
+      physicalResult: `${prevNote}目標を「${nextLabel}」へ切り替えて向き直った${reasonNote}`
     };
   }
 
   // --- 未知種別の初回発見確認アクション（既知対象point時も向き直り＆目標・青矢印セット） ---
-  function runPointAction(pos, stats, targetRaw, dir, baseRotY, incomingGoal = '') {
+  function runPointAction(pos, stats, targetRaw, dir, baseRotY, incomingGoal = '', incomingGoalTarget = '') {
     const VW = window.VoxelWorld;
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     if (insideBld && insideBld.id !== 'balloon') {
@@ -7436,7 +7515,7 @@
       }
 
       const pickedTargetCode = picked.code ? `[${picked.code}]` : picked.label;
-      setCurrentGoal(incomingGoal || `${picked.label}を調べる`, pickedTargetCode);
+      const goalPolicy = applyPointGoalPolicy(incomingGoal, incomingGoalTarget, pickedTargetCode, picked.label);
 
       const firstDiscovery = consumeFirstSuccessReaction('discovery', picked.key || picked.kindKey || picked.id);
       scanVisibleVoxelsToMemory(pos, stats);
@@ -7453,7 +7532,9 @@
           x: picked.x, y: picked.y, z: picked.z
         },
         actionLabel: `✨ ${picked.discoverWord} ${picked.label}を確認した`,
-        physicalResult: `${picked.rel}に見える${picked.label}に狙いを定めて確認した（次はそこへ向かって詳しく調べられる）`
+        physicalResult: goalPolicy.keptPrevGoal
+          ? `${picked.rel}に見える${picked.label}を確認して覚えた`
+          : `${picked.rel}に見える${picked.label}に狙いを定めて確認した（次はそこへ向かって詳しく調べられる）`
       };
     }
 
@@ -7466,11 +7547,13 @@
         ROBOT.rotY = yawK;
         if (insideBld && insideBld.id === 'balloon') insideBld.facingYaw = yawK;
       }
+      let keptPrevGoalKnown = false;
       if (knownGoal) {
         const gCode = (knownGoal.building ? (getBuildingDisplayInfo(knownGoal.building).code || knownGoal.building.code)
           : (knownGoal.chest ? knownGoal.chest.code : (knownGoal.code || ''))) || raw;
         const gToken = gCode.startsWith('[') ? gCode : (/^[A-Z]\d+$/i.test(gCode) ? `[${gCode}]` : gCode);
-        setCurrentGoal(incomingGoal || `${knownLabel}を調べる`, gToken);
+        const goalPolicyK = applyPointGoalPolicy(incomingGoal, incomingGoalTarget, gToken, knownLabel);
+        keptPrevGoalKnown = Boolean(goalPolicyK.keptPrevGoal);
       }
       scanVisibleVoxelsToMemory(pos, stats);
       saveState();
@@ -7482,13 +7565,17 @@
         return {
           ok: false, fulfillmentGain: 0, motionHint: 'look_far',
           actionLabel: `👀 ${knownLabel}を見定めた（着陸して降りて調べる）`,
-          physicalResult: `${knownLabel}の方を向いて目標に定めた（${balloonHint}）`
+          physicalResult: keptPrevGoalKnown
+            ? `${knownLabel}の方を向いて確認した（${balloonHint}）`
+            : `${knownLabel}の方を向いて目標に定めた（${balloonHint}）`
         };
       }
       return {
         ok: true, fulfillmentGain: 0, motionHint: 'look_far',
-        actionLabel: `👀 ${knownLabel}の方を向いて目標に定めた`,
-        physicalResult: `${knownLabel}の方を向いて目標に定めた（次はmoveで近づいて調べられる）`
+        actionLabel: keptPrevGoalKnown ? `👀 ${knownLabel}の方を確認した` : `👀 ${knownLabel}の方を向いて目標に定めた`,
+        physicalResult: keptPrevGoalKnown
+          ? `${knownLabel}の方を向いて様子を確認した`
+          : `${knownLabel}の方を向いて目標に定めた（次はmoveで近づいて調べられる）`
       };
     }
 
@@ -8696,13 +8783,14 @@
     AE.state.isResting = false;
     syncRobotFlags();
 
-    if (!cmd.skipGoalSwitch && !cmd.isManualDebug) {
+    if (!cmd.skipGoalSwitch && !cmd.isManualDebug && action !== 'point') {
       const prevGoalText = AE.state.currentGoal || '';
-      const prevGoalKey = normalizeGoalKey(AE.state.currentGoalTarget);
+      const prevGoalTarget = AE.state.currentGoalTarget || '';
+      const prevGoalKey = normalizeGoalKey(prevGoalTarget);
       const nextGoalKey = normalizeGoalKey(incomingGoalTarget);
 
-      if (prevGoalKey && nextGoalKey && prevGoalKey !== nextGoalKey && action !== 'point') {
-        return runGoalSwitchTurn(pos, stats, prevGoalText, incomingGoal, incomingGoalTarget, incomingThought, dir, baseRotY);
+      if (prevGoalKey && nextGoalKey && prevGoalKey !== nextGoalKey) {
+        return runGoalSwitchTurn(pos, stats, prevGoalText, incomingGoal, incomingGoalTarget, incomingThought, dir, baseRotY, prevGoalTarget);
       }
       if (!prevGoalKey && nextGoalKey) {
         setCurrentGoal(incomingGoal, incomingGoalTarget);
@@ -8741,7 +8829,7 @@
     }
 
     if (action === 'point') {
-      return runPointAction(pos, stats, target, dir, baseRotY, incomingGoal);
+      return runPointAction(pos, stats, target, dir, baseRotY, incomingGoal, incomingGoalTarget);
     }
 
     if (action === 'interact') {
