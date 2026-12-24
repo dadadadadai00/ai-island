@@ -163,7 +163,9 @@ window.setHumanLabelsVisible = function(isVisible) {
 };
 
 // --- 1分割ステップ軌道・連続曲線気球飛行・5秒自然体復帰コントローラ ---
-const WALK_SPEED_WORLD = 0.46;
+const WALK_SPEED_WORLD = 0.56;
+const STRIDE_RAD_PER_WORLD = Math.PI / 0.28;
+const STRIDE_RAD_PER_WORLD_CRAWL = 9.8;
 let walkQueue = [];
 let walkBatchTotalSteps = 1;
 let activeStep = null;
@@ -173,6 +175,7 @@ let currentWalkPosture = 'stand';
 let currentWalkInWater = false;
 let currentWalkStepKind = 'flat';
 let currentPoseWaterBlend = 0;
+let walkStridePhase = 0;
 let pendingArrivalMotion = null;
 let emotionRevertTimer = null;
 let scheduledRevertEmotion = null;
@@ -250,6 +253,7 @@ function clearWalkAnimationState() {
   isWalkingSteps = false;
   deferRangeVisualUntilArrival = false;
   currentWalkStepKind = 'flat';
+  walkStridePhase = 0;
   pendingArrivalMotion = null;
   clearArmPointAnim();
 }
@@ -309,13 +313,13 @@ function computeStepDurationSec(stepKind, diffSub, horizDist, hRank, wRank, hori
   else if (stepKind === 'jump_step') baseSec = Math.max(0.46, (0.40 + absDiff * 0.06) * heavyMul);
   else if (stepKind === 'waterfall_fall') return 0.95;
   else if (stepKind === 'swim') baseSec = Math.max(0.42, (Math.max(0.18, horizDist) / 0.40) * heavyMul);
-  else baseSec = Math.max(0.34, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
+  else baseSec = Math.max(0.32, (Math.max(0.16, horizDist) / WALK_SPEED_WORLD) * heavyMul);
 
-  if (totalN <= 3) return baseSec;
+  if (stepKind === 'flat' || totalN <= 3) return baseSec;
 
   const maxTurnBudgetSec = Math.min(2.35, 1.10 + totalN * 0.05);
   const perStepBudget = maxTurnBudgetSec / totalN;
-  const compressKinds = ['flat', 'stairs_up', 'safe_drop', 'swim'];
+  const compressKinds = ['stairs_up', 'safe_drop', 'swim'];
   if (compressKinds.includes(stepKind)) {
     return Math.max(0.075, Math.min(baseSec, perStepBudget));
   }
@@ -755,6 +759,7 @@ function startNextQueuedStep() {
     deferRangeVisualUntilArrival = false;
     walkBatchTotalSteps = 1;
     currentWalkStepKind = 'flat';
+    walkStridePhase = 0;
     syncRobotVisibility(null, 1);
     syncBalloonPosToWorld();
     const arrival = pendingArrivalMotion;
@@ -808,15 +813,11 @@ function startNextQueuedStep() {
     const gy = Number.isFinite(next.gy) ? Math.round(next.gy) : Math.round(sy / sub);
     const anchors = buildWalkAnchorPointsFromRun({ x: sx, y: sy, z: sz }, next.runSteps);
     walkCurve = buildSafeRoundedFlatCurve(anchors, gy, { cornerSubdivs: 5 });
-    let sumDur = 0;
-    let px = sx, pz = sz;
-    for (let i = 0; i < next.runSteps.length; i++) {
-      const rs = next.runSteps[i];
-      const segD = Math.hypot(rs.x - px, rs.z - pz);
-      sumDur += computeStepDurationSec('flat', 0, segD, stats.hRank, stats.wRank, 1, walkBatchTotalSteps);
-      px = rs.x; pz = rs.z;
-    }
-    durationSec = Math.max(0.14, sumDur);
+    const heavyMul = 0.88 + stats.wRank * 0.06;
+    const curveLen = (walkCurve && Number.isFinite(walkCurve.totalLen) && walkCurve.totalLen > 1e-4)
+      ? walkCurve.totalLen
+      : Math.max(0.16, horizDist);
+    durationSec = Math.max(0.32, (curveLen / WALK_SPEED_WORLD) * heavyMul);
   }
 
   activeStep = {
@@ -927,6 +928,9 @@ window.playRobotTurnMotion = function(opts = {}) {
 
   if (rawPath.length > 0 && VW) {
     clearArmPointAnim();
+    if (!isWalkingSteps || !Number.isFinite(walkStridePhase)) {
+      walkStridePhase = 0;
+    }
     activeStep = null;
     const mappedSteps = rawPath.map(st => {
       const gx = Number.isFinite(st.x) ? st.x : st.absX;
@@ -4015,9 +4019,11 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
+  const useDistStride = (st.stepKind === 'flat' || st.stepKind === 'flat_curve');
+
   if (st.posture === 'crawl') {
     updateCarriedChestVisual(0);
-    const cw = Math.sin(t * 5.8);
+    const cw = useDistStride ? Math.sin(walkStridePhase) : Math.sin(t * 5.8);
     if (!isStick) {
       boxRigGroup.position.set(0, cw * 0.015, 0); boxRigGroup.rotation.set(0, cw * 0.08, 0);
       boxHeadPivot.rotation.set(-Math.PI / 3, 0, 0);
@@ -4034,8 +4040,7 @@ function applyActiveStepRigPose(t, st, traj) {
     return;
   }
 
-  const fastStride = (st.batchSteps && st.batchSteps >= 6) ? 10.5 : 6.4;
-  const wSin = Math.sin(t * fastStride);
+  const wSin = useDistStride ? Math.sin(walkStridePhase) : Math.sin(t * 6.4);
   const wBounce = Math.abs(wSin) * 0.018;
   const armSwing = wSin * 0.28;
   const legSwing = wSin * 0.40;
@@ -4092,8 +4097,19 @@ function updateRobotUnifiedAnimation(t) {
       const u = Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration));
       const traj = evaluateActiveStepTrajectory(activeStep, u, sSpec.scaleY);
 
+      const prevVisX = currentVisualPos.x;
+      const prevVisZ = currentVisualPos.z;
       currentVisualPos.set(traj.x, traj.y, traj.z);
       robotGroup.position.copy(currentVisualPos);
+
+      if (activeStep.stepKind === 'flat' || activeStep.stepKind === 'flat_curve') {
+        const movedHoriz = Math.hypot(traj.x - prevVisX, traj.z - prevVisZ);
+        const radPerWorld = (activeStep.posture === 'crawl') ? STRIDE_RAD_PER_WORLD_CRAWL : STRIDE_RAD_PER_WORLD;
+        if (!Number.isFinite(walkStridePhase)) walkStridePhase = 0;
+        if (Number.isFinite(movedHoriz) && movedHoriz > 0 && movedHoriz < 1.0) {
+          walkStridePhase = (walkStridePhase + movedHoriz * radPerWorld) % (Math.PI * 200);
+        }
+      }
 
       const desiredRotY = ((activeStep.stepKind === 'balloon_move' || activeStep.stepKind === 'flat_curve') && Number.isFinite(traj.curveRotY))
         ? traj.curveRotY

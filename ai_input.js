@@ -345,11 +345,9 @@
         physParts.push(`気球は最大${bMax}マス飛行可。遠方(4マス以上)target指定で上空待機(近すぎる3マス以内は飛べず降車して歩く)。着陸は別ターンでdir:下や斜め下+target:なし。接地中は水平不可(上・斜め上・遠方target・降車のみ可)。建物・宝箱の周囲1マスと真上は着陸不可。空中飛び降り不可で着陸中か足場ある側面のみ空き側面dir+target:降りるで降車。搭乗中は外の建物や宝箱に触れられない。`);
       }
     } else if (!ctx.legacyOn) {
-      const climbCost = (window.ActionEngine && window.ActionEngine.CONST && Number(window.ActionEngine.CONST.CLIMB_STEP_COST)) || 2;
-      physParts.push(`離れた対象は先にmoveで近づく(歩行最大${wMax}マス・1段登りは${climbCost}歩消費で継続可・海着水でターン終了)。斜め上下は確認・dig用(徒歩move時は水平移動)。`);
+      physParts.push(`離れた対象は先にmoveで近づく(歩行最大${wMax}マス・1段登りと海着水でターン終了)。斜め上下は確認・dig用(徒歩move時は水平移動)。`);
     } else {
-      const climbCost = (window.ActionEngine && window.ActionEngine.CONST && Number(window.ActionEngine.CONST.CLIMB_STEP_COST)) || 2;
-      physParts.push(`離れた対象は先にmoveで近づく(歩行最大${wMax}マス・1段登りは${climbCost}歩消費で継続可・海着水でターン終了)。建物の壁は登れず入口から入る(屋根上利用不可)。斜め上下は確認・dig用(徒歩move時は水平移動)。`);
+      physParts.push(`離れた対象は先にmoveで近づく(歩行最大${wMax}マス・1段登りと海着水でターン終了)。建物の壁は登れず入口から入る(屋根上利用不可)。斜め上下は確認・dig用(徒歩move時は水平移動)。`);
       if (ctx.hasBalloonContext) {
         physParts.push('[V1]気球の乗降は同高度側面8方向のみ可(遠方からは横到着で止まり次ターン搭乗・空箱抱え搭乗不可)。');
       }

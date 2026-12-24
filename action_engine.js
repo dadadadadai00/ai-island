@@ -12,7 +12,7 @@
   const CONST = AE.CONST = {
     STORAGE_KEY: 'ais_island_action_state_v7',
     WALK_MAX_STEP: 15,      // テスト用3倍設定（本番ケースAへ戻す時は 5 へ変更）
-    CLIMB_STEP_COST: 2,     // 1段よじ登りの歩数コスト（残り1歩のときだけ1歩で登って終了）
+    CLIMB_STEP_COST: 1,     // 1段よじ登りの歩数コスト（1歩消費・登った時点でターン終了）
     BALLOON_MAX_STEP: 15,   // 気球の1ターン最大移動マス数
     FIXED_MOVE_STEP: 15,    // 互換予約
     CHEST_MAX_SLOTS: 5,
@@ -5512,11 +5512,7 @@
   function isTurnEndingStep(ev, arcUsed = false) {
     if (!ev) return true;
     if (arcUsed || ev.enterBuilding || ev.exitBuilding || ev.voidClearFall || ev.waterfallGameOver) return true;
-    return ['enter_building', 'exit_building', 'enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind);
-  }
-
-  function getClimbStepCost() {
-    return Math.max(1, Math.floor(Number(CONST.CLIMB_STEP_COST) || 2));
+    return ['scramble_climb', 'enter_building', 'exit_building', 'enter_water', 'high_drop', 'arc_fall', 'land_from_water'].includes(ev.stepKind);
   }
 
   function resolveStepBudget(curSteps, maxSteps, stepRes, allowArcOverflow = false) {
@@ -5524,17 +5520,7 @@
     if (remaining <= 0 || !stepRes || !stepRes.ok) {
       return { ok: false, cost: 0, turnEnds: true };
     }
-    const ev = stepRes.ev;
     const baseHoriz = Math.max(1, Number(stepRes.horizSteps) || 1);
-    const isClimbStep = Boolean(ev && ev.stepKind === 'scramble_climb');
-    if (isClimbStep) {
-      const climbCost = getClimbStepCost();
-      if (remaining >= climbCost) {
-        return { ok: true, cost: climbCost, turnEnds: Boolean(stepRes.turnEnds) };
-      }
-      // 特例：残り歩数が1歩（climbCost未満）のときも1段登りだけは実行し、登った時点でターン終了
-      return { ok: true, cost: remaining, turnEnds: true };
-    }
     if (allowArcOverflow && stepRes.arcUsed) {
       return { ok: true, cost: baseHoriz, turnEnds: true };
     }
@@ -6304,7 +6290,8 @@
       return { reachedGoal: true, steps: [] };
     }
 
-    const distToAnchor = (n) => Math.hypot(n.x - goal.anchorX, n.z - goal.anchorZ) * 100 + Math.abs(n.y - goal.anchorY) * 45;
+    const heightWeight = (goal.anchorY > startPos.y) ? 650 : 45;
+    const distToAnchor = (n) => Math.hypot(n.x - goal.anchorX, n.z - goal.anchorZ) * 100 + Math.abs(n.y - goal.anchorY) * heightWeight;
     const startAnchorDist = distToAnchor(startNode);
     let bestGoalNode = null;
     let bestPartialNode = null;
