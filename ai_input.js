@@ -206,7 +206,7 @@
       list.push(`move(移動・入室・搭乗/target指定で最大${wMax}マス最短移動/target:なし+dirとn:1〜${wMax}で障害物を避けて自由移動)`);
     }
 
-    if (phaseInfo && phaseInfo.hasUnknownKindInSight && !ctx.isClosedIndoor && !ctx.carryingChest) {
+    if (phaseInfo && phaseInfo.hasUnknownKindInSight && !ctx.isClosedIndoor && !ctx.carryingChest && !ctx.isInWater) {
       list.push('point(初見対象を確認/dir+target番号)');
     }
 
@@ -216,11 +216,11 @@
       list.push('interact(保管庫確認・取出/target:取り出す 土・水ボトル や 宝箱 や すべて)');
     } else if (ctx.insideId === 'exchange') {
       list.push('interact(交換/土×5→水・おにぎり、宝石×1→湧き水、預け入れ)');
-    } else if (!ctx.carryingChest && (ctx.hasChestContext || ctx.hasSpringContext)) {
+    } else if (!ctx.carryingChest && !ctx.isInWater && (ctx.hasChestContext || ctx.hasSpringContext)) {
       list.push(ctx.legacyOn
         ? 'interact(調べる・使う/宝箱は同高度周囲8方向+宝箱dirで開閉/湧き水で空ボトル補充)'
         : 'interact(調べる・使う/手が届く対象や周囲を調べる)');
-    } else if (!ctx.carryingChest) {
+    } else if (!ctx.carryingChest && !ctx.isInWater) {
       list.push(ctx.legacyOn
         ? 'interact(調べる・使う/手が届く設備や板)'
         : 'interact(調べる・使う/手が届く対象や周囲を調べる)');
@@ -236,7 +236,7 @@
       list.push('place(預ける/target:土・種 や すべて)');
     } else if (ctx.carryingChest) {
       list.push('place(空き地へ下ろす/dir+target:宝箱 ※別箱内不可)');
-    } else if (!ctx.isClosedIndoor && !ctx.isInsideBalloon) {
+    } else if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.isInWater) {
       list.push(ctx.hasChestContext
         ? 'place(置く・しまう/空き地へ置く、開いた宝箱へは同高度周囲8方向dir+target:宝箱へ●●)'
         : 'place(置く・積む/周囲8マス空き地へ・真下不可)');
@@ -244,7 +244,7 @@
 
     if (ctx.insideId === 'storage' && !ctx.carryingChest) {
       list.push('pickup(取出/target:水ボトル や 宝箱 や すべて等)');
-    } else if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest) {
+    } else if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest && !ctx.isInWater) {
       list.push(ctx.hasChestContext
         ? 'pickup(拾う・取出・抱える/開いた宝箱は同高度周囲8方向dir+target:すべて等、空箱はtarget:宝箱、周囲落ち物)'
         : 'pickup(拾う/周囲8マスの落ち物・崩れた土)');
@@ -255,27 +255,34 @@
       if (!ctx.isHungerFull || ctx.canEatFruitNow) {
         list.push('eat(食べる/回復・アイテム消費は0ターン)');
       }
-      if (!ctx.isThirstFull) {
+      if (!ctx.isThirstFull && (!ctx.isInWater || ctx.legacyOn)) {
         list.push(ctx.legacyOn
           ? 'drink(飲む/水ボトルは0ターン＆空ボトル残存・同高度湧き水で水分+50)'
           : 'drink(飲む/同高度の湧き水で水分+50)');
       }
     }
 
-    list.push('posture(姿勢・観察/target:立ち・しゃがみ・座り・ジャンプ・観察)');
+    if (!ctx.isInWater) {
+      list.push('posture(姿勢・観察/target:立ち・しゃがみ・座り・ジャンプ・観察)');
+    }
 
     if (!ctx.isClosedIndoor && !ctx.isInsideBalloon && !ctx.carryingChest) {
-      list.push('throw(投げる/dir方向へ)', 'push(押す/隣1マスの積土)');
+      list.push('throw(投げる/dir方向へ)');
+      if (!ctx.isInWater) {
+        list.push('push(押す/隣1マスの積土)');
+      }
     }
 
     // #5 交換所・保管庫の室内はplay・restも不可
     if (!ctx.carryingChest && !ctx.isUtilityFacilityIndoor) {
-      list.push(
-        'play(遊ぶ/充実+1)',
-        ctx.legacyOn
-          ? 'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは水消費なし)'
-          : 'rest(休憩/各+1・同高度の湧き水そばで可)'
-      );
+      list.push('play(遊ぶ/充実+1)');
+      if (!ctx.isInWater) {
+        list.push(
+          ctx.legacyOn
+            ? 'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは水消費なし)'
+            : 'rest(休憩/各+1・同高度の湧き水そばで可)'
+        );
+      }
     }
 
     // #6 家の中の睡眠を2段階化（5ターン各+50 / 10ターン各+100）
@@ -464,7 +471,10 @@
       const dirTxt = th.rel ? `${th.rel}(${th.distLabel || '近く'})` : '近く';
       return `${dirTxt}:${th.name || '危険な存在'}`;
     });
-    return `[周囲の危険] ${parts.join(' / ')}（危険を避けて建物や気球へ避難できる）`;
+    const hint = isLegacyFacilitiesEnabled()
+      ? '危険を避けて建物や気球へ避難できる'
+      : '危険を避けて安全な方向へ避難できる';
+    return `[周囲の危険] ${parts.join(' / ')}（${hint}）`;
   }
 
   function getJustLearnedLine() {
