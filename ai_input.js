@@ -273,8 +273,8 @@
       list.push(
         'play(遊ぶ/充実+1)',
         ctx.legacyOn
-          ? 'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは素手可)'
-          : 'rest(休憩/各+1・同高度の湧き水そばで素手可)'
+          ? 'rest(休憩/各+1・水ボトル1本消費・同高度湧き水そばは水消費なし)'
+          : 'rest(休憩/各+1・同高度の湧き水そばで可)'
       );
     }
 
@@ -357,7 +357,9 @@
       physParts.push('宝箱の開閉・出し入れ・持上げは同高度周囲8方向+宝箱dir指定時のみ可(真上/真下不可・出し入れ後自動閉・箱in箱不可)。空箱運搬中は平地・下り・[F2]保管庫入室と預け・空き地place(target:宝箱)・観察のみ可。');
     }
     if (ctx.hasSpringContext) {
-      physParts.push('湧き水の飲水・素手休憩は同高度周囲8方向+ブロック内のみ可。');
+      physParts.push(ctx.legacyOn
+        ? '湧き水の飲水・休憩は同高度周囲8方向+ブロック内のみ可。'
+        : '湧き水の飲水・休憩は同高度周囲8方向のみ可。');
     }
     if (ctx.hasThreats) {
       physParts.push(ctx.legacyOn
