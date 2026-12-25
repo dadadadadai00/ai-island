@@ -322,7 +322,7 @@
   function hasExplicitNatureName(rawText) {
     const s = String(rawText || '').trim();
     if (!s) return false;
-    return /りんご|リンゴ|ヤシ|桜|さくら|杉|すぎ|岩|温泉|源泉|おんせん|げんせん|hot_spring/i.test(s);
+    return /りんご|リンゴ|ヤシ|桜|さくら|杉|すぎ|岩|温泉|源泉|おんせん|げんせん|浮か|floating|hot_spring/i.test(s);
   }
 
   function sanitizeGoalTargetText(rawTarget) {
@@ -1163,6 +1163,42 @@
     return { day, step, year: 1, month: 3, dayOfMonth: 1, seasonKey: 'spring', seasonLabel: '春', age: 0 };
   }
 
+  // 調査結果ルール用の現在時間帯・月日（単一情報源は VoxelWorld 側の共通関数）
+  function getCurrentTimeContextSafe() {
+    const VW = window.VoxelWorld;
+    if (VW && typeof VW.getNatureTimeContextNow === 'function') return VW.getNatureTimeContextNow();
+    return { time: '', month: 0, day: 0 };
+  }
+
+  // 自然物の調査ルールを現在時刻で解決（一致なしは null）。文言の {gain}{label}{ground}{item} を置換する
+  function resolveNatureRuleNow(obj) {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.resolveNatureInvestigateRule !== 'function' || !obj) return null;
+    return VW.resolveNatureInvestigateRule(obj, getCurrentTimeContextSafe());
+  }
+
+  function fillRuleText(text, vars) {
+    return String(text || '').replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined) ? String(vars[k]) : m);
+  }
+
+  // 移動目標への到達可否（accessMode）。walk=OK / flight=気球の中のみ / boat=将来用で不可。自然物以外は常にOK
+  function getMoveGoalAccessStatus(goal) {
+    const VW = window.VoxelWorld;
+    if (!goal || goal.kind !== 'nature' || !goal.nature || !VW || typeof VW.getNatureAccessMode !== 'function') {
+      return { ok: true, mode: 'walk' };
+    }
+    const mode = VW.getNatureAccessMode(goal.nature);
+    if (mode === 'walk') return { ok: true, mode };
+    if (mode === 'flight' && AE.state && AE.state.insideBuildingId === 'balloon') return { ok: true, mode };
+    return { ok: false, mode };
+  }
+
+  function isNatureWalkUnreachable(obj) {
+    const VW = window.VoxelWorld;
+    if (!VW || !obj || typeof VW.getNatureAccessMode !== 'function') return false;
+    return !getMoveGoalAccessStatus({ kind: 'nature', nature: obj }).ok;
+  }
+
   function isSakuraBloomingNow(obj) {
     const VW = window.VoxelWorld;
     const spec = (VW && typeof VW.getNatureSpec === 'function') ? VW.getNatureSpec(obj) : null;
@@ -1589,6 +1625,7 @@
     const groundLabel = sa.groundLabel || `${obj.name}の周囲の地面`;
     markTargetRecognized(`nature:${obj.id}`, `nature:${obj.typeId}`);
     recordNatureSpatialMemory(obj, 'search_around');
+    const investRule = resolveNatureRuleNow(obj);
 
     if (Number(obj.lastSearchSuccessDay) === today) {
       saveState();
@@ -1596,7 +1633,9 @@
         ok: true,
         motionHint: 'look',
         actionLabel: `🔍 ${groundLabel}を調べた（本日分取得済）`,
-        physicalResult: `${groundLabel}をよく調べたが、今日はもうめぼしいものは見当たらなかった`
+        physicalResult: (investRule && investRule.searchLimitText)
+          ? fillRuleText(investRule.searchLimitText, { ground: groundLabel })
+          : `${groundLabel}をよく調べたが、今日はもうめぼしいものは見当たらなかった`
       };
     }
 
@@ -1620,7 +1659,9 @@
         importantMemo: `${lbl}の周囲の地面を調べると${itemShort}が見つかることがある`,
         outcomeMemo: `成功：${groundLabel}で${itemLabel}を見つけた`,
         actionLabel: `✨ ${groundLabel}で${itemLabel}を見つけた！`,
-        physicalResult: `${groundLabel}を調べて、${itemLabel}を1個手に入れた${dropNote}`
+        physicalResult: ((investRule && investRule.searchFoundText)
+          ? fillRuleText(investRule.searchFoundText, { ground: groundLabel, item: itemLabel })
+          : `${groundLabel}を調べて、${itemLabel}を1個手に入れた`) + dropNote
       }, craftInfo);
     }
 
@@ -1629,7 +1670,9 @@
       ok: true,
       motionHint: 'look',
       actionLabel: `🔍 ${groundLabel}を調べたが見つからなかった`,
-      physicalResult: `${groundLabel}を探してみたが、いまは何も見つからなかった`
+      physicalResult: (investRule && investRule.searchNotFoundText)
+        ? fillRuleText(investRule.searchNotFoundText, { ground: groundLabel })
+        : `${groundLabel}を探してみたが、いまは何も見つからなかった`
     };
   }
 
@@ -1708,6 +1751,7 @@
 
     // 4-A2. 温泉の源泉（年中利用可・1日1回上限・元気+50/充実+50・初回のみjoy/翌日以降はlook_far）
     if (spec.hotSpring) {
+      const hsRule = resolveNatureRuleNow(chosenObj);
       if (isHotSpringUsedToday(chosenObj, today)) {
         saveState();
         return {
@@ -1717,7 +1761,7 @@
           firstSuccessReaction: false,
           motionHint: 'look_far',
           actionLabel: `♨️ ${lbl}の湯気を眺めた（本日温まり済）`,
-          physicalResult: '立ちのぼる湯気とあたたかいお湯のようすをもう一度確かめた（今日はもう十分に温まった）'
+          physicalResult: (hsRule && hsRule.warmDoneText) || '立ちのぼる湯気とあたたかいお湯のようすをもう一度確かめた（今日はもう十分に温まった）'
         };
       }
       const rec = spec.hotSpring.recovery || { energy: 50, fulfillment: 50 };
@@ -1735,13 +1779,16 @@
         importantMemo: `${lbl}のそばで調べると湯気とお湯のぬくもりで元気と充実が大きく回復する`,
         outcomeMemo: `成功：${lbl}のぬくもりで温まった`,
         actionLabel: `♨️ ${lbl}のぬくもりで温まった（元気・充実+${gainE}）`,
-        physicalResult: spec.hotSpring.warmResultText || `あたたかいお湯と湯気にふれて心も体もほっと温まった（元気・充実+${gainE}）`
+        physicalResult: (hsRule && hsRule.warmResultText)
+          ? fillRuleText(hsRule.warmResultText, { gain: gainE })
+          : (spec.hotSpring.warmResultText || `あたたかいお湯と湯気にふれて心も体もほっと温まった（元気・充実+${gainE}）`)
       };
     }
 
     // 4-B. 桜の木（本体へのinteract＝必ず「観察」のみ。枝探しとは完全に分離・満開回復は1日1回上限）
     if (spec.observe && Array.isArray(spec.observe.bloomMonths)) {
       const blooming = spec.observe.bloomMonths.includes(cal.month);
+      const skRule = blooming ? resolveNatureRuleNow(chosenObj) : null;
       if (blooming) {
         if (isSakuraBloomRecoveredToday(chosenObj, today)) {
           saveState();
@@ -1752,7 +1799,7 @@
             firstSuccessReaction: false,
             motionHint: 'look_far',
             actionLabel: `🌸 ${lbl}を静かに眺めた（本日回復済）`,
-            physicalResult: '満開の桜をもう一度静かに眺めた（今日はもう十分に楽しんだ）'
+            physicalResult: (skRule && skRule.bloomDoneText) || '満開の桜をもう一度静かに眺めた（今日はもう十分に楽しんだ）'
           };
         }
         const rec = spec.observe.recovery || { energy: 50, fulfillment: 50 };
@@ -1768,7 +1815,9 @@
           importantMemo: `春の${lbl}のそばで調べて眺めると元気と充実が大きく回復する`,
           outcomeMemo: `成功：満開の${lbl}を観察した`,
           actionLabel: `🌸 ${lbl}を観察した（元気・充実+${Number(rec.energy) || 50}）`,
-          physicalResult: spec.observe.bloomResultText || '満開の桜をゆっくり眺めて心が弾んだ（元気・充実+50）'
+          physicalResult: (skRule && skRule.bloomResultText)
+            ? fillRuleText(skRule.bloomResultText, { gain: Number(rec.energy) || 50 })
+            : (spec.observe.bloomResultText || '満開の桜をゆっくり眺めて心が弾んだ（元気・充実+50）')
         };
       }
       saveState();
@@ -1862,6 +1911,21 @@
         actionLabel: `${chosenObj.icon || '🍎'} ${lbl}から${itemLabel}を収穫した！${remNote}`,
         physicalResult: `${toolNote}${lbl}から${itemLabel}を1個収穫した${remNote}${dropNote}`
       }, craftInfo);
+    }
+
+    // 4-E. 汎用の調査（浮かぶ岩など：回復や入手なし・安全弁として必ず自然な結果文を返す）
+    if (spec.investigate || Array.isArray(spec.investigateRules)) {
+      const gRule = resolveNatureRuleNow(chosenObj);
+      const tpl = (gRule && gRule.investigateText)
+        || (spec.investigate && spec.investigate.defaultText)
+        || '{label}をじっくり調べた';
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'look_far',
+        actionLabel: `${chosenObj.icon || '🪨'} ${lbl}を調べた`,
+        physicalResult: fillRuleText(tpl, { label: lbl })
+      };
     }
 
     return null;
@@ -3316,6 +3380,7 @@
         if (!obj) return;
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
         if (dist <= 1 || dist > 15) return;
+        if (isNatureWalkUnreachable(obj)) return;
         if (!hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
         const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
         const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
@@ -3459,7 +3524,8 @@
         discoverWord: `${obj.name}発見!`,
         x: obj.x, y: obj.y, z: obj.z,
         rel,
-        dist
+        dist,
+        walkUnreachable: isNatureWalkUnreachable(obj)
       });
     });
 
@@ -4071,7 +4137,9 @@
         const ut = unrecTargets[0];
         const utDir = (ut.rel && ut.rel !== '足元') ? ut.rel : '前';
         const utTarget = ut.code ? `[${ut.code}]` : ut.name;
-        const moveOpt2 = canWalkOrSwimAny
+        const moveOpt2 = (canWalkOrSwimAny && ut.walkUnreachable)
+          ? '②まわりを見わたして考える(posture / target:観察)'
+          : canWalkOrSwimAny
           ? `②そのまま${ut.label}へ近づく(move / target:${utTarget})`
           : (diggableAnyRel ? `②周囲の土を掘って道を作る(dig / dir:${diggableAnyRel})` : '②その場に座ってようすをみる(posture / target:座り)');
         const moveOpt3 = canWalkOrSwimAny
@@ -4790,7 +4858,7 @@
           const digGoalRel = diggableRel || diggableAnyRel;
           const goalOpts = [];
           const pushGoalOpt = (t) => { if (t && !goalOpts.includes(t)) goalOpts.push(t); };
-          if (canWalkOrSwimAny) {
+          if (canWalkOrSwimAny && getMoveGoalAccessStatus(distGoalObj).ok) {
             pushGoalOpt(`${gDisp}へ歩いて近づく(move / target:${gCode})`);
           }
           if (digGoalRel) {
@@ -5724,6 +5792,11 @@
 
       if (!hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
       visibleKeysSet.add(nKey);
+      if (isNatureWalkUnreachable(obj)) {
+        // 事実のみ伝える（移動手段などのメタ情報は渡さない）
+        distant.push(`${relDir}(${formatDistantStepDistance(dist)})(空の高いところに浮かんでいる):${lbl}${unrecTag}`);
+        return;
+      }
       const sameHNote = (dist <= 1 && dy !== 0) ? '高さ違い・同高度へ移動が必要' : formatDistantStepDistance(dist);
       distant.push(`${relDir}(${sameHNote})${heightTag}:${lbl}${unrecTag}`);
     });
@@ -6467,15 +6540,29 @@
     const codeMatch = str.toUpperCase().match(/\[?([A-Z]\d+)\]?/);
     const wantCode = codeMatch ? codeMatch[1] : '';
 
+    // コード一致 → 名前・ラベルの完全一致 → 最も長く一致した名前（「浮かぶ岩」が「岩」に横取りされない）
+    let best = null;
+    let bestLen = 0;
     for (let i = 0; i < keys.length; i++) {
       const rec = places[keys[i]];
       if (!rec) continue;
       if (excludeBuildingId && rec.kind === 'building' && rec.id === excludeBuildingId) continue;
       if (wantCode && rec.code && rec.code.toUpperCase() === wantCode) return rec;
-      if (rec.label && (str.includes(rec.label) || rec.label.includes(str))) return rec;
-      if (rec.name && low.includes(rec.name.toLowerCase())) return rec;
     }
-    return null;
+    for (let i = 0; i < keys.length; i++) {
+      const rec = places[keys[i]];
+      if (!rec) continue;
+      if (excludeBuildingId && rec.kind === 'building' && rec.id === excludeBuildingId) continue;
+      if (rec.label && rec.label === str) return rec;
+      if (rec.name && rec.name.toLowerCase() === low) return rec;
+      if (rec.label && str && (str.includes(rec.label) || rec.label.includes(str))) {
+        if (rec.label.length > bestLen) { best = rec; bestLen = rec.label.length; }
+      }
+      if (rec.name && low.includes(rec.name.toLowerCase())) {
+        if (rec.name.length > bestLen) { best = rec; bestLen = rec.name.length; }
+      }
+    }
+    return best;
   }
 
   function resolveMoveTargetGoal(targetRaw, pos, stats) {
@@ -7941,7 +8028,9 @@
         actionLabel: `✨ ${picked.discoverWord} ${picked.label}を確認した`,
         physicalResult: goalPolicy.keptPrevGoal
           ? `${picked.rel}に見える${picked.label}を確認して覚えた`
-          : `${picked.rel}に見える${picked.label}に狙いを定めて確認した（次はそこへ向かって詳しく調べられる）`
+          : (picked.walkUnreachable
+            ? `${picked.rel}の空の高いところに浮かぶ${picked.label}を確認して覚えた`
+            : `${picked.rel}に見える${picked.label}に狙いを定めて確認した（次はそこへ向かって詳しく調べられる）`)
       };
     }
 
@@ -9684,6 +9773,22 @@
       // 1-B. target指定による歩行上限圏内・最短折れ線ルート移動
       const moveGoal = resolveMoveTargetGoal(target, pos, stats);
       if (moveGoal) {
+        const accessSt = getMoveGoalAccessStatus(moveGoal);
+        if (!accessSt.ok) {
+          const nObj = moveGoal.nature;
+          const nLbl = VW.formatNatureLabel(nObj, true);
+          if (typeof ROBOT !== 'undefined' && ROBOT) {
+            ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, nObj.x, nObj.z, 1));
+          }
+          markTargetRecognized(`nature:${nObj.id}`, `nature:${nObj.typeId}`);
+          if (normalizeGoalKey(AE.state.currentGoalTarget) === `nature:${nObj.id}`) clearCurrentGoal();
+          saveState();
+          return {
+            ok: false, moved: false, moveSteps: 0, motionHint: 'look_far',
+            actionLabel: `👀 ${nLbl}は空の高いところにあった`,
+            physicalResult: `${nLbl}は空の高いところに浮かんでいて、手が届かなかった`
+          };
+        }
         const startPosture = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture) || 'stand';
         const targetStepLimit = (reqN <= 1) ? maxStepAllowed : Math.min(maxStepAllowed, reqN);
         const pathRes = findTargetMovePath(pos, startPosture, Boolean(AE.state.inWater), moveGoal, targetStepLimit, stats);

@@ -2037,6 +2037,32 @@ function buildNatureObjects() {
         steamList: hotSpringSteams
       });
       g.add(hotSpringVisual.group);
+    } else if (obj.typeId === 'floating_rock') {
+      // 1×1×1 浮かぶ岩（4メッシュ：本体・下のとがり・小さな欠片2つ。共有せず毎回新規生成して破棄漏れゼロ）
+      const frMain = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.074, 0),
+        new THREE.MeshLambertMaterial({ color: 0x78716c })
+      );
+      frMain.scale.set(1.1, 0.85, 1.05);
+      frMain.position.set(0, 0.090, 0);
+      frMain.rotation.set(0.25, 0.6, 0.15);
+      const frSpike = new THREE.Mesh(
+        new THREE.ConeGeometry(0.040, 0.075, 6),
+        new THREE.MeshLambertMaterial({ color: 0x57534e })
+      );
+      frSpike.rotation.x = Math.PI;
+      frSpike.position.set(0.004, 0.030, 0);
+      const frChipA = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.020, 0),
+        new THREE.MeshLambertMaterial({ color: 0xa8a29e })
+      );
+      frChipA.position.set(0.085, 0.040, 0.030);
+      const frChipB = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.014, 0),
+        new THREE.MeshLambertMaterial({ color: 0x8b8580 })
+      );
+      frChipB.position.set(-0.075, 0.018, -0.040);
+      g.add(frMain, frSpike, frChipA, frChipB);
     } else {
       // 将来の追加自然オブジェクト用フォールバック
       const fallbackH = obj.h || 1;
