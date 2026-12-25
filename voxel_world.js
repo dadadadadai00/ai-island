@@ -94,6 +94,7 @@
       icon: '🍎',
       category: '木',
       size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
       aliases: ['りんごの木', 'リンゴの木', 'りんご', 'リンゴ', 'apple_tree'],
       harvest: {
         itemId: 'apple',
@@ -112,6 +113,7 @@
       icon: '🌴',
       category: '木',
       size: { w: 1, h: 2, d: 1 },
+      accessMode: 'walk',
       aliases: ['ヤシの木', 'やしの木', 'ヤシ', 'やし', 'palm_tree'],
       harvest: {
         itemId: 'coconut',
@@ -132,7 +134,18 @@
       icon: '🌸',
       category: '木',
       size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
       aliases: ['桜の木', 'さくらの木', '桜', 'さくら', 'sakura_tree'],
+      // 時間帯×月日の調査結果ルール（上から最初に一致した1件を採用・文言差のみで回復量/上限は不変）
+      investigateRules: [
+        {
+          label: '夜桜',
+          months: [3, 4, 5],
+          times: ['夜', '深夜'],
+          bloomResultText: '夜の静けさの中、ほのかに白く浮かぶ満開の桜をゆっくり眺めて心が弾んだ（元気・充実+{gain}）',
+          bloomDoneText: '夜の暗がりにほのかに白く浮かぶ桜をもう一度静かに眺めた（今日はもう十分に楽しんだ）'
+        }
+      ],
       observe: {
         bloomMonths: [3, 4, 5],
         recovery: { energy: 50, fulfillment: 50 },
@@ -153,6 +166,7 @@
       icon: '🌲',
       category: '木',
       size: { w: 1, h: 2, d: 1 },
+      accessMode: 'walk',
       aliases: ['杉の木', 'すぎの木', '杉', 'すぎ', 'cedar_tree'],
       observe: {
         dropItemId: 'fiber',
@@ -167,7 +181,17 @@
       icon: '🪨',
       category: '岩',
       size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
       aliases: ['岩', 'いわ', '大きな岩', 'rock'],
+      investigateRules: [
+        {
+          label: '夜',
+          times: ['夜', '深夜'],
+          searchFoundText: '暗がりの中、{ground}を手ざわりをたよりに探って、{item}を1個手に入れた',
+          searchNotFoundText: '暗がりの中、{ground}を手ざわりをたよりに探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '暗がりの中、{ground}を手ざわりで確かめたが、今日はもうめぼしいものは見当たらなかった'
+        }
+      ],
       searchAround: {
         radius: 1,
         itemId: 'stone',
@@ -182,16 +206,61 @@
       icon: '♨️',
       category: '温泉',
       size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
       enterable: false,
       bathState: 'source',
       aliases: ['温泉の源泉', '温泉', '源泉', 'おんせん', 'げんせん', 'hot_spring'],
+      investigateRules: [
+        {
+          label: '冷えた空気',
+          times: ['朝', '夜', '深夜'],
+          warmResultText: 'ひんやりした空気の中、白く濃く立ちのぼる湯気とあたたかいお湯にふれて、心も体もほっと温まった（元気・充実+{gain}）',
+          warmDoneText: 'ひんやりした空気の中で白く立ちのぼる湯気のようすをもう一度確かめた（今日はもう十分に温まった）'
+        },
+        {
+          label: 'やわらかな光',
+          times: ['昼', '夕方'],
+          warmResultText: 'やわらかな光の中、ゆらめく湯気とあたたかいお湯にふれて、心も体もほっと温まった（元気・充実+{gain}）',
+          warmDoneText: 'やわらかな光の中でゆらめく湯気のようすをもう一度確かめた（今日はもう十分に温まった）'
+        }
+      ],
       hotSpring: {
         recovery: { energy: 50, fulfillment: 50 },
         dailyLimit: 1,
         warmResultText: 'あたたかいお湯と湯気にふれて心も体もほっと温まった（元気・充実+50）'
       }
+    },
+    // 空の高いところに浮かぶ岩（地上から見て発見・記憶はできる。調査は同じ高さの隣からのみ）
+    floating_rock: {
+      typeId: 'floating_rock',
+      name: '浮かぶ岩',
+      icon: '🪨',
+      category: '岩',
+      size: { w: 1, h: 1, d: 1 },
+      accessMode: 'flight',
+      aliases: ['浮かぶ岩', 'うかぶ岩', '浮かんでいる岩', '浮き岩', 'floating_rock'],
+      investigateRules: [
+        {
+          label: '夜',
+          times: ['夜', '深夜'],
+          investigateText: '{label}は夜空の中で静かに浮かんでいた。ひんやりとした岩肌にそっとふれて確かめた'
+        }
+      ],
+      investigate: {
+        defaultText: '{label}は空の高いところで静かに浮かんでいた。ごつごつした岩肌にそっとふれて確かめた'
+      }
     }
   };
+
+  // 移動条件（accessMode）の既定値。未指定の自然物はすべて歩いて近づける 'walk' として扱う
+  //   'walk'   : 地上を歩いて近づける（既存6種）
+  //   'flight' : 空の高いところにあり、歩いては近づけない
+  //   'boat'   : 将来用（水の上など）
+  const NATURE_ACCESS_MODES = VW.NATURE_ACCESS_MODES = ['walk', 'flight', 'boat'];
+  Object.keys(NATURE_CATALOG).forEach(k => {
+    const sp = NATURE_CATALOG[k];
+    if (sp && !NATURE_ACCESS_MODES.includes(sp.accessMode)) sp.accessMode = 'walk';
+  });
 
   function createDefaultNaturalSprings() {
     return [{ x: DEFAULT_NATURAL_SPRING_POS.x, y: DEFAULT_NATURAL_SPRING_POS.y, z: DEFAULT_NATURAL_SPRING_POS.z }];
@@ -204,7 +273,9 @@
       { id: 'nature_sakura_1',     code: 'N3', typeId: 'sakura_tree', x: -1, y: 0, z:  5 },
       { id: 'nature_cedar_1',      code: 'N4', typeId: 'cedar_tree',  x: -5, y: 0, z:  3 },
       { id: 'nature_rock_1',       code: 'N5', typeId: 'rock',        x: -4, y: 0, z: -3 },
-      { id: 'nature_hot_spring_1', code: 'N6', typeId: 'hot_spring',  x: -6, y: 0, z: -6 }
+      { id: 'nature_hot_spring_1', code: 'N6', typeId: 'hot_spring',  x: -6, y: 0, z: -6 },
+      // 上空 y=5 の浮かぶ岩（地上 y=0 の平地通行・曲線歩行と干渉しない位置。旧セーブへは自動注入せず初期化時のみ出現）
+      { id: 'nature_floating_rock_1', code: 'N7', typeId: 'floating_rock', x: 9, y: 5, z: -5 }
     ];
     return spots.map(sp => {
       const spec = NATURE_CATALOG[sp.typeId] || {};
@@ -560,15 +631,104 @@
         return obj;
       }
     }
+    // 名前・別名の一致は「完全一致 → 最も長く一致した名前」の順で採用（例：「浮かぶ岩」が[N5]岩に横取りされない）
+    let best = null;
+    let bestLen = 0;
     for (let i = 0; i < list.length; i++) {
       const obj = list[i];
       if (!obj) continue;
       const spec = getNatureSpec(obj);
       const name = obj.name || (spec && spec.name) || '';
-      if (name && raw.includes(name)) return obj;
-      if (spec && Array.isArray(spec.aliases) && spec.aliases.some(a => a && lower.includes(String(a).toLowerCase()))) return obj;
+      const keys = [];
+      if (name) keys.push(String(name));
+      if (spec && Array.isArray(spec.aliases)) spec.aliases.forEach(a => { if (a) keys.push(String(a)); });
+      for (let k = 0; k < keys.length; k++) {
+        const keyLower = keys[k].toLowerCase();
+        if (lower === keyLower) return obj;
+        if (lower.includes(keyLower) && keyLower.length > bestLen) {
+          best = obj;
+          bestLen = keyLower.length;
+        }
+      }
+    }
+    return best;
+  }
+
+  // --- 自然物の調査結果ルール（時間帯5区分 × 月日）共通解決 ---
+  // 時間帯キーの正規化：'夕' と '夕方'、英語キー（MORNING 等）を同じ区分へ揃える
+  const NATURE_TIME_SLOT_ALIASES = {
+    '朝': '朝', 'あさ': '朝', 'morning': '朝',
+    '昼': '昼', 'ひる': '昼', 'day': '昼', 'noon': '昼', 'daytime': '昼',
+    '夕': '夕方', '夕方': '夕方', 'ゆうがた': '夕方', 'evening': '夕方', 'dusk': '夕方',
+    '夜': '夜', 'よる': '夜', 'night': '夜',
+    '深夜': '深夜', 'しんや': '深夜', 'midnight': '深夜', 'late_night': '深夜', 'latenight': '深夜'
+  };
+
+  function normalizeNatureTimeSlot(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    return NATURE_TIME_SLOT_ALIASES[s] || NATURE_TIME_SLOT_ALIASES[s.toLowerCase()] || '';
+  }
+
+  // 現在の時間帯・月・日（月内の日）を取得（brain.js の getTimePeriodInfo / getCalendarInfo を単一情報源として実行時に参照）
+  function getNatureTimeContextNow() {
+    const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? Math.max(1, Math.floor(GAME_DAY)) : 1;
+    const step = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
+    let time = '';
+    let month = 0;
+    let dayOfMonth = 0;
+    try {
+      if (typeof getTimePeriodInfo === 'function') {
+        const tp = getTimePeriodInfo(step);
+        time = normalizeNatureTimeSlot(tp && (tp.short || tp.label || tp.key));
+      }
+      if (typeof getCalendarInfo === 'function') {
+        const cal = getCalendarInfo(day, step);
+        month = Math.floor(Number(cal && cal.month) || 0);
+        dayOfMonth = Math.floor(Number(cal && cal.dayOfMonth) || 0);
+      }
+    } catch (e) { /* 取得できない場合は条件なしルールのみ一致 */ }
+    return { time, month, day: dayOfMonth };
+  }
+
+  // investigateRules（配列）を上から順に見て、最初に一致したルールを返す（一致なしは null）
+  //   条件キー：times（時間帯）/ months（月）/ days（月内の日）。未指定・空配列は「制限なし」
+  function resolveNatureInvestigateRule(specOrObj, timeCtx) {
+    let spec = specOrObj;
+    if (spec && !Array.isArray(spec.investigateRules) && spec.typeId) {
+      const found = getNatureSpec(spec);
+      if (found) spec = found;
+    }
+    if (typeof specOrObj === 'string') spec = getNatureSpec(specOrObj);
+    const rules = (spec && Array.isArray(spec.investigateRules)) ? spec.investigateRules : [];
+    if (!rules.length) return null;
+    const ctxRaw = (timeCtx && typeof timeCtx === 'object') ? timeCtx : getNatureTimeContextNow();
+    const ctxTime = normalizeNatureTimeSlot(ctxRaw.time);
+    const ctxMonth = Math.floor(Number(ctxRaw.month) || 0);
+    const ctxDay = Math.floor(Number(ctxRaw.day !== undefined ? ctxRaw.day : ctxRaw.dayOfMonth) || 0);
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i];
+      if (!r || typeof r !== 'object') continue;
+      if (Array.isArray(r.times) && r.times.length > 0) {
+        const slots = r.times.map(normalizeNatureTimeSlot).filter(Boolean);
+        if (!ctxTime || !slots.includes(ctxTime)) continue;
+      }
+      if (Array.isArray(r.months) && r.months.length > 0) {
+        if (!r.months.map(Number).includes(ctxMonth)) continue;
+      }
+      if (Array.isArray(r.days) && r.days.length > 0) {
+        if (!r.days.map(Number).includes(ctxDay)) continue;
+      }
+      return r;
     }
     return null;
+  }
+
+  // 移動条件（accessMode）の取得。未登録・未指定は 'walk'
+  function getNatureAccessMode(typeIdOrObj) {
+    const spec = getNatureSpec(typeIdOrObj);
+    const mode = spec && spec.accessMode;
+    return NATURE_ACCESS_MODES.includes(mode) ? mode : 'walk';
   }
 
   function findAdjacentNatureObjects8(x, y, z) {
@@ -1812,6 +1972,10 @@
   VW.getNatureObjectAt = getNatureObjectAt;
   VW.formatNatureLabel = formatNatureLabel;
   VW.findNatureObjectByTarget = findNatureObjectByTarget;
+  VW.normalizeNatureTimeSlot = normalizeNatureTimeSlot;
+  VW.getNatureTimeContextNow = getNatureTimeContextNow;
+  VW.resolveNatureInvestigateRule = resolveNatureInvestigateRule;
+  VW.getNatureAccessMode = getNatureAccessMode;
   VW.findAdjacentNatureObjects8 = findAdjacentNatureObjects8;
   VW.isNatureBlock = isNatureBlock;
   VW.createDefaultNatureObjects = createDefaultNatureObjects;
