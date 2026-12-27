@@ -68,6 +68,73 @@
     5: Object.freeze({ tier: 5, key: 'home', turns: CONST.SLEEP_LONG_TURNS, shortTurns: CONST.SLEEP_FIXED_TURNS, gainPerTurn: CONST.SLEEP_TURN_RECOVERY })
   });
 
+  // 道具の性質タグ一覧（現行稼働：reach/fish、将来予約枠：cut/smash/dig/scoop）
+  const TOOL_TAGS = Object.freeze({
+    REACH: 'reach', // 高い所に届く・つつける（現行：枝・釣り竿）
+    FISH:  'fish',  // 魚を釣れる（現行：釣り竿）
+    CUT:   'cut',   // 将来予約：切る・伐採する
+    SMASH: 'smash', // 将来予約：砕く・割る
+    DIG:   'dig',   // 将来予約：掘る
+    SCOOP: 'scoop'  // 将来予約：すくう・汲む
+  });
+
+  // 道具タグ×対象物の採取・効果ルール共通表（SLEEP_TIER_TABLEと同じデータ駆動の受け皿）
+  // ・requiredTags: いずれか1つ所持で実行可（空配列＝素手OK）
+  // ・bonusRules: 将来用ボーナス枠（複数道具を所持しても合算せず各効果の最大値のみ採用）
+  // ・sea_fishingの確率・上限はCONST.FISHING_*を単一情報源として参照する
+  const GATHER_RULE_TABLE = Object.freeze({
+    palm_tree: Object.freeze({
+      key: 'palm_tree',
+      requiredTags: Object.freeze([TOOL_TAGS.REACH]),
+      baseQty: 1,
+      bonusRules: Object.freeze([])
+    }),
+    apple_tree: Object.freeze({
+      key: 'apple_tree',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      bonusRules: Object.freeze([])
+    }),
+    sea_fishing: Object.freeze({
+      key: 'sea_fishing',
+      requiredTags: Object.freeze([TOOL_TAGS.FISH]),
+      baseQty: 1,
+      baseChance: CONST.FISHING_SUCCESS_CHANCE,
+      dailyLimit: CONST.FISHING_DAILY_CATCH_LIMIT,
+      dailyAttemptLimit: CONST.FISHING_DAILY_ATTEMPT_LIMIT,
+      bonusRules: Object.freeze([])
+    }),
+    sakura_search: Object.freeze({
+      key: 'sakura_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    cedar_observe: Object.freeze({
+      key: 'cedar_observe',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    rock_search: Object.freeze({
+      key: 'rock_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    dig_soil: Object.freeze({
+      key: 'dig_soil',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      bonusRules: Object.freeze([])
+    })
+  });
+
   // 視界距離の共通テーブル（カテゴリ別・XZ歩数基準）。
   // getRelativeSurroundings / findUnrecognizedVisibleTargets / describeVisibleDistantHint の3箇所で共通参照する
   const VISION_RANGE = Object.freeze({
@@ -136,9 +203,9 @@
     grass:              { id: 'grass',              code: 'I12', name: '草',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
     empty_water_bottle: { id: 'empty_water_bottle', code: 'I13', name: '空の水ボトル', tags: ['持てる', '置ける', '投げられる', '保管できる'] },
     coconut:            { id: 'coconut',            code: 'I14', name: 'ヤシの実',     tags: ['持てる', '置ける', '投げられる', '食べられる', '果実', '保管できる', '自然'] },
-    branch:             { id: 'branch',             code: 'I15', name: '枝',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
+    branch:             { id: 'branch',             code: 'I15', name: '枝',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'], toolTags: [TOOL_TAGS.REACH] },
     fiber:              { id: 'fiber',              code: 'I16', name: '繊維',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
-    fishing_rod:        { id: 'fishing_rod',        code: 'I17', name: '釣り竿',       tags: ['持てる', '置ける', '保管できる', '道具'] },
+    fishing_rod:        { id: 'fishing_rod',        code: 'I17', name: '釣り竿',       tags: ['持てる', '置ける', '保管できる', '道具'], toolTags: [TOOL_TAGS.REACH, TOOL_TAGS.FISH] },
     fish:               { id: 'fish',               code: 'I18', name: '魚',           tags: ['持てる', '置ける', '投げられる', '食べられる', '保管できる', '自然'] }
   };
 
@@ -1322,20 +1389,169 @@
     return harv.requiredItemId ? [harv.requiredItemId] : [];
   }
 
+  // 持ち物枠オブジェクトまたはアイテムIDから道具の性質タグ一覧を取得する
+  // 優先順：オブジェクト側に Array.isArray(slot.toolTags) があればそれを優先（空配列 [] も有効値）
+  //         未指定のときのみ ITEM_TAGS[id].toolTags から補完する
+  function getItemToolTags(itemOrSlot) {
+    if (!itemOrSlot) return [];
+    if (typeof itemOrSlot === 'object' && Array.isArray(itemOrSlot.toolTags)) {
+      return itemOrSlot.toolTags.filter(t => typeof t === 'string' && t.length > 0);
+    }
+    const id = (typeof itemOrSlot === 'string')
+      ? itemOrSlot
+      : (itemOrSlot && itemOrSlot.id ? String(itemOrSlot.id) : '');
+    const meta = id ? ITEM_TAGS[id] : null;
+    return (meta && Array.isArray(meta.toolTags)) ? meta.toolTags.slice() : [];
+  }
+
+  // 道具タグ×対象物の採取・効果ルールを1か所で解決する共通関数
+  // ctx は省略可（テストや将来の動的道具評価時に { bag, spec, baseQty, baseChance, bonusRulesOverride, ruleOverride } を渡せる）
+  function resolveGatherRule(targetKey, ctx) {
+    const key = String(targetKey || '');
+    const c = (ctx && typeof ctx === 'object') ? ctx : {};
+    const rawBag = Array.isArray(c.bag)
+      ? c.bag
+      : (Array.isArray(c.bagSlots)
+        ? c.bagSlots
+        : (Array.isArray(AE.state && AE.state.bag) ? AE.state.bag : []));
+    const activeSlots = rawBag.filter(s => {
+      if (!s) return false;
+      if (typeof s === 'string') return s.length > 0;
+      return s.count === undefined || Number(s.count) > 0;
+    });
+
+    const rule = (c.ruleOverride && typeof c.ruleOverride === 'object')
+      ? c.ruleOverride
+      : (GATHER_RULE_TABLE[key] || null);
+    const spec = (c.spec && typeof c.spec === 'object') ? c.spec : null;
+
+    // 1. 必要道具の解決（GATHER_RULE_TABLE を最優先、未登録時のみ spec.harvest.requiredItemIds へフォールバック）
+    const hasTableReqTags = Boolean(rule && Array.isArray(rule.requiredTags));
+    const requiredTags = hasTableReqTags ? rule.requiredTags.slice() : [];
+    const fallbackReqIds = (!hasTableReqTags && spec && spec.harvest)
+      ? getHarvestRequiredToolIds(spec.harvest)
+      : [];
+    const requiresTool = requiredTags.length > 0 || fallbackReqIds.length > 0;
+
+    let canRun = true;
+    let matchedTool = null;
+
+    if (requiredTags.length > 0) {
+      matchedTool = activeSlots.find(slot => {
+        const tags = getItemToolTags(slot);
+        return requiredTags.some(req => tags.includes(req));
+      }) || null;
+      canRun = Boolean(matchedTool);
+    } else if (fallbackReqIds.length > 0) {
+      matchedTool = activeSlots.find(slot => {
+        const sid = (typeof slot === 'string') ? slot : (slot && slot.id ? String(slot.id) : '');
+        return fallbackReqIds.includes(sid);
+      }) || null;
+      canRun = Boolean(matchedTool);
+    }
+
+    const matchedToolId = matchedTool
+      ? ((typeof matchedTool === 'string') ? matchedTool : (matchedTool.id ? String(matchedTool.id) : ''))
+      : '';
+    const matchedToolName = matchedTool
+      ? ((typeof matchedTool === 'object' && matchedTool.name)
+        ? String(matchedTool.name)
+        : (matchedToolId ? formatItemName(matchedToolId, false) : ''))
+      : '';
+
+    // 2. ボーナス評価（複数道具や複数ルールが該当しても合算せず、各効果で最良の1本＝Math.max のみ採用）
+    const ownedTagSet = new Set();
+    activeSlots.forEach(slot => {
+      getItemToolTags(slot).forEach(t => ownedTagSet.add(t));
+    });
+    const bonusRules = Array.isArray(c.bonusRulesOverride)
+      ? c.bonusRulesOverride
+      : (rule && Array.isArray(rule.bonusRules) ? rule.bonusRules : []);
+    let bestQtyAdd = 0;
+    let bestQtyMul = 1;
+    let bestChanceAdd = 0;
+    bonusRules.forEach(br => {
+      if (!br || !br.tag || !ownedTagSet.has(br.tag)) return;
+      if (Number.isFinite(Number(br.qtyAdd))) {
+        bestQtyAdd = Math.max(bestQtyAdd, Number(br.qtyAdd));
+      }
+      if (Number.isFinite(Number(br.qtyMultiplier))) {
+        bestQtyMul = Math.max(bestQtyMul, Number(br.qtyMultiplier));
+      }
+      if (Number.isFinite(Number(br.chanceAdd))) {
+        bestChanceAdd = Math.max(bestChanceAdd, Number(br.chanceAdd));
+      }
+    });
+
+    // 3. 基本採取量・確率・上限の解決（sea_fishing は CONST.FISHING_* を単一情報源として参照）
+    const baseQtyRaw = Number.isFinite(Number(c.baseQty))
+      ? Number(c.baseQty)
+      : (rule && Number.isFinite(Number(rule.baseQty)) ? Number(rule.baseQty) : 1);
+    const qty = baseQtyRaw <= 0
+      ? 0
+      : Math.max(1, Math.floor((baseQtyRaw + bestQtyAdd) * bestQtyMul));
+
+    let baseChance = null;
+    if (Number.isFinite(Number(c.baseChance))) {
+      baseChance = Number(c.baseChance);
+    } else if (key === 'sea_fishing') {
+      baseChance = Number.isFinite(Number(CONST.FISHING_SUCCESS_CHANCE)) ? Number(CONST.FISHING_SUCCESS_CHANCE) : 0.5;
+    } else if (rule && Number.isFinite(Number(rule.baseChance))) {
+      baseChance = Number(rule.baseChance);
+    } else if (spec && spec.searchAround && Number.isFinite(Number(spec.searchAround.chance))) {
+      baseChance = Number(spec.searchAround.chance);
+    }
+    const chance = (baseChance === null)
+      ? null
+      : Math.max(0, Math.min(1, baseChance + bestChanceAdd));
+
+    let dailyLimit = null;
+    if (key === 'sea_fishing') {
+      dailyLimit = Number.isFinite(Number(CONST.FISHING_DAILY_CATCH_LIMIT)) ? Number(CONST.FISHING_DAILY_CATCH_LIMIT) : 1;
+    } else if (rule && Number.isFinite(Number(rule.dailyLimit))) {
+      dailyLimit = Number(rule.dailyLimit);
+    } else if (spec && spec.searchAround && Number.isFinite(Number(spec.searchAround.dailyLimit))) {
+      dailyLimit = Number(spec.searchAround.dailyLimit);
+    } else if (spec && spec.observe && Number.isFinite(Number(spec.observe.dailyLimit))) {
+      dailyLimit = Number(spec.observe.dailyLimit);
+    }
+
+    let dailyAttemptLimit = null;
+    if (key === 'sea_fishing') {
+      dailyAttemptLimit = Number.isFinite(Number(CONST.FISHING_DAILY_ATTEMPT_LIMIT)) ? Number(CONST.FISHING_DAILY_ATTEMPT_LIMIT) : 4;
+    } else if (rule && Number.isFinite(Number(rule.dailyAttemptLimit))) {
+      dailyAttemptLimit = Number(rule.dailyAttemptLimit);
+    }
+
+    return {
+      targetKey: key,
+      canRun,
+      requiresTool,
+      requiredTags,
+      matchedTool,
+      matchedToolId,
+      matchedToolName,
+      qty,
+      chance,
+      dailyLimit,
+      dailyAttemptLimit
+    };
+  }
+
   function hasHarvestRequiredTool(spec) {
-    const harv = spec && spec.harvest;
-    const reqToolIds = getHarvestRequiredToolIds(harv);
-    if (!reqToolIds.length) return true;
-    return reqToolIds.some(id => countBagItem(id) > 0);
+    if (!spec || !spec.harvest) return true;
+    const key = String(spec.typeId || '');
+    return Boolean(resolveGatherRule(key, { spec }).canRun);
   }
 
   function isNatureReachFailedKnownWithoutTool(obj, spec) {
     if (!obj || !spec || !spec.harvest) return false;
     const stk = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
     if (stk <= 0) return false;
-    const reqToolIds = getHarvestRequiredToolIds(spec.harvest);
-    if (!reqToolIds.length) return false;
-    return isNatureReachFailed(obj) && !hasHarvestRequiredTool(spec);
+    const key = String(spec.typeId || obj.typeId || '');
+    const gather = resolveGatherRule(key, { spec });
+    if (!gather.requiresTool) return false;
+    return isNatureReachFailed(obj) && !gather.canRun;
   }
 
   // 自然物向けの共通視線判定（高さ2以上の木は対象自身の幹を自己遮蔽せず、上段も見上げられる）
@@ -1601,11 +1817,14 @@
   }
 
   function canFishAtPos(pos, today = getCurrentGameDaySafe()) {
-    if (countBagItem('fishing_rod') <= 0) return false;
+    const fishRule = resolveGatherRule('sea_fishing');
+    if (!fishRule.canRun) return false;
     const seaDirs = findAdjacentSeaDirs(pos);
     if (!seaDirs.length) return false;
     const daily = getFishingDailyState(today);
-    return daily.caught < CONST.FISHING_DAILY_CATCH_LIMIT && daily.attempts < CONST.FISHING_DAILY_ATTEMPT_LIMIT;
+    const maxCatch = Number.isFinite(Number(fishRule.dailyLimit)) ? Number(fishRule.dailyLimit) : CONST.FISHING_DAILY_CATCH_LIMIT;
+    const maxAttempt = Number.isFinite(Number(fishRule.dailyAttemptLimit)) ? Number(fishRule.dailyAttemptLimit) : CONST.FISHING_DAILY_ATTEMPT_LIMIT;
+    return daily.caught < maxCatch && daily.attempts < maxAttempt;
   }
 
   function isFishingIntent(rawTarget) {
@@ -1627,7 +1846,8 @@
     const matchedSea = hasDirSea
       ? seaDirs.find(s => s.dx === Math.sign(dir.dx) && s.dz === Math.sign(dir.dz))
       : seaDirs[0];
-    const hasRod = countBagItem('fishing_rod') > 0;
+    const fishRule = resolveGatherRule('sea_fishing');
+    const hasRod = Boolean(fishRule.canRun);
     const explicitFishing = isFishingIntent(raw);
 
     if (!hasRod) {
@@ -1648,15 +1868,18 @@
       ROBOT.rotY = matchedSea.rot;
     }
 
+    const rodName = fishRule.matchedToolName || '釣り竿';
+    const maxCatch = Number.isFinite(Number(fishRule.dailyLimit)) ? Number(fishRule.dailyLimit) : CONST.FISHING_DAILY_CATCH_LIMIT;
+    const maxAttempt = Number.isFinite(Number(fishRule.dailyAttemptLimit)) ? Number(fishRule.dailyAttemptLimit) : CONST.FISHING_DAILY_ATTEMPT_LIMIT;
     const today = getCurrentGameDaySafe();
     const daily = getFishingDailyState(today);
-    if (daily.caught >= CONST.FISHING_DAILY_CATCH_LIMIT || daily.attempts >= CONST.FISHING_DAILY_ATTEMPT_LIMIT) {
+    if (daily.caught >= maxCatch || daily.attempts >= maxAttempt) {
       saveState();
       return {
         ok: true,
         motionHint: 'look_far',
         actionLabel: '🎣 今日はもう魚がかかりそうになかった',
-        physicalResult: '海辺で釣り竿を垂らしたが、今日はもう魚がかかりそうになかった'
+        physicalResult: `海辺で${rodName}を垂らしたが、今日はもう魚がかかりそうになかった`
       };
     }
 
@@ -1664,15 +1887,18 @@
     const randVal = (typeof AE._debugRandomOverride === 'function')
       ? Number(AE._debugRandomOverride())
       : Math.random();
-    const chance = Number.isFinite(Number(CONST.FISHING_SUCCESS_CHANCE)) ? Number(CONST.FISHING_SUCCESS_CHANCE) : 0.5;
+    const chance = (fishRule.chance !== null && Number.isFinite(Number(fishRule.chance)))
+      ? Number(fishRule.chance)
+      : 0.5;
 
     if (randVal < chance) {
-      daily.caught += 1;
-      const grant = grantNatureItemToRobot('fish', pos, 1);
+      const catchQty = Math.max(1, fishRule.qty || 1);
+      daily.caught += catchQty;
+      const grant = grantNatureItemToRobot('fish', pos, catchQty);
       markKindRecognized('item:fish');
       const fishLabel = formatItemName('fish', true);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
-      const firstToolUse = consumeFirstSuccessReaction('itemUse', 'fishing_rod');
+      const firstToolUse = consumeFirstSuccessReaction('itemUse', fishRule.matchedToolId || 'fishing_rod');
       const firstFishRule = consumeFirstSuccessReaction('rule', 'sea_fishing');
       const firstJoy = firstToolUse || firstFishRule;
       saveState();
@@ -1680,10 +1906,10 @@
         ok: true,
         firstSuccessReaction: firstJoy,
         motionHint: firstJoy ? 'joy' : 'fishing',
-        importantMemo: '釣り竿を持って海辺で調べると魚が釣れることがある',
-        outcomeMemo: `成功：海辺で${fishLabel}を1匹釣った`,
+        importantMemo: `${rodName}を持って海辺で調べると魚が釣れることがある`,
+        outcomeMemo: `成功：海辺で${fishLabel}を${catchQty}匹釣った`,
         actionLabel: `🎣 海辺で${fishLabel}を釣った！`,
-        physicalResult: `海辺で釣り竿を使って、${fishLabel}を1匹釣った${dropNote}`
+        physicalResult: `海辺で${rodName}を使って、${fishLabel}を${catchQty}匹釣った${dropNote}`
       };
     }
 
@@ -1693,7 +1919,7 @@
       firstSuccessReaction: false,
       motionHint: 'fishing',
       actionLabel: '🎣 海辺で釣り糸を垂らしたが釣れなかった',
-      physicalResult: '海辺で釣り竿を垂らしてみたが、いまは魚がかからなかった'
+      physicalResult: `海辺で${rodName}を垂らしてみたが、いまは魚がかからなかった`
     };
   }
 
@@ -1719,13 +1945,20 @@
       };
     }
 
+    const searchRuleKey = obj.typeId === 'sakura_tree'
+      ? 'sakura_search'
+      : (obj.typeId === 'rock' ? 'rock_search' : `${obj.typeId}_search`);
+    const searchRule = resolveGatherRule(searchRuleKey, { spec });
     const randVal = (typeof AE._debugRandomOverride === 'function')
       ? Number(AE._debugRandomOverride())
       : Math.random();
-    const chance = Number.isFinite(Number(sa.chance)) ? Number(sa.chance) : 0.5;
+    const chance = (searchRule.chance !== null && Number.isFinite(Number(searchRule.chance)))
+      ? Number(searchRule.chance)
+      : (Number.isFinite(Number(sa.chance)) ? Number(sa.chance) : 0.5);
     if (randVal < chance) {
       obj.lastSearchSuccessDay = today;
-      const grant = grantNatureItemToRobot(sa.itemId, pos, 1);
+      const grantQty = Math.max(1, searchRule.qty || 1);
+      const grant = grantNatureItemToRobot(sa.itemId, pos, grantQty);
       const itemLabel = formatItemName(sa.itemId, true);
       const itemShort = formatItemName(sa.itemId, false);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
@@ -1741,7 +1974,7 @@
         actionLabel: `✨ ${groundLabel}で${itemLabel}を見つけた！`,
         physicalResult: ((investRule && investRule.searchFoundText)
           ? fillRuleText(investRule.searchFoundText, { ground: groundLabel, item: itemLabel })
-          : `${groundLabel}を調べて、${itemLabel}を1個手に入れた`) + dropNote
+          : `${groundLabel}を調べて、${itemLabel}を${grantQty}個手に入れた`) + dropNote
       }, craftInfo);
     }
 
@@ -1924,7 +2157,10 @@
         };
       }
       chosenObj.lastObserveDropDay = today;
-      const grant = grantNatureItemToRobot(dropId, pos, 1);
+      const observeRuleKey = chosenObj.typeId === 'cedar_tree' ? 'cedar_observe' : `${chosenObj.typeId}_observe`;
+      const observeRule = resolveGatherRule(observeRuleKey, { spec });
+      const observeQty = Math.max(1, observeRule.qty || 1);
+      const grant = grantNatureItemToRobot(dropId, pos, observeQty);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
       const firstRule = consumeFirstSuccessReaction('rule', `nature_observe:${chosenObj.typeId}`);
       const craftInfo = tryAutoCraftFishingRod();
@@ -1953,11 +2189,10 @@
           physicalResult: `${lbl}を見上げて確かめたが、まだ実がなっていなかった`
         };
       }
-      const reqToolIds = getHarvestRequiredToolIds(harv);
-      const usedToolId = reqToolIds.length > 0
-        ? (reqToolIds.find(id => countBagItem(id) > 0) || '')
-        : '';
-      if (reqToolIds.length > 0 && !usedToolId) {
+      const harvRule = resolveGatherRule(chosenObj.typeId || '', { spec });
+      const usedToolId = harvRule.matchedToolId || '';
+      const usedToolName = harvRule.matchedToolName || (usedToolId ? formatItemName(usedToolId, false) : '');
+      if (!harvRule.canRun) {
         markNatureReachFailed(chosenObj);
         saveState();
         return {
@@ -1967,13 +2202,14 @@
           physicalResult: harv.requiredFailText || '高いところに実があって手が届かなかった'
         };
       }
-      chosenObj.stockCount = Math.max(0, stockNow - 1);
+      const harvestQty = Math.min(stockNow, Math.max(1, harvRule.qty || 1));
+      chosenObj.stockCount = Math.max(0, stockNow - harvestQty);
       chosenObj.lastHarvestDay = today;
-      const grant = grantNatureItemToRobot(harv.itemId, pos, 1);
+      const grant = grantNatureItemToRobot(harv.itemId, pos, harvestQty);
       const itemLabel = formatItemName(harv.itemId, true);
       const itemShort = formatItemName(harv.itemId, false);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
-      const toolNote = usedToolId ? `${formatItemName(usedToolId, false)}を使って` : '';
+      const toolNote = usedToolName ? `${usedToolName}を使って` : '';
       const remNote = chosenObj.stockCount > 0 ? `（木に残り${chosenObj.stockCount}個）` : '';
       const firstToolUse = usedToolId ? consumeFirstSuccessReaction('itemUse', usedToolId) : false;
       const firstHarvestRule = consumeFirstSuccessReaction('rule', `nature_harvest:${chosenObj.typeId}`);
@@ -1984,12 +2220,12 @@
         ok: true,
         firstSuccessReaction: firstJoy,
         motionHint: firstJoy ? 'joy' : 'pickup',
-        importantMemo: usedToolId
-          ? `${formatItemName(usedToolId, false)}を持って${lbl}を調べると${itemShort}を採れる`
+        importantMemo: usedToolName
+          ? `${usedToolName}を持って${lbl}を調べると${itemShort}を採れる`
           : `${lbl}を調べると${itemShort}を収穫できる`,
-        outcomeMemo: `成功：${lbl}から${itemLabel}を1個収穫した`,
+        outcomeMemo: `成功：${lbl}から${itemLabel}を${harvestQty}個収穫した`,
         actionLabel: `${chosenObj.icon || '🍎'} ${lbl}から${itemLabel}を収穫した！${remNote}`,
-        physicalResult: `${toolNote}${lbl}から${itemLabel}を1個収穫した${remNote}${dropNote}`
+        physicalResult: `${toolNote}${lbl}から${itemLabel}を${harvestQty}個収穫した${remNote}${dropNote}`
       }, craftInfo);
     }
 
@@ -5437,11 +5673,11 @@
               subject: `持ち物の${lbl}`,
               options: finalizeItemOptions5(fruitOpts)
             });
-          } else if (id === 'fishing_rod') {
+          } else if (getItemToolTags(id).includes(TOOL_TAGS.FISH)) {
             const rodSeaDirs = findAdjacentSeaDirs(pos, rotY);
             const rodOpts = [];
             if (rodSeaDirs.length > 0 && canFishAtPos(pos)) {
-              rodOpts.push(`海辺で釣り竿を使ってみる(interact / dir:${rodSeaDirs[0].rel || '前'} / target:${name})`);
+              rodOpts.push(`海辺で${name}を使ってみる(interact / dir:${rodSeaDirs[0].rel || '前'} / target:${name})`);
             } else {
               rodOpts.push(moveOrFallback('持ったまま海辺など別の場所へ移動する(move)'));
             }
@@ -10787,7 +11023,8 @@
         ? relativeDirToWorldDir('前', baseRotY)
         : dir;
       const dx = Math.sign(digDir.dx || 0), dz = Math.sign(digDir.dz || 0), dyDig = Math.sign(digDir.dy || 0);
-      const maxDig = Math.max(1, Math.min(stats.digQuota, reqN));
+      const digRule = resolveGatherRule('dig_soil', { baseQty: stats.digQuota });
+      const maxDig = Math.max(1, Math.min(digRule.qty, reqN));
 
       let primaryMode = 'front';
       let modeOrder = ['front', 'down'];
@@ -13022,6 +13259,10 @@
   AE.getSleepContext = getSleepContext;
   AE.canContinueSleeping = canContinueSleeping;
   AE.sleepWakeHooks = sleepWakeHooks;
+  AE.TOOL_TAGS = TOOL_TAGS;
+  AE.GATHER_RULE_TABLE = GATHER_RULE_TABLE;
+  AE.getItemToolTags = getItemToolTags;
+  AE.resolveGatherRule = resolveGatherRule;
   AE.executeAction = executeAction;
   AE.updateSixGaugesAndExp = updateSixGaugesAndExp;
   AE.updateHiddenParamWithStreak = updateHiddenParamWithStreak;
