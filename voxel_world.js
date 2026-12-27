@@ -634,11 +634,16 @@
     marker: 'めじるし'
   });
 
+  const STRUCTURE_MAX_INVESTED_MATERIALS = 12;
+
   function sanitizeStructureEntry(raw, idx = 0) {
     if (!raw || typeof raw !== 'object') return null;
     const allowedTypes = ['bed', 'shelter', 'hut', 'step', 'marker'];
     const rawType = String(raw.structureType || (raw.design && raw.design.style) || 'marker').trim().toLowerCase();
     const structureType = allowedTypes.includes(rawType) ? rawType : 'marker';
+    const rawPlanned = String(raw.plannedType || raw.structureType || (raw.design && raw.design.style) || structureType).trim().toLowerCase();
+    const plannedType = allowedTypes.includes(rawPlanned) ? rawPlanned : structureType;
+    const buildState = String(raw.buildState || '').trim().toLowerCase() === 'building' ? 'building' : 'built';
     const rawStyle = String((raw.design && raw.design.style) || structureType).trim().toLowerCase();
     const style = allowedTypes.includes(rawStyle) ? rawStyle : structureType;
     const rawColor = String((raw.design && raw.design.color) || '#8b5a2b').trim();
@@ -651,34 +656,47 @@
     const x = Math.round(Number(raw.x) || 0);
     const y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(raw.y) || 0)));
     const z = Math.round(Number(raw.z) || 0);
-    const climbable = (raw.climbable !== undefined) ? Boolean(raw.climbable) : (structureType === 'step');
+    const isBuilding = (buildState === 'building');
+    const climbable = isBuilding
+      ? false
+      : ((raw.climbable !== undefined) ? Boolean(raw.climbable) : (structureType === 'step'));
     const rawSleepTier = Number(raw.sleepTier);
-    const sleepTier = Number.isFinite(rawSleepTier) && rawSleepTier >= 2 && rawSleepTier <= 4
-      ? Math.floor(rawSleepTier)
-      : (structureType === 'bed' ? 2 : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0)));
-    const materials = Array.isArray(raw.materials)
-      ? raw.materials.map(m => String(m || '').trim()).filter(Boolean).slice(0, 4)
-      : [];
+    const sleepTier = isBuilding
+      ? 0
+      : (Number.isFinite(rawSleepTier) && rawSleepTier >= 2 && rawSleepTier <= 4
+        ? Math.floor(rawSleepTier)
+        : (structureType === 'bed' ? 2 : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0))));
+    const rawInvested = Array.isArray(raw.investedMaterials)
+      ? raw.investedMaterials
+      : (Array.isArray(raw.materials) ? raw.materials : []);
+    const investedMaterials = rawInvested
+      .map(m => String(m || '').trim())
+      .filter(Boolean)
+      .slice(0, STRUCTURE_MAX_INVESTED_MATERIALS);
+    const materials = investedMaterials.slice();
     const builtDay = Math.max(1, Math.floor(Number(raw.builtDay) || 1));
     const rawDurTier = Number(raw.durabilityTier);
-    const durabilityTier = (Number.isFinite(rawDurTier) && rawDurTier >= 1 && rawDurTier <= 5)
-      ? Math.floor(rawDurTier)
-      : 1;
+    const durabilityTier = isBuilding
+      ? 1
+      : ((Number.isFinite(rawDurTier) && rawDurTier >= 1 && rawDurTier <= 5) ? Math.floor(rawDurTier) : 1);
     const rawMaxDur = Number(raw.maxDurability);
-    const maxDurability = (Number.isFinite(rawMaxDur) && rawMaxDur > 0)
-      ? Math.floor(rawMaxDur)
-      : (durabilityTier * 20);
+    const maxDurability = isBuilding
+      ? 20
+      : ((Number.isFinite(rawMaxDur) && rawMaxDur > 0) ? Math.floor(rawMaxDur) : (durabilityTier * 20));
     const rawDur = Number(raw.durability);
-    const durability = (Number.isFinite(rawDur) && rawDur >= 0)
-      ? Math.min(maxDurability, Math.floor(rawDur))
-      : maxDurability;
+    const durability = isBuilding
+      ? maxDurability
+      : ((Number.isFinite(rawDur) && rawDur >= 0) ? Math.min(maxDurability, Math.floor(rawDur)) : maxDurability);
     return {
       id,
       code,
       name: safeName,
       intent: safeIntent,
+      buildState,
+      plannedType,
       structureType,
       materials,
+      investedMaterials,
       design: { style, color },
       x,
       y,
@@ -782,6 +800,28 @@
     if (get(safe.x, safe.y, safe.z) !== B.AIR) return null;
     VW.structures.push(safe);
     set(safe.x, safe.y, safe.z, B.STRUCTURE);
+    return safe;
+  }
+
+  function updateStructure(idOrCode, patch) {
+    if (!Array.isArray(VW.structures) || !patch || typeof patch !== 'object') return null;
+    const key = String(idOrCode || '').trim();
+    if (!key) return null;
+    const upper = key.toUpperCase();
+    const idx = VW.structures.findIndex(s => s && (s.id === key || String(s.code || '').toUpperCase() === upper));
+    if (idx < 0) return null;
+    const cur = VW.structures[idx];
+    const merged = Object.assign({}, cur, patch, {
+      id: cur.id,
+      code: cur.code,
+      x: cur.x,
+      y: cur.y,
+      z: cur.z,
+      design: Object.assign({}, cur.design || {}, (patch.design && typeof patch.design === 'object') ? patch.design : {})
+    });
+    const safe = sanitizeStructureEntry(merged, idx);
+    if (!safe) return null;
+    VW.structures[idx] = safe;
     return safe;
   }
 
@@ -2324,6 +2364,7 @@
   VW.findStructureByTarget = findStructureByTarget;
   VW.findAdjacentStructures8 = findAdjacentStructures8;
   VW.addStructure = addStructure;
+  VW.updateStructure = updateStructure;
   VW.isStructureBlock = isStructureBlock;
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;
