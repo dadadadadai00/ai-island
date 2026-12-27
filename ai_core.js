@@ -642,7 +642,11 @@
     } else {
       ROBOT.emotion = 'sad';
     }
-    if (msgEl) msgEl.innerText = `${reasonLabel}（当日経験がリセットされ、島中央へ戻ります）`;
+    const expEnabled = Boolean(AE && AE.CONST && AE.CONST.EXP_AND_SCORE_ENABLED);
+    const resetSuffix = expEnabled
+      ? '（当日経験がリセットされ、島中央へ戻ります）'
+      : '（島中央へ戻ります）';
+    if (msgEl) msgEl.innerText = `${reasonLabel}${resetSuffix}`;
     DIARY_LOGS.push(`💀 ${GAME_DAY}日目：${reasonLabel}`);
     if (typeof showToast === 'function') showToast(reasonLabel);
 

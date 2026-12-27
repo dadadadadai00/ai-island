@@ -158,14 +158,17 @@
     const isAnyGaugeBelow100 = ['health', 'thirst', 'hunger', 'energy', 'fulfillment'].some(k => getCurrentGaugeInt(k, 100) < 100);
     const canEatFruitNow = (() => {
       if (!isAnyGaugeBelow100 || carryingChest || isUtilityFacilityIndoor) return false;
-      if (AE && typeof AE.findFirstConsumableEdibleInBag === 'function' && typeof AE.isFruitItem === 'function') {
+      const isFullFood = (AE && typeof AE.isFullGaugeFoodItem === 'function')
+        ? AE.isFullGaugeFoodItem
+        : ((AE && typeof AE.isFruitItem === 'function') ? AE.isFruitItem : null);
+      if (AE && typeof AE.findFirstConsumableEdibleInBag === 'function' && isFullFood) {
         const lifeNow = (typeof life !== 'undefined' && life) ? life : {};
         const bagEd = AE.findFirstConsumableEdibleInBag(lifeNow);
-        if (bagEd && AE.isFruitItem(bagEd)) return true;
+        if (bagEd && isFullFood(bagEd)) return true;
       }
       const VW = window.VoxelWorld;
-      if (VW && Array.isArray(VW.items) && AE && typeof AE.isFruitItem === 'function') {
-        if (VW.items.some(it => it && it.count > 0 && AE.isFruitItem(it.id))) return true;
+      if (VW && Array.isArray(VW.items) && isFullFood) {
+        if (VW.items.some(it => it && it.count > 0 && isFullFood(it.id))) return true;
       }
       return false;
     })();

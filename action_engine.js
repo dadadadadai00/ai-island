@@ -4191,10 +4191,10 @@
         pushEmerg(`水を飲むため${exitRelEm}の出口から外へ出る(move / dir:${exitRelEm} / n:1)`);
       }
 
-      if ((isDangerHunger || (consumableEdibleId && isFruitItem(consumableEdibleId) && (isDangerHealth || isDangerThirst))) && canEatNow) {
+      if ((isDangerHunger || (consumableEdibleId && isFullGaugeFoodItem(consumableEdibleId) && (isDangerHealth || isDangerThirst))) && canEatNow) {
         const eatTargetId = consumableEdibleId || firstEdibleId;
         const fName = formatItemName(eatTargetId, false);
-        pushEmerg(isFruitItem(eatTargetId)
+        pushEmerg(isFullGaugeFoodItem(eatTargetId)
           ? `${fName}を食べて回復する(eat / target:${fName} ※0ターン)`
           : `${fName}を食べて満腹度を回復する(eat / target:${fName} ※0ターン)`);
       } else if (isDangerHunger && isUtilityIndoor && hasEdible) {
@@ -12305,12 +12305,12 @@
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - baseDrain + (actionRes.hungerGain || 0)));
       lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - baseDrain - walkFatigue + (actionRes.energyGain || 0)));
       lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - baseDrain + (actionRes.fulfillmentGain || 0)));
-    }
 
-    applyLowGaugeLinkedDrain(lifeObj, actionRes);
+      applyLowGaugeLinkedDrain(lifeObj, actionRes);
 
-    if (lifeObj.thirst <= 0 || lifeObj.hunger <= 0 || lifeObj.energy <= 0) {
-      lifeObj.health = Math.max(0, lifeObj.health - (stats.starveHealthDrain || 0));
+      if (lifeObj.thirst <= 0 || lifeObj.hunger <= 0 || lifeObj.energy <= 0) {
+        lifeObj.health = Math.max(0, lifeObj.health - (stats.starveHealthDrain || 0));
+      }
     }
     if ((actionRes.fallDamage || 0) > 0 && typeof window.triggerHealthDamageFlash === 'function') {
       window.triggerHealthDamageFlash();
@@ -12391,7 +12391,7 @@
       lifeObj.expToday = 0;
       lifeObj.expConfirmed = 0;
       lifeObj.health = 100; lifeObj.thirst = 100; lifeObj.hunger = 100;
-      lifeObj.energy = 100; lifeObj.fulfillment = 50; lifeObj.isZone = false;
+      lifeObj.energy = 100; lifeObj.fulfillment = 60; lifeObj.isZone = false;
     }
     if (robotObj) {
       robotObj.posture = 'stand';
