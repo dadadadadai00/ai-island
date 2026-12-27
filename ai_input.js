@@ -57,7 +57,10 @@
       branch:             '枝',
       fiber:              '繊維',
       fishing_rod:        '釣り竿',
-      fish:               '魚'
+      fish:               '魚',
+      large_leaf:         '大きな葉',
+      clay:               '粘土',
+      driftwood:          '流木'
     },
 
     ITEM_CODES: {
@@ -78,7 +81,10 @@
       branch:             'I15',
       fiber:              'I16',
       fishing_rod:        'I17',
-      fish:               'I18'
+      fish:               'I18',
+      large_leaf:         'I19',
+      clay:               'I20',
+      driftwood:          'I21'
     },
 
     BUILDING_META: {

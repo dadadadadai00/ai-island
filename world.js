@@ -3574,6 +3574,24 @@ function rebuildTerrainAndItems() {
     } else if (it.id === 'grass') {
       mesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.18), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
       mesh.position.y = 0.08;
+    } else if (it.id === 'large_leaf') {
+      mesh = new THREE.Group();
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.025, 0.12), new THREE.MeshLambertMaterial({ color: 0x16a34a }));
+      blade.position.y = 0.025;
+      blade.rotation.y = 0.25;
+      const vein = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.015, 0.02), new THREE.MeshLambertMaterial({ color: 0x4ade80 }));
+      vein.position.y = 0.04;
+      vein.rotation.y = 0.25;
+      mesh.add(blade, vein);
+    } else if (it.id === 'clay') {
+      mesh = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), new THREE.MeshLambertMaterial({ color: 0xa8a29e }));
+      mesh.scale.set(1.15, 0.72, 1.0);
+      mesh.position.y = 0.055;
+    } else if (it.id === 'driftwood') {
+      mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 0.22, 8), new THREE.MeshLambertMaterial({ color: 0xb45309 }));
+      mesh.rotation.z = Math.PI / 2;
+      mesh.rotation.y = 0.3;
+      mesh.position.y = 0.036;
     } else {
       mesh = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.10, 0.12), new THREE.MeshLambertMaterial({ color: 0xd4a373 }));
       mesh.position.y = 0.05;
@@ -5933,10 +5951,11 @@ function applyDebugQuickState(presetId) {
         window.playRobotTurnMotion({ stepPath: [], finalEmotion: 'joy', motionHint: 'joy', holdMs: 2400 });
       }
     } else {
-      const hasRodNote = (AE && typeof AE.countBagItem === 'function' && AE.countBagItem('fishing_rod') > 0)
+      const autoOn = Boolean(AE && AE.CONST && AE.CONST.AUTO_CRAFT_FISHING_ROD_ENABLED);
+      const hasRodNote = (autoOn && AE && typeof AE.countBagItem === 'function' && AE.countBagItem('fishing_rod') > 0)
         ? '（釣り竿所持済のため重複作成なし）'
         : '';
-      msg = `🎣 枝+${addedBranch}・繊維+${addedFiber}・石+${addedStone} を付与しました${hasRodNote}`;
+      msg = `🎣 枝+${addedBranch}・繊維+${addedFiber}・石+${addedStone} を持ち物へ付与しました${hasRodNote}`;
     }
   } else if (presetId === 'day_plus_1') {
     msg = advanceDebugCalendarDays(1, '📅 +1日');

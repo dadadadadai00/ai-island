@@ -663,23 +663,26 @@ async function executeTurn() {
 // ============================================================================
 const BAG_ICON_MAP = {
   soil:               { icon: '🟫', label: '土' },
-  water_bottle:       { icon: '💧', label: '水' },
+  water_bottle:       { icon: '💧', label: '水ボトル' },
   empty_water_bottle: { icon: '🧴', label: '空の水ボトル' },
   onigiri:            { icon: '🍙', label: 'おにぎり' },
   gem:                { icon: '💎', label: '宝石' },
-  spring_item:        { icon: '⛲', label: '湧き水' },
+  spring_item:        { icon: '⛲', label: '湧き水のもと' },
   seed:               { icon: '🌱', label: '種' },
   apple:              { icon: '🍎', label: 'リンゴ' },
-  flower:             { icon: '🌸', label: 'パステル花' },
-  stone:              { icon: '🪨', label: '丸い石' },
-  wood:               { icon: '🪵', label: '流木' },
+  flower:             { icon: '🌸', label: '花' },
+  stone:              { icon: '🪨', label: '石' },
+  wood:               { icon: '🪵', label: '木' },
   oil:                { icon: '🛢️', label: 'オイル' },
-  grass:              { icon: '🌿', label: '草ブロック' },
+  grass:              { icon: '🌿', label: '草' },
   coconut:            { icon: '🥥', label: 'ヤシの実' },
   branch:             { icon: '🪵', label: '枝' },
   fiber:              { icon: '🧵', label: '繊維' },
   fishing_rod:        { icon: '🎣', label: '釣り竿' },
-  fish:               { icon: '🐟', label: '魚' }
+  fish:               { icon: '🐟', label: '魚' },
+  large_leaf:         { icon: '🍃', label: '大きな葉' },
+  clay:               { icon: '🧱', label: '粘土' },
+  driftwood:          { icon: '🪵', label: '流木' }
 };
 
 let currentChestModalId = null;

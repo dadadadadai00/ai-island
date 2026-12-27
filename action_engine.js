@@ -27,7 +27,7 @@
     FISHING_DAILY_CATCH_LIMIT: 1,    // 1日に釣れる魚の上限（1匹）
     FISHING_DAILY_ATTEMPT_LIMIT: 4,  // 外れ続け防止の1日試行上限（4回）
     FISHING_ROD_DURABILITY: 0,       // 0=土台テスト中は壊れず何度でも使用可
-    AUTO_CRAFT_FISHING_ROD_ENABLED: true, // 既存の釣り竿自動合成との共存フラグ（true=維持）
+    AUTO_CRAFT_FISHING_ROD_ENABLED: false, // 釣り竿自動合成フラグ（false=既定OFFで自由craft/build優先・trueで旧自動合成復帰可）
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -133,34 +133,79 @@
       requiredTags: Object.freeze([]),
       baseQty: 1,
       bonusRules: Object.freeze([])
+    }),
+    tree_search: Object.freeze({
+      key: 'tree_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    tree_cut: Object.freeze({
+      key: 'tree_cut',
+      requiredTags: Object.freeze([TOOL_TAGS.CUT]),
+      baseQty: 1,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    grass_gather: Object.freeze({
+      key: 'grass_gather',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 1.0,
+      dailyLimit: 3,
+      bonusRules: Object.freeze([])
+    }),
+    clay_dig: Object.freeze({
+      key: 'clay_dig',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 2,
+      bonusRules: Object.freeze([])
+    }),
+    beach_search: Object.freeze({
+      key: 'beach_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
     })
   });
 
   // 2-B 自由クラフト用：既存素材の物理性質テーブル（食べ物・水ボトル・空ボトル・道具・設置物は除外）
   const CRAFT_MATERIAL_PROPS = Object.freeze({
-    branch: Object.freeze(['long']),
-    wood:   Object.freeze(['long']),
-    fiber:  Object.freeze(['cord']),
-    grass:  Object.freeze(['cord']),
-    stone:  Object.freeze(['hard']),
-    gem:    Object.freeze(['hard']),
-    soil:   Object.freeze(['soft']),
-    flower: Object.freeze(['decor']),
-    oil:    Object.freeze(['slick']),
-    seed:   Object.freeze(['small'])
+    branch:     Object.freeze(['long']),
+    wood:       Object.freeze(['long']),
+    driftwood:  Object.freeze(['long', 'float']),
+    fiber:      Object.freeze(['cord']),
+    grass:      Object.freeze(['cord']),
+    large_leaf: Object.freeze(['cover']),
+    stone:      Object.freeze(['hard']),
+    gem:        Object.freeze(['hard']),
+    soil:       Object.freeze(['soft']),
+    clay:       Object.freeze(['mold']),
+    flower:     Object.freeze(['decor']),
+    oil:        Object.freeze(['slick']),
+    seed:       Object.freeze(['small'])
   });
 
   const CRAFT_MATERIAL_DEFAULT_COLORS = Object.freeze({
-    branch: '#8b5a2b',
-    wood:   '#a16207',
-    fiber:  '#d6d3d1',
-    grass:  '#4ade80',
-    stone:  '#94a3b8',
-    gem:    '#e879f9',
-    soil:   '#92400e',
-    flower: '#f472b6',
-    oil:    '#f59e0b',
-    seed:   '#854d0e'
+    branch:     '#8b5a2b',
+    wood:       '#a16207',
+    driftwood:  '#b45309',
+    fiber:      '#d6d3d1',
+    grass:      '#4ade80',
+    large_leaf: '#16a34a',
+    stone:      '#94a3b8',
+    gem:        '#e879f9',
+    soil:       '#92400e',
+    clay:       '#a8a29e',
+    flower:     '#f472b6',
+    oil:        '#f59e0b',
+    seed:       '#854d0e'
   });
 
   const CRAFT_ALLOWED_SHAPES = Object.freeze(['pole', 'rod', 'hammer', 'shovel', 'blade', 'scoop', 'tool']);
@@ -205,7 +250,7 @@
     Object.freeze({
       tag: TOOL_TAGS.DIG,
       requireAllProps: Object.freeze([]),
-      requireAnyProps: Object.freeze(['hard', 'long']),
+      requireAnyProps: Object.freeze(['hard', 'long', 'mold']),
       shapes: Object.freeze(['shovel']),
       intentRegex: /掘|ほ|穴|あな|土|つち|dig|shovel/i
     }),
@@ -222,6 +267,13 @@
       requireAnyProps: Object.freeze([]),
       shapes: Object.freeze(['scoop']),
       intentRegex: /すく|汲|く|あみ|網|scoop|net/i
+    }),
+    Object.freeze({
+      tag: TOOL_TAGS.SCOOP,
+      requireAllProps: Object.freeze(['cover']),
+      requireAnyProps: Object.freeze([]),
+      shapes: Object.freeze(['scoop']),
+      intentRegex: /すく|汲|く|受|うけ|あみ|網|scoop|net/i
     })
   ]);
 
@@ -310,7 +362,10 @@
     branch:             { id: 'branch',             code: 'I15', name: '枝',           tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'], toolTags: [TOOL_TAGS.REACH] },
     fiber:              { id: 'fiber',              code: 'I16', name: '繊維',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
     fishing_rod:        { id: 'fishing_rod',        code: 'I17', name: '釣り竿',       tags: ['持てる', '置ける', '保管できる', '道具'], toolTags: [TOOL_TAGS.REACH, TOOL_TAGS.FISH] },
-    fish:               { id: 'fish',               code: 'I18', name: '魚',           tags: ['持てる', '置ける', '投げられる', '食べられる', '保管できる', '自然'] }
+    fish:               { id: 'fish',               code: 'I18', name: '魚',           tags: ['持てる', '置ける', '投げられる', '食べられる', '保管できる', '自然'] },
+    large_leaf:         { id: 'large_leaf',         code: 'I19', name: '大きな葉',     tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
+    clay:               { id: 'clay',               code: 'I20', name: '粘土',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然'] },
+    driftwood:          { id: 'driftwood',          code: 'I21', name: '流木',         tags: ['持てる', '置ける', '投げられる', '保管できる', '自然', '浮かぶ'], toolTags: [TOOL_TAGS.REACH] }
   };
 
   // --- 日記帳「今の状態」タブ向け：AIが実際に習得しているルール一覧（記憶削除に完全連動） ---
@@ -1493,6 +1548,9 @@
     if (t.includes('ヤシの実') || t.includes('やしの実') || t === 'coconut') return 'coconut';
     if (t.includes('繊維') || t.includes('せんい') || t === 'fiber') return 'fiber';
     if (t.includes('枝') || t.includes('えだ') || t === 'branch' || t === 'stick') return 'branch';
+    if (t.includes('大きな葉') || t.includes('おおきな葉') || t.includes('葉っぱ') || t === 'large_leaf' || t === 'leaf' || t === '葉') return 'large_leaf';
+    if (t.includes('粘土') || t.includes('ねんど') || t === 'clay') return 'clay';
+    if (t.includes('流木') || t.includes('りゅうぼく') || t === 'driftwood') return 'driftwood';
     if (t.includes('種') || t.includes('たね') || t === 'seed') return 'seed';
     if (t.includes('土') || t === 'dirt' || t === 'earth') return 'soil';
     if (t.includes('宝石') || t === 'jewel' || t === 'crystal') return 'gem';
@@ -2141,11 +2199,189 @@
       || raw.toUpperCase().includes('I17') || low.includes('fish') || low.includes('rod') || low.includes('sea');
   }
 
+  function getDailyGatherCount(kind, today = getCurrentGameDaySafe()) {
+    const key = String(kind || '').trim();
+    if (!key || !AE.state) return 0;
+    if (!AE.state.dailyGatherCounts || typeof AE.state.dailyGatherCounts !== 'object') {
+      AE.state.dailyGatherCounts = {};
+    }
+    const rec = AE.state.dailyGatherCounts[key];
+    if (!rec || Number(rec.day) !== Number(today)) return 0;
+    return Math.max(0, Math.floor(Number(rec.count) || 0));
+  }
+
+  function incrementDailyGatherCount(kind, today = getCurrentGameDaySafe(), delta = 1) {
+    const key = String(kind || '').trim();
+    if (!key || !AE.state) return 0;
+    if (!AE.state.dailyGatherCounts || typeof AE.state.dailyGatherCounts !== 'object') {
+      AE.state.dailyGatherCounts = {};
+    }
+    const cur = getDailyGatherCount(key, today);
+    const next = Math.max(0, cur + Math.max(1, Math.floor(Number(delta) || 1)));
+    AE.state.dailyGatherCounts[key] = { day: Number(today), count: next };
+    return next;
+  }
+
+  function canGatherGrassHere(pos = getRobotPos(), today = getCurrentGameDaySafe()) {
+    const VW = window.VoxelWorld;
+    if (!VW || !AE.state || !pos) return false;
+    if (AE.state.inWater || AE.state.carriedChest) return false;
+    if (Number(AE.state.sleepTurnsLeft) > 0) return false;
+    const insideBld = (typeof VW.getBuildingAt === 'function') ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) return false;
+    if (!VW.isLandXZ(pos.x, pos.z)) return false;
+    if (!VW.inBounds(pos.x, pos.y - 1, pos.z)) return false;
+    if (VW.get(pos.x, pos.y - 1, pos.z) !== VW.CONST.BLOCK.GRASS_TOP) return false;
+    const rule = resolveGatherRule('grass_gather');
+    const limit = Number.isFinite(Number(rule.dailyLimit)) ? Number(rule.dailyLimit) : 3;
+    return getDailyGatherCount('grass_gather', today) < limit;
+  }
+
+  function canSearchBeachHere(pos = getRobotPos(), today = getCurrentGameDaySafe()) {
+    const VW = window.VoxelWorld;
+    if (!VW || !AE.state || !pos) return false;
+    if (AE.state.inWater || AE.state.carriedChest) return false;
+    if (Number(AE.state.sleepTurnsLeft) > 0) return false;
+    const insideBld = (typeof VW.getBuildingAt === 'function') ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) return false;
+    const seaDirs = findAdjacentSeaDirs(pos);
+    if (!seaDirs.length) return false;
+    const rule = resolveGatherRule('beach_search');
+    const limit = Number.isFinite(Number(rule.dailyLimit)) ? Number(rule.dailyLimit) : 1;
+    return getDailyGatherCount('beach_search', today) < limit;
+  }
+
+  function isNearWaterForClay(pos = getRobotPos()) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos) return false;
+    const px = Math.round(pos.x), pz = Math.round(pos.z);
+    // 湧き水から2マス以内
+    if (typeof VW.getPlacedSprings === 'function') {
+      const springs = VW.getPlacedSprings();
+      for (let i = 0; i < springs.length; i++) {
+        const sp = springs[i];
+        if (!sp) continue;
+        if (Math.max(Math.abs(px - Math.round(sp.x)), Math.abs(pz - Math.round(sp.z))) <= 2) {
+          return true;
+        }
+      }
+    }
+    // 海から2マス以内
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (dx === 0 && dz === 0) continue;
+        if (VW.isSeaXZ(px + dx, pz + dz)) return true;
+      }
+    }
+    return false;
+  }
+
+  function canCutTreeWithTool(obj, spec, today = getCurrentGameDaySafe()) {
+    if (!obj || !spec || !spec.cutWood) return false;
+    if (Number(obj.lastCutDay) === Number(today)) return false;
+    const cutRule = resolveGatherRule('tree_cut', { spec });
+    return Boolean(cutRule && cutRule.canRun);
+  }
+
+  function isTreeCutIntent(rawTarget) {
+    const raw = String(rawTarget || '').trim();
+    if (!raw || raw === 'なし') return false;
+    const low = raw.toLowerCase();
+    return /切|き|削|けず|伐|ばつ|丸太|まるた|cut|chop|wood/i.test(raw)
+      && !raw.includes('流木') && !low.includes('driftwood');
+  }
+
+  function isBeachSearchIntent(rawTarget, dir) {
+    const raw = String(rawTarget || '').trim();
+    const low = raw.toLowerCase();
+    const hasFishingWord = raw.includes('釣り') || raw.includes('つり') || raw.includes('釣竿') || raw.includes('さお')
+      || raw.includes('魚') || raw.includes('さかな') || low.includes('fish') || low.includes('rod');
+    if (hasFishingWord) return false;
+    if (dir && dir.rel === '下') return true;
+    return /波打ち際|砂浜|周囲|地面|足元|流木|beach|driftwood/i.test(raw);
+  }
+
+  function runBeachSearchInteract(pos, today = getCurrentGameDaySafe()) {
+    const rule = resolveGatherRule('beach_search');
+    const limit = Number.isFinite(Number(rule.dailyLimit)) ? Number(rule.dailyLimit) : 1;
+    if (getDailyGatherCount('beach_search', today) >= limit) {
+      saveState();
+      return {
+        ok: true,
+        motionHint: 'look',
+        actionLabel: '🏖️ 海辺の波打ち際を調べた（本日分取得済）',
+        physicalResult: '海辺の波打ち際をよく調べたが、今日はもうめぼしいものは見当たらなかった'
+      };
+    }
+    const randVal = (typeof AE._debugRandomOverride === 'function')
+      ? Number(AE._debugRandomOverride())
+      : Math.random();
+    const chance = (rule.chance !== null && Number.isFinite(Number(rule.chance))) ? Number(rule.chance) : 0.5;
+    if (randVal < chance) {
+      incrementDailyGatherCount('beach_search', today, 1);
+      const qty = Math.max(1, rule.qty || 1);
+      const grant = grantNatureItemToRobot('driftwood', pos, qty);
+      markKindRecognized('item:driftwood');
+      const itemLabel = formatItemName('driftwood', true);
+      const itemShort = formatItemName('driftwood', false);
+      const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+      const firstRule = consumeFirstSuccessReaction('rule', 'beach_search');
+      const craftInfo = tryAutoCraftFishingRod();
+      saveState();
+      return applyAutoCraftNoteToResult({
+        ok: true,
+        firstSuccessReaction: firstRule,
+        motionHint: firstRule ? 'joy' : 'pickup',
+        importantMemo: `海辺の波打ち際を調べると${itemShort}が見つかることがある`,
+        outcomeMemo: `成功：海辺の波打ち際で${itemLabel}を見つけた`,
+        actionLabel: `✨ 海辺の波打ち際で${itemLabel}を見つけた！`,
+        physicalResult: `海辺の波打ち際を調べて、${itemLabel}を${qty}個手に入れた${dropNote}`
+      }, craftInfo);
+    }
+    saveState();
+    return {
+      ok: true,
+      motionHint: 'look',
+      actionLabel: '🔍 海辺の波打ち際を調べたが見つからなかった',
+      physicalResult: '海辺の波打ち際を探ってみたが、いまは何も見つからなかった'
+    };
+  }
+
+  function runGrassGatherInteract(pos, today = getCurrentGameDaySafe()) {
+    if (!canGatherGrassHere(pos, today)) return null;
+    const rule = resolveGatherRule('grass_gather');
+    incrementDailyGatherCount('grass_gather', today, 1);
+    const qty = Math.max(1, rule.qty || 1);
+    const grant = grantNatureItemToRobot('grass', pos, qty);
+    markKindRecognized('item:grass');
+    const itemLabel = formatItemName('grass', true);
+    const itemShort = formatItemName('grass', false);
+    const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+    const firstRule = consumeFirstSuccessReaction('rule', 'grass_gather');
+    saveState();
+    return {
+      ok: true,
+      firstSuccessReaction: firstRule,
+      motionHint: firstRule ? 'joy' : 'pickup',
+      importantMemo: `草地の足元を調べると${itemShort}を摘める`,
+      outcomeMemo: `成功：足元の地面から${itemLabel}を摘んだ`,
+      actionLabel: `🌿 足元の地面から${itemLabel}を摘んだ！`,
+      physicalResult: `足元の草地を調べて、${itemLabel}を${qty}個手に入れた${dropNote}`
+    };
+  }
+
   function runSeaFishingInteract(pos, stats, targetRaw, dir, baseRotY) {
     const seaDirs = findAdjacentSeaDirs(pos, baseRotY);
     if (!seaDirs.length) return null;
 
     const raw = String(targetRaw || '').trim();
+    const today = getCurrentGameDaySafe();
+
+    // 波打ち際探索（dir:下 または 波打ち際/砂浜/周囲/地面/足元/流木）は海釣りと分離して実行
+    if (isBeachSearchIntent(raw, dir)) {
+      return runBeachSearchInteract(pos, today);
+    }
+
     const hasDirSea = Boolean(dir && dir.rel !== 'なし' && dir.dy === 0 && (dir.dx !== 0 || dir.dz !== 0)
       && seaDirs.some(s => s.dx === Math.sign(dir.dx) && s.dz === Math.sign(dir.dz)));
     const matchedSea = hasDirSea
@@ -2176,7 +2412,6 @@
     const rodName = fishRule.matchedToolName || '釣り竿';
     const maxCatch = Number.isFinite(Number(fishRule.dailyLimit)) ? Number(fishRule.dailyLimit) : CONST.FISHING_DAILY_CATCH_LIMIT;
     const maxAttempt = Number.isFinite(Number(fishRule.dailyAttemptLimit)) ? Number(fishRule.dailyAttemptLimit) : CONST.FISHING_DAILY_ATTEMPT_LIMIT;
-    const today = getCurrentGameDaySafe();
     const daily = getFishingDailyState(today);
     if (daily.caught >= maxCatch || daily.attempts >= maxAttempt) {
       saveState();
@@ -2252,7 +2487,9 @@
 
     const searchRuleKey = obj.typeId === 'sakura_tree'
       ? 'sakura_search'
-      : (obj.typeId === 'rock' ? 'rock_search' : `${obj.typeId}_search`);
+      : (obj.typeId === 'rock'
+        ? 'rock_search'
+        : ((spec && spec.category === '木') ? 'tree_search' : `${obj.typeId}_search`));
     const searchRule = resolveGatherRule(searchRuleKey, { spec });
     const randVal = (typeof AE._debugRandomOverride === 'function')
       ? Number(AE._debugRandomOverride())
@@ -2262,12 +2499,30 @@
       : (Number.isFinite(Number(sa.chance)) ? Number(sa.chance) : 0.5);
     if (randVal < chance) {
       obj.lastSearchSuccessDay = today;
+      let pickedItemId = sa.itemId;
+      if (Array.isArray(sa.dropPool) && sa.dropPool.length > 0) {
+        const poolRand = (typeof AE._debugRandomPoolOverride === 'function')
+          ? Number(AE._debugRandomPoolOverride())
+          : Math.random();
+        let acc = 0;
+        const totalWeight = sa.dropPool.reduce((sum, e) => sum + Math.max(0, Number(e && e.weight) || 0), 0) || 1;
+        const targetW = Math.max(0, Math.min(0.999999, poolRand)) * totalWeight;
+        for (let i = 0; i < sa.dropPool.length; i++) {
+          const entry = sa.dropPool[i];
+          acc += Math.max(0, Number(entry && entry.weight) || 0);
+          if (targetW < acc && entry && entry.itemId) {
+            pickedItemId = entry.itemId;
+            break;
+          }
+        }
+      }
       const grantQty = Math.max(1, searchRule.qty || 1);
-      const grant = grantNatureItemToRobot(sa.itemId, pos, grantQty);
-      const itemLabel = formatItemName(sa.itemId, true);
-      const itemShort = formatItemName(sa.itemId, false);
+      const grant = grantNatureItemToRobot(pickedItemId, pos, grantQty);
+      markKindRecognized(`item:${pickedItemId}`);
+      const itemLabel = formatItemName(pickedItemId, true);
+      const itemShort = formatItemName(pickedItemId, false);
       const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
-      const firstRule = consumeFirstSuccessReaction('rule', `nature_search:${obj.typeId}`);
+      const firstRule = consumeFirstSuccessReaction('rule', `nature_search:${obj.typeId}:${pickedItemId}`);
       const craftInfo = tryAutoCraftFishingRod();
       saveState();
       return applyAutoCraftNoteToResult({
@@ -2317,10 +2572,68 @@
     const targetObjAll = (typeof VW.findNatureObjectByTarget === 'function') ? VW.findNatureObjectByTarget(raw) : null;
     const targetAdjObj = targetObjAll ? (adjList.find(o => o.id === targetObjAll.id) || null) : null;
 
-    // 3. 周囲1マス探索（桜の枝探し・岩の石探し）の明示判定
-    //    ・targetに「周囲/地面/足元/枝/石/探す」等が含まれる
-    //    ・または桜の隣で dir:下 を指定し、木そのものへの観察ワードが無い
-    //    ・または桜/岩の隣で、木/岩以外の空き地面方向を指定し target が空/なし
+    // 2-B. 木の切り出し（tree_cut：TOOL_TAGS.CUT 必須・木本体は消滅させない・1日1個上限）
+    if (isTreeCutIntent(raw)) {
+      const cutTarget = targetAdjObj || dirObj || adjList.find(o => {
+        const sp = VW.getNatureSpec(o);
+        return Boolean(sp && sp.cutWood);
+      }) || null;
+      if (cutTarget) {
+        const cutSpec = VW.getNatureSpec(cutTarget);
+        if (cutSpec && cutSpec.cutWood) {
+          if (typeof ROBOT !== 'undefined' && ROBOT) {
+            ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, cutTarget.x, cutTarget.z, 1));
+          }
+          const cutLbl = VW.formatNatureLabel(cutTarget, true);
+          const cutRule = resolveGatherRule('tree_cut', { spec: cutSpec });
+          if (!cutRule.canRun) {
+            saveState();
+            return {
+              ok: false,
+              motionHint: 'look',
+              actionLabel: `🌲 ${cutLbl}からは素手で切り出せなかった`,
+              physicalResult: `${cutLbl}は硬くてそのままでは切り出せなかった`
+            };
+          }
+          if (Number(cutTarget.lastCutDay) === today) {
+            saveState();
+            return {
+              ok: true,
+              motionHint: 'look',
+              actionLabel: `🌲 ${cutLbl}を確かめた（本日切り出し済）`,
+              physicalResult: `${cutLbl}を確かめたが、今日はもう切り出せそうな部分がなかった`
+            };
+          }
+          cutTarget.lastCutDay = today;
+          const cutItemId = cutSpec.cutWood.itemId || 'wood';
+          const cutQty = Math.max(1, cutRule.qty || 1);
+          const grant = grantNatureItemToRobot(cutItemId, pos, cutQty);
+          markKindRecognized(`item:${cutItemId}`);
+          const itemLabel = formatItemName(cutItemId, true);
+          const itemShort = formatItemName(cutItemId, false);
+          const toolName = cutRule.matchedToolName || '道具';
+          const dropNote = grant.dropped > 0 ? '（持ち物がいっぱいで足元に置かれた）' : '';
+          const firstToolUse = cutRule.matchedToolId ? consumeFirstSuccessReaction('itemUse', cutRule.matchedToolId) : false;
+          const firstCutRule = consumeFirstSuccessReaction('rule', 'nature_tree_cut');
+          const firstJoy = firstToolUse || firstCutRule;
+          saveState();
+          return {
+            ok: true,
+            firstSuccessReaction: firstJoy,
+            motionHint: firstJoy ? 'joy' : 'interact',
+            importantMemo: `${toolName}を使って${cutLbl}から${itemShort}を切り出せる`,
+            outcomeMemo: `成功：${cutLbl}から${itemLabel}を切り出した`,
+            actionLabel: `🪵 ${cutLbl}から${itemLabel}を切り出した！`,
+            physicalResult: `${toolName}を使って${cutLbl}から${itemLabel}を${cutQty}個切り出した${dropNote}`
+          };
+        }
+      }
+    }
+
+    // 3. 周囲1マス探索（全4種の木・岩）の明示判定
+    //    ・targetに「周囲/地面/足元/枝/石/葉/探す」等が含まれる
+    //    ・または木/岩の隣で dir:下 を指定し、木そのものへの観察ワードが無い
+    //    ・または木/岩の隣で、対象以外の空き地面方向を指定し target が空/なし
     const searchEligibleAdj = adjList.filter(o => {
       const sp = VW.getNatureSpec(o);
       return Boolean(sp && sp.searchAround);
@@ -2333,13 +2646,17 @@
 
     if ((explicitGroundSearch || emptyDirGroundSearch) && searchEligibleAdj.length > 0) {
       let chosenSearchObj = null;
-      if (raw.includes('枝') || raw.includes('桜') || raw.toUpperCase().includes('N3')) {
-        chosenSearchObj = searchEligibleAdj.find(o => o.typeId === 'sakura_tree') || null;
+      if (targetAdjObj && searchEligibleAdj.some(o => o.id === targetAdjObj.id)) {
+        chosenSearchObj = targetAdjObj;
       } else if (raw.includes('石') || raw.includes('岩') || raw.toUpperCase().includes('N5')) {
         chosenSearchObj = searchEligibleAdj.find(o => o.typeId === 'rock') || null;
-      }
-      if (!chosenSearchObj && targetAdjObj && searchEligibleAdj.some(o => o.id === targetAdjObj.id)) {
-        chosenSearchObj = targetAdjObj;
+      } else if (raw.includes('葉') || raw.includes('ヤシ') || raw.toUpperCase().includes('N2')) {
+        chosenSearchObj = searchEligibleAdj.find(o => o.typeId === 'palm_tree') || null;
+      } else if (raw.includes('枝')) {
+        chosenSearchObj = searchEligibleAdj.find(o => {
+          const sp = VW.getNatureSpec(o);
+          return sp && sp.category === '木';
+        }) || null;
       }
       if (!chosenSearchObj) chosenSearchObj = searchEligibleAdj[0];
       const sp = VW.getNatureSpec(chosenSearchObj);
@@ -2889,7 +3206,7 @@
 
   function resolveBuildStructureSpec(materialIds, safeIntent = '', safeStyle = 'marker') {
     const mats = Array.isArray(materialIds) ? materialIds : [];
-    const propCounts = { long: 0, cord: 0, hard: 0, soft: 0, decor: 0, slick: 0, small: 0 };
+    const propCounts = { long: 0, cord: 0, hard: 0, soft: 0, cover: 0, mold: 0, float: 0, decor: 0, slick: 0, small: 0 };
     mats.forEach(mid => {
       const props = CRAFT_MATERIAL_PROPS[mid] || [];
       props.forEach(p => { propCounts[p] = (propCounts[p] || 0) + 1; });
@@ -2898,10 +3215,10 @@
     const intent = String(safeIntent || '');
     const style = BUILD_ALLOWED_STYLES.includes(safeStyle) ? safeStyle : 'marker';
 
-    const canHut = (total >= 4 && propCounts.long >= 2 && (propCounts.cord + propCounts.hard) >= 1);
-    const canShelter = (total >= 3 && propCounts.long >= 1 && (propCounts.cord + propCounts.hard + propCounts.soft) >= 2);
-    const canBed = (total >= 2 && (propCounts.cord >= 1 || propCounts.long >= 1));
-    const canStep = (total >= 2 && (propCounts.hard + propCounts.soft + propCounts.long) >= 2);
+    const canHut = (total >= 4 && propCounts.long >= 2 && (propCounts.cord + propCounts.hard + propCounts.cover + propCounts.mold) >= 1);
+    const canShelter = (total >= 3 && propCounts.long >= 1 && (propCounts.cord + propCounts.hard + propCounts.soft + propCounts.cover + propCounts.mold) >= 2);
+    const canBed = (total >= 2 && (propCounts.cord >= 1 || propCounts.long >= 1 || propCounts.cover >= 1));
+    const canStep = (total >= 2 && (propCounts.hard + propCounts.soft + propCounts.long + propCounts.mold) >= 2);
 
     const wantStep = (style === 'step') || /足場|あしば|段差|だんさ|登|のぼ|高|たか|階段|ステップ|step|stair/i.test(intent);
     const wantHut = (style === 'hut') || /小屋|こや|屋根|やね|hut|roof/i.test(intent);
@@ -3470,7 +3787,8 @@
       natureReachFailed: {},
       goalFailStreak: 0,
       nextCraftSeq: 1,
-      nextBuildSeq: 1
+      nextBuildSeq: 1,
+      dailyGatherCounts: {}
     };
   }
 
@@ -3658,6 +3976,17 @@
         });
       }
       AE.state.nextBuildSeq = maxBuildSeq;
+      const rawDailyGather = (saved.dailyGatherCounts && typeof saved.dailyGatherCounts === 'object') ? saved.dailyGatherCounts : {};
+      const cleanDailyGather = {};
+      Object.keys(rawDailyGather).forEach(k => {
+        const rec = rawDailyGather[k];
+        if (!rec || typeof rec !== 'object') return;
+        cleanDailyGather[k] = {
+          day: Math.max(1, Math.floor(Number(rec.day) || 1)),
+          count: Math.max(0, Math.floor(Number(rec.count) || 0))
+        };
+      });
+      AE.state.dailyGatherCounts = cleanDailyGather;
     } else {
       AE.state = base;
     }
@@ -5793,7 +6122,9 @@
             subject: `${nRel}の${nLbl}（いまは実なし）`,
             options: [
               '①別の場所へ移動する(move)',
-              '②まわりを見わたす(posture / target:観察)',
+              nSpec.searchAround
+                ? `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`
+                : '②まわりを見わたす(posture / target:観察)',
               diggableRel ? `③周囲の土を掘る(dig / 例:dir:${diggableRel})` : '③気ままに遊ぶ(play)',
               `④${nLbl}をもう一度確かめる(interact / dir:${nRel} / target:${nLbl})`,
               `⑤${makeRestOrAlt(!diggableRel, false, hasRestInSets())}`
@@ -5804,7 +6135,9 @@
             subject: `${nRel}の${nLbl}（そのままでは手が届かなかった）`,
             options: [
               '①別の場所へ移動する(move)',
-              '②まわりを見わたす(posture / target:観察)',
+              nSpec.searchAround
+                ? `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`
+                : '②まわりを見わたす(posture / target:観察)',
               diggableRel ? `③周囲の土を掘る(dig / 例:dir:${diggableRel})` : '③その場に座ってくつろぐ(posture / target:座り)',
               `④${nLbl}にもう一度手を伸ばしてみる(interact / dir:${nRel} / target:${nLbl})`,
               `⑤${makeRestOrAlt(false, false, hasRestInSets())}`
@@ -5818,23 +6151,52 @@
             subject: `${nRel}の${nLbl}`,
             options: [
               actLabel,
-              `②${nLbl}のようすをみる(posture / dir:${nRel} / target:観察)`,
+              nSpec.searchAround
+                ? `②${nLbl}の周囲の地面を調べる(interact / dir:下 / target:周囲の地面)`
+                : `②${nLbl}のようすをみる(posture / dir:${nRel} / target:観察)`,
               '③別の場所へ移動する(move)',
               diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④まわりを見わたす(posture / target:観察)',
               `⑤${makeRestOrAlt(false, false, hasRestInSets())}`
             ]
           });
         }
+
+        // cut系道具を所持しているときのみ、木からの切り出し選択肢を低優先枠へ提示（素手・未所持時は完全非露出）
+        if (canCutTreeWithTool(nat, nSpec) && sets.length > 0) {
+          const lastSet = sets[sets.length - 1];
+          if (lastSet && Array.isArray(lastSet.options) && lastSet.options.length >= 5) {
+            const cutOpt = `⑤道具を使って${nLbl}から切り出す(interact / dir:${nRel} / target:木を切る)`;
+            if (!lastSet.options.some(o => String(o).includes('target:木を切る'))) {
+              lastSet.options[4] = cutOpt;
+            }
+          }
+        }
       }
 
       const seaDirsNear = (!AE.state.inWater && !AE.state.carriedChest) ? findAdjacentSeaDirs(pos, rotY) : [];
       if (seaDirsNear.length > 0 && canFishAtPos(pos) && sets.length < 2) {
         const sRel = seaDirsNear[0].rel || '前';
+        const fishRuleOpt = resolveGatherRule('sea_fishing');
+        const rodOptName = fishRuleOpt.matchedToolName || '釣り竿';
         sets.push({
-          subject: `${sRel}の海辺（持ち物に[I17]釣り竿あり）`,
+          subject: `${sRel}の海辺（持ち物に${rodOptName}あり）`,
           options: [
-            `①海辺で釣り竿を使ってみる(interact / dir:${sRel} / target:釣り竿)`,
+            `①海辺で${rodOptName}を使ってみる(interact / dir:${sRel} / target:${rodOptName})`,
             '②別の場所へ移動する(move)',
+            '③まわりを見わたす(posture / target:観察)',
+            canSearchBeachHere(pos)
+              ? '④海辺の波打ち際を調べる(interact / dir:下 / target:波打ち際)'
+              : (diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④気ままに遊ぶ(play)'),
+            `⑤${makeRestOrAlt(!diggableRel && !canSearchBeachHere(pos), false, hasRestInSets())}`
+          ]
+        });
+      } else if (seaDirsNear.length > 0 && canSearchBeachHere(pos) && sets.length < 2) {
+        const sRel = seaDirsNear[0].rel || '前';
+        sets.push({
+          subject: `${sRel}の海辺`,
+          options: [
+            '①別の場所へ移動する(move)',
+            '②海辺の波打ち際を調べる(interact / dir:下 / target:波打ち際)',
             '③まわりを見わたす(posture / target:観察)',
             diggableRel ? `④周囲の土を掘る(dig / 例:dir:${diggableRel})` : '④気ままに遊ぶ(play)',
             `⑤${makeRestOrAlt(!diggableRel, false, hasRestInSets())}`
@@ -6411,6 +6773,35 @@
         tryPutBuild(o => o.includes('(play'));
         if (!buildPlaced) tryPutBuild(o => o.includes('ジャンプ') || o.includes('座って'));
         if (!buildPlaced) tryPutBuild(o => o.includes('(posture'));
+      }
+    }
+
+    // 草地採取（grass_gather）の低優先提示：canGatherGrassHere() が真かつ上位2セットに interact が無いときのみ1枠提示（ネタバレゼロ）
+    if (canGatherGrassHere(pos)) {
+      const top2Grass = sets.slice(0, 2);
+      const hasAnyInteract = top2Grass.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(interact')));
+      if (!hasAnyInteract && top2Grass.length > 0) {
+        const grassTxt = '足元の地面を調べる(interact / dir:下 / target:足元の地面)';
+        let grassPlaced = false;
+        const tryPutGrass = (matcher) => {
+          for (let si = top2Grass.length - 1; si >= 0 && !grassPlaced; si--) {
+            const st = top2Grass[si];
+            if (!st || !Array.isArray(st.options)) continue;
+            if (String(st.subject || '').includes('緊急')) continue;
+            for (let oi = st.options.length - 1; oi >= 0; oi--) {
+              const o = String(st.options[oi]);
+              if (o.includes('(craft') || o.includes('(build') || o.includes('(sleep')) continue;
+              if (!matcher(o)) continue;
+              const mark = (o.match(/^[①-⑤]/) || [''])[0];
+              st.options[oi] = `${mark}${grassTxt}`;
+              grassPlaced = true;
+              break;
+            }
+          }
+        };
+        tryPutGrass(o => o.includes('(play'));
+        if (!grassPlaced) tryPutGrass(o => o.includes('ジャンプ') || o.includes('座って'));
+        if (!grassPlaced) tryPutGrass(o => o.includes('(posture'));
       }
     }
 
@@ -10341,6 +10732,16 @@
       return { ok: false, motionHint: 'swim', actionLabel: '🔍 水中で探ったが何も触れなかった', physicalResult: '水の中を探ってみたが、手の届くものに何も触れなかった' };
     }
 
+    const explicitGrassGround = Boolean(
+      (dir && dir.rel === '下')
+      || /草|くさ|足元|地面|周囲|grass|ground/i.test(targetRawStr)
+      || !targetRawStr || targetRawStr === 'なし'
+    );
+    if (explicitGrassGround && canGatherGrassHere(pos)) {
+      const grassRes = runGrassGatherInteract(pos);
+      if (grassRes) return grassRes;
+    }
+
     const useDir = (dir && (dir.dx !== 0 || dir.dz !== 0)) ? dir : relativeDirToWorldDir('前', baseRotY);
     const fx = pos.x + useDir.dx, fz = pos.z + useDir.dz;
     const frontBlocked = VW.isLandXZ(fx, fz) && VW.isSolid(fx, pos.y, fz);
@@ -11941,6 +12342,28 @@
         }
       });
 
+      // 水辺（湧き水または海から2マス以内）の掘削時、確率50%・1日2個上限で粘土を追加取得（満杯時は土取得を妨げず粘土のみ足元ドロップ）
+      let clayBagged = 0, clayDropped = 0;
+      if (!robGrav.voidClearFall && dugSoils.length > 0 && isNearWaterForClay(pos)) {
+        const clayToday = getCurrentGameDaySafe();
+        const clayRule = resolveGatherRule('clay_dig');
+        const clayLimit = Number.isFinite(Number(clayRule.dailyLimit)) ? Number(clayRule.dailyLimit) : 2;
+        if (getDailyGatherCount('clay_dig', clayToday) < clayLimit) {
+          const randClay = (typeof AE._debugRandomOverride === 'function')
+            ? Number(AE._debugRandomOverride())
+            : Math.random();
+          const clayChance = (clayRule.chance !== null && Number.isFinite(Number(clayRule.chance))) ? Number(clayRule.chance) : 0.5;
+          if (randClay < clayChance) {
+            incrementDailyGatherCount('clay_dig', clayToday, 1);
+            const clayQty = Math.max(1, clayRule.qty || 1);
+            const clayGrant = grantNatureItemToRobot('clay', { x: pos.x, y: curY, z: pos.z }, clayQty);
+            markKindRecognized('item:clay');
+            clayBagged = clayGrant.added;
+            clayDropped = clayGrant.dropped;
+          }
+        }
+      }
+
       if (robGrav.voidClearFall) {
         saveState();
         return {
@@ -11964,6 +12387,8 @@
       if (baggedCount > 0) notes.push(`土を${baggedCount}個持ち物に入れた`);
       if (stackedCount > 0) notes.push(`持ち物がいっぱいで土を周囲へ${stackedCount}個積んだ`);
       if (returnedCount > 0) notes.push(`持ち物がいっぱいで土を削った穴へ${returnedCount}個戻した`);
+      if (clayBagged > 0) notes.push(`${formatItemName('clay', true)}も${clayBagged}個見つかった`);
+      if (clayDropped > 0) notes.push(`${formatItemName('clay', true)}も${clayDropped}個見つかったが持ちきれず足元に置かれた`);
       if (collapsedSprings > 0) notes.push('足場が崩れて湧き水が消えてしまった');
       formatGravityFallNotes(gravRes).forEach(n => notes.push(n));
       if (digDropSub > 0) notes.push(underFallDmg > 0 ? '足場が抜けて落ちて少し痛かった' : '足場が抜けて下へ降りた');
@@ -13848,6 +14273,14 @@
         canInteract = true;
         interactDetail = '木の板を読む可';
         interactImp = true;
+      } else if (canSearchBeachHere(pos)) {
+        canInteract = true;
+        interactDetail = '海辺の波打ち際を調べられる';
+        interactImp = false;
+      } else if (canGatherGrassHere(pos)) {
+        canInteract = true;
+        interactDetail = '足元の地面を調べられる';
+        interactImp = false;
       }
     }
     res.interact = { canRun: canInteract, detail: interactDetail, important: interactImp };
@@ -14341,6 +14774,11 @@
   AE.GATHER_RULE_TABLE = GATHER_RULE_TABLE;
   AE.getItemToolTags = getItemToolTags;
   AE.resolveGatherRule = resolveGatherRule;
+  AE.canGatherGrassHere = canGatherGrassHere;
+  AE.canSearchBeachHere = canSearchBeachHere;
+  AE.isNearWaterForClay = isNearWaterForClay;
+  AE.canCutTreeWithTool = canCutTreeWithTool;
+  AE.getDailyGatherCount = getDailyGatherCount;
   AE.CRAFT_MATERIAL_PROPS = CRAFT_MATERIAL_PROPS;
   AE.CRAFT_ALLOWED_SHAPES = CRAFT_ALLOWED_SHAPES;
   AE.CRAFT_TOOL_TAG_RULES = CRAFT_TOOL_TAG_RULES;
