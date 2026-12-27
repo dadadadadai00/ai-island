@@ -36,7 +36,7 @@
   const ACTION_JP_MAP = {
     move: '移動', point: '確認', interact: '調べる・使う', dig: '掘る', place: '置く',
     pickup: '拾う', eat: '食べる', drink: '飲む', posture: '姿勢',
-    throw: '投げる', push: '押す', play: '遊ぶ', rest: '休憩', sleep: '眠る', craft: '工作'
+    throw: '投げる', push: '押す', play: '遊ぶ', rest: '休憩', sleep: '眠る', craft: '工作', build: '建築'
   };
 
   function sleepMs(ms) {
@@ -817,7 +817,7 @@
       ? window.captureNormalizedBagSlots()
       : null;
     const actionRes = AE
-      ? AE.executeAction({ action: dec.action, dir: dec.dir, n: dec.n, target: dec.target, craft: dec.craft || null, lifeObj: life })
+      ? AE.executeAction({ action: dec.action, dir: dec.dir, n: dec.n, target: dec.target, craft: dec.craft || null, build: dec.build || null, lifeObj: life })
       : { ok: true, actionLabel: `🔄 ${dec.action}`, physicalResult: `${dec.action}を実行した` };
     const afterBagSlots = (typeof window.captureNormalizedBagSlots === 'function')
       ? window.captureNormalizedBagSlots()
@@ -846,7 +846,7 @@
     const thoughtText = dec.thought || '……';
 
     const actJp = ACTION_JP_MAP[dec.action] || dec.action;
-    const dirSuffix = (dec.dir && dec.dir !== 'なし' && ['move', 'dig', 'place', 'throw', 'push'].includes(dec.action))
+    const dirSuffix = (dec.dir && dec.dir !== 'なし' && ['move', 'dig', 'place', 'throw', 'push', 'build'].includes(dec.action))
       ? `(${dec.dir})` : '';
     recordTurnMemoryReport(`${actJp}${dirSuffix}`, actionRes);
 

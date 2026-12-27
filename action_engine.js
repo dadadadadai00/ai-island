@@ -227,16 +227,28 @@
 
   const CRAFTED_TOOL_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '道具']);
 
+  // 2-C AI建築＆デザインの受け皿用定数（新素材は追加せず CRAFT_MATERIAL_PROPS を共用）
+  const BUILD_MAX_STRUCTURES = 20;
+  const BUILD_ALLOWED_STYLES = Object.freeze(['bed', 'shelter', 'hut', 'step', 'marker']);
+  const BUILD_STYLE_DEFAULT_NAMES = Object.freeze({
+    bed: 'ねどこ',
+    shelter: 'かこい',
+    hut: 'こや',
+    step: 'あしば',
+    marker: 'めじるし'
+  });
+
   // 視界距離の共通テーブル（カテゴリ別・XZ歩数基準）。
   // getRelativeSurroundings / findUnrecognizedVisibleTargets / describeVisibleDistantHint の3箇所で共通参照する
   const VISION_RANGE = Object.freeze({
-    building: 25,
-    nature:   25,
-    chest:    25,
-    spring:   25,
-    sign:     25,
-    item:     18,
-    sea:      14,
+    building:  25,
+    nature:    25,
+    structure: 25,
+    chest:     25,
+    spring:    25,
+    sign:      25,
+    item:      18,
+    sea:       14,
     distantLimit: 12
   });
 
@@ -704,6 +716,10 @@
       const nat = VW.findNatureObjectByTarget(s);
       if (nat && nat.id) return `nature:${nat.id}`;
     }
+    if (VW && typeof VW.findStructureByTarget === 'function') {
+      const st = VW.findStructureByTarget(s);
+      if (st && st.id) return `structure:${st.id}`;
+    }
     if (s.includes('気球') || /\[?v1\]?/i.test(s)) return 'bld:balloon';
     if (s.includes('交換所') || /\[?(f1|b1)\]?/i.test(s)) return 'bld:exchange';
     if (s.includes('保管庫') || /\[?(f2|b2)\]?/i.test(s)) return 'bld:storage';
@@ -1025,6 +1041,12 @@
         return { kind: 'nature', id: nat.id, label: VW.formatNatureLabel(nat, true), obj: nat };
       }
     }
+    if (VW.isStructureBlock && VW.isStructureBlock(x, y, z) && typeof VW.getStructureAt === 'function') {
+      const st = VW.getStructureAt(x, y, z);
+      if (st) {
+        return { kind: 'structure', id: st.id, label: VW.formatStructureLabel(st, true), obj: st };
+      }
+    }
     if (VW.isSignBlock && VW.isSignBlock(x, y, z)) {
       return { kind: 'sign', id: 'sign', label: '木の板' };
     }
@@ -1069,6 +1091,7 @@
       else if (rec.kind === 'chest' && real.kind === 'chest' && real.id === rec.id) stillMatches = true;
       else if (rec.kind === 'spring' && real.kind === 'spring') stillMatches = true;
       else if (rec.kind === 'nature' && real.kind === 'nature' && real.id === rec.id) stillMatches = true;
+      else if (rec.kind === 'structure' && real.kind === 'structure' && real.id === rec.id) stillMatches = true;
       else if (rec.kind === 'sign' && real.kind === 'sign') stillMatches = true;
       else if (rec.kind === 'item' && real.kind === 'item' && real.id === rec.id) stillMatches = true;
 
@@ -1876,6 +1899,13 @@
       if (dist > maxRange) return false;
       if (dist <= 1 && Math.round(target.y) === Math.round(pos.y)) return true;
       return hasLineOfSightToNature(pos, eyeY, target, stats);
+    }
+
+    if (kind === 'structure') {
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
+      if (dist > maxRange) return false;
+      if (dist <= 1 && Math.round(target.y) === Math.round(pos.y)) return true;
+      return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, target.y + 0.5, target.z, wRank, 1);
     }
 
     if (kind === 'item') {
@@ -2845,6 +2875,188 @@
     return { ok: (simSlots.length + 1) <= cap, reason: (simSlots.length + 1) <= cap ? 'ok' : 'bag_full', slotsAfter: simSlots.length };
   }
 
+  // --- 2-C AI建築＆デザインの受け皿ヘルパー ---
+  function sanitizeBuildStyle(rawStyle, intentText = '') {
+    const s = String(rawStyle || '').trim().toLowerCase();
+    if (BUILD_ALLOWED_STYLES.includes(s)) return s;
+    const intent = String(intentText || '').trim();
+    if (/足場|あしば|段差|だんさ|登|のぼ|高|たか|階段|ステップ|step|stair/i.test(intent)) return 'step';
+    if (/小屋|こや|屋根|やね|hut|roof/i.test(intent)) return 'hut';
+    if (/囲|かこ|風よけ|かぜよけ|shelter/i.test(intent)) return 'shelter';
+    if (/ねどこ|寝床|眠|ねむ|寝|ね|休|やす|bed|sleep/i.test(intent)) return 'bed';
+    return 'marker';
+  }
+
+  function resolveBuildStructureSpec(materialIds, safeIntent = '', safeStyle = 'marker') {
+    const mats = Array.isArray(materialIds) ? materialIds : [];
+    const propCounts = { long: 0, cord: 0, hard: 0, soft: 0, decor: 0, slick: 0, small: 0 };
+    mats.forEach(mid => {
+      const props = CRAFT_MATERIAL_PROPS[mid] || [];
+      props.forEach(p => { propCounts[p] = (propCounts[p] || 0) + 1; });
+    });
+    const total = mats.length;
+    const intent = String(safeIntent || '');
+    const style = BUILD_ALLOWED_STYLES.includes(safeStyle) ? safeStyle : 'marker';
+
+    const canHut = (total >= 4 && propCounts.long >= 2 && (propCounts.cord + propCounts.hard) >= 1);
+    const canShelter = (total >= 3 && propCounts.long >= 1 && (propCounts.cord + propCounts.hard + propCounts.soft) >= 2);
+    const canBed = (total >= 2 && (propCounts.cord >= 1 || propCounts.long >= 1));
+    const canStep = (total >= 2 && (propCounts.hard + propCounts.soft + propCounts.long) >= 2);
+
+    const wantStep = (style === 'step') || /足場|あしば|段差|だんさ|登|のぼ|高|たか|階段|ステップ|step|stair/i.test(intent);
+    const wantHut = (style === 'hut') || /小屋|こや|屋根|やね|hut|roof/i.test(intent);
+    const wantShelter = (style === 'shelter') || /囲|かこ|風よけ|かぜよけ|shelter/i.test(intent);
+    const wantBed = (style === 'bed') || /ねどこ|寝床|眠|ねむ|寝|ね|休|やす|bed|sleep/i.test(intent);
+
+    let structureType = 'marker';
+    if (wantStep) {
+      structureType = canStep ? 'step' : 'marker';
+    } else if (wantHut) {
+      if (canHut) structureType = 'hut';
+      else if (canShelter) structureType = 'shelter';
+      else if (canBed) structureType = 'bed';
+      else structureType = 'marker';
+    } else if (wantShelter) {
+      if (canShelter) structureType = 'shelter';
+      else if (canBed) structureType = 'bed';
+      else structureType = 'marker';
+    } else if (wantBed) {
+      structureType = canBed ? 'bed' : 'marker';
+    } else {
+      structureType = 'marker';
+    }
+
+    const climbable = (structureType === 'step');
+    const sleepTier = (structureType === 'bed') ? 2
+      : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0));
+    const finalStyle = structureType;
+    return { structureType, style: finalStyle, climbable, sleepTier };
+  }
+
+  function hasMaterialsInBagForBuild(materialIds) {
+    const counts = {};
+    (Array.isArray(AE.state && AE.state.bag) ? AE.state.bag : []).forEach(s => {
+      if (!s || !s.id || s.isCrafted || Number(s.count) <= 0) return;
+      counts[s.id] = (counts[s.id] || 0) + Math.floor(Number(s.count));
+    });
+    const mats = Array.isArray(materialIds) ? materialIds : [];
+    for (let i = 0; i < mats.length; i++) {
+      const mid = mats[i];
+      if (!counts[mid] || counts[mid] <= 0) return false;
+      counts[mid]--;
+    }
+    return true;
+  }
+
+  function canPlaceStructureAt(tx, ty, tz, pos, isStepType = false) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos) return false;
+    const ix = Math.round(tx), iy = Math.round(ty), iz = Math.round(tz);
+    const B = VW.CONST.BLOCK;
+    if (!VW.isLandXZ(ix, iz)) return false;
+    if (!VW.inBounds(ix, iy, iz)) return false;
+    // 上空上限ガード（MAX_Y付近への設置を禁止）
+    if (iy >= VW.CONST.MAX_Y) return false;
+    // 現在位置（足元）には設置不可
+    if (ix === Math.round(pos.x) && iz === Math.round(pos.z)) return false;
+    // 設置先が完全な空気マスであること（自然物・湧き水・既存施設・宝箱・看板・他建築・土と重複しない）
+    if (VW.get(ix, iy, iz) !== B.AIR) return false;
+    // 足元が安定した固体であること
+    const belowY = iy - 1;
+    if (!VW.inBounds(ix, belowY, iz)) return false;
+    const belowBlk = VW.get(ix, belowY, iz);
+    if (belowBlk === B.AIR || belowBlk === B.NATURE || belowBlk === B.SPRING || belowBlk === B.BUILDING || belowBlk === B.CHEST || belowBlk === B.SIGN) {
+      return false;
+    }
+    if (belowBlk === B.STRUCTURE) {
+      if (!isStepType) return false;
+      const belowSt = (typeof VW.getStructureAt === 'function') ? VW.getStructureAt(ix, belowY, iz) : null;
+      if (!belowSt || !belowSt.climbable) return false;
+    }
+    // 既存施設ON時は建物の入口正面1マスを塞がない
+    if (isLegacyFacilitiesEnabled() && typeof VW.getActiveBuildings === 'function' && typeof VW.isAtBuildingEntrance === 'function') {
+      const activeBlds = VW.getActiveBuildings();
+      for (let i = 0; i < activeBlds.length; i++) {
+        const b = activeBlds[i];
+        if (b && !b.fallenOut && VW.isAtBuildingEntrance(ix, iy, iz, b)) return false;
+      }
+    }
+    return true;
+  }
+
+  function findBuildPlacementCell(pos, dir, rotY, isStepType = false) {
+    if (!pos) return null;
+    const hasExplicitDir = Boolean(
+      dir && dir.rel && dir.rel !== 'なし'
+      && (Math.sign(dir.dx || 0) !== 0 || Math.sign(dir.dz || 0) !== 0)
+    );
+    if (hasExplicitDir) {
+      const dx = Math.sign(dir.dx || 0);
+      const dz = Math.sign(dir.dz || 0);
+      const tx = Math.round(pos.x) + dx;
+      const ty = Math.round(pos.y);
+      const tz = Math.round(pos.z) + dz;
+      if (canPlaceStructureAt(tx, ty, tz, pos, isStepType)) {
+        return { x: tx, y: ty, z: tz, rel: dir.rel, rot: dir.rot };
+      }
+      return null;
+    }
+    // dir 省略／なし：正面方向を優先し、不可なら周囲8方向（同高度）の最初に条件を満たす空きマスを採用
+    const orderedRels = ['前', '右前', '左前', '右', '左', '右後', '左後', '後'];
+    for (let i = 0; i < orderedRels.length; i++) {
+      const rel = orderedRels[i];
+      const wd = relativeDirToWorldDir(rel, rotY);
+      const tx = Math.round(pos.x) + wd.dx;
+      const ty = Math.round(pos.y);
+      const tz = Math.round(pos.z) + wd.dz;
+      if (canPlaceStructureAt(tx, ty, tz, pos, isStepType)) {
+        return { x: tx, y: ty, z: tz, rel, rot: wd.rot };
+      }
+    }
+    return null;
+  }
+
+  function canBuildInCurrentPlace() {
+    if (!AE.state) return false;
+    if (AE.state.inWater || AE.state.carriedChest) return false;
+    if (Number(AE.state.sleepTurnsLeft) > 0) return false;
+    const VW = window.VoxelWorld;
+    if (!VW) return false;
+    const curCount = (typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
+    if (curCount >= BUILD_MAX_STRUCTURES) return false;
+    const pos = getRobotPos();
+    const insideBld = (typeof VW.getBuildingAt === 'function') ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) return false;
+    return true;
+  }
+
+  function canBuildNow() {
+    if (!canBuildInCurrentPlace()) return false;
+    if (countCraftMaterialsInBag() < 2) return false;
+    const pos = getRobotPos();
+    const rotY = snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
+    return Boolean(findBuildPlacementCell(pos, null, rotY, true));
+  }
+
+  function recordStructureSpatialMemory(st, actionType = 'build') {
+    const VW = window.VoxelWorld;
+    if (!VW || !st) return;
+    recordSpatialPlace({
+      key: `structure:${st.id}`,
+      kind: 'structure',
+      id: st.id,
+      code: st.code || '',
+      label: VW.formatStructureLabel(st, true),
+      x: st.x,
+      y: st.y,
+      z: st.z,
+      anchorX: st.x,
+      anchorY: st.y,
+      anchorZ: st.z,
+      actionType
+    });
+  }
+
   function expireTimedItemsOnNewDay(currentDay = getCurrentGameDaySafe()) {
     const dayNow = Math.max(1, Math.floor(Number(currentDay) || 1));
     const expiredMap = {};
@@ -3137,7 +3349,7 @@
     return audit;
   }
 
-  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep', 'craft'];
+  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep', 'craft', 'build'];
 
   function normalizeEngineActionName(rawAction) {
     const actionRaw = String(rawAction ?? '').trim().toLowerCase();
@@ -3257,7 +3469,8 @@
       hotSpringUseDays: {},
       natureReachFailed: {},
       goalFailStreak: 0,
-      nextCraftSeq: 1
+      nextCraftSeq: 1,
+      nextBuildSeq: 1
     };
   }
 
@@ -3437,6 +3650,14 @@
         });
       }
       AE.state.nextCraftSeq = maxCraftSeq;
+      let maxBuildSeq = Math.max(1, Math.floor(Number(saved.nextBuildSeq) || 1));
+      if (VWSeq && Array.isArray(VWSeq.structures)) {
+        VWSeq.structures.forEach(st => {
+          const m = st && String(st.id || '').match(/^struct_(\d+)$/i);
+          if (m) maxBuildSeq = Math.max(maxBuildSeq, Math.floor(Number(m[1])) + 1);
+        });
+      }
+      AE.state.nextBuildSeq = maxBuildSeq;
     } else {
       AE.state = base;
     }
@@ -3932,10 +4153,25 @@
         fellBuildings: [], fellOutBuildings: [],
         fellChests: [], fellOutChests: [],
         fellSigns: [], fellOutSigns: [],
+        fellStructures: [], fellOutStructures: [],
         fellItems: 0, fellOutItems: 0
       };
     }
-    return VW.settleGravityStructures();
+    const res = VW.settleGravityStructures();
+    if (res && Array.isArray(res.fellStructures) && res.fellStructures.length > 0 && typeof VW.getStructures === 'function') {
+      const list = VW.getStructures();
+      res.fellStructures.forEach(fs => {
+        if (!fs || !fs.id) return;
+        const st = list.find(s => s && s.id === fs.id);
+        if (st) recordStructureSpatialMemory(st, 'gravity_fall');
+      });
+    }
+    if (res && Array.isArray(res.fellOutStructures) && res.fellOutStructures.length > 0 && AE.state && AE.state.spatialPlaces) {
+      res.fellOutStructures.forEach(fs => {
+        if (fs && fs.id) delete AE.state.spatialPlaces[`structure:${fs.id}`];
+      });
+    }
+    return res;
   }
 
   function formatGravityFallNotes(gravRes) {
@@ -3945,6 +4181,8 @@
     (gravRes.fellOutBuildings || []).forEach(b => notes.push(`${formatBldLabel(b, false, false)}が底の穴から下へ落ちた`));
     (gravRes.fellChests || []).forEach(() => notes.push('宝箱の下の土が抜けて下へ落ちた'));
     (gravRes.fellOutChests || []).forEach(() => notes.push('宝箱が底の穴から下へ落ちた'));
+    (gravRes.fellStructures || []).forEach(s => notes.push(`${s.name || 'めじるし'}の下の土が抜けて下へ落ちた`));
+    (gravRes.fellOutStructures || []).forEach(s => notes.push(`${s.name || 'めじるし'}が底の穴から下へ落ちた`));
     if ((gravRes.fellSigns || []).length > 0) notes.push('木の板が下へ落ちた');
     if ((gravRes.fellOutSigns || []).length > 0) notes.push('木の板が底の穴から下へ落ちた');
     if ((gravRes.fellItems || 0) > 0) notes.push('上の落ち物が下へ落ちた');
@@ -4803,11 +5041,16 @@
         pushEmerg('自分の家の中で10ターン眠って体力・元気・充実を全回復する(sleep / n:10 で各+100)');
         pushEmerg('自分の家の中で5ターン眠って体力・元気・充実を回復する(sleep / n:5 で各+50)');
       }
-      // 屋外の体力危険時は、その場で眠る案を確実に提示（睡眠Tier1・飲食の次に優先）
+      // 屋外・建築物そばの体力危険時は、眠る案を確実に提示（睡眠Tier1〜4・飲食の次に優先）
       if (isDangerHealth) {
-        const slEmTier = resolveSleepTier(getSleepContext());
-        if (slEmTier && slEmTier.tier === 1) {
-          pushEmerg('その場で横になって眠り体力・元気・充実を回復する(sleep / 5ターン)');
+        const slEmCtx = getSleepContext();
+        const slEmTier = resolveSleepTier(slEmCtx);
+        if (slEmTier && slEmTier.tier >= 1 && slEmTier.tier <= 4) {
+          const stSleep = slEmCtx && slEmCtx.nearbySleepStructure;
+          const sleepLabel = stSleep
+            ? `${stSleep.name}のそばで眠り体力・元気・充実を回復する(sleep / ${slEmTier.turns}ターン)`
+            : `その場で横になって眠り体力・元気・充実を回復する(sleep / ${slEmTier.turns}ターン)`;
+          pushEmerg(sleepLabel);
         }
       }
       if (insideBld && insideBld.id === 'storage' && isFacilityRuleLearned(insideBld)) {
@@ -6142,12 +6385,45 @@
       }
     }
 
-    // 屋外睡眠（Tier1）の提示：夜・深夜で疲れあり／体力か元気が低下したときだけ、上位2セットの低優先の選択肢と入れ替える
+    // 自由建築（build）の提示：canBuildNow() が真のときのみ、ネタバレゼロで1枠提示
+    if (canBuildNow()) {
+      const top2Build = sets.slice(0, 2);
+      const buildTxt = '手持ちの素材で隣の空き地に建築してみる(build)';
+      const hasBuildOpt = top2Build.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(build')));
+      if (!hasBuildOpt && top2Build.length > 0) {
+        let buildPlaced = false;
+        const tryPutBuild = (matcher) => {
+          for (let si = top2Build.length - 1; si >= 0 && !buildPlaced; si--) {
+            const st = top2Build[si];
+            if (!st || !Array.isArray(st.options)) continue;
+            if (String(st.subject || '').includes('緊急')) continue;
+            for (let oi = st.options.length - 1; oi >= 0; oi--) {
+              const o = String(st.options[oi]);
+              if (o.includes('(craft') || o.includes('(sleep')) continue;
+              if (!matcher(o)) continue;
+              const mark = (o.match(/^[①-⑤]/) || [''])[0];
+              st.options[oi] = `${mark}${buildTxt}`;
+              buildPlaced = true;
+              break;
+            }
+          }
+        };
+        tryPutBuild(o => o.includes('(play'));
+        if (!buildPlaced) tryPutBuild(o => o.includes('ジャンプ') || o.includes('座って'));
+        if (!buildPlaced) tryPutBuild(o => o.includes('(posture'));
+      }
+    }
+
+    // 屋外・建築物そば睡眠（Tier1〜4）の提示：夜・深夜で疲れあり／体力か元気が低下したときだけ、上位2セットの低優先の選択肢と入れ替える
     {
-      const slOptTier = resolveSleepTier(getSleepContext());
-      if (slOptTier && slOptTier.tier === 1 && shouldOfferOutdoorSleep(lifeNow)) {
+      const slOptCtx = getSleepContext();
+      const slOptTier = resolveSleepTier(slOptCtx);
+      if (slOptTier && slOptTier.tier >= 1 && slOptTier.tier <= 4 && shouldOfferOutdoorSleep(lifeNow)) {
         const top2 = sets.slice(0, 2);
-        const sleepTxt = 'その場で横になって眠る(sleep / 5ターン・体力/元気/充実が回復)';
+        const stSleep = slOptCtx && slOptCtx.nearbySleepStructure;
+        const sleepTxt = stSleep
+          ? `${stSleep.name}のそばで眠る(sleep / ${slOptTier.turns}ターン・体力/元気/充実が回復)`
+          : `その場で横になって眠る(sleep / ${slOptTier.turns}ターン・体力/元気/充実が回復)`;
         const hasSleepOpt = top2.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(sleep')));
         if (!hasSleepOpt) {
           let done = false;
@@ -6169,6 +6445,7 @@
           tryReplace(o => o.includes('(play'), true);
           if (!done) tryReplace(o => o.includes('target:座り'), false);
           if (!done) tryReplace(o => o.includes('(rest'), false);
+          if (!done) tryReplace(o => o.includes('(posture'), false);
           if (!done && top2.length === 0) {
             sets.push({
               subject: '疲れと夜の過ごし方',
@@ -6659,6 +6936,36 @@
       pushDistant(`${relDir}(${sameHNote})${heightTag}:${lbl}${unrecTag}`, dist, natPrio);
     });
 
+    // AI建築物（自分で建てた建築物は最初から認識済み扱いのため(初見)は付けない）
+    (typeof VW.getStructures === 'function' ? VW.getStructures() : []).forEach(st => {
+      if (!st) return;
+      const sKey = `structure:${st.id}`;
+      const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, st.x, st.z, 1);
+      const dy = st.y - pos.y;
+      const tRect = VW.getFootprintRect(st.x, st.z, 1);
+      const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
+      const lbl = VW.formatStructureLabel(st, true);
+      const heightTag = dy <= -2 ? '(下の方)' : (dy >= 2 ? '(上の方)' : '');
+
+      if (!AE.state.inWater && dist <= 1 && dy === 0) {
+        visibleKeysSet.add(sKey);
+        if (st.sleepTier >= 2) {
+          reachable.push(`${relDir}:${lbl}(そばでsleep可)`);
+        } else if (st.climbable) {
+          const climbNote = (!AE.state.carriedChest && !VW.isSolid(st.x, st.y + 1, st.z)) ? '(よじ登り可)' : '';
+          reachable.push(`${relDir}:${lbl}${climbNote}`);
+        } else {
+          reachable.push(`${relDir}:${lbl}`);
+        }
+        return;
+      }
+
+      if (!isTargetInVision(pos, eyeY, st, stats, 'structure')) return;
+      visibleKeysSet.add(sKey);
+      const sameHNote = (dist <= 1 && dy !== 0) ? '高さ違い・同高度へ移動が必要' : formatDistantStepDistance(dist);
+      pushDistant(`${relDir}(${sameHNote})${heightTag}:${lbl}`, dist, 1);
+    });
+
     const drops = [];
     const seenDrop = new Set();
     (VW.items || []).forEach(it => {
@@ -6726,6 +7033,13 @@
         if (VW.isNatureBlock && VW.isNatureBlock(tx, pos.y, tz)) {
           const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(tx, pos.y, tz) : null;
           adjLabels.push(`${rel}:${nObj ? VW.formatNatureLabel(nObj, true) : '自然物'}`);
+          return;
+        }
+        if (VW.isStructureBlock && VW.isStructureBlock(tx, pos.y, tz)) {
+          const stObj = VW.getStructureAt ? VW.getStructureAt(tx, pos.y, tz) : null;
+          const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
+          const climbTag = (stObj && stObj.climbable && !AE.state.carriedChest && !VW.isSolid(tx, pos.y + 1, tz)) ? '(よじ登り可)' : '';
+          adjLabels.push(`${rel}:${stLbl}${climbTag}`);
           return;
         }
         if (VW.isChestBlock && VW.isChestBlock(tx, pos.y, tz)) {
@@ -7161,6 +7475,19 @@
       const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
       return { ok: false, reason: `目の前に${nLbl}があって進めなかった（interactで調べられる）` };
     }
+    if (VW.isStructureBlock && VW.isStructureBlock(nextX, curY, nextZ)) {
+      const stObj = VW.getStructureAt ? VW.getStructureAt(nextX, curY, nextZ) : null;
+      const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
+      if (!stObj || !stObj.climbable) {
+        return { ok: false, reason: `目の前に${stLbl}があって進めなかった` };
+      }
+      if (carryingChest) {
+        return { ok: false, reason: `宝箱を抱えたまま${stLbl}には登れなかった` };
+      }
+      if (maxClimbUp < 1 || VW.isSolid(nextX, curY + 1, nextZ)) {
+        return { ok: false, reason: `目の前に${stLbl}があって登れなかった` };
+      }
+    }
     if (isNaturalSpringBlockAt(nextX, curY, nextZ)) {
       return { ok: false, reason: '目の前に湧き水があって進めなかった' };
     }
@@ -7216,6 +7543,13 @@
       const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
       return { ok: false, reason: `目の前に${nLbl}があって登れなかった` };
     }
+    if (openY > curY && VW.isStructureBlock && VW.isStructureBlock(nextX, openY - 1, nextZ)) {
+      const stObj = VW.getStructureAt ? VW.getStructureAt(nextX, openY - 1, nextZ) : null;
+      if (!stObj || !stObj.climbable) {
+        const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
+        return { ok: false, reason: `目の前に${stLbl}があって登れなかった` };
+      }
+    }
     if (openY > curY && isNaturalSpringBlockAt(nextX, openY - 1, nextZ)) {
       return { ok: false, reason: '目の前に湧き水があって登れなかった' };
     }
@@ -7239,6 +7573,13 @@
       const nObj = VW.getNatureObjectAt ? VW.getNatureObjectAt(nextX, destY - 1, nextZ) : null;
       const nLbl = nObj ? VW.formatNatureLabel(nObj, true) : '自然物';
       return { ok: false, reason: `${nLbl}の上には乗れなかった` };
+    }
+    if (VW.isStructureBlock && VW.isStructureBlock(nextX, destY - 1, nextZ)) {
+      const stObj = VW.getStructureAt ? VW.getStructureAt(nextX, destY - 1, nextZ) : null;
+      if (!stObj || !stObj.climbable) {
+        const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
+        return { ok: false, reason: `${stLbl}の上には乗れなかった` };
+      }
     }
     if (isNaturalSpringBlockAt(nextX, destY - 1, nextZ)) {
       return { ok: false, reason: '湧き水の上には乗れなかった' };
@@ -7318,6 +7659,10 @@
         break;
       }
       if (VW.isNatureBlock && VW.isNatureBlock(tx, landY - 1, tz)) break;
+      if (VW.isStructureBlock && VW.isStructureBlock(tx, landY - 1, tz)) {
+        const stLand = VW.getStructureAt ? VW.getStructureAt(tx, landY - 1, tz) : null;
+        if (!stLand || !stLand.climbable) break;
+      }
       if (isNaturalSpringBlockAt(tx, landY - 1, tz)) break;
 
       const clear = VW.getCeilingClearance(tx, landY, tz, stats.wRank);
@@ -7557,6 +7902,26 @@
         };
       }
 
+      const structObj = (typeof VW.findStructureByTarget === 'function') ? VW.findStructureByTarget(raw) : null;
+      const canSeeStructObj = Boolean(
+        structObj && !isClosedIndoor && (
+          (getStepDistXZ(pos.x, pos.z, stats.wRank, structObj.x, structObj.z, 1) <= 1 && Math.abs(pos.y - structObj.y) <= 3)
+          || canSeeCoord(structObj.x, structObj.y, structObj.z, 1)
+        )
+      );
+      if (canSeeStructObj) {
+        return {
+          kind: 'structure',
+          code: structObj.code || '',
+          name: structObj.name,
+          label: VW.formatStructureLabel(structObj, true),
+          structure: structObj,
+          anchorX: structObj.x,
+          anchorY: structObj.y,
+          anchorZ: structObj.z
+        };
+      }
+
       const itemId = resolveItemAlias(raw);
       if (itemId && Array.isArray(VW.items)) {
         let bestIt = null, bestDist = 9999;
@@ -7610,7 +7975,7 @@
       if (goal.memKind === 'chest') {
         return isChestHorizAdjacent8(x, y, z, goal.memX, goal.memY, goal.memZ);
       }
-      if (goal.memKind === 'nature') {
+      if (goal.memKind === 'nature' || goal.memKind === 'structure') {
         return Math.max(Math.abs(x - goal.memX), Math.abs(z - goal.memZ)) <= 1 && Math.round(y) === Math.round(goal.memY);
       }
       return Math.max(Math.abs(x - goal.anchorX), Math.abs(z - goal.anchorZ)) <= 1 && Math.abs(y - goal.anchorY) <= 1;
@@ -7630,6 +7995,11 @@
       const n = goal.nature;
       if (!n) return false;
       return Math.max(Math.abs(x - n.x), Math.abs(z - n.z)) <= 1 && Math.round(y) === Math.round(n.y);
+    }
+    if (goal.kind === 'structure') {
+      const st = goal.structure;
+      if (!st) return false;
+      return Math.max(Math.abs(x - st.x), Math.abs(z - st.z)) <= 1 && Math.round(y) === Math.round(st.y);
     }
     if (goal.kind === 'sign') return Boolean(goal.signPos && getStepDistXZ(x, z, stats.wRank, goal.signPos.x, goal.signPos.z, 1) <= 1 && Math.abs(y - goal.signPos.y) <= stats.hRank);
     if (goal.kind === 'spring') return Boolean(goal.spring && Math.max(Math.abs(x - goal.spring.x), Math.abs(z - goal.spring.z)) <= 1 && Math.round(y) === Math.round(goal.spring.y));
@@ -9993,7 +10363,7 @@
     return [];
   }
 
-  // 睡眠判定用の現在の状況（水中・運搬中・接地・いる建物・ルール習得）。施設OFF時は建物なし扱い
+  // 睡眠判定用の現在の状況（水中・運搬中・接地・いる建物・ルール習得・隣接睡眠建築）。施設OFF時は建物なし扱い
   function getSleepContext() {
     const VW = window.VoxelWorld;
     const pos = getRobotPos();
@@ -10002,6 +10372,17 @@
     const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
       ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
       : null;
+    let nearbySleepStructure = null;
+    if (!inWater && !building && VW && typeof VW.findAdjacentStructures8 === 'function') {
+      const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
+      for (let i = 0; i < adjStructs.length; i++) {
+        const st = adjStructs[i];
+        if (!st || !Number.isFinite(Number(st.sleepTier)) || st.sleepTier < 2) continue;
+        if (!nearbySleepStructure || st.sleepTier > nearbySleepStructure.sleepTier) {
+          nearbySleepStructure = st;
+        }
+      }
+    }
     const grounded = Boolean(
       building
       || !VW
@@ -10015,6 +10396,7 @@
       carrying: legacyOn && Boolean(AE.state.carriedChest),
       legacyOn,
       building,
+      nearbySleepStructure,
       grounded,
       ruleLearned: building ? isFacilityRuleLearned(building) : true
     };
@@ -10026,8 +10408,14 @@
     if (c.inWater || c.carrying) return null;
     if (!c.building && c.grounded === false) return null;
     const cands = [];
-    if (!c.building) cands.push(1);
-    else if (c.building.canSleep && c.ruleLearned) cands.push(5);
+    if (!c.building) {
+      cands.push(1);
+      if (c.nearbySleepStructure && c.nearbySleepStructure.sleepTier && SLEEP_TIER_TABLE[c.nearbySleepStructure.sleepTier]) {
+        cands.push(c.nearbySleepStructure.sleepTier);
+      }
+    } else if (c.building.canSleep && c.ruleLearned) {
+      cands.push(5);
+    }
     getSleepItemTiers(c).forEach(t => { if (SLEEP_TIER_TABLE[t]) cands.push(t); });
     if (cands.length === 0) return null;
     return SLEEP_TIER_TABLE[Math.max.apply(null, cands)];
@@ -10085,7 +10473,7 @@
     if (woke) {
       standUpFromSitIfPossible(pos, stats);
       const gKey = normalizeGoalKey(AE.state.currentGoalTarget);
-      if (gKey === 'sleep' || gKey === 'bld:home') clearCurrentGoal();
+      if (gKey === 'sleep' || gKey === 'bld:home' || gKey.startsWith('structure:')) clearCurrentGoal();
     }
     saveState();
     if (woke) {
@@ -10093,7 +10481,9 @@
       runSleepWakeHooks({ tier: tierInfo.tier, gainPerTurn: tierInfo.gainPerTurn, outdoor: !slCtx.building, stats });
     }
     const wakeNote = woke ? '（目が覚めた）' : `（あと${AE.state.sleepTurnsLeft}ターン）`;
-    const where = slCtx.building ? '自分の家の中で' : 'その場で';
+    const where = slCtx.building
+      ? '自分の家の中で'
+      : (slCtx.nearbySleepStructure ? `${slCtx.nearbySleepStructure.name}のそばで` : 'その場で');
     return {
       ok: true, isSleepingTurn: true, skippedApi: true,
       sleepTier: tierInfo.tier,
@@ -12723,6 +13113,7 @@
       AE.state.isResting = false;
       saveState();
       const homeSleep = Boolean(slCtx.building);
+      const structSleep = !homeSleep ? slCtx.nearbySleepStructure : null;
       return {
         ok: true, isSleepingTurn: true,
         sleepTier: tierInfo.tier,
@@ -12732,10 +13123,14 @@
         motionHint: 'sleep',
         actionLabel: homeSleep
           ? `💤 自分の家の中で眠りについた（${planTurns}ターン・各+${totalGain}）`
-          : `💤 その場で横になって眠りについた（${planTurns}ターン・各+${totalGain}）`,
+          : (structSleep
+            ? `💤 ${structSleep.name}のそばで眠りについた（${planTurns}ターン）`
+            : `💤 その場で横になって眠りについた（${planTurns}ターン）`),
         physicalResult: homeSleep
           ? `自分の家の中でぐっすり眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+${gainEach}で計+${totalGain}回復）`
-          : `その場で横になって眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+${gainEach}で計+${totalGain}回復）`
+          : (structSleep
+            ? `${structSleep.name}のそばでぐっすり眠りについた（${planTurns}ターン）`
+            : `その場で横になって眠りについた（${planTurns}ターン）`)
       };
     }
 
@@ -12931,6 +13326,140 @@
         actionLabel: `🛠️ ${craftedSlot.name}を作った`,
         physicalResult: `${matNames}を組み合わせて「${craftedSlot.name}」を作った`,
         outcomeMemo: `成功：${matNames}から「${craftedSlot.name}」を作った`
+      };
+    }
+
+    // 16. build（2-C AI建築＆デザインの受け皿：既存素材2〜4個で隣の空き地に建築物を設置）
+    if (action === 'build') {
+      if (!canBuildInCurrentPlace()) {
+        saveState();
+        const curStructs = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
+        const limitReached = curStructs >= BUILD_MAX_STRUCTURES;
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: limitReached ? '🏗️ これ以上は建てられなかった' : '🏗️ ここでは建てられなかった',
+          physicalResult: limitReached
+            ? '島に建てられる数が上限に達していてこれ以上は建てられなかった'
+            : 'いまの場所や状態では建てられなかった'
+        };
+      }
+
+      const rawBuild = (cmd.build && typeof cmd.build === 'object') ? cmd.build : {};
+      let rawMats = [];
+      if (Array.isArray(rawBuild.materials)) {
+        rawMats = rawBuild.materials.map(x => String(x || '').trim()).filter(Boolean);
+      } else if (typeof rawBuild.materials === 'string' && rawBuild.materials.trim()) {
+        rawMats = rawBuild.materials.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
+      } else if (target && target !== 'なし' && target.toLowerCase() !== 'none') {
+        rawMats = target.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
+      }
+
+      if (rawMats.length < 2 || rawMats.length > 4) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🏗️ 素材の数が合わず建てられなかった',
+          physicalResult: '素材の数が合わず建てられなかった'
+        };
+      }
+
+      const resolvedMaterials = [];
+      for (let i = 0; i < rawMats.length; i++) {
+        const mid = resolveItemAlias(rawMats[i]);
+        if (!mid || !isCraftMaterialItem(mid)) {
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🏗️ その組み合わせでは建てられなかった',
+            physicalResult: '建築に使えないものが含まれていて建てられなかった'
+          };
+        }
+        resolvedMaterials.push(mid);
+      }
+
+      if (!hasMaterialsInBagForBuild(resolvedMaterials)) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🏗️ 必要な素材が足りなかった',
+          physicalResult: '指定した素材が持ち物に足りず建てられなかった'
+        };
+      }
+
+      const rawDesign = (rawBuild.design && typeof rawBuild.design === 'object') ? rawBuild.design : {};
+      const safeIntent = sanitizeCraftText(rawBuild.intent, 24, '');
+      const safeStyle = sanitizeBuildStyle(rawBuild.style ?? rawDesign.style, safeIntent);
+      const spec = resolveBuildStructureSpec(resolvedMaterials, safeIntent, safeStyle);
+      const defaultName = BUILD_STYLE_DEFAULT_NAMES[spec.structureType] || 'めじるし';
+      const safeName = sanitizeCraftText(rawBuild.name, 16, defaultName);
+      const safeColor = sanitizeCraftColor(rawBuild.color ?? rawDesign.color, resolvedMaterials);
+
+      const placement = findBuildPlacementCell(pos, dir, baseRotY, spec.climbable);
+      if (!placement) {
+        saveState();
+        const dirWord = (dir && dir.rel && dir.rel !== 'なし') ? `${dir.rel}には` : 'まわりに';
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: `🏗️ ${dirWord}建てられる空き地がなかった`,
+          physicalResult: `${dirWord}建てられる空き地がなく中止した`
+        };
+      }
+
+      resolvedMaterials.forEach(mid => removeBagItem(mid, 1));
+
+      const seq = Math.max(1, Math.floor(Number(AE.state.nextBuildSeq) || 1));
+      const structEntry = {
+        id: `struct_${seq}`,
+        code: `S${seq}`,
+        name: safeName,
+        intent: safeIntent,
+        structureType: spec.structureType,
+        materials: resolvedMaterials.slice(),
+        design: { style: spec.style, color: safeColor },
+        x: placement.x,
+        y: placement.y,
+        z: placement.z,
+        climbable: spec.climbable,
+        sleepTier: spec.sleepTier,
+        builtDay: getCurrentGameDaySafe()
+      };
+
+      const addedStruct = (VW && typeof VW.addStructure === 'function') ? VW.addStructure(structEntry) : null;
+      if (!addedStruct) {
+        // 念のための安全ロールバック
+        resolvedMaterials.forEach(mid => addBagItem(mid, 1));
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🏗️ そこには建てられなかった',
+          physicalResult: '指定した場所には建てられなかったため中止した'
+        };
+      }
+
+      AE.state.nextBuildSeq = seq + 1;
+      if (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(placement.rot)) {
+        ROBOT.rotY = snapRotTo8Dir(placement.rot);
+      }
+      recordStructureSpatialMemory(addedStruct, 'build');
+      const firstBuild = consumeFirstSuccessReaction('rule', 'build:free');
+      const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
+      const stLbl = (VW && typeof VW.formatStructureLabel === 'function')
+        ? VW.formatStructureLabel(addedStruct, true)
+        : `[${addedStruct.code}]${addedStruct.name}`;
+      saveState();
+      return {
+        ok: true,
+        motionHint: firstBuild ? 'joy' : 'place',
+        firstSuccessReaction: firstBuild,
+        builtStructureId: addedStruct.id,
+        builtStructureCode: addedStruct.code,
+        builtStructureName: addedStruct.name,
+        builtStructureType: addedStruct.structureType,
+        builtSleepTier: addedStruct.sleepTier,
+        builtClimbable: addedStruct.climbable,
+        actionLabel: `🏗️ ${placement.rel}に${stLbl}を建てた`,
+        physicalResult: `${matNames}を使って${placement.rel}に「${addedStruct.name}」を建てた`,
+        outcomeMemo: `成功：${matNames}で${stLbl}を建てた`
       };
     }
 
@@ -13200,7 +13729,8 @@
     { id: 'play',     label: 'play（遊ぶ）' },
     { id: 'rest',     label: 'rest（休憩）' },
     { id: 'sleep',    label: 'sleep（眠る・5T/10T）' },
-    { id: 'craft',    label: 'craft（道具を作る）' }
+    { id: 'craft',    label: 'craft（道具を作る）' },
+    { id: 'build',    label: 'build（建築する）' }
   ];
 
   function evaluatePhysicalActionAvailability() {
@@ -13491,14 +14021,17 @@
       important: false
     };
 
-    // 14. sleep（睡眠Tier共通表：屋外Tier1 / 施設ON時の家Tier5）
+    // 14. sleep（睡眠Tier共通表：屋外Tier1 / 建築物そばTier2〜4 / 施設ON時の家Tier5）
     const slAuditCtx = getSleepContext();
     const slAuditTier = resolveSleepTier(slAuditCtx);
     const canSleepNow = Boolean(slAuditTier);
+    const stAuditSleep = slAuditCtx && slAuditCtx.nearbySleepStructure;
     res.sleep = {
       canRun: canSleepNow,
       detail: canSleepNow
-        ? (slAuditTier.tier === 5 ? '自分の家で5T(+50)/10T(+100)睡眠可' : `その場で${slAuditTier.turns}T(各+${slAuditTier.turns * slAuditTier.gainPerTurn})睡眠可`)
+        ? (slAuditTier.tier === 5
+          ? '自分の家で5T(+50)/10T(+100)睡眠可'
+          : (stAuditSleep ? `${stAuditSleep.name}のそばで${slAuditTier.turns}T睡眠可` : `その場で${slAuditTier.turns}T睡眠可`))
         : (isLegacyFacilitiesEnabled() ? '水中・空中・運搬中・家以外の建物内は不可' : (slAuditCtx.inWater ? '水中では不可' : '足場がないため不可')),
       important: canSleepNow && curHealth < 30
     };
@@ -13511,6 +14044,19 @@
       detail: craftReady
         ? `素材${craftMatCount}個で道具作成可`
         : (!canCraftInCurrentPlace() ? '現在の場所・状態では不可' : `素材不足(${craftMatCount}/2個)`),
+      important: false
+    };
+
+    // 16. build（単一関数 canBuildNow で露出・選択肢・監査・実行を一致させる）
+    const buildReady = canBuildNow();
+    const buildMatCount = countCraftMaterialsInBag();
+    res.build = {
+      canRun: buildReady,
+      detail: buildReady
+        ? `素材${buildMatCount}個で建築可`
+        : (!canBuildInCurrentPlace()
+          ? '現在の場所・状態または上限到達のため不可'
+          : (buildMatCount < 2 ? `素材不足(${buildMatCount}/2個)` : '隣に建てられる空き地なし')),
       important: false
     };
 
@@ -13803,6 +14349,11 @@
   AE.canCraftNow = canCraftNow;
   AE.resolveCraftToolTags = resolveCraftToolTags;
   AE.sanitizeCraftedItemSlot = sanitizeCraftedItemSlot;
+  AE.BUILD_MAX_STRUCTURES = BUILD_MAX_STRUCTURES;
+  AE.BUILD_ALLOWED_STYLES = BUILD_ALLOWED_STYLES;
+  AE.canBuildNow = canBuildNow;
+  AE.resolveBuildStructureSpec = resolveBuildStructureSpec;
+  AE.canPlaceStructureAt = canPlaceStructureAt;
   AE.formatItemName = formatItemName;
   AE.executeAction = executeAction;
   AE.updateSixGaugesAndExp = updateSixGaugesAndExp;
