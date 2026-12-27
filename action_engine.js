@@ -301,8 +301,11 @@
   const CRAFTED_TOOL_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '道具']);
   const CRAFTED_FOOD_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '食べられる']);
 
-  // 2-C AI建築＆デザインの受け皿用定数（非食料13種の CRAFT_MATERIAL_PROPS のみ使用）
+  // 2-C / Step C-1 AI建築＆段階建築用定数（非食料13種の CRAFT_MATERIAL_PROPS のみ使用）
   const BUILD_MAX_STRUCTURES = 20;
+  const BUILD_MAX_IN_PROGRESS = 2;
+  const BUILD_COMPLETE_MIN_MATERIALS = 3;
+  const BUILD_MAX_INVESTED_MATERIALS = 12;
   const BUILD_ALLOWED_STYLES = Object.freeze(['bed', 'shelter', 'hut', 'step', 'marker']);
   const BUILD_STYLE_DEFAULT_NAMES = Object.freeze({
     bed: 'ねどこ',
@@ -3405,9 +3408,19 @@
     return 'marker';
   }
 
-  function resolveBuildDurabilitySpec(materialIds) {
-    const mats = Array.isArray(materialIds) ? materialIds.filter(m => isBuildMaterialItem(m)) : [];
+  function resolveBuildDurabilitySpec(materialIds, isBuilt = true) {
+    const mats = Array.isArray(materialIds)
+      ? materialIds.filter(m => isBuildMaterialItem(m)).slice(0, BUILD_MAX_INVESTED_MATERIALS)
+      : [];
     const total = mats.length;
+    if (!isBuilt || total < BUILD_COMPLETE_MIN_MATERIALS) {
+      const baseEntry = STRUCTURE_DURABILITY_TABLE[1];
+      return {
+        durabilityTier: baseEntry.tier,
+        maxDurability: baseEntry.maxDurability,
+        durability: baseEntry.maxDurability
+      };
+    }
     let pts = 0;
     mats.forEach(mid => {
       const props = CRAFT_MATERIAL_PROPS[mid] || [];
@@ -3417,10 +3430,10 @@
     });
     if (new Set(mats).size >= 3) pts += 1;
     let tier = 1;
-    if (total >= 4 && pts >= 11) tier = 5;
-    else if (total >= 4 && pts >= 9) tier = 4;
-    else if (total >= 3 && pts >= 7) tier = 3;
-    else if (pts >= 5) tier = 2;
+    if ((total >= 10 && pts >= 22) || total >= BUILD_MAX_INVESTED_MATERIALS) tier = 5;
+    else if (total >= 8 && pts >= 17) tier = 4;
+    else if (total >= 6 && pts >= 12) tier = 3;
+    else if (total >= 4 && pts >= 7) tier = 2;
     const entry = STRUCTURE_DURABILITY_TABLE[tier] || STRUCTURE_DURABILITY_TABLE[1];
     return {
       durabilityTier: entry.tier,
@@ -3429,58 +3442,88 @@
     };
   }
 
-  function resolveBuildStructureSpec(materialIds, safeIntent = '', safeStyle = 'marker') {
-    const mats = Array.isArray(materialIds) ? materialIds : [];
+  function resolveBuildStructureSpec(materialIds, safeIntent = '', safeStyle = 'marker', prevStruct = null) {
+    const mats = Array.isArray(materialIds)
+      ? materialIds.filter(m => isBuildMaterialItem(m)).slice(0, BUILD_MAX_INVESTED_MATERIALS)
+      : [];
     const propCounts = { long: 0, cord: 0, hard: 0, soft: 0, cover: 0, mold: 0, float: 0, decor: 0, slick: 0, small: 0 };
     mats.forEach(mid => {
       const props = CRAFT_MATERIAL_PROPS[mid] || [];
       props.forEach(p => { propCounts[p] = (propCounts[p] || 0) + 1; });
     });
     const total = mats.length;
+    const isBuilt = total >= BUILD_COMPLETE_MIN_MATERIALS;
+    const buildState = isBuilt ? 'built' : 'building';
     const intent = String(safeIntent || '');
     const style = BUILD_ALLOWED_STYLES.includes(safeStyle) ? safeStyle : 'marker';
-
-    const canHut = (total >= 4 && propCounts.long >= 2 && (propCounts.cord + propCounts.hard + propCounts.cover + propCounts.mold) >= 1);
-    const canShelter = (total >= 3 && propCounts.long >= 1 && (propCounts.cord + propCounts.hard + propCounts.soft + propCounts.cover + propCounts.mold) >= 2);
-    const canBed = (total >= 2 && (propCounts.cord >= 1 || propCounts.long >= 1 || propCounts.cover >= 1));
-    const canStep = (total >= 2 && (propCounts.hard + propCounts.soft + propCounts.long + propCounts.mold) >= 2);
 
     const wantStep = (style === 'step') || /足場|あしば|段差|だんさ|登|のぼ|高|たか|階段|ステップ|step|stair/i.test(intent);
     const wantHut = (style === 'hut') || /小屋|こや|屋根|やね|hut|roof/i.test(intent);
     const wantShelter = (style === 'shelter') || /囲|かこ|風よけ|かぜよけ|shelter/i.test(intent);
     const wantBed = (style === 'bed') || /ねどこ|寝床|眠|ねむ|寝|ね|休|やす|bed|sleep/i.test(intent);
 
-    let structureType = 'marker';
-    if (wantStep) {
-      structureType = canStep ? 'step' : 'marker';
-    } else if (wantHut) {
-      if (canHut) structureType = 'hut';
-      else if (canShelter) structureType = 'shelter';
-      else if (canBed) structureType = 'bed';
-      else structureType = 'marker';
-    } else if (wantShelter) {
-      if (canShelter) structureType = 'shelter';
-      else if (canBed) structureType = 'bed';
-      else structureType = 'marker';
-    } else if (wantBed) {
-      structureType = canBed ? 'bed' : 'marker';
-    } else {
-      structureType = 'marker';
+    let plannedType = (prevStruct && BUILD_ALLOWED_STYLES.includes(prevStruct.plannedType))
+      ? prevStruct.plannedType
+      : '';
+    if (!plannedType) {
+      if (wantStep) plannedType = 'step';
+      else if (wantHut) plannedType = 'hut';
+      else if (wantShelter) plannedType = 'shelter';
+      else if (wantBed) plannedType = 'bed';
+      else plannedType = 'marker';
     }
 
-    const climbable = (structureType === 'step');
-    const sleepTier = (structureType === 'bed') ? 2
-      : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0));
+    const canHut = (total >= 7 && propCounts.long >= 2 && (propCounts.cover + propCounts.hard + propCounts.mold + propCounts.cord) >= 2);
+    const canShelter = (total >= 5 && propCounts.long >= 1 && (propCounts.cord + propCounts.hard + propCounts.soft + propCounts.cover + propCounts.mold) >= 2);
+    const canStep = (total >= BUILD_COMPLETE_MIN_MATERIALS && (propCounts.hard + propCounts.soft + propCounts.long + propCounts.mold) >= 2);
+
+    const prevBuilt = Boolean(prevStruct && prevStruct.buildState === 'built');
+    const prevType = (prevStruct && BUILD_ALLOWED_STYLES.includes(prevStruct.structureType)) ? prevStruct.structureType : '';
+
+    let structureType = plannedType;
+    if (isBuilt) {
+      const isSleepFamily = (plannedType === 'bed' || plannedType === 'shelter' || plannedType === 'hut');
+      if (isSleepFamily) {
+        if (canHut) structureType = 'hut';
+        else if (canShelter) structureType = 'shelter';
+        else structureType = 'bed';
+        // 降格なし保証（bed < shelter < hut）
+        const rankMap = { bed: 1, shelter: 2, hut: 3 };
+        if (prevBuilt && rankMap[prevType] && rankMap[prevType] > (rankMap[structureType] || 0)) {
+          structureType = prevType;
+        }
+      } else if (plannedType === 'step') {
+        if (prevBuilt && prevType === 'step') {
+          structureType = 'step';
+        } else {
+          structureType = canStep ? 'step' : 'marker';
+        }
+      } else {
+        structureType = 'marker';
+      }
+    }
+
+    const climbable = isBuilt && (structureType === 'step');
+    const sleepTier = isBuilt
+      ? (structureType === 'bed' ? 2 : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0)))
+      : 0;
     const finalStyle = structureType;
-    const durSpec = resolveBuildDurabilitySpec(mats);
+    const durSpec = resolveBuildDurabilitySpec(mats, isBuilt);
+    let durabilityTier = durSpec.durabilityTier;
+    if (prevBuilt && Number.isFinite(Number(prevStruct.durabilityTier))) {
+      durabilityTier = Math.max(Math.min(5, Math.floor(Number(prevStruct.durabilityTier))), durabilityTier);
+    }
+    const durEntry = STRUCTURE_DURABILITY_TABLE[durabilityTier] || STRUCTURE_DURABILITY_TABLE[1];
     return {
+      buildState,
+      plannedType,
       structureType,
       style: finalStyle,
       climbable,
       sleepTier,
-      durabilityTier: durSpec.durabilityTier,
-      maxDurability: durSpec.maxDurability,
-      durability: durSpec.durability
+      durabilityTier: isBuilt ? durEntry.tier : 1,
+      maxDurability: isBuilt ? durEntry.maxDurability : 20,
+      durability: isBuilt ? durEntry.maxDurability : 20
     };
   }
 
@@ -3522,7 +3565,7 @@
     if (belowBlk === B.STRUCTURE) {
       if (!isStepType) return false;
       const belowSt = (typeof VW.getStructureAt === 'function') ? VW.getStructureAt(ix, belowY, iz) : null;
-      if (!belowSt || !belowSt.climbable) return false;
+      if (!belowSt || belowSt.buildState !== 'built' || !belowSt.climbable) return false;
     }
     // 既存施設ON時は建物の入口正面1マスを塞がない
     if (isLegacyFacilitiesEnabled() && typeof VW.getActiveBuildings === 'function' && typeof VW.isAtBuildingEntrance === 'function') {
@@ -3567,26 +3610,74 @@
     return null;
   }
 
+  function countInProgressStructures() {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getStructures !== 'function') return 0;
+    return VW.getStructures().filter(s => s && s.buildState === 'building').length;
+  }
+
+  function isStructureUpgradeable(st) {
+    if (!st) return false;
+    if (st.buildState === 'building') return true;
+    return Number(st.durabilityTier || 1) < 5;
+  }
+
+  function findAdjacentUpgradeableStructures(pos = getRobotPos()) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos || typeof VW.findAdjacentStructures8 !== 'function') return [];
+    return VW.findAdjacentStructures8(pos.x, pos.y, pos.z)
+      .filter(isStructureUpgradeable)
+      .sort((a, b) => {
+        const ab = a.buildState === 'building' ? 0 : 1;
+        const bb = b.buildState === 'building' ? 0 : 1;
+        if (ab !== bb) return ab - bb;
+        return String(a.code || '').localeCompare(String(b.code || ''));
+      });
+  }
+
+  function formatStructureDisplayLabel(st, withCode = true) {
+    const VW = window.VoxelWorld;
+    if (!st) return 'めじるし';
+    const base = (VW && typeof VW.formatStructureLabel === 'function')
+      ? VW.formatStructureLabel(st, withCode)
+      : (withCode && st.code ? `[${st.code}]${st.name || 'めじるし'}` : (st.name || 'めじるし'));
+    return (st.buildState === 'building') ? `${base}(建設中)` : base;
+  }
+
   function canBuildInCurrentPlace() {
     if (!AE.state) return false;
     if (AE.state.inWater || AE.state.carriedChest) return false;
     if (Number(AE.state.sleepTurnsLeft) > 0) return false;
     const VW = window.VoxelWorld;
     if (!VW) return false;
-    const curCount = (typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
-    if (curCount >= BUILD_MAX_STRUCTURES) return false;
     const pos = getRobotPos();
     const insideBld = (typeof VW.getBuildingAt === 'function') ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     if (insideBld) return false;
     return true;
   }
 
-  function canBuildNow() {
+  function canStartNewBuildNow() {
     if (!canBuildInCurrentPlace()) return false;
-    if (countBuildMaterialsInBag() < 2) return false;
+    if (countBuildMaterialsInBag() < 1) return false;
+    const VW = window.VoxelWorld;
+    const curCount = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
+    if (curCount >= BUILD_MAX_STRUCTURES) return false;
+    if (countInProgressStructures() >= BUILD_MAX_IN_PROGRESS) return false;
     const pos = getRobotPos();
     const rotY = snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
-    return Boolean(findBuildPlacementCell(pos, null, rotY, true));
+    const allowStackStep = countBuildMaterialsInBag() >= BUILD_COMPLETE_MIN_MATERIALS;
+    return Boolean(findBuildPlacementCell(pos, null, rotY, allowStackStep));
+  }
+
+  function canUpgradeNearbyBuildNow() {
+    if (!canBuildInCurrentPlace()) return false;
+    if (countBuildMaterialsInBag() < 1) return false;
+    const pos = getRobotPos();
+    return findAdjacentUpgradeableStructures(pos).length > 0;
+  }
+
+  function canBuildNow() {
+    return canStartNewBuildNow() || canUpgradeNearbyBuildNow();
   }
 
   function recordStructureSpatialMemory(st, actionType = 'build') {
@@ -3597,7 +3688,8 @@
       kind: 'structure',
       id: st.id,
       code: st.code || '',
-      label: VW.formatStructureLabel(st, true),
+      buildState: st.buildState || 'built',
+      label: formatStructureDisplayLabel(st, true),
       x: st.x,
       y: st.y,
       z: st.z,
@@ -6996,7 +7088,18 @@
     // 自由建築（build）の提示：canBuildNow() が真のときのみ、ネタバレゼロで1枠提示
     if (canBuildNow()) {
       const top2Build = sets.slice(0, 2);
-      const buildTxt = '手持ちの素材で隣の空き地に建築してみる(build)';
+      const adjUpBuilds = findAdjacentUpgradeableStructures(pos);
+      const buildTxt = (adjUpBuilds.length > 0)
+        ? (() => {
+            const topUp = adjUpBuilds[0];
+            const upLbl = (VW && typeof VW.formatStructureLabel === 'function')
+              ? VW.formatStructureLabel(topUp, true)
+              : `[${topUp.code}]${topUp.name || 'めじるし'}`;
+            return topUp.buildState === 'building'
+              ? `${upLbl}に素材を足して建築を進める(build / target:${upLbl})`
+              : `${upLbl}に素材を足して丈夫にする(build / target:${upLbl})`;
+          })()
+        : '手持ちの素材で隣の空き地に建築を始める(build)';
       const hasBuildOpt = top2Build.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(build')));
       if (!hasBuildOpt && top2Build.length > 0) {
         let buildPlaced = false;
@@ -7108,6 +7211,7 @@
   function getSpatialPlacePriority(rec) {
     if (!rec) return 99;
     if (rec.kind === 'building') return 1;
+    if (rec.kind === 'structure' && rec.buildState === 'building') return 2;
     if (rec.kind === 'spring' || rec.kind === 'chest') return 2;
     return 3;
   }
@@ -7581,12 +7685,14 @@
       const dy = st.y - pos.y;
       const tRect = VW.getFootprintRect(st.x, st.z, 1);
       const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
-      const lbl = VW.formatStructureLabel(st, true);
+      const lbl = formatStructureDisplayLabel(st, true);
       const heightTag = dy <= -2 ? '(下の方)' : (dy >= 2 ? '(上の方)' : '');
 
       if (!AE.state.inWater && dist <= 1 && dy === 0) {
         visibleKeysSet.add(sKey);
-        if (st.sleepTier >= 2) {
+        if (st.buildState === 'building') {
+          reachable.push(`${relDir}:${lbl}`);
+        } else if (st.sleepTier >= 2) {
           reachable.push(`${relDir}:${lbl}(そばでsleep可)`);
         } else if (st.climbable) {
           const climbNote = (!AE.state.carriedChest && !VW.isSolid(st.x, st.y + 1, st.z)) ? '(よじ登り可)' : '';
@@ -7674,8 +7780,8 @@
         }
         if (VW.isStructureBlock && VW.isStructureBlock(tx, pos.y, tz)) {
           const stObj = VW.getStructureAt ? VW.getStructureAt(tx, pos.y, tz) : null;
-          const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
-          const climbTag = (stObj && stObj.climbable && !AE.state.carriedChest && !VW.isSolid(tx, pos.y + 1, tz)) ? '(よじ登り可)' : '';
+          const stLbl = stObj ? formatStructureDisplayLabel(stObj, true) : 'めじるし';
+          const climbTag = (stObj && stObj.buildState === 'built' && stObj.climbable && !AE.state.carriedChest && !VW.isSolid(tx, pos.y + 1, tz)) ? '(よじ登り可)' : '';
           adjLabels.push(`${rel}:${stLbl}${climbTag}`);
           return;
         }
@@ -14048,37 +14154,48 @@
       };
     }
 
-    // 16. build（2-C/Step B AI建築＆デザインの受け皿：非食料素材2〜4個で隣の空き地に建築物を設置・耐久Lv1〜5付与）
+    // 16. build（Step C-1 段階建築＆Lv1〜5バージョンアップ：非食料素材1〜4個で新規開始または隣接建築へ追加投入）
     if (action === 'build') {
       if (!canBuildInCurrentPlace()) {
         saveState();
-        const curStructs = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
-        const limitReached = curStructs >= BUILD_MAX_STRUCTURES;
         return {
           ok: false, motionHint: 'idle',
-          actionLabel: limitReached ? '🏗️ これ以上は建てられなかった' : '🏗️ ここでは建てられなかった',
-          physicalResult: limitReached
-            ? '島に建てられる数が上限に達していてこれ以上は建てられなかった'
-            : 'いまの場所や状態では建てられなかった'
+          actionLabel: '🏗️ ここでは建てられなかった',
+          physicalResult: 'いまの場所や状態では建築できなかった'
         };
       }
 
       const rawBuild = (cmd.build && typeof cmd.build === 'object') ? cmd.build : {};
+      const rawBuildTarget = String(rawBuild.target || '').trim();
+      const cmdTarget = (target && target !== 'なし' && target.toLowerCase() !== 'none') ? String(target).trim() : '';
       let rawMats = [];
-      if (Array.isArray(rawBuild.materials)) {
+      let explicitStructTarget = '';
+
+      if (Array.isArray(rawBuild.materials) && rawBuild.materials.length > 0) {
         rawMats = rawBuild.materials.map(x => String(x || '').trim()).filter(Boolean);
+        explicitStructTarget = (rawBuildTarget && rawBuildTarget !== 'なし' && rawBuildTarget.toLowerCase() !== 'none')
+          ? rawBuildTarget
+          : cmdTarget;
       } else if (typeof rawBuild.materials === 'string' && rawBuild.materials.trim()) {
         rawMats = rawBuild.materials.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
-      } else if (target && target !== 'なし' && target.toLowerCase() !== 'none') {
-        rawMats = target.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
+        explicitStructTarget = (rawBuildTarget && rawBuildTarget !== 'なし' && rawBuildTarget.toLowerCase() !== 'none')
+          ? rawBuildTarget
+          : cmdTarget;
+      } else if (cmdTarget) {
+        const matchedSt = (VW && typeof VW.findStructureByTarget === 'function') ? VW.findStructureByTarget(cmdTarget) : null;
+        if (matchedSt || /^\[?S\d+\]?/i.test(cmdTarget)) {
+          explicitStructTarget = cmdTarget;
+        } else {
+          rawMats = cmdTarget.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
+        }
       }
 
-      if (rawMats.length < 2 || rawMats.length > 4) {
+      if (rawMats.length < 1 || rawMats.length > 4) {
         saveState();
         return {
           ok: false, motionHint: 'idle',
-          actionLabel: '🏗️ 素材の数が合わず建てられなかった',
-          physicalResult: '素材の数が合わず建てられなかった'
+          actionLabel: '🏗️ 素材の数が合わず進められなかった',
+          physicalResult: '素材の数が合わず建築を進められなかった'
         };
       }
 
@@ -14089,8 +14206,8 @@
           saveState();
           return {
             ok: false, motionHint: 'idle',
-            actionLabel: '🏗️ その組み合わせでは建てられなかった',
-            physicalResult: '建築に使えないものが含まれていて建てられなかった'
+            actionLabel: '🏗️ その組み合わせでは進められなかった',
+            physicalResult: '建築に使えないものが含まれていて進められなかった'
           };
         }
         resolvedMaterials.push(mid);
@@ -14101,22 +14218,223 @@
         return {
           ok: false, motionHint: 'idle',
           actionLabel: '🏗️ 必要な素材が足りなかった',
-          physicalResult: '指定した素材が持ち物に足りず建てられなかった'
+          physicalResult: '指定した素材が持ち物に足りず進められなかった'
+        };
+      }
+
+      const hasExplicitDir = Boolean(
+        dir && dir.rel && dir.rel !== 'なし'
+        && (Math.sign(dir.dx || 0) !== 0 || Math.sign(dir.dz || 0) !== 0)
+      );
+
+      let upgradeTarget = null;
+      let startNewMode = false;
+
+      if (explicitStructTarget) {
+        const foundSt = (VW && typeof VW.findStructureByTarget === 'function')
+          ? VW.findStructureByTarget(explicitStructTarget)
+          : null;
+        const adjAll = (VW && typeof VW.findAdjacentStructures8 === 'function')
+          ? VW.findAdjacentStructures8(pos.x, pos.y, pos.z)
+          : [];
+        const isAdj = Boolean(foundSt && adjAll.some(s => s && s.id === foundSt.id));
+        if (!foundSt || !isAdj) {
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🏗️ 指定した建築物が近くになかった',
+            physicalResult: '指定した建築物が周囲にないため素材を足せなかった'
+          };
+        }
+        if (!isStructureUpgradeable(foundSt)) {
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🏗️ これ以上は丈夫にできなかった',
+            physicalResult: 'すでに十分に丈夫なためこれ以上は素材を足せなかった'
+          };
+        }
+        upgradeTarget = foundSt;
+      } else if (hasExplicitDir) {
+        const tx = Math.round(pos.x) + Math.sign(dir.dx || 0);
+        const ty = Math.round(pos.y);
+        const tz = Math.round(pos.z) + Math.sign(dir.dz || 0);
+        const cellStruct = (VW && typeof VW.getStructureAt === 'function') ? VW.getStructureAt(tx, ty, tz) : null;
+        if (cellStruct) {
+          if (!isStructureUpgradeable(cellStruct)) {
+            saveState();
+            return {
+              ok: false, motionHint: 'idle',
+              actionLabel: '🏗️ これ以上は丈夫にできなかった',
+              physicalResult: 'すでに十分に丈夫なためこれ以上は素材を足せなかった'
+            };
+          }
+          upgradeTarget = cellStruct;
+        } else {
+          startNewMode = true;
+        }
+      } else {
+        const adjUp = findAdjacentUpgradeableStructures(pos);
+        const hasNewIntent = Boolean(
+          rawBuild.name
+          || rawBuild.style
+          || (rawBuild.design && rawBuild.design.style)
+          || rawBuild.intent
+        );
+        if (canStartNewBuildNow() && (hasNewIntent || adjUp.length === 0)) {
+          startNewMode = true;
+        } else if (adjUp.length > 0) {
+          upgradeTarget = adjUp[0];
+        } else {
+          startNewMode = true;
+        }
+      }
+
+      const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
+
+      // --- 既存建築物への素材追加投入（建築を進める／Lv1完成／Lv2〜5強化・自動昇格） ---
+      if (upgradeTarget) {
+        const prevBuildState = upgradeTarget.buildState || 'built';
+        const prevType = upgradeTarget.structureType || 'marker';
+        const prevInvested = Array.isArray(upgradeTarget.investedMaterials)
+          ? upgradeTarget.investedMaterials.slice()
+          : (Array.isArray(upgradeTarget.materials) ? upgradeTarget.materials.slice() : []);
+        const nextInvested = prevInvested.concat(resolvedMaterials).slice(0, BUILD_MAX_INVESTED_MATERIALS);
+        const spec = resolveBuildStructureSpec(
+          nextInvested,
+          upgradeTarget.intent || '',
+          upgradeTarget.plannedType || upgradeTarget.structureType || 'marker',
+          upgradeTarget
+        );
+
+        resolvedMaterials.forEach(mid => removeBagItem(mid, 1));
+        const updatedStruct = (VW && typeof VW.updateStructure === 'function')
+          ? VW.updateStructure(upgradeTarget.id, {
+              buildState: spec.buildState,
+              plannedType: spec.plannedType,
+              structureType: spec.structureType,
+              materials: nextInvested.slice(),
+              investedMaterials: nextInvested.slice(),
+              design: {
+                style: spec.style,
+                color: (upgradeTarget.design && upgradeTarget.design.color) || sanitizeCraftColor('', nextInvested)
+              },
+              climbable: spec.climbable,
+              sleepTier: spec.sleepTier,
+              durabilityTier: spec.durabilityTier,
+              maxDurability: spec.maxDurability,
+              durability: spec.durability
+            })
+          : null;
+
+        if (!updatedStruct) {
+          resolvedMaterials.forEach(mid => addBagItem(mid, 1));
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🏗️ 建築を進められなかった',
+            physicalResult: '建築の更新ができず中止した'
+          };
+        }
+
+        const dxSt = updatedStruct.x - Math.round(pos.x);
+        const dzSt = updatedStruct.z - Math.round(pos.z);
+        if (typeof ROBOT !== 'undefined' && ROBOT && (dxSt !== 0 || dzSt !== 0)) {
+          ROBOT.rotY = snapRotTo8Dir(Math.atan2(dxSt, dzSt));
+        }
+
+        // Lv1完成時は (建設中) を外して空間記憶を上書き同期
+        recordStructureSpatialMemory(updatedStruct, 'build');
+        const stLbl = (VW && typeof VW.formatStructureLabel === 'function')
+          ? VW.formatStructureLabel(updatedStruct, true)
+          : `[${updatedStruct.code}]${updatedStruct.name}`;
+
+        let firstBuild = false;
+        let actionLabel = '';
+        let physicalResult = '';
+        let outcomeMemo = '';
+
+        if (prevBuildState === 'building' && updatedStruct.buildState === 'building') {
+          actionLabel = `🏗️ ${stLbl}の土台と柱を組み上げた`;
+          physicalResult = `${matNames}を加えて${stLbl}の土台と柱を組み上げた`;
+          outcomeMemo = `成功：${matNames}を加えて${stLbl}の土台と柱を組み上げた`;
+        } else if (prevBuildState === 'building' && updatedStruct.buildState === 'built') {
+          firstBuild = consumeFirstSuccessReaction('rule', 'build:complete');
+          actionLabel = `🏗️ ${stLbl}が完成した`;
+          physicalResult = `${matNames}を加えて${stLbl}が完成した`;
+          outcomeMemo = `成功：${matNames}を加えて${stLbl}が完成した`;
+        } else {
+          const promoted = prevType !== updatedStruct.structureType;
+          if (promoted && updatedStruct.structureType === 'shelter') {
+            actionLabel = `🏗️ 囲いができて${stLbl}がさらに丈夫になった`;
+            physicalResult = `${matNames}を加えて囲いができ、${stLbl}がさらに丈夫になった`;
+            outcomeMemo = `成功：${matNames}で${stLbl}に囲いをつけた`;
+          } else if (promoted && updatedStruct.structureType === 'hut') {
+            actionLabel = `🏗️ 屋根がついて${stLbl}がさらに丈夫になった`;
+            physicalResult = `${matNames}を加えて屋根がつき、${stLbl}がさらに丈夫になった`;
+            outcomeMemo = `成功：${matNames}で${stLbl}に屋根をつけた`;
+          } else if (promoted && updatedStruct.structureType === 'step') {
+            actionLabel = `🏗️ 登れる足場として${stLbl}が仕上がった`;
+            physicalResult = `${matNames}を加えて登れる足場として${stLbl}が仕上がった`;
+            outcomeMemo = `成功：${matNames}で${stLbl}を登れる足場に仕上げた`;
+          } else {
+            actionLabel = `🏗️ ${stLbl}をさらに丈夫にした`;
+            physicalResult = `${matNames}を加えて${stLbl}をさらに丈夫にした`;
+            outcomeMemo = `成功：${matNames}で${stLbl}をさらに丈夫にした`;
+          }
+        }
+
+        saveState();
+        return {
+          ok: true,
+          motionHint: firstBuild ? 'joy' : 'place',
+          firstSuccessReaction: firstBuild,
+          buildActionKind: prevBuildState === 'building' && updatedStruct.buildState === 'built' ? 'complete' : (updatedStruct.buildState === 'building' ? 'progress' : 'upgrade'),
+          builtStructureId: updatedStruct.id,
+          builtStructureCode: updatedStruct.code,
+          builtStructureName: updatedStruct.name,
+          builtStructureType: updatedStruct.structureType,
+          builtBuildState: updatedStruct.buildState,
+          builtSleepTier: updatedStruct.sleepTier,
+          builtClimbable: updatedStruct.climbable,
+          builtDurabilityTier: updatedStruct.durabilityTier,
+          actionLabel,
+          physicalResult,
+          outcomeMemo
+        };
+      }
+
+      // --- 新規建築開始（仮置き〜一括Lv1完成） ---
+      const curStructs = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
+      if (curStructs >= BUILD_MAX_STRUCTURES) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🏗️ これ以上は新しく建てられなかった',
+          physicalResult: '島に建てられる数が上限に達していて新しく建てられなかった'
+        };
+      }
+      if (countInProgressStructures() >= BUILD_MAX_IN_PROGRESS) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🏗️ 作りかけが多くて新しく始められなかった',
+          physicalResult: '建設中の場所がいくつもあるため新しく始められなかった'
         };
       }
 
       const rawDesign = (rawBuild.design && typeof rawBuild.design === 'object') ? rawBuild.design : {};
       const safeIntent = sanitizeCraftText(rawBuild.intent, 24, '');
       const safeStyle = sanitizeBuildStyle(rawBuild.style ?? rawDesign.style, safeIntent);
-      const spec = resolveBuildStructureSpec(resolvedMaterials, safeIntent, safeStyle);
-      const defaultName = BUILD_STYLE_DEFAULT_NAMES[spec.structureType] || 'めじるし';
+      const spec = resolveBuildStructureSpec(resolvedMaterials, safeIntent, safeStyle, null);
+      const defaultName = BUILD_STYLE_DEFAULT_NAMES[spec.plannedType] || BUILD_STYLE_DEFAULT_NAMES[spec.structureType] || 'めじるし';
       const safeName = sanitizeCraftText(rawBuild.name, 16, defaultName);
       const safeColor = sanitizeCraftColor(rawBuild.color ?? rawDesign.color, resolvedMaterials);
 
       const placement = findBuildPlacementCell(pos, dir, baseRotY, spec.climbable);
       if (!placement) {
         saveState();
-        const dirWord = (dir && dir.rel && dir.rel !== 'なし') ? `${dir.rel}には` : 'まわりに';
+        const dirWord = hasExplicitDir ? `${dir.rel}には` : 'まわりに';
         return {
           ok: false, motionHint: 'idle',
           actionLabel: `🏗️ ${dirWord}建てられる空き地がなかった`,
@@ -14132,8 +14450,11 @@
         code: `S${seq}`,
         name: safeName,
         intent: safeIntent,
+        buildState: spec.buildState,
+        plannedType: spec.plannedType,
         structureType: spec.structureType,
         materials: resolvedMaterials.slice(),
+        investedMaterials: resolvedMaterials.slice(),
         design: { style: spec.style, color: safeColor },
         x: placement.x,
         y: placement.y,
@@ -14163,26 +14484,45 @@
         ROBOT.rotY = snapRotTo8Dir(placement.rot);
       }
       recordStructureSpatialMemory(addedStruct, 'build');
-      const firstBuild = consumeFirstSuccessReaction('rule', 'build:free');
-      const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
+      const firstBuild = consumeFirstSuccessReaction('rule', addedStruct.buildState === 'built' ? 'build:complete' : 'build:free');
       const stLbl = (VW && typeof VW.formatStructureLabel === 'function')
         ? VW.formatStructureLabel(addedStruct, true)
         : `[${addedStruct.code}]${addedStruct.name}`;
+
+      let actionLabel = '';
+      let physicalResult = '';
+      let outcomeMemo = '';
+      if (addedStruct.buildState === 'built') {
+        actionLabel = `🏗️ ${placement.rel}に${stLbl}が完成した`;
+        physicalResult = `${matNames}を使って${placement.rel}に「${addedStruct.name}」が完成した`;
+        outcomeMemo = `成功：${matNames}で${stLbl}が完成した`;
+      } else if (addedStruct.investedMaterials.length >= 2) {
+        actionLabel = `🏗️ ${placement.rel}に${stLbl}の土台と柱を組み上げた`;
+        physicalResult = `${matNames}を使って${placement.rel}に「${addedStruct.name}」の土台と柱を組み上げた`;
+        outcomeMemo = `成功：${matNames}で${stLbl}の土台と柱を組み上げた`;
+      } else {
+        actionLabel = `🏗️ ${placement.rel}に杭とロープ枠で${stLbl}の場所を決めた`;
+        physicalResult = `${matNames}を使って${placement.rel}に杭とロープ枠で「${addedStruct.name}」の場所を決めた`;
+        outcomeMemo = `成功：${matNames}で${stLbl}の建設を始めた`;
+      }
+
       saveState();
       return {
         ok: true,
         motionHint: firstBuild ? 'joy' : 'place',
         firstSuccessReaction: firstBuild,
+        buildActionKind: addedStruct.buildState === 'built' ? 'complete' : 'start',
         builtStructureId: addedStruct.id,
         builtStructureCode: addedStruct.code,
         builtStructureName: addedStruct.name,
         builtStructureType: addedStruct.structureType,
+        builtBuildState: addedStruct.buildState,
         builtSleepTier: addedStruct.sleepTier,
         builtClimbable: addedStruct.climbable,
         builtDurabilityTier: addedStruct.durabilityTier,
-        actionLabel: `🏗️ ${placement.rel}に${stLbl}を建てた`,
-        physicalResult: `${matNames}を使って${placement.rel}に「${addedStruct.name}」を建てた`,
-        outcomeMemo: `成功：${matNames}で${stLbl}を建てた`
+        actionLabel,
+        physicalResult,
+        outcomeMemo
       };
     }
 
@@ -14781,13 +15121,25 @@
     // 16. build（単一関数 canBuildNow で露出・選択肢・監査・実行を一致させる）
     const buildReady = canBuildNow();
     const buildMatCount = countBuildMaterialsInBag();
+    const buildCanStart = canStartNewBuildNow();
+    const buildCanUpgrade = canUpgradeNearbyBuildNow();
+    const curStructCount = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().length : 0;
+    const inProgCount = countInProgressStructures();
     res.build = {
       canRun: buildReady,
       detail: buildReady
-        ? `素材${buildMatCount}個で建築可`
+        ? (buildCanUpgrade && buildCanStart
+          ? `素材${buildMatCount}個で新規建築・追加投入可`
+          : (buildCanUpgrade ? `素材${buildMatCount}個で隣接建築へ追加投入可` : `素材${buildMatCount}個で新規建築可`))
         : (!canBuildInCurrentPlace()
-          ? '現在の場所・状態または上限到達のため不可'
-          : (buildMatCount < 2 ? `素材不足(${buildMatCount}/2個)` : '隣に建てられる空き地なし')),
+          ? '現在の場所・状態では不可'
+          : (buildMatCount < 1
+            ? '建築用素材なし(0/1個)'
+            : (curStructCount >= BUILD_MAX_STRUCTURES
+              ? '総数上限到達・隣に強化対象なし'
+              : (inProgCount >= BUILD_MAX_IN_PROGRESS
+                ? '未完成上限到達・隣に強化対象なし'
+                : '隣に空き地や強化対象なし')))),
       important: false
     };
 
@@ -15094,9 +15446,14 @@
   AE.resolveCraftRecoveryTier = resolveCraftRecoveryTier;
   AE.sanitizeCraftedItemSlot = sanitizeCraftedItemSlot;
   AE.BUILD_MAX_STRUCTURES = BUILD_MAX_STRUCTURES;
+  AE.BUILD_MAX_IN_PROGRESS = BUILD_MAX_IN_PROGRESS;
+  AE.BUILD_COMPLETE_MIN_MATERIALS = BUILD_COMPLETE_MIN_MATERIALS;
+  AE.BUILD_MAX_INVESTED_MATERIALS = BUILD_MAX_INVESTED_MATERIALS;
   AE.BUILD_ALLOWED_STYLES = BUILD_ALLOWED_STYLES;
   AE.STRUCTURE_DURABILITY_TABLE = STRUCTURE_DURABILITY_TABLE;
   AE.resolveBuildDurabilitySpec = resolveBuildDurabilitySpec;
+  AE.canStartNewBuildNow = canStartNewBuildNow;
+  AE.canUpgradeNearbyBuildNow = canUpgradeNearbyBuildNow;
   AE.canBuildNow = canBuildNow;
   AE.resolveBuildStructureSpec = resolveBuildStructureSpec;
   AE.canPlaceStructureAt = canPlaceStructureAt;

@@ -2096,57 +2096,256 @@ function buildAiStructures() {
   const list = VW.getStructures();
   if (!Array.isArray(list) || list.length === 0) return;
 
+  const MAT_COLORS = {
+    branch: '#8b5a2b',
+    wood: '#a16207',
+    driftwood: '#b45309',
+    fiber: '#e7e5e4',
+    grass: '#4ade80',
+    large_leaf: '#16a34a',
+    stone: '#94a3b8',
+    gem: '#e879f9',
+    soil: '#92400e',
+    clay: '#a8a29e',
+    flower: '#f472b6',
+    oil: '#f59e0b',
+    seed: '#854d0e'
+  };
+
+  function addStakeRopeFrame(group) {
+    const stakeMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+    const ropeYellowMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+    const ropeWhiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+    const flagMat = new THREE.MeshLambertMaterial({ color: 0xf59e0b });
+    const corners = [
+      [-0.082, -0.082],
+      [0.082, -0.082],
+      [-0.082, 0.082],
+      [0.082, 0.082]
+    ];
+    corners.forEach(([cx, cz]) => {
+      const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.010, 0.064, 6), stakeMat);
+      stake.position.set(cx, 0.032, cz);
+      group.add(stake);
+    });
+    const rFront = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.008, 0.008), ropeYellowMat);
+    rFront.position.set(0, 0.048, 0.082);
+    const rBack = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.008, 0.008), ropeWhiteMat);
+    rBack.position.set(0, 0.048, -0.082);
+    const rLeft = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.168), ropeWhiteMat);
+    rLeft.position.set(-0.082, 0.048, 0);
+    const rRight = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.168), ropeYellowMat);
+    rRight.position.set(0.082, 0.048, 0);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.006, 0.105, 6), stakeMat);
+    pole.position.set(0.082, 0.0525, 0.082);
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.026, 0.006), flagMat);
+    flag.position.set(0.060, 0.092, 0.082);
+    group.add(rFront, rBack, rLeft, rRight, pole, flag);
+  }
+
   list.forEach(st => {
     if (!st) return;
     const wx = VW.voxelToWorldX(st.x);
     const wy = VW.voxelToWorldY(st.y);
     const wz = VW.voxelToWorldZ(st.z);
     const style = (st.design && st.design.style) || st.structureType || 'marker';
+    const plannedType = st.plannedType || style;
+    const buildState = st.buildState === 'building' ? 'building' : 'built';
+    const invested = Array.isArray(st.investedMaterials) && st.investedMaterials.length > 0
+      ? st.investedMaterials
+      : (Array.isArray(st.materials) ? st.materials : []);
+    const lv = Math.max(1, Math.min(5, Math.floor(Number(st.durabilityTier) || 1)));
+
     const rawColor = (st.design && st.design.color) || '#8b5a2b';
     const mainColor = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#8b5a2b';
+    const matColor1 = (invested[0] && MAT_COLORS[invested[0]]) ? MAT_COLORS[invested[0]] : mainColor;
+    const matColor2 = (invested[1] && MAT_COLORS[invested[1]]) ? MAT_COLORS[invested[1]] : mainColor;
+    const hasStone = invested.includes('stone');
+    const hasClay = invested.includes('clay');
+    const hasLeaf = invested.includes('large_leaf') || invested.includes('grass');
+    const baseStoneColor = hasStone ? '#94a3b8' : (hasClay ? '#a8a29e' : '#64748b');
+    const roofColor = invested.includes('large_leaf')
+      ? '#16a34a'
+      : (invested.includes('grass') ? '#4ade80' : '#78350f');
 
     const g = new THREE.Group();
     g.position.set(wx, wy, wz);
     const mainMat = new THREE.MeshLambertMaterial({ color: mainColor });
+    const primaryMat = new THREE.MeshLambertMaterial({ color: matColor1 });
+    const secondaryMat = new THREE.MeshLambertMaterial({ color: matColor2 });
     const frameMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+    const stoneMat = new THREE.MeshLambertMaterial({ color: baseStoneColor });
+    const roofMat = new THREE.MeshLambertMaterial({ color: roofColor });
 
+    // --- 未完成（建設中）：杭とロープ枠＋旗＋素材カラーの段階組み上げ ---
+    if (buildState === 'building') {
+      addStakeRopeFrame(g);
+      if (invested.length <= 1) {
+        // 段階0（累計1個・仮置き）：中央に最初の素材カラーの資材塊
+        const pile1 = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.028, 0.056), primaryMat);
+        pile1.position.set(-0.012, 0.014, 0.008);
+        const pile2 = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.022, 0.044), primaryMat);
+        pile2.position.set(0.026, 0.011, -0.016);
+        g.add(pile1, pile2);
+      } else {
+        // 段階1（累計2個・建築中）：ロープ枠の中に実体カラーの土台と柱が立つ
+        const baseH = plannedType === 'step' ? 0.045 : 0.024;
+        const baseMesh = new THREE.Mesh(new THREE.BoxGeometry(0.140, baseH, 0.140), primaryMat);
+        baseMesh.position.y = baseH / 2;
+        g.add(baseMesh);
+        if (plannedType === 'marker') {
+          const corePost = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 0.115, 8), secondaryMat);
+          corePost.position.y = baseH + 0.0575;
+          g.add(corePost);
+        } else {
+          const postH = plannedType === 'bed' ? 0.065 : (plannedType === 'step' ? 0.095 : 0.110);
+          const postW = plannedType === 'step' ? 0.026 : 0.018;
+          [[-0.054, -0.054], [0.054, -0.054], [-0.054, 0.054], [0.054, 0.054]].forEach(([px, pz]) => {
+            const p = new THREE.Mesh(new THREE.BoxGeometry(postW, postH, postW), secondaryMat);
+            p.position.set(px, baseH + postH / 2, pz);
+            g.add(p);
+          });
+        }
+      }
+      aiStructuresGroup.add(g);
+      return;
+    }
+
+    // --- 完成済み（Lv1〜Lv5）：ロープが外れ、強化段階に応じてパーツが増える ---
     if (style === 'bed') {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.16), frameMat);
-      base.position.y = 0.02;
-      const matMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.035, 0.14), mainMat);
-      matMesh.position.y = 0.055;
-      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 0.04), new THREE.MeshLambertMaterial({ color: 0xf8fafc }));
-      pillow.position.set(0, 0.08, -0.04);
+      const baseY = lv >= 4 ? 0.022 : 0;
+      if (lv >= 4) {
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.190, 0.022, 0.175), stoneMat);
+        plinth.position.y = 0.011;
+        g.add(plinth);
+      }
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.036, 0.155), frameMat);
+      base.position.y = baseY + 0.018;
+      const matMesh = new THREE.Mesh(new THREE.BoxGeometry(0.155, lv >= 2 ? 0.042 : 0.030, 0.135), mainMat);
+      matMesh.position.y = baseY + (lv >= 2 ? 0.055 : 0.049);
+      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.028, 0.038), new THREE.MeshLambertMaterial({ color: 0xf8fafc }));
+      pillow.position.set(0, baseY + 0.082, -0.042);
       g.add(base, matMesh, pillow);
+      if (lv >= 2) {
+        const headBoard = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.055, 0.018), secondaryMat);
+        headBoard.position.set(0, baseY + 0.062, -0.072);
+        g.add(headBoard);
+      }
+      if (lv >= 3) {
+        [[-0.078, -0.068], [0.078, -0.068], [-0.078, 0.068], [0.078, 0.068]].forEach(([px, pz]) => {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.016, lv >= 5 ? 0.125 : 0.085, 0.016), frameMat);
+          post.position.set(px, baseY + (lv >= 5 ? 0.0625 : 0.0425), pz);
+          g.add(post);
+        });
+      }
+      if (lv >= 5) {
+        const canopy = new THREE.Mesh(new THREE.BoxGeometry(0.176, 0.016, 0.156), hasLeaf ? roofMat : secondaryMat);
+        canopy.position.y = baseY + 0.130;
+        g.add(canopy);
+      }
     } else if (style === 'shelter') {
-      const floor = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.025, 0.18), frameMat);
-      floor.position.y = 0.0125;
-      const wallBack = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.025), mainMat);
-      wallBack.position.set(0, 0.085, -0.0775);
-      const wallL = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.16), mainMat);
-      wallL.position.set(-0.0775, 0.085, 0);
-      const wallR = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.16), mainMat);
-      wallR.position.set(0.0775, 0.085, 0);
+      const baseY = lv >= 4 ? 0.022 : 0;
+      if (lv >= 4) {
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.022, 0.194), stoneMat);
+        plinth.position.y = 0.011;
+        g.add(plinth);
+      }
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(0.180, 0.024, 0.180), frameMat);
+      floor.position.y = baseY + 0.012;
+      const wallH = lv >= 3 ? 0.138 : 0.118;
+      const wallBack = new THREE.Mesh(new THREE.BoxGeometry(0.180, wallH, 0.024), mainMat);
+      wallBack.position.set(0, baseY + 0.024 + wallH / 2, -0.078);
+      const wallL = new THREE.Mesh(new THREE.BoxGeometry(0.024, wallH, 0.160), lv >= 2 ? secondaryMat : mainMat);
+      wallL.position.set(-0.078, baseY + 0.024 + wallH / 2, 0);
+      const wallR = new THREE.Mesh(new THREE.BoxGeometry(0.024, wallH, 0.160), lv >= 2 ? secondaryMat : mainMat);
+      wallR.position.set(0.078, baseY + 0.024 + wallH / 2, 0);
       g.add(floor, wallBack, wallL, wallR);
+      if (lv >= 3) {
+        const leanRoof = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.020, 0.190), roofMat);
+        leanRoof.position.set(0, baseY + 0.024 + wallH + 0.008, -0.004);
+        leanRoof.rotation.x = 0.08;
+        g.add(leanRoof);
+      }
+      if (lv >= 5) {
+        [[-0.082, -0.082], [0.082, -0.082], [-0.082, 0.076], [0.082, 0.076]].forEach(([px, pz]) => {
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(0.020, wallH + 0.024, 0.020), frameMat);
+          beam.position.set(px, baseY + (wallH + 0.024) / 2, pz);
+          g.add(beam);
+        });
+      }
     } else if (style === 'hut') {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.12, 0.17), mainMat);
-      body.position.y = 0.06;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.09, 4), frameMat);
+      const baseY = lv >= 4 ? 0.024 : 0;
+      if (lv >= 4) {
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.194, 0.024, 0.194), stoneMat);
+        plinth.position.y = 0.012;
+        g.add(plinth);
+      }
+      const bodyH = lv >= 4 ? 0.112 : 0.120;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.168, bodyH, 0.168), mainMat);
+      body.position.y = baseY + bodyH / 2;
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.072, 0.010), frameMat);
+      door.position.set(0, baseY + 0.036, 0.084);
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(0.148, 0.082, 4), roofMat);
       roof.rotation.y = Math.PI / 4;
-      roof.position.y = 0.165;
-      g.add(body, roof);
+      roof.position.y = baseY + bodyH + 0.041;
+      g.add(body, door, roof);
+      if (lv >= 3) {
+        [[-0.080, -0.080], [0.080, -0.080], [-0.080, 0.080], [0.080, 0.080]].forEach(([px, pz]) => {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.020, bodyH, 0.020), secondaryMat);
+          pillar.position.set(px, baseY + bodyH / 2, pz);
+          g.add(pillar);
+        });
+      }
+      if (lv >= 5) {
+        const topRoof = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.042, 4), frameMat);
+        topRoof.rotation.y = Math.PI / 4;
+        topRoof.position.y = baseY + bodyH + 0.082;
+        g.add(topRoof);
+      }
     } else if (style === 'step') {
-      const block = new THREE.Mesh(new THREE.BoxGeometry(0.195, 0.18, 0.195), mainMat);
-      block.position.y = 0.09;
-      const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.025, 0.20), frameMat);
-      topTrim.position.y = 0.1875;
-      g.add(block, topTrim);
+      if (lv >= 4) {
+        const lower = new THREE.Mesh(new THREE.BoxGeometry(0.196, 0.068, 0.196), stoneMat);
+        lower.position.y = 0.034;
+        const upper = new THREE.Mesh(new THREE.BoxGeometry(0.192, 0.108, 0.192), mainMat);
+        upper.position.y = 0.068 + 0.054;
+        g.add(lower, upper);
+      } else {
+        const block = new THREE.Mesh(new THREE.BoxGeometry(lv >= 2 ? 0.194 : 0.180, 0.176, lv >= 2 ? 0.194 : 0.180), mainMat);
+        block.position.y = 0.088;
+        g.add(block);
+      }
+      const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.200, lv >= 3 ? 0.028 : 0.020, 0.200), lv >= 3 ? secondaryMat : frameMat);
+      topTrim.position.y = 0.186;
+      g.add(topTrim);
+      if (lv >= 2) {
+        const band = new THREE.Mesh(new THREE.BoxGeometry(0.198, 0.020, 0.198), frameMat);
+        band.position.y = 0.095;
+        g.add(band);
+      }
+      if (lv >= 5) {
+        [[-0.088, -0.088], [0.088, -0.088], [-0.088, 0.088], [0.088, 0.088]].forEach(([px, pz]) => {
+          const corner = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.180, 0.024), frameMat);
+          corner.position.set(px, 0.090, pz);
+          g.add(corner);
+        });
+      }
     } else {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.14, 8), frameMat);
-      post.position.y = 0.07;
-      const topMark = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.09), mainMat);
-      topMark.position.y = 0.15;
+      if (lv >= 2) {
+        const ped = new THREE.Mesh(new THREE.BoxGeometry(0.120, lv >= 4 ? 0.040 : 0.024, 0.120), lv >= 4 ? stoneMat : secondaryMat);
+        ped.position.y = lv >= 4 ? 0.020 : 0.012;
+        g.add(ped);
+      }
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(lv >= 3 ? 0.024 : 0.018, lv >= 3 ? 0.030 : 0.024, 0.140, 8), frameMat);
+      post.position.y = 0.070;
+      const topMark = new THREE.Mesh(new THREE.BoxGeometry(lv >= 3 ? 0.105 : 0.085, 0.058, lv >= 3 ? 0.105 : 0.085), mainMat);
+      topMark.position.y = 0.148;
       g.add(post, topMark);
+      if (lv >= 5) {
+        const crown = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.044, 4), secondaryMat);
+        crown.rotation.y = Math.PI / 4;
+        crown.position.y = 0.196;
+        g.add(crown);
+      }
     }
 
     aiStructuresGroup.add(g);

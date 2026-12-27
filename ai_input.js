@@ -321,7 +321,7 @@
     }
 
     if (ctx.canBuildNow) {
-      list.push('build(手持ちの素材で隣の空き地に建築する)');
+      list.push('build(手持ちの素材で隣の空き地に建築を始める・隣の建築に素材を足す)');
     }
 
     return list;
@@ -431,7 +431,7 @@
       ? ' ※action:"craft"時のみ追加: "craft":{"materials":["素材1","素材2"],"name":"名前","intent":"ねらい","shape":"pole/rod/hammer/shovel/blade/scoop/tool/food","color":"色"}'
       : '';
     const buildJsonHint = ctx.canBuildNow
-      ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1","素材2"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"}'
+      ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"} ※既存建築へ足す時はtargetに番号を指定'
       : '';
     rules.push(
       `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}${buildJsonHint}`
@@ -989,13 +989,18 @@
       materials = rawBuild.materials.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean).slice(0, 6);
     }
     const rawDesign = (rawBuild.design && typeof rawBuild.design === 'object') ? rawBuild.design : {};
-    return {
+    const out = {
       materials,
       name: String(rawBuild.name || '').trim().slice(0, 24),
       intent: String(rawBuild.intent || '').trim().slice(0, 32),
       style: String(rawBuild.style ?? rawDesign.style ?? '').trim().slice(0, 20),
       color: String(rawBuild.color ?? rawDesign.color ?? '').trim().slice(0, 20)
     };
+    const bTarget = String(rawBuild.target || '').trim().slice(0, 32);
+    if (bTarget && bTarget !== 'なし' && bTarget.toLowerCase() !== 'none') {
+      out.target = bTarget;
+    }
+    return out;
   }
 
   function normalizeDecision(raw) {
