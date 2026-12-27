@@ -14148,6 +14148,11 @@
         craftedKind: craftKind,
         craftedRecoveryTier: isFoodCraft ? craftedSlot.recoveryTier : 0,
         craftedToolTags: toolTags.slice(),
+        craftedRecord: Object.assign({}, craftedSlot, {
+          materials: resolvedMaterials.slice(),
+          toolTags: toolTags.slice(),
+          design: Object.assign({}, craftedSlot.design || {})
+        }),
         actionLabel: `${isFoodCraft ? '🍱' : '🛠️'} ${craftedSlot.name}を作った`,
         physicalResult: `${matNames}を組み合わせて「${craftedSlot.name}」を作った`,
         outcomeMemo: `成功：${matNames}から「${craftedSlot.name}」を作った`
@@ -14398,6 +14403,11 @@
           builtSleepTier: updatedStruct.sleepTier,
           builtClimbable: updatedStruct.climbable,
           builtDurabilityTier: updatedStruct.durabilityTier,
+          builtStructure: Object.assign({}, updatedStruct, {
+            materials: Array.isArray(updatedStruct.materials) ? updatedStruct.materials.slice() : [],
+            investedMaterials: Array.isArray(updatedStruct.investedMaterials) ? updatedStruct.investedMaterials.slice() : [],
+            design: Object.assign({}, updatedStruct.design || {})
+          }),
           actionLabel,
           physicalResult,
           outcomeMemo
@@ -14520,6 +14530,11 @@
         builtSleepTier: addedStruct.sleepTier,
         builtClimbable: addedStruct.climbable,
         builtDurabilityTier: addedStruct.durabilityTier,
+        builtStructure: Object.assign({}, addedStruct, {
+          materials: Array.isArray(addedStruct.materials) ? addedStruct.materials.slice() : [],
+          investedMaterials: Array.isArray(addedStruct.investedMaterials) ? addedStruct.investedMaterials.slice() : [],
+          design: Object.assign({}, addedStruct.design || {})
+        }),
         actionLabel,
         physicalResult,
         outcomeMemo
