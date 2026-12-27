@@ -931,18 +931,20 @@ const CRAFT_SHAPE_ICON_MAP = {
   shovel: '⛏️',
   blade: '🔪',
   scoop: '🥅',
-  tool: '🛠️'
+  tool: '🛠️',
+  food: '🍱'
 };
 
 function resolveBagSlotDisplayInfo(entry) {
   if (!entry || !entry.id) return null;
   if (entry.isCrafted) {
-    const shape = (entry.design && entry.design.shape) ? String(entry.design.shape) : 'tool';
+    const craftKind = (entry.craftKind === 'food') ? 'food' : 'tool';
+    const shape = (entry.design && entry.design.shape) ? String(entry.design.shape) : (craftKind === 'food' ? 'food' : 'tool');
     const rawColor = (entry.design && entry.design.color) ? String(entry.design.color) : '';
     const accentColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#8b5a2b';
     return {
-      icon: CRAFT_SHAPE_ICON_MAP[shape] || '🛠️',
-      label: String(entry.name || '手作り道具'),
+      icon: craftKind === 'food' ? '🍱' : (CRAFT_SHAPE_ICON_MAP[shape] || '🛠️'),
+      label: String(entry.name || (craftKind === 'food' ? '手作り料理' : '手作り道具')),
       accentColor
     };
   }
@@ -956,13 +958,25 @@ function cloneBagSlotForUI(entry) {
   const out = { id: String(entry.id), count: entry.isCrafted ? 1 : cnt };
   if (entry.isCrafted) {
     out.isCrafted = true;
+    out.craftKind = (entry.craftKind === 'food') ? 'food' : 'tool';
     if (entry.name) out.name = String(entry.name);
     if (entry.intent) out.intent = String(entry.intent);
     if (Array.isArray(entry.toolTags)) out.toolTags = entry.toolTags.slice();
     if (Array.isArray(entry.materials)) out.materials = entry.materials.slice();
+    if (out.craftKind === 'food') {
+      if (Number.isFinite(Number(entry.recoveryTier))) {
+        out.recoveryTier = Math.max(1, Math.min(5, Math.floor(Number(entry.recoveryTier))));
+      }
+      if (Number.isFinite(Number(entry.obtainedDay))) {
+        out.obtainedDay = Math.max(1, Math.floor(Number(entry.obtainedDay)));
+      }
+    }
+    if (Number.isFinite(Number(entry.craftedDay))) {
+      out.craftedDay = Math.max(1, Math.floor(Number(entry.craftedDay)));
+    }
     if (entry.design && typeof entry.design === 'object') {
       out.design = {
-        shape: String(entry.design.shape || 'tool'),
+        shape: out.craftKind === 'food' ? 'food' : String(entry.design.shape || 'tool'),
         color: String(entry.design.color || '#8b5a2b')
       };
     }

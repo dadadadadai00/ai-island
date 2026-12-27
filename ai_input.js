@@ -174,7 +174,7 @@
       }
       const VW = window.VoxelWorld;
       if (VW && Array.isArray(VW.items) && isFullFood) {
-        if (VW.items.some(it => it && it.count > 0 && isFullFood(it.id))) return true;
+        if (VW.items.some(it => it && it.count > 0 && isFullFood(it))) return true;
       }
       return false;
     })();
@@ -317,7 +317,7 @@
     }
 
     if (ctx.canCraftNow) {
-      list.push('craft(手持ちの素材を2〜3個組み合わせて道具を作る)');
+      list.push('craft(手持ちの素材を2〜3個組み合わせて道具や食べ物を作る)');
     }
 
     if (ctx.canBuildNow) {
@@ -428,7 +428,7 @@
     rules.push(thoughtRule);
 
     const craftJsonHint = ctx.canCraftNow
-      ? ' ※action:"craft"時のみ追加: "craft":{"materials":["素材1","素材2"],"name":"道具名","intent":"ねらい","shape":"pole/rod/hammer/shovel/blade/scoop/tool","color":"色"}'
+      ? ' ※action:"craft"時のみ追加: "craft":{"materials":["素材1","素材2"],"name":"名前","intent":"ねらい","shape":"pole/rod/hammer/shovel/blade/scoop/tool/food","color":"色"}'
       : '';
     const buildJsonHint = ctx.canBuildNow
       ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1","素材2"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"}'

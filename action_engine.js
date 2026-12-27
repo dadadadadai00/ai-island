@@ -9,6 +9,16 @@
 (function initActionEngine() {
   const AE = window.ActionEngine = window.ActionEngine || {};
 
+  // 回復アイテム5段階共通表（Tier 1〜5：+10 / +20 / +30 / +40 / +50・0ターン・5ゲージ回復）
+  // 生果実（リンゴ・ヤシの実）・生魚は Tier 2（+20）基準、動的クラフト回復アイテムは Tier 1〜5 を自動決定
+  const RECOVERY_TIER_TABLE = Object.freeze({
+    1: Object.freeze({ tier: 1, key: 'tier1', amount: 10 }),
+    2: Object.freeze({ tier: 2, key: 'tier2', amount: 20 }),
+    3: Object.freeze({ tier: 3, key: 'tier3', amount: 30 }),
+    4: Object.freeze({ tier: 4, key: 'tier4', amount: 40 }),
+    5: Object.freeze({ tier: 5, key: 'tier5', amount: 50 })
+  });
+
   const CONST = AE.CONST = {
     STORAGE_KEY: 'ais_island_action_state_v7',
     WALK_MAX_STEP: 15,      // テスト用3倍設定（本番ケースAへ戻す時は 5 へ変更）
@@ -21,13 +31,14 @@
     SLEEP_LONG_TURNS: 10,
     WATER_BOTTLE_RECOVERY: 50,
     ONIGIRI_RECOVERY: 50,
-    FRUIT_RECOVERY: 50,      // テスト用：果実（リンゴ・ヤシの実）は5ゲージ各+50回復（経験除く）
-    FISH_RECOVERY: 50,       // テスト用：魚（生食）は5ゲージ各+50回復（経験除く）
+    FRUIT_RECOVERY: RECOVERY_TIER_TABLE[2].amount, // Tier 2基準：果実（リンゴ・ヤシの実）は5ゲージ各+20回復（経験除く）
+    FISH_RECOVERY: RECOVERY_TIER_TABLE[2].amount,  // Tier 2基準：魚（生食）は5ゲージ各+20回復（経験除く）
     FISHING_SUCCESS_CHANCE: 0.5,     // 海辺での魚釣り成功率（50%）
     FISHING_DAILY_CATCH_LIMIT: 1,    // 1日に釣れる魚の上限（1匹）
     FISHING_DAILY_ATTEMPT_LIMIT: 4,  // 外れ続け防止の1日試行上限（4回）
     FISHING_ROD_DURABILITY: 0,       // 0=土台テスト中は壊れず何度でも使用可
     AUTO_CRAFT_FISHING_ROD_ENABLED: false, // 釣り竿自動合成フラグ（false=既定OFFで自由craft/build優先・trueで旧自動合成復帰可）
+    STRUCTURE_DECAY_ENABLED: false,        // 将来用の建築劣化スイッチ（Step B時点ではfalse：勝手に壊れない）
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -175,7 +186,7 @@
     })
   });
 
-  // 2-B 自由クラフト用：既存素材の物理性質テーブル（食べ物・水ボトル・空ボトル・道具・設置物は除外）
+  // 2-B 自由クラフト用：既存素材の物理性質テーブル（道具・建築用の非食料13種）
   const CRAFT_MATERIAL_PROPS = Object.freeze({
     branch:     Object.freeze(['long']),
     wood:       Object.freeze(['long']),
@@ -192,6 +203,13 @@
     seed:       Object.freeze(['small'])
   });
 
+  // Step B：回復アイテムクラフト用の基本食料3種（クラフト済みアイテム・おにぎり・水ボトルは除外）
+  const CRAFT_FOOD_MATERIAL_PROPS = Object.freeze({
+    apple:   Object.freeze(['food', 'fruit', 'sweet']),
+    coconut: Object.freeze(['food', 'fruit', 'rich']),
+    fish:    Object.freeze(['food', 'protein', 'rich'])
+  });
+
   const CRAFT_MATERIAL_DEFAULT_COLORS = Object.freeze({
     branch:     '#8b5a2b',
     wood:       '#a16207',
@@ -205,10 +223,13 @@
     clay:       '#a8a29e',
     flower:     '#f472b6',
     oil:        '#f59e0b',
-    seed:       '#854d0e'
+    seed:       '#854d0e',
+    apple:      '#ef4444',
+    coconut:    '#92400e',
+    fish:       '#38bdf8'
   });
 
-  const CRAFT_ALLOWED_SHAPES = Object.freeze(['pole', 'rod', 'hammer', 'shovel', 'blade', 'scoop', 'tool']);
+  const CRAFT_ALLOWED_SHAPES = Object.freeze(['pole', 'rod', 'hammer', 'shovel', 'blade', 'scoop', 'tool', 'food']);
 
   const CRAFT_COLOR_NAME_MAP = Object.freeze({
     brown: '#8b5a2b', '茶': '#8b5a2b', '茶色': '#8b5a2b', '木': '#a16207',
@@ -278,8 +299,9 @@
   ]);
 
   const CRAFTED_TOOL_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '道具']);
+  const CRAFTED_FOOD_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '食べられる']);
 
-  // 2-C AI建築＆デザインの受け皿用定数（新素材は追加せず CRAFT_MATERIAL_PROPS を共用）
+  // 2-C AI建築＆デザインの受け皿用定数（非食料13種の CRAFT_MATERIAL_PROPS のみ使用）
   const BUILD_MAX_STRUCTURES = 20;
   const BUILD_ALLOWED_STYLES = Object.freeze(['bed', 'shelter', 'hut', 'step', 'marker']);
   const BUILD_STYLE_DEFAULT_NAMES = Object.freeze({
@@ -288,6 +310,15 @@
     hut: 'こや',
     step: 'あしば',
     marker: 'めじるし'
+  });
+
+  // Step B：建築耐久5段階共通表（Lv1〜Lv5。Step Cの段階建築・強化へ接続する受け皿）
+  const STRUCTURE_DURABILITY_TABLE = Object.freeze({
+    1: Object.freeze({ tier: 1, key: 'lv1', maxDurability: 20 }),
+    2: Object.freeze({ tier: 2, key: 'lv2', maxDurability: 40 }),
+    3: Object.freeze({ tier: 3, key: 'lv3', maxDurability: 60 }),
+    4: Object.freeze({ tier: 4, key: 'lv4', maxDurability: 80 }),
+    5: Object.freeze({ tier: 5, key: 'lv5', maxDurability: 100 })
   });
 
   // 視界距離の共通テーブル（カテゴリ別・XZ歩数基準）。
@@ -444,7 +475,11 @@
     return Boolean(slot && typeof slot === 'object' && slot.isCrafted && slot.id);
   }
 
-  function isCraftMaterialItem(itemOrSlot) {
+  function resolveCraftedKind(rawSlot) {
+    return (rawSlot && typeof rawSlot === 'object' && rawSlot.craftKind === 'food') ? 'food' : 'tool';
+  }
+
+  function isBuildMaterialItem(itemOrSlot) {
     if (!itemOrSlot) return false;
     if (typeof itemOrSlot === 'object') {
       if (itemOrSlot.isCrafted) return false;
@@ -453,6 +488,64 @@
     }
     const id = String(itemOrSlot || '').trim();
     return Boolean(id && CRAFT_MATERIAL_PROPS[id]);
+  }
+
+  function isCraftFoodMaterialItem(itemOrSlot) {
+    if (!itemOrSlot) return false;
+    if (typeof itemOrSlot === 'object') {
+      if (itemOrSlot.isCrafted) return false;
+      const id = itemOrSlot.id ? String(itemOrSlot.id) : '';
+      return Boolean(id && CRAFT_FOOD_MATERIAL_PROPS[id]);
+    }
+    const id = String(itemOrSlot || '').trim();
+    return Boolean(id && CRAFT_FOOD_MATERIAL_PROPS[id]);
+  }
+
+  function isCraftMaterialItem(itemOrSlot) {
+    return isBuildMaterialItem(itemOrSlot) || isCraftFoodMaterialItem(itemOrSlot);
+  }
+
+  function isValidCraftMaterialCombination(materialIds) {
+    if (!Array.isArray(materialIds) || materialIds.length < 2 || materialIds.length > 3) return false;
+    for (let i = 0; i < materialIds.length; i++) {
+      if (!isCraftMaterialItem(materialIds[i])) return false;
+    }
+    const hasFood = materialIds.some(m => isCraftFoodMaterialItem(m));
+    if (hasFood) {
+      const distinct = new Set(materialIds);
+      if (distinct.size < 2) return false;
+    }
+    return true;
+  }
+
+  function resolveCraftRecoveryTier(materialIds) {
+    const mats = Array.isArray(materialIds) ? materialIds.filter(m => isCraftMaterialItem(m)) : [];
+    const foodMats = mats.filter(m => isCraftFoodMaterialItem(m));
+    if (!foodMats.length) return 2;
+    const nonFoodMats = mats.filter(m => isBuildMaterialItem(m));
+    const distinctFoods = new Set(foodMats);
+    const distinctAll = new Set(mats);
+    const hasPoorMat = nonFoodMats.some(m => m === 'soil' || m === 'oil');
+    if (hasPoorMat) return 1;
+    const hasPrepMat = nonFoodMats.some(m =>
+      ['large_leaf', 'clay', 'stone', 'branch', 'wood', 'driftwood', 'grass', 'flower', 'seed'].includes(m)
+    );
+    const hasWrapOrVessel = nonFoodMats.some(m => m === 'large_leaf' || m === 'clay');
+    const hasRichFood = foodMats.some(m => m === 'fish' || m === 'coconut');
+    if (mats.length >= 3 && distinctAll.size >= 3 && distinctFoods.size >= 2 && hasRichFood && hasPrepMat) {
+      return 5;
+    }
+    if (mats.length >= 3 && (
+      (distinctFoods.size >= 2 && nonFoodMats.length >= 1)
+      || (hasRichFood && hasWrapOrVessel && nonFoodMats.length >= 2)
+      || distinctFoods.size >= 3
+    )) {
+      return 4;
+    }
+    if (distinctFoods.size >= 2 || hasPrepMat) {
+      return 3;
+    }
+    return 2;
   }
 
   function sanitizeCraftText(raw, maxLen = 16, fallback = '') {
@@ -464,16 +557,17 @@
     return cleaned || fallback;
   }
 
-  function sanitizeCraftShape(rawShape) {
+  function sanitizeCraftShape(rawShape, fallbackShape = 'tool') {
     const s = String(rawShape || '').trim().toLowerCase();
     if (CRAFT_ALLOWED_SHAPES.includes(s)) return s;
+    if (/食|料理|包|椀|皿|串|弁当|meal|food|dish/.test(s)) return 'food';
     if (/竿|さお|つり|釣/.test(s)) return 'rod';
     if (/棒|ぼう|柄|長/.test(s)) return 'pole';
     if (/槌|つち|ハンマー|石/.test(s)) return 'hammer';
     if (/シャベル|スコップ|へら|掘/.test(s)) return 'shovel';
     if (/刃|ナイフ|おの|斧|切/.test(s)) return 'blade';
     if (/あみ|網|すくい|すく/.test(s)) return 'scoop';
-    return 'tool';
+    return CRAFT_ALLOWED_SHAPES.includes(fallbackShape) ? fallbackShape : 'tool';
   }
 
   function sanitizeCraftColor(rawColor, materialIds = []) {
@@ -520,25 +614,51 @@
     if (!rawSlot || typeof rawSlot !== 'object' || !rawSlot.isCrafted) return null;
     const id = sanitizeCraftText(rawSlot.id, 32, '');
     if (!id) return null;
+    const craftKind = resolveCraftedKind(rawSlot);
     const materials = Array.isArray(rawSlot.materials)
-      ? rawSlot.materials.map(m => String(m || '').trim()).filter(m => Boolean(CRAFT_MATERIAL_PROPS[m])).slice(0, 3)
+      ? rawSlot.materials.map(m => String(m || '').trim()).filter(m => isCraftMaterialItem(m)).slice(0, 3)
       : [];
-    const name = sanitizeCraftText(rawSlot.name, 16, '手作り道具');
+    const defaultName = craftKind === 'food' ? '手作り料理' : '手作り道具';
+    const name = sanitizeCraftText(rawSlot.name, 16, defaultName);
     const intent = sanitizeCraftText(rawSlot.intent, 24, '');
     const rawDesign = (rawSlot.design && typeof rawSlot.design === 'object') ? rawSlot.design : {};
-    const shape = sanitizeCraftShape(rawDesign.shape);
+    const shape = craftKind === 'food' ? 'food' : sanitizeCraftShape(rawDesign.shape, 'tool');
     const color = sanitizeCraftColor(rawDesign.color, materials);
+    const craftedDay = Number.isFinite(Number(rawSlot.craftedDay))
+      ? Math.max(1, Math.floor(Number(rawSlot.craftedDay)))
+      : getCurrentGameDaySafe();
+    if (craftKind === 'food') {
+      const rawTier = Number(rawSlot.recoveryTier);
+      const recoveryTier = (Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5)
+        ? Math.floor(rawTier)
+        : resolveCraftRecoveryTier(materials);
+      const obtainedDay = Number.isFinite(Number(rawSlot.obtainedDay))
+        ? Math.max(1, Math.floor(Number(rawSlot.obtainedDay)))
+        : craftedDay;
+      return {
+        id,
+        count: 1,
+        isCrafted: true,
+        craftKind: 'food',
+        recoveryTier,
+        obtainedDay,
+        name,
+        intent,
+        materials,
+        toolTags: [],
+        design: { shape, color },
+        craftedDay
+      };
+    }
     const validTagSet = new Set(Object.values(TOOL_TAGS));
     const toolTags = Array.isArray(rawSlot.toolTags)
       ? Array.from(new Set(rawSlot.toolTags.map(t => String(t || '').trim()).filter(t => validTagSet.has(t))))
       : resolveCraftToolTags(materials, intent, shape);
-    const craftedDay = Number.isFinite(Number(rawSlot.craftedDay))
-      ? Math.max(1, Math.floor(Number(rawSlot.craftedDay)))
-      : getCurrentGameDaySafe();
     return {
       id,
       count: 1,
       isCrafted: true,
+      craftKind: 'tool',
       name,
       intent,
       materials,
@@ -565,6 +685,14 @@
       }
     }
     return null;
+  }
+
+  function resolveCraftedRecord(itemIdOrSlot) {
+    if (!itemIdOrSlot) return null;
+    if (typeof itemIdOrSlot === 'object') {
+      return itemIdOrSlot.isCrafted ? itemIdOrSlot : null;
+    }
+    return findCraftedItemRecord(itemIdOrSlot);
   }
 
   function findCraftedItemIdByText(rawText) {
@@ -1491,15 +1619,17 @@
   }
 
   function hasTag(itemIdOrSlot, tag) {
+    const crafted = resolveCraftedRecord(itemIdOrSlot);
+    if (crafted) {
+      const kind = resolveCraftedKind(crafted);
+      return (kind === 'food' ? CRAFTED_FOOD_BASE_TAGS : CRAFTED_TOOL_BASE_TAGS).includes(tag);
+    }
     if (itemIdOrSlot && typeof itemIdOrSlot === 'object') {
-      if (itemIdOrSlot.isCrafted) return CRAFTED_TOOL_BASE_TAGS.includes(tag);
       return hasTag(itemIdOrSlot.id || '', tag);
     }
     const itemId = String(itemIdOrSlot || '');
     const meta = ITEM_TAGS[itemId];
     if (meta) return Boolean(Array.isArray(meta.tags) && meta.tags.includes(tag));
-    const crafted = findCraftedItemRecord(itemId);
-    if (crafted) return CRAFTED_TOOL_BASE_TAGS.includes(tag);
     return false;
   }
 
@@ -1567,8 +1697,41 @@
     return hasTag(itemId, '果実');
   }
 
-  function isFullGaugeFoodItem(itemId) {
-    return isFruitItem(itemId) || itemId === 'fish';
+  function isFullGaugeFoodItem(itemIdOrSlot) {
+    const crafted = resolveCraftedRecord(itemIdOrSlot);
+    if (crafted) {
+      return resolveCraftedKind(crafted) === 'food';
+    }
+    const id = (itemIdOrSlot && typeof itemIdOrSlot === 'object')
+      ? String(itemIdOrSlot.id || '')
+      : String(itemIdOrSlot || '');
+    return isFruitItem(id) || id === 'fish';
+  }
+
+  function resolveFoodRecoverySpec(itemIdOrSlot) {
+    const crafted = resolveCraftedRecord(itemIdOrSlot);
+    if (crafted) {
+      if (resolveCraftedKind(crafted) !== 'food') return null;
+      const rawTier = Number(crafted.recoveryTier);
+      const tier = (Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5)
+        ? Math.floor(rawTier)
+        : 2;
+      const entry = RECOVERY_TIER_TABLE[tier] || RECOVERY_TIER_TABLE[2];
+      return { fullGauge: true, tier: entry.tier, amount: entry.amount };
+    }
+    const id = (itemIdOrSlot && typeof itemIdOrSlot === 'object')
+      ? String(itemIdOrSlot.id || '')
+      : String(itemIdOrSlot || '');
+    if (isFruitItem(id)) {
+      return { fullGauge: true, tier: 2, amount: CONST.FRUIT_RECOVERY };
+    }
+    if (id === 'fish') {
+      return { fullGauge: true, tier: 2, amount: CONST.FISH_RECOVERY };
+    }
+    if (id === 'onigiri') {
+      return { fullGauge: false, tier: 0, amount: CONST.ONIGIRI_RECOVERY };
+    }
+    return null;
   }
 
   function hasAnyGaugeBelow100(lifeObj) {
@@ -2957,10 +3120,16 @@
     return Math.max(1, Math.floor(Number(BAG_RULES.defaultBagSlots) || 10));
   }
 
-  function getItemExpiryDays(itemId) {
+  function getItemExpiryDays(itemIdOrSlot) {
+    if (!itemIdOrSlot) return 0;
+    const crafted = resolveCraftedRecord(itemIdOrSlot);
+    if (crafted) {
+      return resolveCraftedKind(crafted) === 'food' ? 1 : 0;
+    }
+    const id = (typeof itemIdOrSlot === 'object') ? String(itemIdOrSlot.id || '') : String(itemIdOrSlot || '');
     const tbl = CONST.ITEM_EXPIRY_DAYS;
-    if (!tbl || !itemId) return 0;
-    const d = Number(tbl[itemId]);
+    if (!tbl || !id) return 0;
+    const d = Number(tbl[id]);
     return (Number.isFinite(d) && d > 0) ? Math.floor(d) : 0;
   }
 
@@ -3145,6 +3314,17 @@
     return want - rem;
   }
 
+  function countBuildMaterialsInBag() {
+    const slots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    let total = 0;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s || s.count <= 0 || !isBuildMaterialItem(s)) continue;
+      total += Math.floor(Number(s.count) || 0);
+    }
+    return total;
+  }
+
   function countCraftMaterialsInBag() {
     const slots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
     let total = 0;
@@ -3154,6 +3334,27 @@
       total += Math.floor(Number(s.count) || 0);
     }
     return total;
+  }
+
+  function hasValidCraftCombinationInBag() {
+    const slots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    let nonFoodTotal = 0;
+    const foodKinds = new Set();
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s || s.count <= 0 || s.isCrafted) continue;
+      const cnt = Math.floor(Number(s.count) || 0);
+      if (cnt <= 0) continue;
+      if (isBuildMaterialItem(s)) {
+        nonFoodTotal += cnt;
+      } else if (isCraftFoodMaterialItem(s)) {
+        foodKinds.add(String(s.id));
+      }
+    }
+    if (nonFoodTotal >= 2) return true;
+    if (foodKinds.size >= 2) return true;
+    if (foodKinds.size >= 1 && nonFoodTotal >= 1) return true;
+    return false;
   }
 
   function canCraftInCurrentPlace() {
@@ -3168,7 +3369,7 @@
   }
 
   function canCraftNow() {
-    return canCraftInCurrentPlace() && countCraftMaterialsInBag() >= 2;
+    return canCraftInCurrentPlace() && hasValidCraftCombinationInBag();
   }
 
   function canFitCraftedItemAfterConsuming(materialIds) {
@@ -3202,6 +3403,30 @@
     if (/囲|かこ|風よけ|かぜよけ|shelter/i.test(intent)) return 'shelter';
     if (/ねどこ|寝床|眠|ねむ|寝|ね|休|やす|bed|sleep/i.test(intent)) return 'bed';
     return 'marker';
+  }
+
+  function resolveBuildDurabilitySpec(materialIds) {
+    const mats = Array.isArray(materialIds) ? materialIds.filter(m => isBuildMaterialItem(m)) : [];
+    const total = mats.length;
+    let pts = 0;
+    mats.forEach(mid => {
+      const props = CRAFT_MATERIAL_PROPS[mid] || [];
+      if (props.includes('hard')) pts += 3;
+      else if (props.includes('mold') || props.includes('long')) pts += 2;
+      else if (props.includes('cord') || props.includes('cover') || props.includes('soft')) pts += 1;
+    });
+    if (new Set(mats).size >= 3) pts += 1;
+    let tier = 1;
+    if (total >= 4 && pts >= 11) tier = 5;
+    else if (total >= 4 && pts >= 9) tier = 4;
+    else if (total >= 3 && pts >= 7) tier = 3;
+    else if (pts >= 5) tier = 2;
+    const entry = STRUCTURE_DURABILITY_TABLE[tier] || STRUCTURE_DURABILITY_TABLE[1];
+    return {
+      durabilityTier: entry.tier,
+      maxDurability: entry.maxDurability,
+      durability: entry.maxDurability
+    };
   }
 
   function resolveBuildStructureSpec(materialIds, safeIntent = '', safeStyle = 'marker') {
@@ -3247,7 +3472,16 @@
     const sleepTier = (structureType === 'bed') ? 2
       : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0));
     const finalStyle = structureType;
-    return { structureType, style: finalStyle, climbable, sleepTier };
+    const durSpec = resolveBuildDurabilitySpec(mats);
+    return {
+      structureType,
+      style: finalStyle,
+      climbable,
+      sleepTier,
+      durabilityTier: durSpec.durabilityTier,
+      maxDurability: durSpec.maxDurability,
+      durability: durSpec.durability
+    };
   }
 
   function hasMaterialsInBagForBuild(materialIds) {
@@ -3349,7 +3583,7 @@
 
   function canBuildNow() {
     if (!canBuildInCurrentPlace()) return false;
-    if (countCraftMaterialsInBag() < 2) return false;
+    if (countBuildMaterialsInBag() < 2) return false;
     const pos = getRobotPos();
     const rotY = snapRotTo8Dir((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
     return Boolean(findBuildPlacementCell(pos, null, rotY, true));
@@ -3377,20 +3611,26 @@
   function expireTimedItemsOnNewDay(currentDay = getCurrentGameDaySafe()) {
     const dayNow = Math.max(1, Math.floor(Number(currentDay) || 1));
     const expiredMap = {};
-    const recordExpired = (id, count) => {
+    const expiredNameMap = {};
+    const recordExpired = (id, count, displayName = '') => {
       if (!id || count <= 0) return;
       expiredMap[id] = (expiredMap[id] || 0) + count;
+      if (displayName && !expiredNameMap[id]) expiredNameMap[id] = String(displayName);
     };
 
     if (Array.isArray(AE.state && AE.state.bag)) {
       for (let i = AE.state.bag.length - 1; i >= 0; i--) {
         const s = AE.state.bag[i];
         if (!s || !s.id || s.count <= 0) continue;
-        const maxDays = getItemExpiryDays(s.id);
+        const maxDays = getItemExpiryDays(s);
         if (maxDays <= 0) continue;
-        const bornDay = Number.isFinite(Number(s.obtainedDay)) ? Math.max(1, Math.floor(Number(s.obtainedDay))) : 1;
+        const rawBorn = Number.isFinite(Number(s.obtainedDay))
+          ? Number(s.obtainedDay)
+          : (s.isCrafted && Number.isFinite(Number(s.craftedDay)) ? Number(s.craftedDay) : 1);
+        const bornDay = Math.max(1, Math.floor(rawBorn));
         if ((dayNow - bornDay) >= maxDays) {
-          recordExpired(s.id, s.count);
+          const dispName = formatItemName(s, false);
+          recordExpired(s.id, s.count, dispName);
           AE.state.bag.splice(i, 1);
         }
       }
@@ -3401,18 +3641,22 @@
       for (let i = VW.items.length - 1; i >= 0; i--) {
         const it = VW.items[i];
         if (!it || !it.id || it.count <= 0) continue;
-        const maxDays = getItemExpiryDays(it.id);
+        const maxDays = getItemExpiryDays(it);
         if (maxDays <= 0) continue;
-        const bornDay = Number.isFinite(Number(it.obtainedDay)) ? Math.max(1, Math.floor(Number(it.obtainedDay))) : 1;
+        const rawBorn = Number.isFinite(Number(it.obtainedDay))
+          ? Number(it.obtainedDay)
+          : (it.isCrafted && Number.isFinite(Number(it.craftedDay)) ? Number(it.craftedDay) : 1);
+        const bornDay = Math.max(1, Math.floor(rawBorn));
         if ((dayNow - bornDay) >= maxDays) {
-          recordExpired(it.id, it.count);
+          const dispName = formatItemName(it, false);
+          recordExpired(it.id, it.count, dispName);
           VW.items.splice(i, 1);
         }
       }
     }
 
     const expiredNotes = Object.keys(expiredMap).map(id => {
-      const name = formatItemName(id, false);
+      const name = expiredNameMap[id] || formatItemName(id, false);
       return `${name}×${expiredMap[id]}は日数が経って消滅した`;
     });
     if (expiredNotes.length > 0) {
@@ -6634,7 +6878,9 @@
             if (canEatItemWithGauges(id, lifeNow)) fruitOpts.push(`食べてみる(eat / target:${name} ※0ターン)`);
             fruitOpts.push(moveOrFallback('持ったまま別の場所へ移動する(move)'));
             fruitOpts.push(groundPlaceLabel(name));
-            fruitOpts.push(throwOrFallback(`遠くや凹みへ投げる(throw / target:${name})`));
+            if (hasTag(id, '投げられる')) {
+              fruitOpts.push(throwOrFallback(`遠くや凹みへ投げる(throw / target:${name})`));
+            }
             fruitOpts.push(altStoreOrExplore);
             sets.push({
               subject: `持ち物の${lbl}`,
@@ -6719,10 +6965,10 @@
       }
     }
 
-    // 自由クラフト（craft）の提示：素材合計2個以上かつ制作可能な場所のときのみ、ネタバレゼロで1枠提示
+    // 自由クラフト（craft）の提示：有効な素材組み合わせがあり制作可能な場所のときのみ、ネタバレゼロで1枠提示
     if (canCraftNow()) {
       const top2Craft = sets.slice(0, 2);
-      const craftTxt = '手持ちの素材を組み合わせて道具を作ってみる(craft)';
+      const craftTxt = '手持ちの素材を組み合わせて道具や食べ物を作ってみる(craft)';
       const hasCraftOpt = top2Craft.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(craft')));
       if (!hasCraftOpt && top2Craft.length > 0) {
         let craftPlaced = false;
@@ -13270,7 +13516,7 @@
       return { ok: false, motionHint: 'push', actionLabel: `🦵 ${useDir.rel}に押せるものがなかった`, physicalResult: `${useDir.rel}の隣1マスに押して動かせるものがなかった` };
     }
 
-    // 7. eat（#1 満タン時は消費せずブロック／果実は5ゲージいずれか100未満なら可・各+50回復）
+    // 7. eat（#1 満タン時は消費せずブロック／5段階回復テーブル連動：生果実・生魚はTier2(+20)、動的回復品はTier1〜5(+10〜+50)）
     if (action === 'eat') {
       const wantEatId = resolveItemAlias(target);
       if (wantEatId && !hasTag(wantEatId, '食べられる')) {
@@ -13279,20 +13525,24 @@
         return { ok: false, motionHint: 'idle', actionLabel: `🍽️ ${badName}は食べられなかった`, physicalResult: `${badName}をかじってみたが、硬くて食べ物ではなかった` };
       }
 
-      const buildEatSuccessResult = (id, fromDrop = false) => {
-        const itemName = formatItemName(id, false);
-        const fullFood = isFullGaugeFoodItem(id);
-        const icon = id === 'apple' ? '🍎' : (id === 'coconut' ? '🥥' : (id === 'fish' ? '🐟' : '🍙'));
+      const buildEatSuccessResult = (id, fromDrop = false, eatenRecord = null) => {
+        const ref = eatenRecord || id;
+        const itemName = formatItemName(ref, false);
+        const fullFood = isFullGaugeFoodItem(ref);
+        const recSpec = resolveFoodRecoverySpec(ref);
+        const isCraftedFood = Boolean(eatenRecord && eatenRecord.isCrafted && resolveCraftedKind(eatenRecord) === 'food');
+        const icon = isCraftedFood ? '🍱' : (id === 'apple' ? '🍎' : (id === 'coconut' ? '🥥' : (id === 'fish' ? '🐟' : '🍙')));
         const firstItemUse = consumeFirstSuccessReaction('itemUse', id);
         if (firstItemUse) saveState();
         if (fullFood) {
-          const rec = (id === 'fish') ? CONST.FISH_RECOVERY : CONST.FRUIT_RECOVERY;
+          const rec = (recSpec && Number.isFinite(recSpec.amount)) ? recSpec.amount : CONST.FRUIT_RECOVERY;
           return {
             ok: true, isZeroTurnRecovery: true,
+            recoveryTier: recSpec ? recSpec.tier : 2,
             healthGain: rec, thirstGain: rec, hungerGain: rec, energyGain: rec, fulfillmentGain: rec,
             firstSuccessReaction: firstItemUse,
             motionHint: firstItemUse ? 'joy' : 'eat',
-            importantMemo: `${itemName}を食べると体力・水分・満腹度・元気・充実が大きく回復する`,
+            importantMemo: `${itemName}を食べると体力・水分・満腹度・元気・充実が回復する`,
             actionLabel: fromDrop
               ? `${icon} 足元の${itemName}を食べた（0ターン・5ゲージ+${rec}）`
               : `${icon} ${itemName}を食べた（0ターン・5ゲージ+${rec}）`,
@@ -13314,9 +13564,11 @@
 
       let blockedByFullId = '';
       let eatId = '';
-      if (wantEatId && countBagItem(wantEatId) > 0) {
-        if (canEatItemWithGauges(wantEatId, lifeObj)) eatId = wantEatId;
-        else blockedByFullId = wantEatId;
+      if (wantEatId) {
+        if (countBagItem(wantEatId) > 0) {
+          if (canEatItemWithGauges(wantEatId, lifeObj)) eatId = wantEatId;
+          else blockedByFullId = wantEatId;
+        }
       } else {
         eatId = findFirstConsumableEdibleInBag(lifeObj);
         if (!eatId) {
@@ -13326,31 +13578,42 @@
       }
 
       if (eatId) {
+        let eatenBagRecord = null;
+        if (Array.isArray(AE.state.bag)) {
+          for (let bi = AE.state.bag.length - 1; bi >= 0; bi--) {
+            const bSlot = AE.state.bag[bi];
+            if (bSlot && bSlot.id === eatId && bSlot.count > 0) {
+              eatenBagRecord = Object.assign({}, bSlot);
+              break;
+            }
+          }
+        }
         removeBagItem(eatId, 1);
         if (normalizeGoalKey(AE.state.currentGoalTarget) === 'eat') clearCurrentGoal();
         saveState();
-        return buildEatSuccessResult(eatId, false);
+        return buildEatSuccessResult(eatId, false, eatenBagRecord);
       }
 
       if (!insideBldNow && !AE.state.inWater) {
         for (let i = VW.items.length - 1; i >= 0; i--) {
           const it = VW.items[i];
-          if (!it || it.count <= 0 || !hasTag(it.id, '食べられる')) continue;
+          if (!it || it.count <= 0 || !hasTag(it, '食べられる')) continue;
           if (wantEatId && it.id !== wantEatId) continue;
           if (getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1) <= 1 && Math.abs(it.y - pos.y) <= stats.hRank + 1) {
-            if (!canEatItemWithGauges(it.id, lifeObj)) {
+            if (!canEatItemWithGauges(it, lifeObj)) {
               if (!blockedByFullId) blockedByFullId = it.id;
               continue;
             }
             const ix = it.x, iy = it.y, iz = it.z;
             const remAfter = (it.count || 1) - 1;
             const eatenId = it.id;
+            const eatenDropRecord = Object.assign({}, it);
             VW.removeItemAt(i, 1);
             markKindRecognized(`item:${eatenId}`);
             if (remAfter <= 0) removeSpatialPlace(`item:${eatenId}:${ix},${iy},${iz}`);
             if (normalizeGoalKey(AE.state.currentGoalTarget) === 'eat') clearCurrentGoal();
             saveState();
-            return buildEatSuccessResult(eatenId, true);
+            return buildEatSuccessResult(eatenId, true, eatenDropRecord);
           }
         }
       }
@@ -13641,14 +13904,14 @@
       };
     }
 
-    // 12. craft（2-B 自由クラフト：所持素材検証・消費前枠チェック・ルール表toolTags決定・ネタバレゼロ）
+    // 12. craft（2-B/Step B 自由クラフト：道具＆回復アイテム両対応・所持素材検証・消費前枠チェック・ネタバレゼロ）
     if (action === 'craft') {
       if (!canCraftInCurrentPlace()) {
         saveState();
         return {
           ok: false, motionHint: 'idle',
-          actionLabel: '🛠️ ここでは道具を作れなかった',
-          physicalResult: 'いまの場所や状態では道具を作れなかった'
+          actionLabel: '🛠️ ここでは工作できなかった',
+          physicalResult: 'いまの場所や状態では作れなかった'
         };
       }
       const rawCraft = (cmd.craft && typeof cmd.craft === 'object') ? cmd.craft : {};
@@ -13678,10 +13941,19 @@
           return {
             ok: false, motionHint: 'idle',
             actionLabel: '🛠️ その組み合わせでは作れなかった',
-            physicalResult: '道具の素材に使えないものが含まれていて作れなかった'
+            physicalResult: '素材に使えないものが含まれていて作れなかった'
           };
         }
         resolvedMaterials.push(mid);
+      }
+
+      if (!isValidCraftMaterialCombination(resolvedMaterials)) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🛠️ 同じ食べ物同士では作れなかった',
+          physicalResult: '同じ食べ物同士では新しく組み合わせられなかった'
+        };
       }
 
       const fitCheck = canFitCraftedItemAfterConsuming(resolvedMaterials);
@@ -13691,7 +13963,7 @@
           return {
             ok: false, motionHint: 'idle',
             actionLabel: '🛠️ 持ち物がいっぱいで作れなかった',
-            physicalResult: '持ち物枠がいっぱいで作った道具を入れられないため中止した'
+            physicalResult: '持ち物枠がいっぱいで作ったものを入れられないため中止した'
           };
         }
         return {
@@ -13701,29 +13973,49 @@
         };
       }
 
+      const isFoodCraft = resolvedMaterials.some(mid => isCraftFoodMaterialItem(mid));
+      const craftKind = isFoodCraft ? 'food' : 'tool';
       const rawDesign = (rawCraft.design && typeof rawCraft.design === 'object') ? rawCraft.design : {};
-      const safeName = sanitizeCraftText(rawCraft.name, 16, '手作り道具');
+      const safeName = sanitizeCraftText(rawCraft.name, 16, isFoodCraft ? '手作り料理' : '手作り道具');
       const safeIntent = sanitizeCraftText(rawCraft.intent, 24, '');
-      const safeShape = sanitizeCraftShape(rawCraft.shape ?? rawDesign.shape);
+      const safeShape = isFoodCraft ? 'food' : sanitizeCraftShape(rawCraft.shape ?? rawDesign.shape, 'tool');
       const safeColor = sanitizeCraftColor(rawCraft.color ?? rawDesign.color, resolvedMaterials);
-      const toolTags = resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
+      const toolTags = isFoodCraft ? [] : resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
+      const recoveryTier = isFoodCraft ? resolveCraftRecoveryTier(resolvedMaterials) : 0;
+      const todayNow = getCurrentGameDaySafe();
 
       resolvedMaterials.forEach(mid => removeBagItem(mid, 1));
 
       const seq = Math.max(1, Math.floor(Number(AE.state.nextCraftSeq) || 1));
       AE.state.nextCraftSeq = seq + 1;
       const craftedId = `craft_${seq}`;
-      const craftedSlot = sanitizeCraftedItemSlot({
-        id: craftedId,
-        count: 1,
-        isCrafted: true,
-        name: safeName,
-        intent: safeIntent,
-        materials: resolvedMaterials,
-        toolTags,
-        design: { shape: safeShape, color: safeColor },
-        craftedDay: getCurrentGameDaySafe()
-      });
+      const craftedSlot = sanitizeCraftedItemSlot(isFoodCraft
+        ? {
+            id: craftedId,
+            count: 1,
+            isCrafted: true,
+            craftKind: 'food',
+            recoveryTier,
+            obtainedDay: todayNow,
+            name: safeName,
+            intent: safeIntent,
+            materials: resolvedMaterials,
+            toolTags: [],
+            design: { shape: safeShape, color: safeColor },
+            craftedDay: todayNow
+          }
+        : {
+            id: craftedId,
+            count: 1,
+            isCrafted: true,
+            craftKind: 'tool',
+            name: safeName,
+            intent: safeIntent,
+            materials: resolvedMaterials,
+            toolTags,
+            design: { shape: safeShape, color: safeColor },
+            craftedDay: todayNow
+          });
 
       const added = addBagItem(craftedSlot, 1);
       if (added <= 0) {
@@ -13733,7 +14025,7 @@
         return {
           ok: false, motionHint: 'idle',
           actionLabel: '🛠️ 持ち物がいっぱいで作れなかった',
-          physicalResult: '持ち物枠がいっぱいで作った道具を入れられないため中止した'
+          physicalResult: '持ち物枠がいっぱいで作ったものを入れられないため中止した'
         };
       }
 
@@ -13747,14 +14039,16 @@
         firstSuccessReaction: firstCraft,
         craftedItemId: craftedId,
         craftedItemName: craftedSlot.name,
+        craftedKind: craftKind,
+        craftedRecoveryTier: isFoodCraft ? craftedSlot.recoveryTier : 0,
         craftedToolTags: toolTags.slice(),
-        actionLabel: `🛠️ ${craftedSlot.name}を作った`,
+        actionLabel: `${isFoodCraft ? '🍱' : '🛠️'} ${craftedSlot.name}を作った`,
         physicalResult: `${matNames}を組み合わせて「${craftedSlot.name}」を作った`,
         outcomeMemo: `成功：${matNames}から「${craftedSlot.name}」を作った`
       };
     }
 
-    // 16. build（2-C AI建築＆デザインの受け皿：既存素材2〜4個で隣の空き地に建築物を設置）
+    // 16. build（2-C/Step B AI建築＆デザインの受け皿：非食料素材2〜4個で隣の空き地に建築物を設置・耐久Lv1〜5付与）
     if (action === 'build') {
       if (!canBuildInCurrentPlace()) {
         saveState();
@@ -13791,7 +14085,7 @@
       const resolvedMaterials = [];
       for (let i = 0; i < rawMats.length; i++) {
         const mid = resolveItemAlias(rawMats[i]);
-        if (!mid || !isCraftMaterialItem(mid)) {
+        if (!mid || !isBuildMaterialItem(mid)) {
           saveState();
           return {
             ok: false, motionHint: 'idle',
@@ -13846,6 +14140,9 @@
         z: placement.z,
         climbable: spec.climbable,
         sleepTier: spec.sleepTier,
+        durabilityTier: spec.durabilityTier,
+        maxDurability: spec.maxDurability,
+        durability: spec.durability,
         builtDay: getCurrentGameDaySafe()
       };
 
@@ -13882,6 +14179,7 @@
         builtStructureType: addedStruct.structureType,
         builtSleepTier: addedStruct.sleepTier,
         builtClimbable: addedStruct.climbable,
+        builtDurabilityTier: addedStruct.durabilityTier,
         actionLabel: `🏗️ ${placement.rel}に${stLbl}を建てた`,
         physicalResult: `${matNames}を使って${placement.rel}に「${addedStruct.name}」を建てた`,
         outcomeMemo: `成功：${matNames}で${stLbl}を建てた`
@@ -14475,14 +14773,14 @@
     res.craft = {
       canRun: craftReady,
       detail: craftReady
-        ? `素材${craftMatCount}個で道具作成可`
-        : (!canCraftInCurrentPlace() ? '現在の場所・状態では不可' : `素材不足(${craftMatCount}/2個)`),
+        ? `素材${craftMatCount}個で工作可`
+        : (!canCraftInCurrentPlace() ? '現在の場所・状態では不可' : '有効な素材組み合わせなし'),
       important: false
     };
 
     // 16. build（単一関数 canBuildNow で露出・選択肢・監査・実行を一致させる）
     const buildReady = canBuildNow();
-    const buildMatCount = countCraftMaterialsInBag();
+    const buildMatCount = countBuildMaterialsInBag();
     res.build = {
       canRun: buildReady,
       detail: buildReady
@@ -14765,6 +15063,8 @@
   AE.getRobotBaseSubY = getRobotBaseSubY;
   AE.getFootprintRect = (x, z, w) => window.VoxelWorld.getFootprintRect(x, z, w);
   AE.stepSleepTurn = stepSleepTurn;
+  AE.RECOVERY_TIER_TABLE = RECOVERY_TIER_TABLE;
+  AE.resolveFoodRecoverySpec = resolveFoodRecoverySpec;
   AE.SLEEP_TIER_TABLE = SLEEP_TIER_TABLE;
   AE.resolveSleepTier = resolveSleepTier;
   AE.getSleepContext = getSleepContext;
@@ -14780,15 +15080,23 @@
   AE.canCutTreeWithTool = canCutTreeWithTool;
   AE.getDailyGatherCount = getDailyGatherCount;
   AE.CRAFT_MATERIAL_PROPS = CRAFT_MATERIAL_PROPS;
+  AE.CRAFT_FOOD_MATERIAL_PROPS = CRAFT_FOOD_MATERIAL_PROPS;
   AE.CRAFT_ALLOWED_SHAPES = CRAFT_ALLOWED_SHAPES;
   AE.CRAFT_TOOL_TAG_RULES = CRAFT_TOOL_TAG_RULES;
+  AE.isBuildMaterialItem = isBuildMaterialItem;
+  AE.isCraftFoodMaterialItem = isCraftFoodMaterialItem;
   AE.isCraftMaterialItem = isCraftMaterialItem;
+  AE.isValidCraftMaterialCombination = isValidCraftMaterialCombination;
+  AE.countBuildMaterialsInBag = countBuildMaterialsInBag;
   AE.countCraftMaterialsInBag = countCraftMaterialsInBag;
   AE.canCraftNow = canCraftNow;
   AE.resolveCraftToolTags = resolveCraftToolTags;
+  AE.resolveCraftRecoveryTier = resolveCraftRecoveryTier;
   AE.sanitizeCraftedItemSlot = sanitizeCraftedItemSlot;
   AE.BUILD_MAX_STRUCTURES = BUILD_MAX_STRUCTURES;
   AE.BUILD_ALLOWED_STYLES = BUILD_ALLOWED_STYLES;
+  AE.STRUCTURE_DURABILITY_TABLE = STRUCTURE_DURABILITY_TABLE;
+  AE.resolveBuildDurabilitySpec = resolveBuildDurabilitySpec;
   AE.canBuildNow = canBuildNow;
   AE.resolveBuildStructureSpec = resolveBuildStructureSpec;
   AE.canPlaceStructureAt = canPlaceStructureAt;

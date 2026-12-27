@@ -3407,11 +3407,22 @@ function rebuildTerrainAndItems() {
   };
   const createCraftedDropMesh = (it) => {
     const grp = new THREE.Group();
-    const shape = (it && it.design && it.design.shape) ? String(it.design.shape) : 'tool';
+    const isFood = Boolean(it && it.craftKind === 'food');
+    const shape = isFood ? 'food' : ((it && it.design && it.design.shape) ? String(it.design.shape) : 'tool');
     const mainHex = parseCraftedColorHex(it && it.design ? it.design.color : '');
     const handleMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
     const accentMat = new THREE.MeshLambertMaterial({ color: mainHex });
-    if (shape === 'rod') {
+    if (shape === 'food') {
+      const dish = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.088, 0.072, 0.024, 10),
+        new THREE.MeshLambertMaterial({ color: 0x22c55e })
+      );
+      dish.position.y = 0.014;
+      const meal = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 8), accentMat);
+      meal.scale.set(1.12, 0.78, 1.05);
+      meal.position.y = 0.052;
+      grp.add(dish, meal);
+    } else if (shape === 'rod') {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.013, 0.22, 6), accentMat);
       pole.position.set(-0.02, 0.06, 0);
       pole.rotation.z = -0.95;

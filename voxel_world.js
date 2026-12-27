@@ -660,6 +660,18 @@
       ? raw.materials.map(m => String(m || '').trim()).filter(Boolean).slice(0, 4)
       : [];
     const builtDay = Math.max(1, Math.floor(Number(raw.builtDay) || 1));
+    const rawDurTier = Number(raw.durabilityTier);
+    const durabilityTier = (Number.isFinite(rawDurTier) && rawDurTier >= 1 && rawDurTier <= 5)
+      ? Math.floor(rawDurTier)
+      : 1;
+    const rawMaxDur = Number(raw.maxDurability);
+    const maxDurability = (Number.isFinite(rawMaxDur) && rawMaxDur > 0)
+      ? Math.floor(rawMaxDur)
+      : (durabilityTier * 20);
+    const rawDur = Number(raw.durability);
+    const durability = (Number.isFinite(rawDur) && rawDur >= 0)
+      ? Math.min(maxDurability, Math.floor(rawDur))
+      : maxDurability;
     return {
       id,
       code,
@@ -673,6 +685,9 @@
       z,
       climbable,
       sleepTier,
+      durabilityTier,
+      maxDurability,
+      durability,
       builtDay
     };
   }
@@ -1787,22 +1802,39 @@
   function copyCraftedMetaInto(targetObj, src) {
     if (!targetObj || !src || !src.isCrafted) return targetObj;
     targetObj.isCrafted = true;
+    const craftKind = (src.craftKind === 'food') ? 'food' : 'tool';
+    targetObj.craftKind = craftKind;
     if (typeof src.name === 'string' && src.name.trim()) targetObj.name = src.name.trim().slice(0, 16);
     if (typeof src.intent === 'string' && src.intent.trim()) targetObj.intent = src.intent.trim().slice(0, 24);
     if (Array.isArray(src.materials)) {
       targetObj.materials = src.materials.map(m => String(m || '').trim()).filter(Boolean).slice(0, 3);
     }
     if (Array.isArray(src.toolTags)) {
-      targetObj.toolTags = src.toolTags.map(t => String(t || '').trim()).filter(Boolean);
+      targetObj.toolTags = craftKind === 'food'
+        ? []
+        : src.toolTags.map(t => String(t || '').trim()).filter(Boolean);
     }
     if (src.design && typeof src.design === 'object') {
       targetObj.design = {
-        shape: String(src.design.shape || 'tool').trim().slice(0, 16) || 'tool',
+        shape: craftKind === 'food'
+          ? 'food'
+          : (String(src.design.shape || 'tool').trim().slice(0, 16) || 'tool'),
         color: String(src.design.color || '#8b5a2b').trim().slice(0, 16) || '#8b5a2b'
       };
     }
     if (Number.isFinite(Number(src.craftedDay))) {
       targetObj.craftedDay = Math.max(1, Math.floor(Number(src.craftedDay)));
+    }
+    if (craftKind === 'food') {
+      const rawTier = Number(src.recoveryTier);
+      targetObj.recoveryTier = (Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5)
+        ? Math.floor(rawTier)
+        : 2;
+      if (Number.isFinite(Number(src.obtainedDay))) {
+        targetObj.obtainedDay = Math.max(1, Math.floor(Number(src.obtainedDay)));
+      } else if (Number.isFinite(Number(targetObj.craftedDay))) {
+        targetObj.obtainedDay = targetObj.craftedDay;
+      }
     }
     return targetObj;
   }
