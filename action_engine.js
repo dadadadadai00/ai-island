@@ -27,6 +27,7 @@
     FISHING_DAILY_CATCH_LIMIT: 1,    // 1日に釣れる魚の上限（1匹）
     FISHING_DAILY_ATTEMPT_LIMIT: 4,  // 外れ続け防止の1日試行上限（4回）
     FISHING_ROD_DURABILITY: 0,       // 0=土台テスト中は壊れず何度でも使用可
+    AUTO_CRAFT_FISHING_ROD_ENABLED: true, // 既存の釣り竿自動合成との共存フラグ（true=維持）
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -134,6 +135,97 @@
       bonusRules: Object.freeze([])
     })
   });
+
+  // 2-B 自由クラフト用：既存素材の物理性質テーブル（食べ物・水ボトル・空ボトル・道具・設置物は除外）
+  const CRAFT_MATERIAL_PROPS = Object.freeze({
+    branch: Object.freeze(['long']),
+    wood:   Object.freeze(['long']),
+    fiber:  Object.freeze(['cord']),
+    grass:  Object.freeze(['cord']),
+    stone:  Object.freeze(['hard']),
+    gem:    Object.freeze(['hard']),
+    soil:   Object.freeze(['soft']),
+    flower: Object.freeze(['decor']),
+    oil:    Object.freeze(['slick']),
+    seed:   Object.freeze(['small'])
+  });
+
+  const CRAFT_MATERIAL_DEFAULT_COLORS = Object.freeze({
+    branch: '#8b5a2b',
+    wood:   '#a16207',
+    fiber:  '#d6d3d1',
+    grass:  '#4ade80',
+    stone:  '#94a3b8',
+    gem:    '#e879f9',
+    soil:   '#92400e',
+    flower: '#f472b6',
+    oil:    '#f59e0b',
+    seed:   '#854d0e'
+  });
+
+  const CRAFT_ALLOWED_SHAPES = Object.freeze(['pole', 'rod', 'hammer', 'shovel', 'blade', 'scoop', 'tool']);
+
+  const CRAFT_COLOR_NAME_MAP = Object.freeze({
+    brown: '#8b5a2b', '茶': '#8b5a2b', '茶色': '#8b5a2b', '木': '#a16207',
+    red: '#ef4444',   '赤': '#ef4444', '赤色': '#ef4444',
+    blue: '#3b82f6',  '青': '#3b82f6', '青色': '#3b82f6', '水色': '#38bdf8',
+    green: '#22c55e', '緑': '#22c55e', '緑色': '#22c55e', '草': '#4ade80',
+    gray: '#94a3b8',  grey: '#94a3b8', '灰': '#94a3b8', '灰色': '#94a3b8', '石': '#94a3b8', '銀': '#cbd5e1',
+    yellow: '#eab308','黄': '#eab308', '黄色': '#eab308', '金': '#f59e0b',
+    orange: '#f97316','橙': '#f97316', 'オレンジ': '#f97316',
+    purple: '#a855f7','紫': '#a855f7', '紫色': '#a855f7',
+    pink: '#f472b6',  '桃': '#f472b6', 'ピンク': '#f472b6',
+    white: '#f8fafc', '白': '#f8fafc', '白色': '#f8fafc',
+    black: '#334155', '黒': '#334155', '黒色': '#334155'
+  });
+
+  // 素材性質＋ねらい（用途）・形状から toolTags を決定するアプリ側ルール表
+  const CRAFT_TOOL_TAG_RULES = Object.freeze([
+    Object.freeze({
+      tag: TOOL_TAGS.REACH,
+      requireAllProps: Object.freeze(['long']),
+      requireAnyProps: Object.freeze([]),
+      shapes: Object.freeze([]),
+      intentRegex: null
+    }),
+    Object.freeze({
+      tag: TOOL_TAGS.FISH,
+      requireAllProps: Object.freeze(['long', 'cord']),
+      requireAnyProps: Object.freeze([]),
+      shapes: Object.freeze(['rod']),
+      intentRegex: /釣|つり|魚|さかな|海|うみ|fish|rod/i
+    }),
+    Object.freeze({
+      tag: TOOL_TAGS.SMASH,
+      requireAllProps: Object.freeze(['hard']),
+      requireAnyProps: Object.freeze([]),
+      shapes: Object.freeze(['hammer']),
+      intentRegex: /砕|くだ|割|わ|叩|たた|壊|こわ|つぶ|打|う|smash|crush|hammer/i
+    }),
+    Object.freeze({
+      tag: TOOL_TAGS.DIG,
+      requireAllProps: Object.freeze([]),
+      requireAnyProps: Object.freeze(['hard', 'long']),
+      shapes: Object.freeze(['shovel']),
+      intentRegex: /掘|ほ|穴|あな|土|つち|dig|shovel/i
+    }),
+    Object.freeze({
+      tag: TOOL_TAGS.CUT,
+      requireAllProps: Object.freeze(['hard']),
+      requireAnyProps: Object.freeze([]),
+      shapes: Object.freeze(['blade']),
+      intentRegex: /切|き|削|けず|刈|か|伐|ばつ|cut|blade|slice/i
+    }),
+    Object.freeze({
+      tag: TOOL_TAGS.SCOOP,
+      requireAllProps: Object.freeze(['long', 'cord']),
+      requireAnyProps: Object.freeze([]),
+      shapes: Object.freeze(['scoop']),
+      intentRegex: /すく|汲|く|あみ|網|scoop|net/i
+    })
+  ]);
+
+  const CRAFTED_TOOL_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '道具']);
 
   // 視界距離の共通テーブル（カテゴリ別・XZ歩数基準）。
   // getRelativeSurroundings / findUnrecognizedVisibleTargets / describeVisibleDistantHint の3箇所で共通参照する
@@ -281,10 +373,176 @@
     return info.category ? `${info.category}${base}` : base;
   }
 
-  function formatItemName(itemId, withCode = false) {
+  function isCraftedSlot(slot) {
+    return Boolean(slot && typeof slot === 'object' && slot.isCrafted && slot.id);
+  }
+
+  function isCraftMaterialItem(itemOrSlot) {
+    if (!itemOrSlot) return false;
+    if (typeof itemOrSlot === 'object') {
+      if (itemOrSlot.isCrafted) return false;
+      const id = itemOrSlot.id ? String(itemOrSlot.id) : '';
+      return Boolean(id && CRAFT_MATERIAL_PROPS[id]);
+    }
+    const id = String(itemOrSlot || '').trim();
+    return Boolean(id && CRAFT_MATERIAL_PROPS[id]);
+  }
+
+  function sanitizeCraftText(raw, maxLen = 16, fallback = '') {
+    const cleaned = String(raw ?? '')
+      .replace(/[\x00-\x1f\x7f<>&"']/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+    return cleaned || fallback;
+  }
+
+  function sanitizeCraftShape(rawShape) {
+    const s = String(rawShape || '').trim().toLowerCase();
+    if (CRAFT_ALLOWED_SHAPES.includes(s)) return s;
+    if (/竿|さお|つり|釣/.test(s)) return 'rod';
+    if (/棒|ぼう|柄|長/.test(s)) return 'pole';
+    if (/槌|つち|ハンマー|石/.test(s)) return 'hammer';
+    if (/シャベル|スコップ|へら|掘/.test(s)) return 'shovel';
+    if (/刃|ナイフ|おの|斧|切/.test(s)) return 'blade';
+    if (/あみ|網|すくい|すく/.test(s)) return 'scoop';
+    return 'tool';
+  }
+
+  function sanitizeCraftColor(rawColor, materialIds = []) {
+    const s = String(rawColor || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+    const low = s.toLowerCase();
+    if (CRAFT_COLOR_NAME_MAP[low]) return CRAFT_COLOR_NAME_MAP[low];
+    if (CRAFT_COLOR_NAME_MAP[s]) return CRAFT_COLOR_NAME_MAP[s];
+    if (Array.isArray(materialIds)) {
+      for (let i = 0; i < materialIds.length; i++) {
+        const defCol = CRAFT_MATERIAL_DEFAULT_COLORS[materialIds[i]];
+        if (defCol) return defCol;
+      }
+    }
+    return '#8b5a2b';
+  }
+
+  function resolveCraftToolTags(materialIds, intent = '', shape = 'tool') {
+    const mats = Array.isArray(materialIds) ? materialIds.filter(m => Boolean(CRAFT_MATERIAL_PROPS[m])) : [];
+    const propSet = new Set();
+    mats.forEach(m => {
+      (CRAFT_MATERIAL_PROPS[m] || []).forEach(p => propSet.add(p));
+    });
+    const safeShape = sanitizeCraftShape(shape);
+    const safeIntent = String(intent || '');
+    const tags = [];
+    CRAFT_TOOL_TAG_RULES.forEach(rule => {
+      if (!rule || !rule.tag) return;
+      const allOk = !rule.requireAllProps.length || rule.requireAllProps.every(p => propSet.has(p));
+      const anyOk = !rule.requireAnyProps.length || rule.requireAnyProps.some(p => propSet.has(p));
+      if (!allOk || !anyOk) return;
+      const hasIntentConstraint = Boolean((rule.shapes && rule.shapes.length) || rule.intentRegex);
+      if (hasIntentConstraint) {
+        const shapeOk = Boolean(rule.shapes && rule.shapes.includes(safeShape));
+        const intentOk = Boolean(rule.intentRegex && rule.intentRegex.test(safeIntent));
+        if (!shapeOk && !intentOk) return;
+      }
+      if (!tags.includes(rule.tag)) tags.push(rule.tag);
+    });
+    return tags;
+  }
+
+  function sanitizeCraftedItemSlot(rawSlot) {
+    if (!rawSlot || typeof rawSlot !== 'object' || !rawSlot.isCrafted) return null;
+    const id = sanitizeCraftText(rawSlot.id, 32, '');
+    if (!id) return null;
+    const materials = Array.isArray(rawSlot.materials)
+      ? rawSlot.materials.map(m => String(m || '').trim()).filter(m => Boolean(CRAFT_MATERIAL_PROPS[m])).slice(0, 3)
+      : [];
+    const name = sanitizeCraftText(rawSlot.name, 16, '手作り道具');
+    const intent = sanitizeCraftText(rawSlot.intent, 24, '');
+    const rawDesign = (rawSlot.design && typeof rawSlot.design === 'object') ? rawSlot.design : {};
+    const shape = sanitizeCraftShape(rawDesign.shape);
+    const color = sanitizeCraftColor(rawDesign.color, materials);
+    const validTagSet = new Set(Object.values(TOOL_TAGS));
+    const toolTags = Array.isArray(rawSlot.toolTags)
+      ? Array.from(new Set(rawSlot.toolTags.map(t => String(t || '').trim()).filter(t => validTagSet.has(t))))
+      : resolveCraftToolTags(materials, intent, shape);
+    const craftedDay = Number.isFinite(Number(rawSlot.craftedDay))
+      ? Math.max(1, Math.floor(Number(rawSlot.craftedDay)))
+      : getCurrentGameDaySafe();
+    return {
+      id,
+      count: 1,
+      isCrafted: true,
+      name,
+      intent,
+      materials,
+      toolTags,
+      design: { shape, color },
+      craftedDay
+    };
+  }
+
+  function findCraftedItemRecord(itemId) {
+    const id = String(itemId || '').trim();
+    if (!id) return null;
+    if (AE.state && Array.isArray(AE.state.bag)) {
+      for (let i = 0; i < AE.state.bag.length; i++) {
+        const s = AE.state.bag[i];
+        if (s && s.isCrafted && s.id === id) return s;
+      }
+    }
+    const VW = window.VoxelWorld;
+    if (VW && Array.isArray(VW.items)) {
+      for (let i = 0; i < VW.items.length; i++) {
+        const it = VW.items[i];
+        if (it && it.isCrafted && it.id === id) return it;
+      }
+    }
+    return null;
+  }
+
+  function findCraftedItemIdByText(rawText) {
+    const str = String(rawText || '').trim();
+    const low = str.toLowerCase();
+    if (!low) return '';
+    const candidates = [];
+    if (AE.state && Array.isArray(AE.state.bag)) {
+      AE.state.bag.forEach(s => { if (s && s.isCrafted && s.id) candidates.push(s); });
+    }
+    const VW = window.VoxelWorld;
+    if (VW && Array.isArray(VW.items)) {
+      VW.items.forEach(it => { if (it && it.isCrafted && it.id) candidates.push(it); });
+    }
+    if (!candidates.length) return '';
+    for (let i = 0; i < candidates.length; i++) {
+      if (String(candidates[i].id).toLowerCase() === low) return candidates[i].id;
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const nm = String(candidates[i].name || '').trim().toLowerCase();
+      if (nm && nm === low) return candidates[i].id;
+    }
+    let bestId = '';
+    let bestLen = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const nm = String(candidates[i].name || '').trim().toLowerCase();
+      if (nm && low.includes(nm) && nm.length > bestLen) {
+        bestLen = nm.length;
+        bestId = candidates[i].id;
+      }
+    }
+    return bestId;
+  }
+
+  function formatItemName(itemIdOrSlot, withCode = false) {
+    if (itemIdOrSlot && typeof itemIdOrSlot === 'object') {
+      if (itemIdOrSlot.isCrafted && itemIdOrSlot.name) return String(itemIdOrSlot.name);
+      return formatItemName(itemIdOrSlot.id || '', withCode);
+    }
+    const itemId = String(itemIdOrSlot || '');
     const meta = ITEM_TAGS[itemId];
-    if (!meta) return String(itemId || '');
-    return (withCode && meta.code) ? `[${meta.code}]${meta.name}` : meta.name;
+    if (meta) return (withCode && meta.code) ? `[${meta.code}]${meta.name}` : meta.name;
+    const crafted = findCraftedItemRecord(itemId);
+    if (crafted && crafted.name) return String(crafted.name);
+    return itemId;
   }
 
   function formatChestCodeTag(ch, withCode = true) {
@@ -1154,9 +1412,17 @@
     return formatStepDistance(d);
   }
 
-  function hasTag(itemId, tag) {
+  function hasTag(itemIdOrSlot, tag) {
+    if (itemIdOrSlot && typeof itemIdOrSlot === 'object') {
+      if (itemIdOrSlot.isCrafted) return CRAFTED_TOOL_BASE_TAGS.includes(tag);
+      return hasTag(itemIdOrSlot.id || '', tag);
+    }
+    const itemId = String(itemIdOrSlot || '');
     const meta = ITEM_TAGS[itemId];
-    return Boolean(meta && Array.isArray(meta.tags) && meta.tags.includes(tag));
+    if (meta) return Boolean(Array.isArray(meta.tags) && meta.tags.includes(tag));
+    const crafted = findCraftedItemRecord(itemId);
+    if (crafted) return CRAFTED_TOOL_BASE_TAGS.includes(tag);
+    return false;
   }
 
   function isChestTargetText(raw) {
@@ -1184,6 +1450,9 @@
     const t = str.toLowerCase();
     if (!t || t === 'none' || t === 'なし' || t === 'all' || t === 'すべて' || t === '全部' || t === 'まとめて') return '';
     if (ITEM_TAGS[t]) return t;
+
+    const craftedHit = findCraftedItemIdByText(str);
+    if (craftedHit) return craftedHit;
 
     const codeMatch = str.toUpperCase().match(/\[?(I\d+)\]?/);
     if (codeMatch) {
@@ -1401,7 +1670,12 @@
       ? itemOrSlot
       : (itemOrSlot && itemOrSlot.id ? String(itemOrSlot.id) : '');
     const meta = id ? ITEM_TAGS[id] : null;
-    return (meta && Array.isArray(meta.toolTags)) ? meta.toolTags.slice() : [];
+    if (meta && Array.isArray(meta.toolTags)) return meta.toolTags.slice();
+    const crafted = id ? findCraftedItemRecord(id) : null;
+    if (crafted && Array.isArray(crafted.toolTags)) {
+      return crafted.toolTags.filter(t => typeof t === 'string' && t.length > 0);
+    }
+    return [];
   }
 
   // 道具タグ×対象物の採取・効果ルールを1か所で解決する共通関数
@@ -1732,6 +2006,7 @@
   }
 
   function tryAutoCraftFishingRod() {
+    if (CONST.AUTO_CRAFT_FISHING_ROD_ENABLED === false) return { crafted: false, firstCraft: false };
     if (!canAutoCraftFishingRod()) return { crafted: false, firstCraft: false };
     removeBagItem('branch', 1);
     removeBagItem('fiber', 1);
@@ -2273,6 +2548,15 @@
     parts.forEach(p => addId(resolveItemAlias(p)));
 
     let workLower = cleaned.toLowerCase();
+    const wholeCraftHit = findCraftedItemIdByText(cleaned);
+    if (wholeCraftHit) {
+      addId(wholeCraftHit);
+      const cRec = findCraftedItemRecord(wholeCraftHit);
+      if (cRec && cRec.name) {
+        workLower = workLower.split(String(cRec.name).trim().toLowerCase()).join(' ');
+      }
+      workLower = workLower.split(String(wholeCraftHit).toLowerCase()).join(' ');
+    }
     const skipSpringItemAlias = hasExplicitNatureName(cleaned) && !workLower.includes('spring_item') && !cleaned.includes('湧き水');
     const scanTable = [
       ['empty_water_bottle', ['空の水ボトル', '空ボトル', '空きボトル', 'empty_water_bottle', 'empty_bottle']],
@@ -2315,6 +2599,8 @@
   }
 
   function getMaxStackForItem(itemId) {
+    if (typeof itemId === 'object' && itemId && itemId.isCrafted) return 1;
+    if (typeof itemId === 'string' && (/^craft_\d+$/i.test(itemId) || findCraftedItemRecord(itemId))) return 1;
     const ov = BAG_RULES.itemMaxStackOverrides && BAG_RULES.itemMaxStackOverrides[itemId];
     if (Number.isFinite(ov) && ov > 0) return Math.floor(ov);
     return Math.max(1, Math.floor(Number(BAG_RULES.defaultMaxStack) || 125));
@@ -2341,6 +2627,12 @@
     const fallbackDay = getCurrentGameDaySafe();
     rawBag.forEach(entry => {
       if (!entry) return;
+      if (typeof entry === 'object' && entry.isCrafted) {
+        if (entry.count !== undefined && Number(entry.count) <= 0) return;
+        const safeCrafted = sanitizeCraftedItemSlot(entry);
+        if (safeCrafted) out.push(safeCrafted);
+        return;
+      }
       let id = '', qty = 0, obtainedDay = null;
       if (typeof entry === 'string') { id = entry; qty = 1; }
       else if (entry.id && Number(entry.count) > 0) {
@@ -2356,6 +2648,7 @@
       const maxSt = getMaxStackForItem(id);
       let rem = qty;
       for (let i = 0; i < out.length && rem > 0; i++) {
+        if (out[i].isCrafted) continue;
         const sameDay = !hasExpiry || (Number(out[i].obtainedDay) === effDay);
         if (out[i].id === id && sameDay && out[i].count < maxSt) {
           const add = Math.min(rem, maxSt - out[i].count);
@@ -2468,10 +2761,17 @@
   }
 
   function addBagItem(itemId, qty = 1, obtainedDayOverride = null) {
-    const want = Math.max(0, Math.floor(Number(qty) || 0));
-    if (!itemId || want <= 0) return 0;
     if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
     const cap = getBagSlotCap();
+    if (itemId && typeof itemId === 'object' && itemId.isCrafted) {
+      if (AE.state.bag.length >= cap) return 0;
+      const safeCrafted = sanitizeCraftedItemSlot(itemId);
+      if (!safeCrafted) return 0;
+      AE.state.bag.push(safeCrafted);
+      return 1;
+    }
+    const want = Math.max(0, Math.floor(Number(qty) || 0));
+    if (!itemId || want <= 0) return 0;
     const maxSt = getMaxStackForItem(itemId);
     const hasExpiry = getItemExpiryDays(itemId) > 0;
     const effDay = hasExpiry
@@ -2480,6 +2780,7 @@
     let rem = want;
     for (let i = 0; i < AE.state.bag.length && rem > 0; i++) {
       const s = AE.state.bag[i];
+      if (!s || s.isCrafted) continue;
       const sameDay = !hasExpiry || (Number(s.obtainedDay || effDay) === effDay);
       if (s.id === itemId && sameDay && s.count < maxSt) {
         const put = Math.min(rem, maxSt - s.count);
@@ -2495,6 +2796,53 @@
       rem -= put;
     }
     return want - rem;
+  }
+
+  function countCraftMaterialsInBag() {
+    const slots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    let total = 0;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s || s.count <= 0 || !isCraftMaterialItem(s)) continue;
+      total += Math.floor(Number(s.count) || 0);
+    }
+    return total;
+  }
+
+  function canCraftInCurrentPlace() {
+    if (!AE.state) return false;
+    if (AE.state.inWater || AE.state.carriedChest) return false;
+    if (Number(AE.state.sleepTurnsLeft) > 0) return false;
+    const VW = window.VoxelWorld;
+    const pos = getRobotPos();
+    const insideBld = (VW && typeof VW.getBuildingAt === 'function') ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld && (insideBld.id === 'balloon' || isUtilityFacilityId(insideBld))) return false;
+    return true;
+  }
+
+  function canCraftNow() {
+    return canCraftInCurrentPlace() && countCraftMaterialsInBag() >= 2;
+  }
+
+  function canFitCraftedItemAfterConsuming(materialIds) {
+    const cap = getBagSlotCap();
+    const simSlots = (Array.isArray(AE.state && AE.state.bag) ? AE.state.bag : [])
+      .filter(s => s && s.id && Number(s.count) > 0)
+      .map(s => ({ id: s.id, count: Math.floor(Number(s.count)), isCrafted: Boolean(s.isCrafted) }));
+    const mats = Array.isArray(materialIds) ? materialIds : [];
+    for (let m = 0; m < mats.length; m++) {
+      const mid = mats[m];
+      let taken = false;
+      for (let i = simSlots.length - 1; i >= 0; i--) {
+        if (simSlots[i].isCrafted || simSlots[i].id !== mid) continue;
+        simSlots[i].count -= 1;
+        if (simSlots[i].count <= 0) simSlots.splice(i, 1);
+        taken = true;
+        break;
+      }
+      if (!taken) return { ok: false, reason: 'material_shortage', slotsAfter: simSlots.length };
+    }
+    return { ok: (simSlots.length + 1) <= cap, reason: (simSlots.length + 1) <= cap ? 'ok' : 'bag_full', slotsAfter: simSlots.length };
   }
 
   function expireTimedItemsOnNewDay(currentDay = getCurrentGameDaySafe()) {
@@ -2789,7 +3137,7 @@
     return audit;
   }
 
-  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
+  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep', 'craft'];
 
   function normalizeEngineActionName(rawAction) {
     const actionRaw = String(rawAction ?? '').trim().toLowerCase();
@@ -2908,7 +3256,8 @@
       sakuraBloomRecoverDays: {},
       hotSpringUseDays: {},
       natureReachFailed: {},
-      goalFailStreak: 0
+      goalFailStreak: 0,
+      nextCraftSeq: 1
     };
   }
 
@@ -3075,6 +3424,19 @@
       AE.state.goalFailStreak = AE.state.currentGoalTarget
         ? Math.max(0, Math.floor(Number(saved.goalFailStreak) || 0))
         : 0;
+      let maxCraftSeq = Math.max(1, Math.floor(Number(saved.nextCraftSeq) || 1));
+      (AE.state.bag || []).forEach(s => {
+        const m = s && s.isCrafted && String(s.id || '').match(/^craft_(\d+)$/i);
+        if (m) maxCraftSeq = Math.max(maxCraftSeq, Math.floor(Number(m[1])) + 1);
+      });
+      const VWSeq = window.VoxelWorld;
+      if (VWSeq && Array.isArray(VWSeq.items)) {
+        VWSeq.items.forEach(it => {
+          const m = it && it.isCrafted && String(it.id || '').match(/^craft_(\d+)$/i);
+          if (m) maxCraftSeq = Math.max(maxCraftSeq, Math.floor(Number(m[1])) + 1);
+        });
+      }
+      AE.state.nextCraftSeq = maxCraftSeq;
     } else {
       AE.state = base;
     }
@@ -5734,18 +6096,49 @@
               ])
             });
           } else {
+            const miscOpts = [
+              groundPlaceLabel(name),
+              moveOrFallback('持ったまま別の場所へ運ぶ(move)')
+            ];
+            if (hasTag(id, '投げられる')) {
+              miscOpts.push(throwOrFallback(`遠くや凹みへ投げる(throw / target:${name})`));
+            }
+            miscOpts.push('まわりを見わたす(posture / target:観察)');
+            miscOpts.push(altStoreOrExplore);
             sets.push({
               subject: `持ち物の${lbl}`,
-              options: finalizeItemOptions5([
-                groundPlaceLabel(name),
-                moveOrFallback('持ったまま別の場所へ運ぶ(move)'),
-                throwOrFallback(`遠くや凹みへ投げる(throw / target:${name})`),
-                'まわりを見わたす(posture / target:観察)',
-                altStoreOrExplore
-              ])
+              options: finalizeItemOptions5(miscOpts)
             });
           }
         });
+      }
+    }
+
+    // 自由クラフト（craft）の提示：素材合計2個以上かつ制作可能な場所のときのみ、ネタバレゼロで1枠提示
+    if (canCraftNow()) {
+      const top2Craft = sets.slice(0, 2);
+      const craftTxt = '手持ちの素材を組み合わせて道具を作ってみる(craft)';
+      const hasCraftOpt = top2Craft.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(craft')));
+      if (!hasCraftOpt && top2Craft.length > 0) {
+        let craftPlaced = false;
+        const tryPutCraft = (matcher) => {
+          for (let si = top2Craft.length - 1; si >= 0 && !craftPlaced; si--) {
+            const st = top2Craft[si];
+            if (!st || !Array.isArray(st.options)) continue;
+            if (String(st.subject || '').includes('緊急')) continue;
+            for (let oi = st.options.length - 1; oi >= 0; oi--) {
+              const o = String(st.options[oi]);
+              if (!matcher(o)) continue;
+              const mark = (o.match(/^[①-⑤]/) || [''])[0];
+              st.options[oi] = `${mark}${craftTxt}`;
+              craftPlaced = true;
+              break;
+            }
+          }
+        };
+        tryPutCraft(o => o.includes('(play'));
+        if (!craftPlaced) tryPutCraft(o => o.includes('ジャンプ') || o.includes('座って'));
+        if (!craftPlaced) tryPutCraft(o => o.includes('(posture'));
       }
     }
 
@@ -11589,18 +11982,27 @@
       }
 
       let placedObtainedDay = null;
-      if (getItemExpiryDays(itemId) > 0 && Array.isArray(AE.state.bag)) {
+      let placedCraftedSlot = null;
+      if (Array.isArray(AE.state.bag)) {
         for (let bi = AE.state.bag.length - 1; bi >= 0; bi--) {
-          if (AE.state.bag[bi] && AE.state.bag[bi].id === itemId && AE.state.bag[bi].count > 0) {
-            placedObtainedDay = Number.isFinite(Number(AE.state.bag[bi].obtainedDay))
-              ? Number(AE.state.bag[bi].obtainedDay)
-              : getCurrentGameDaySafe();
+          const bSlot = AE.state.bag[bi];
+          if (bSlot && bSlot.id === itemId && bSlot.count > 0) {
+            if (bSlot.isCrafted) {
+              placedCraftedSlot = sanitizeCraftedItemSlot(bSlot);
+            } else if (getItemExpiryDays(itemId) > 0) {
+              placedObtainedDay = Number.isFinite(Number(bSlot.obtainedDay))
+                ? Number(bSlot.obtainedDay)
+                : getCurrentGameDaySafe();
+            }
             break;
           }
         }
       }
       removeBagItem(itemId, 1);
-      VW.addItem(itemId, tx, floorY, tz, 1, placedObtainedDay !== null ? { obtainedDay: placedObtainedDay } : null);
+      const placeMeta = placedCraftedSlot
+        ? placedCraftedSlot
+        : (placedObtainedDay !== null ? { obtainedDay: placedObtainedDay } : null);
+      VW.addItem(itemId, tx, floorY, tz, 1, placeMeta);
       markKindRecognized(`item:${itemId}`);
       recordSpatialPlace({
         key: `item:${itemId}:${tx},${floorY},${tz}`,
@@ -11752,16 +12154,21 @@
               ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, it.x, it.z, 1));
             }
             const itemId = it.id;
+            const pickedCraftedSlot = it.isCrafted ? sanitizeCraftedItemSlot(it) : null;
             const itemObtainedDay = Number.isFinite(Number(it.obtainedDay)) ? Number(it.obtainedDay) : null;
             const ix = it.x, iy = it.y, iz = it.z;
             const remainAfter = (it.count || 1) - 1;
             VW.removeItemAt(i, 1);
-            addBagItem(itemId, 1, itemObtainedDay);
+            if (pickedCraftedSlot) {
+              addBagItem(pickedCraftedSlot, 1);
+            } else {
+              addBagItem(itemId, 1, itemObtainedDay);
+            }
             markKindRecognized(`item:${itemId}`);
             if (remainAfter <= 0) removeSpatialPlace(`item:${itemId}:${ix},${iy},${iz}`);
             const craftInfo = tryAutoCraftFishingRod();
             saveState();
-            const itemName = formatItemName(itemId, false);
+            const itemName = pickedCraftedSlot ? pickedCraftedSlot.name : formatItemName(itemId, false);
             return applyAutoCraftNoteToResult({
               ok: true, motionHint: 'pickup',
               actionLabel: `🤲 ${itemName}を拾った`,
@@ -12414,6 +12821,119 @@
       };
     }
 
+    // 12. craft（2-B 自由クラフト：所持素材検証・消費前枠チェック・ルール表toolTags決定・ネタバレゼロ）
+    if (action === 'craft') {
+      if (!canCraftInCurrentPlace()) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🛠️ ここでは道具を作れなかった',
+          physicalResult: 'いまの場所や状態では道具を作れなかった'
+        };
+      }
+      const rawCraft = (cmd.craft && typeof cmd.craft === 'object') ? cmd.craft : {};
+      let rawMats = [];
+      if (Array.isArray(rawCraft.materials)) {
+        rawMats = rawCraft.materials.map(x => String(x || '').trim()).filter(Boolean);
+      } else if (typeof rawCraft.materials === 'string' && rawCraft.materials.trim()) {
+        rawMats = rawCraft.materials.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
+      } else if (target && target !== 'なし' && target.toLowerCase() !== 'none') {
+        rawMats = target.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean);
+      }
+
+      if (rawMats.length < 2 || rawMats.length > 3) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🛠️ 素材の数が合わず作れなかった',
+          physicalResult: '素材は2〜3個を組み合わせる必要があり作れなかった'
+        };
+      }
+
+      const resolvedMaterials = [];
+      for (let i = 0; i < rawMats.length; i++) {
+        const mid = resolveItemAlias(rawMats[i]);
+        if (!mid || !isCraftMaterialItem(mid)) {
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🛠️ その組み合わせでは作れなかった',
+            physicalResult: '道具の素材に使えないものが含まれていて作れなかった'
+          };
+        }
+        resolvedMaterials.push(mid);
+      }
+
+      const fitCheck = canFitCraftedItemAfterConsuming(resolvedMaterials);
+      if (!fitCheck.ok) {
+        saveState();
+        if (fitCheck.reason === 'bag_full') {
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🛠️ 持ち物がいっぱいで作れなかった',
+            physicalResult: '持ち物枠がいっぱいで作った道具を入れられないため中止した'
+          };
+        }
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🛠️ 必要な素材が足りなかった',
+          physicalResult: '指定した素材が持ち物に足りず作れなかった'
+        };
+      }
+
+      const rawDesign = (rawCraft.design && typeof rawCraft.design === 'object') ? rawCraft.design : {};
+      const safeName = sanitizeCraftText(rawCraft.name, 16, '手作り道具');
+      const safeIntent = sanitizeCraftText(rawCraft.intent, 24, '');
+      const safeShape = sanitizeCraftShape(rawCraft.shape ?? rawDesign.shape);
+      const safeColor = sanitizeCraftColor(rawCraft.color ?? rawDesign.color, resolvedMaterials);
+      const toolTags = resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
+
+      resolvedMaterials.forEach(mid => removeBagItem(mid, 1));
+
+      const seq = Math.max(1, Math.floor(Number(AE.state.nextCraftSeq) || 1));
+      AE.state.nextCraftSeq = seq + 1;
+      const craftedId = `craft_${seq}`;
+      const craftedSlot = sanitizeCraftedItemSlot({
+        id: craftedId,
+        count: 1,
+        isCrafted: true,
+        name: safeName,
+        intent: safeIntent,
+        materials: resolvedMaterials,
+        toolTags,
+        design: { shape: safeShape, color: safeColor },
+        craftedDay: getCurrentGameDaySafe()
+      });
+
+      const added = addBagItem(craftedSlot, 1);
+      if (added <= 0) {
+        // 念のための安全ロールバック
+        resolvedMaterials.forEach(mid => addBagItem(mid, 1));
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🛠️ 持ち物がいっぱいで作れなかった',
+          physicalResult: '持ち物枠がいっぱいで作った道具を入れられないため中止した'
+        };
+      }
+
+      markKindRecognized(`item:${craftedId}`);
+      const firstCraft = consumeFirstSuccessReaction('rule', 'craft:free');
+      const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
+      saveState();
+      return {
+        ok: true,
+        motionHint: firstCraft ? 'joy' : 'interact',
+        firstSuccessReaction: firstCraft,
+        craftedItemId: craftedId,
+        craftedItemName: craftedSlot.name,
+        craftedToolTags: toolTags.slice(),
+        actionLabel: `🛠️ ${craftedSlot.name}を作った`,
+        physicalResult: `${matNames}を組み合わせて「${craftedSlot.name}」を作った`,
+        outcomeMemo: `成功：${matNames}から「${craftedSlot.name}」を作った`
+      };
+    }
+
     saveState();
     return buildInvalidActionResult(actionRaw);
   }
@@ -12679,7 +13199,8 @@
     { id: 'push',     label: 'push（土を押す）' },
     { id: 'play',     label: 'play（遊ぶ）' },
     { id: 'rest',     label: 'rest（休憩）' },
-    { id: 'sleep',    label: 'sleep（眠る・5T/10T）' }
+    { id: 'sleep',    label: 'sleep（眠る・5T/10T）' },
+    { id: 'craft',    label: 'craft（道具を作る）' }
   ];
 
   function evaluatePhysicalActionAvailability() {
@@ -12982,6 +13503,17 @@
       important: canSleepNow && curHealth < 30
     };
 
+    // 15. craft（単一関数 canCraftNow で露出・選択肢・監査・実行を一致させる）
+    const craftReady = canCraftNow();
+    const craftMatCount = countCraftMaterialsInBag();
+    res.craft = {
+      canRun: craftReady,
+      detail: craftReady
+        ? `素材${craftMatCount}個で道具作成可`
+        : (!canCraftInCurrentPlace() ? '現在の場所・状態では不可' : `素材不足(${craftMatCount}/2個)`),
+      important: false
+    };
+
     return res;
   }
 
@@ -13263,6 +13795,15 @@
   AE.GATHER_RULE_TABLE = GATHER_RULE_TABLE;
   AE.getItemToolTags = getItemToolTags;
   AE.resolveGatherRule = resolveGatherRule;
+  AE.CRAFT_MATERIAL_PROPS = CRAFT_MATERIAL_PROPS;
+  AE.CRAFT_ALLOWED_SHAPES = CRAFT_ALLOWED_SHAPES;
+  AE.CRAFT_TOOL_TAG_RULES = CRAFT_TOOL_TAG_RULES;
+  AE.isCraftMaterialItem = isCraftMaterialItem;
+  AE.countCraftMaterialsInBag = countCraftMaterialsInBag;
+  AE.canCraftNow = canCraftNow;
+  AE.resolveCraftToolTags = resolveCraftToolTags;
+  AE.sanitizeCraftedItemSlot = sanitizeCraftedItemSlot;
+  AE.formatItemName = formatItemName;
   AE.executeAction = executeAction;
   AE.updateSixGaugesAndExp = updateSixGaugesAndExp;
   AE.updateHiddenParamWithStreak = updateHiddenParamWithStreak;
