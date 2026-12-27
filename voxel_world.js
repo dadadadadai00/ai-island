@@ -82,7 +82,10 @@
     { id: 'branch',             code: 'I15', name: '枝' },
     { id: 'fiber',              code: 'I16', name: '繊維' },
     { id: 'fishing_rod',        code: 'I17', name: '釣り竿' },
-    { id: 'fish',               code: 'I18', name: '魚' }
+    { id: 'fish',               code: 'I18', name: '魚' },
+    { id: 'large_leaf',         code: 'I19', name: '大きな葉' },
+    { id: 'clay',               code: 'I20', name: '粘土' },
+    { id: 'driftwood',          code: 'I21', name: '流木' }
   ];
 
   // 自然の湧き水（地上平地1か所・既存プール型湧き水コードはそのまま温存）
@@ -107,6 +110,17 @@
         requiredItemId: null,
         consumeRequiredItem: false,
         initialReady: true
+      },
+      searchAround: {
+        radius: 1,
+        itemId: 'branch',
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: 'りんごの木の周囲の地面'
+      },
+      cutWood: {
+        itemId: 'wood',
+        dailyLimit: 1
       }
     },
     palm_tree: {
@@ -128,6 +142,21 @@
         consumeRequiredItem: false,
         requiredFailText: '高いところに実があって手が届かなかった',
         initialReady: true
+      },
+      searchAround: {
+        radius: 1,
+        itemId: 'branch',
+        dropPool: [
+          { itemId: 'large_leaf', weight: 0.6 },
+          { itemId: 'branch',     weight: 0.4 }
+        ],
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: 'ヤシの木の周囲の地面'
+      },
+      cutWood: {
+        itemId: 'wood',
+        dailyLimit: 1
       }
     },
     sakura_tree: {
@@ -160,6 +189,10 @@
         chance: 0.5,
         dailyLimit: 1,
         groundLabel: '桜の木の周囲の地面'
+      },
+      cutWood: {
+        itemId: 'wood',
+        dailyLimit: 1
       }
     },
     cedar_tree: {
@@ -175,6 +208,17 @@
         dailyLimit: 1,
         dropResultText: '杉の木の幹を観察して、丈夫な繊維を手に入れた',
         limitResultText: '杉の木の幹を観察したが、今日はもう取れそうな繊維がなかった'
+      },
+      searchAround: {
+        radius: 1,
+        itemId: 'branch',
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: '杉の木の周囲の地面'
+      },
+      cutWood: {
+        itemId: 'wood',
+        dailyLimit: 1
       }
     },
     rock: {
@@ -2194,7 +2238,8 @@
           lastHarvestDay: Math.max(0, Math.floor(Number(obj.lastHarvestDay) || 0)),
           lastBoostMonthKey: String(obj.lastBoostMonthKey || ''),
           lastSearchSuccessDay: Math.max(0, Math.floor(Number(obj.lastSearchSuccessDay) || 0)),
-          lastObserveDropDay: Math.max(0, Math.floor(Number(obj.lastObserveDropDay) || 0))
+          lastObserveDropDay: Math.max(0, Math.floor(Number(obj.lastObserveDropDay) || 0)),
+          lastCutDay: Math.max(0, Math.floor(Number(obj.lastCutDay) || 0))
         };
         if (obj.enterable !== undefined || spec.enterable !== undefined) {
           entry.enterable = (obj.enterable !== undefined) ? Boolean(obj.enterable) : Boolean(spec.enterable);
