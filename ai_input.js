@@ -173,6 +173,8 @@
       return false;
     })();
 
+    const canCraftNow = Boolean(AE && typeof AE.canCraftNow === 'function' && AE.canCraftNow());
+
     return {
       legacyOn,
       insideId,
@@ -188,7 +190,8 @@
       hasThreats,
       isThirstFull,
       isHungerFull,
-      canEatFruitNow
+      canEatFruitNow,
+      canCraftNow
     };
   }
 
@@ -306,6 +309,10 @@
       }
     }
 
+    if (ctx.canCraftNow) {
+      list.push('craft(手持ちの素材を2〜3個組み合わせて道具を作る)');
+    }
+
     return list;
   }
 
@@ -409,8 +416,11 @@
       : `thought: 40文字以内の素朴な独り言(1人きり。「〜しよう」「〜してみる」「〜かな」「〜へ向かう」「〜へ戻る」「〜を調べる」等。「帰る・帰還」・完了形・〜ね/よ/だよ・〜て止め・数字/単位・カタカナ語・操作語は禁止)。目標変更時は理由を入れる。${phaseThought}`;
     rules.push(thoughtRule);
 
+    const craftJsonHint = ctx.canCraftNow
+      ? ' ※action:"craft"時のみ追加: "craft":{"materials":["素材1","素材2"],"name":"道具名","intent":"ねらい","shape":"pole/rod/hammer/shovel/blade/scoop/tool","color":"色"}'
+      : '';
     rules.push(
-      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}`
+      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}`
     );
 
     return rules.join('\n');
@@ -573,8 +583,14 @@
     const rawBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
       ? window.ActionEngine.state.bag : [];
     const totals = {};
+    const craftedEntries = [];
     rawBag.forEach(slot => {
       if (!slot) return;
+      if (typeof slot === 'object' && slot.isCrafted && slot.id && Number(slot.count) > 0) {
+        const cName = String(slot.name || slot.id).trim();
+        craftedEntries.push(`${cName}×1`);
+        return;
+      }
       if (typeof slot === 'string') {
         totals[slot] = (totals[slot] || 0) + 1;
       } else if (slot.id && Number(slot.count) > 0) {
@@ -585,7 +601,7 @@
       const name = INPUT_CONFIG.ITEM_LABELS[id] || id;
       const code = INPUT_CONFIG.ITEM_CODES[id];
       return code ? `[${code}]${name}×${totals[id]}` : `${name}×${totals[id]}`;
-    });
+    }).concat(craftedEntries);
     return `[持ち物] ${entries.length ? entries.join(', ') : 'なし'}`;
   }
 
@@ -783,7 +799,7 @@
     return map[low] || '前';
   }
 
-  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep'];
+  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep', 'craft'];
 
   function normalizeAction(rawAction, rawTarget = '') {
     const s = String(rawAction ?? '').trim().toLowerCase();
@@ -932,6 +948,24 @@
     return false;
   }
 
+  function normalizeCraftPayload(rawCraft) {
+    if (!rawCraft || typeof rawCraft !== 'object') return null;
+    let materials = [];
+    if (Array.isArray(rawCraft.materials)) {
+      materials = rawCraft.materials.map(x => String(x || '').trim()).filter(Boolean).slice(0, 6);
+    } else if (typeof rawCraft.materials === 'string' && rawCraft.materials.trim()) {
+      materials = rawCraft.materials.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean).slice(0, 6);
+    }
+    const rawDesign = (rawCraft.design && typeof rawCraft.design === 'object') ? rawCraft.design : {};
+    return {
+      materials,
+      name: String(rawCraft.name || '').trim().slice(0, 24),
+      intent: String(rawCraft.intent || '').trim().slice(0, 32),
+      shape: String(rawCraft.shape ?? rawDesign.shape ?? '').trim().slice(0, 20),
+      color: String(rawCraft.color ?? rawDesign.color ?? '').trim().slice(0, 20)
+    };
+  }
+
   function normalizeDecision(raw) {
     const obj = (raw && typeof raw === 'object') ? raw : {};
     const lims = getMoveLimits();
@@ -953,13 +987,16 @@
     }
 
     const thought = sanitizeThoughtText(obj.thought, target !== 'なし' ? target : goalTarget);
+    const craft = normalizeCraftPayload(obj.craft);
 
     const AE = window.ActionEngine;
     if (VALID_ACTION_IDS.includes(action) && AE && typeof AE.setPendingGoalDecision === 'function') {
       AE.setPendingGoalDecision({ goal, goalTarget, thought, action, dir, target });
     }
 
-    return { goal, goalTarget, action, dir, n, target, emotion, thought };
+    const out = { goal, goalTarget, action, dir, n, target, emotion, thought };
+    if (craft) out.craft = craft;
+    return out;
   }
 
   SYS.input = {

@@ -1536,11 +1536,42 @@
     return true;
   }
 
+  function copyCraftedMetaInto(targetObj, src) {
+    if (!targetObj || !src || !src.isCrafted) return targetObj;
+    targetObj.isCrafted = true;
+    if (typeof src.name === 'string' && src.name.trim()) targetObj.name = src.name.trim().slice(0, 16);
+    if (typeof src.intent === 'string' && src.intent.trim()) targetObj.intent = src.intent.trim().slice(0, 24);
+    if (Array.isArray(src.materials)) {
+      targetObj.materials = src.materials.map(m => String(m || '').trim()).filter(Boolean).slice(0, 3);
+    }
+    if (Array.isArray(src.toolTags)) {
+      targetObj.toolTags = src.toolTags.map(t => String(t || '').trim()).filter(Boolean);
+    }
+    if (src.design && typeof src.design === 'object') {
+      targetObj.design = {
+        shape: String(src.design.shape || 'tool').trim().slice(0, 16) || 'tool',
+        color: String(src.design.color || '#8b5a2b').trim().slice(0, 16) || '#8b5a2b'
+      };
+    }
+    if (Number.isFinite(Number(src.craftedDay))) {
+      targetObj.craftedDay = Math.max(1, Math.floor(Number(src.craftedDay)));
+    }
+    return targetObj;
+  }
+
   function addItem(id, x, y, z, count = 1, meta = null) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const isCrafted = Boolean(meta && meta.isCrafted);
     const obtainedDay = (meta && Number.isFinite(Number(meta.obtainedDay))) ? Math.max(1, Math.floor(Number(meta.obtainedDay))) : null;
+    if (isCrafted) {
+      const entry = { id, x: ix, y: iy, z: iz, count: 1 };
+      if (obtainedDay !== null) entry.obtainedDay = obtainedDay;
+      copyCraftedMetaInto(entry, meta);
+      VW.items.push(entry);
+      return;
+    }
     const hit = VW.items.find(it =>
-      it.id === id && it.x === ix && it.y === iy && it.z === iz
+      it.id === id && !it.isCrafted && it.x === ix && it.y === iy && it.z === iz
       && ((obtainedDay === null && !it.obtainedDay) || (obtainedDay !== null && Number(it.obtainedDay) === obtainedDay))
     );
     if (hit) hit.count += count;
@@ -1863,10 +1894,13 @@
             x: Math.round(Number(it.x) || 0),
             y: Math.round(Number(it.y) || 0),
             z: Math.round(Number(it.z) || 0),
-            count: Math.max(1, Math.round(Number(it.count) || 1))
+            count: it && it.isCrafted ? 1 : Math.max(1, Math.round(Number(it.count) || 1))
           };
           if (Number.isFinite(Number(it.obtainedDay))) {
             out.obtainedDay = Math.max(1, Math.floor(Number(it.obtainedDay)));
+          }
+          if (it && it.isCrafted) {
+            copyCraftedMetaInto(out, it);
           }
           return out;
         })

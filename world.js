@@ -3325,13 +3325,73 @@ function rebuildTerrainAndItems() {
   if (translucentSubMesh.instanceColor) translucentSubMesh.instanceColor.needsUpdate = true;
   translucentSubMesh.visible = false;
 
+  const parseCraftedColorHex = (rawColor) => {
+    const s = String(rawColor || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return parseInt(s.slice(1), 16);
+    return 0x8b5a2b;
+  };
+  const createCraftedDropMesh = (it) => {
+    const grp = new THREE.Group();
+    const shape = (it && it.design && it.design.shape) ? String(it.design.shape) : 'tool';
+    const mainHex = parseCraftedColorHex(it && it.design ? it.design.color : '');
+    const handleMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+    const accentMat = new THREE.MeshLambertMaterial({ color: mainHex });
+    if (shape === 'rod') {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.013, 0.22, 6), accentMat);
+      pole.position.set(-0.02, 0.06, 0);
+      pole.rotation.z = -0.95;
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 0.10, 4), new THREE.MeshLambertMaterial({ color: 0xf8fafc }));
+      line.position.set(0.065, 0.068, 0);
+      grp.add(pole, line);
+    } else if (shape === 'pole') {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 0.24, 6), accentMat);
+      pole.rotation.z = Math.PI / 2 - 0.12;
+      pole.position.y = 0.032;
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), handleMat);
+      tip.position.set(0.11, 0.044, 0);
+      grp.add(pole, tip);
+    } else if (shape === 'hammer') {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.20, 6), handleMat);
+      handle.rotation.z = Math.PI / 2;
+      handle.position.set(-0.02, 0.032, 0);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.055, 0.085), accentMat);
+      head.position.set(0.075, 0.04, 0);
+      grp.add(handle, head);
+    } else if (shape === 'shovel' || shape === 'scoop') {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.18, 6), handleMat);
+      handle.rotation.z = Math.PI / 2;
+      handle.position.set(-0.03, 0.03, 0);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.018, 0.075), accentMat);
+      blade.position.set(0.075, 0.025, 0);
+      grp.add(handle, blade);
+    } else if (shape === 'blade') {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.012, 0.11, 6), handleMat);
+      handle.rotation.z = Math.PI / 2;
+      handle.position.set(-0.045, 0.028, 0);
+      const edge = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.12, 4), accentMat);
+      edge.rotation.z = -Math.PI / 2;
+      edge.position.set(0.055, 0.03, 0);
+      grp.add(handle, edge);
+    } else {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.19, 6), handleMat);
+      handle.rotation.z = Math.PI / 2;
+      handle.position.set(-0.01, 0.032, 0);
+      const part = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.045, 0.06), accentMat);
+      part.position.set(0.07, 0.038, 0);
+      grp.add(handle, part);
+    }
+    return grp;
+  };
+
   (VW.items || []).forEach(it => {
     if (!it || it.count <= 0) return;
     const wx = VW.voxelToWorldX(it.x);
     const wy = VW.voxelToWorldY(it.y);
     const wz = VW.voxelToWorldZ(it.z);
     let mesh;
-    if (it.id === 'water_bottle') {
+    if (it.isCrafted) {
+      mesh = createCraftedDropMesh(it);
+    } else if (it.id === 'water_bottle') {
       mesh = new THREE.Group();
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.16, 10), new THREE.MeshLambertMaterial({ color: 0x38bdf8 }));
       body.position.y = 0.08;

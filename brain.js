@@ -857,11 +857,12 @@ function renderChestModal(chestId = currentChestModalId) {
   for (let i = 0; i < CHEST_SLOTS; i++) {
     const slotEl = document.createElement('div');
     const entry = rawLoot[i];
-    const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
+    const info = entry ? resolveBagSlotDisplayInfo(entry) : null;
     slotEl.className = 'bag-slot' + (entry ? ' chest-filled' : '');
     if (entry && info) {
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${Math.floor(Number(entry.count))}</span>`;
       slotEl.title = `${info.label} ×${Math.floor(Number(entry.count))}`;
+      if (info.accentColor) slotEl.style.borderColor = info.accentColor;
       if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'container');
     }
     gridEl.appendChild(slotEl);
@@ -920,6 +921,52 @@ const bagAcquireAnimState = {
   closeTimer: null
 };
 
+const CRAFT_SHAPE_ICON_MAP = {
+  pole: '🪄',
+  rod: '🎣',
+  hammer: '🔨',
+  shovel: '⛏️',
+  blade: '🔪',
+  scoop: '🥅',
+  tool: '🛠️'
+};
+
+function resolveBagSlotDisplayInfo(entry) {
+  if (!entry || !entry.id) return null;
+  if (entry.isCrafted) {
+    const shape = (entry.design && entry.design.shape) ? String(entry.design.shape) : 'tool';
+    const rawColor = (entry.design && entry.design.color) ? String(entry.design.color) : '';
+    const accentColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#8b5a2b';
+    return {
+      icon: CRAFT_SHAPE_ICON_MAP[shape] || '🛠️',
+      label: String(entry.name || '手作り道具'),
+      accentColor
+    };
+  }
+  return BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id };
+}
+
+function cloneBagSlotForUI(entry) {
+  if (!entry || !entry.id) return null;
+  const cnt = Math.floor(Number(entry.count) || 0);
+  if (cnt <= 0) return null;
+  const out = { id: String(entry.id), count: entry.isCrafted ? 1 : cnt };
+  if (entry.isCrafted) {
+    out.isCrafted = true;
+    if (entry.name) out.name = String(entry.name);
+    if (entry.intent) out.intent = String(entry.intent);
+    if (Array.isArray(entry.toolTags)) out.toolTags = entry.toolTags.slice();
+    if (Array.isArray(entry.materials)) out.materials = entry.materials.slice();
+    if (entry.design && typeof entry.design === 'object') {
+      out.design = {
+        shape: String(entry.design.shape || 'tool'),
+        color: String(entry.design.color || '#8b5a2b')
+      };
+    }
+  }
+  return out;
+}
+
 function getNormalizedBagSlots() {
   const raw = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
     ? window.ActionEngine.state.bag : [];
@@ -927,18 +974,19 @@ function getNormalizedBagSlots() {
   raw.forEach(entry => {
     if (!entry) return;
     if (typeof entry === 'string') {
-      const hit = slots.find(s => s.id === entry && s.count < 125);
+      const hit = slots.find(s => !s.isCrafted && s.id === entry && s.count < 125);
       if (hit) hit.count++;
       else slots.push({ id: entry, count: 1 });
     } else if (entry.id && Number(entry.count) > 0) {
-      slots.push({ id: String(entry.id), count: Math.floor(Number(entry.count)) });
+      const cloned = cloneBagSlotForUI(entry);
+      if (cloned) slots.push(cloned);
     }
   });
   return slots;
 }
 
 function captureNormalizedBagSlots() {
-  return getNormalizedBagSlots().map(s => ({ id: s.id, count: s.count }));
+  return getNormalizedBagSlots().map(s => cloneBagSlotForUI(s)).filter(Boolean);
 }
 window.captureNormalizedBagSlots = captureNormalizedBagSlots;
 
@@ -1025,19 +1073,22 @@ function playBagAcquireModalAnimation(beforeSlots, afterSlots, opts = {}) {
   const switchDelayMs = Math.max(150, Number(opts && opts.switchDelayMs) || 700);
   const autoCloseMs = Math.max(switchDelayMs + 800, Number(opts && opts.autoCloseMs) || 3000);
   const isFishingRodCraft = Boolean(opts && opts.craftedItemId === 'fishing_rod');
+  const freeCraftName = (!isFishingRodCraft && opts && opts.craftedItemId && opts.craftedItemName)
+    ? String(opts.craftedItemName)
+    : '';
 
   const beforeNote = isFishingRodCraft
     ? '🎒 素材が揃いました…'
-    : '🎒 アイテムを入手しました…';
+    : (freeCraftName ? '🛠️ 道具を作っています…' : '🎒 アイテムを入手しました…');
   const afterNote = alreadyOpenManually
-    ? (isFishingRodCraft ? '🎣 釣り竿が完成しました！' : '✨ 新しいアイテムが入りました！')
-    : (isFishingRodCraft ? '🎣 釣り竿が完成しました！（まもなく自動で閉じます）' : '⏱️ まもなく自動で閉じます');
+    ? (isFishingRodCraft ? '🎣 釣り竿が完成しました！' : (freeCraftName ? `🛠️ ${freeCraftName}が完成しました！` : '✨ 新しいアイテムが入りました！'))
+    : (isFishingRodCraft ? '🎣 釣り竿が完成しました！（まもなく自動で閉じます）' : (freeCraftName ? `🛠️ ${freeCraftName}が完成しました！（まもなく自動で閉じます）` : '⏱️ まもなく自動で閉じます'));
 
   const safeBefore = Array.isArray(beforeSlots)
-    ? beforeSlots.map(s => ({ id: String(s.id), count: Math.floor(Number(s.count) || 0) })).filter(s => s.id && s.count > 0)
+    ? beforeSlots.map(s => cloneBagSlotForUI(s)).filter(Boolean)
     : [];
   const safeAfter = Array.isArray(afterSlots)
-    ? afterSlots.map(s => ({ id: String(s.id), count: Math.floor(Number(s.count) || 0) })).filter(s => s.id && s.count > 0)
+    ? afterSlots.map(s => cloneBagSlotForUI(s)).filter(Boolean)
     : captureNormalizedBagSlots();
 
   bagAcquireAnimState.active = true;
@@ -1098,13 +1149,17 @@ function renderBagGridInto(gridEl, audit = null, animOpt = null) {
   for (let i = 0; i < totalSlots; i++) {
     const slotEl = document.createElement('div');
     const entry = slots[i];
-    const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
+    const info = entry ? resolveBagSlotDisplayInfo(entry) : null;
     const gainDelta = (entry && deltaMap && Number(deltaMap[entry.id]) > 0) ? Math.floor(Number(deltaMap[entry.id])) : 0;
     slotEl.className = 'bag-slot' + (entry ? ' filled' : '') + (gainDelta > 0 ? ' flash-active' : '');
     if (i >= cap && !entry) slotEl.style.opacity = '0.38';
     if (entry && info) {
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
       slotEl.title = `${info.label} ×${entry.count}`;
+      if (info.accentColor) {
+        slotEl.style.borderColor = info.accentColor;
+        slotEl.style.boxShadow = `inset 0 -3px 0 ${info.accentColor}`;
+      }
       if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'bag');
       if (gainDelta > 0 && !badgedDeltaIds[entry.id]) {
         badgedDeltaIds[entry.id] = true;
@@ -1232,7 +1287,7 @@ function renderStorageModal() {
   for (let i = 0; i < TOTAL_STORAGE_SLOTS; i++) {
     const slotEl = document.createElement('div');
     const entry = entries[i];
-    const info = entry ? (BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id }) : null;
+    const info = entry ? resolveBagSlotDisplayInfo(entry) : null;
     const isHitSlot = Boolean(isFlashOn && entry && flashId && (flashId === '__all__' || entry.id === flashId));
     if (isHitSlot) matchedSlot = true;
     slotEl.className = 'bag-slot' + (entry ? ' storage-filled' : '') + (isHitSlot ? ' flash-active' : '');
