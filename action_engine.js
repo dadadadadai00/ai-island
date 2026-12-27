@@ -57,6 +57,17 @@
     }
   };
 
+  // 睡眠グレード共通表（Tier 1〜5）。環境・アイテムの判定は resolveSleepTier 1本に統一する（個別ifを増やさない）
+  // gainPerTurn＝1ターンごとの体力/元気/充実の回復量。turns＝標準ターン数、shortTurns＝短縮版（あれば）
+  // Tier1＝屋外でそのまま（5T×+5=+25） / Tier2〜4＝将来のアイテム用の予約枠 / Tier5＝自分の家（施設ON時のみ・短縮5T=+50 / 10T=+100）
+  const SLEEP_TIER_TABLE = Object.freeze({
+    1: Object.freeze({ tier: 1, key: 'outdoor', turns: 5, gainPerTurn: 5 }),
+    2: Object.freeze({ tier: 2, key: 'reserved2', turns: 5, gainPerTurn: 8 }),
+    3: Object.freeze({ tier: 3, key: 'reserved3', turns: 6, gainPerTurn: 10 }),
+    4: Object.freeze({ tier: 4, key: 'reserved4', turns: 8, gainPerTurn: 10 }),
+    5: Object.freeze({ tier: 5, key: 'home', turns: CONST.SLEEP_LONG_TURNS, shortTurns: CONST.SLEEP_FIXED_TURNS, gainPerTurn: CONST.SLEEP_TURN_RECOVERY })
+  });
+
   function isLegacyFacilitiesEnabled() {
     const VW = window.VoxelWorld;
     if (VW && typeof VW.isLegacyFacilitiesEnabled === 'function') {
@@ -4055,6 +4066,13 @@
         pushEmerg('自分の家の中で10ターン眠って体力・元気・充実を全回復する(sleep / n:10 で各+100)');
         pushEmerg('自分の家の中で5ターン眠って体力・元気・充実を回復する(sleep / n:5 で各+50)');
       }
+      // 屋外の体力危険時は、その場で眠る案を確実に提示（睡眠Tier1・飲食の次に優先）
+      if (isDangerHealth) {
+        const slEmTier = resolveSleepTier(getSleepContext());
+        if (slEmTier && slEmTier.tier === 1) {
+          pushEmerg('その場で横になって眠り体力・元気・充実を回復する(sleep / 5ターン)');
+        }
+      }
       if (insideBld && insideBld.id === 'storage' && isFacilityRuleLearned(insideBld)) {
         if (isDangerThirst && stHasWater && isDangerHunger && stHasFood) {
           pushEmerg('保管庫から水ボトルとおにぎりを取り出す(interact / target:取り出す 水ボトル・おにぎり)');
@@ -5336,6 +5354,49 @@
             });
           }
         });
+      }
+    }
+
+    // 屋外睡眠（Tier1）の提示：夜・深夜で疲れあり／体力か元気が低下したときだけ、上位2セットの低優先の選択肢と入れ替える
+    {
+      const slOptTier = resolveSleepTier(getSleepContext());
+      if (slOptTier && slOptTier.tier === 1 && shouldOfferOutdoorSleep(lifeNow)) {
+        const top2 = sets.slice(0, 2);
+        const sleepTxt = 'その場で横になって眠る(sleep / 5ターン・体力/元気/充実が回復)';
+        const hasSleepOpt = top2.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(sleep')));
+        if (!hasSleepOpt) {
+          let done = false;
+          const tryReplace = (matcher, allowEmergencySet) => {
+            for (let si = top2.length - 1; si >= 0 && !done; si--) {
+              const st = top2[si];
+              if (!st || !Array.isArray(st.options)) continue;
+              if (!allowEmergencySet && String(st.subject || '').includes('緊急')) continue;
+              for (let oi = st.options.length - 1; oi >= 0; oi--) {
+                const o = String(st.options[oi]);
+                if (!matcher(o)) continue;
+                const mark = (o.match(/^[①-⑤]/) || [''])[0];
+                st.options[oi] = `${mark}${sleepTxt}`;
+                done = true;
+                break;
+              }
+            }
+          };
+          tryReplace(o => o.includes('(play'), true);
+          if (!done) tryReplace(o => o.includes('target:座り'), false);
+          if (!done) tryReplace(o => o.includes('(rest'), false);
+          if (!done && top2.length === 0) {
+            sets.push({
+              subject: '疲れと夜の過ごし方',
+              options: [
+                `①${sleepTxt}`,
+                '②別の場所へ移動する(move)',
+                '③まわりを見わたす(posture / target:観察)',
+                '④その場に座ってくつろぐ(posture / target:座り)',
+                '⑤気ままに遊ぶ(play)'
+              ]
+            });
+          }
+        }
       }
     }
 
@@ -9124,12 +9185,85 @@
     };
   }
 
-  function stepSleepTurn() {
+  // 将来のアイテム由来の睡眠Tier（今回は未実装の空枠。追加時はここへTier番号を返す）
+  function getSleepItemTiers(ctx) {
+    if (ctx && Array.isArray(ctx.itemTiers)) return ctx.itemTiers;
+    return [];
+  }
+
+  // 睡眠判定用の現在の状況（水中・運搬中・接地・いる建物・ルール習得）。施設OFF時は建物なし扱い
+  function getSleepContext() {
     const VW = window.VoxelWorld;
+    const pos = getRobotPos();
+    const inWater = Boolean(AE.state.inWater);
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
+      ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
+      : null;
+    const grounded = Boolean(
+      building
+      || !VW
+      || typeof VW.inBounds !== 'function'
+      || typeof VW.isSolid !== 'function'
+      || !VW.inBounds(pos.x, pos.y - 1, pos.z)
+      || VW.isSolid(pos.x, pos.y - 1, pos.z)
+    );
+    return {
+      inWater,
+      carrying: legacyOn && Boolean(AE.state.carriedChest),
+      legacyOn,
+      building,
+      grounded,
+      ruleLearned: building ? isFacilityRuleLearned(building) : true
+    };
+  }
+
+  // 睡眠Tierの共通解決関数：使えるもののうち最大Tierの行を返す（眠れないときは null）
+  function resolveSleepTier(ctx) {
+    const c = ctx || getSleepContext();
+    if (c.inWater || c.carrying) return null;
+    if (!c.building && c.grounded === false) return null;
+    const cands = [];
+    if (!c.building) cands.push(1);
+    else if (c.building.canSleep && c.ruleLearned) cands.push(5);
+    getSleepItemTiers(c).forEach(t => { if (SLEEP_TIER_TABLE[t]) cands.push(t); });
+    if (cands.length === 0) return null;
+    return SLEEP_TIER_TABLE[Math.max.apply(null, cands)];
+  }
+
+  // 起床時フック（将来の長期記憶整理などを差し込む空枠）。失敗しても起床処理は止めない
+  const sleepWakeHooks = [];
+  function runSleepWakeHooks(info) {
+    sleepWakeHooks.forEach(fn => {
+      try { fn(info); } catch (e) { /* フック側の失敗は無視 */ }
+    });
+  }
+
+  // 睡眠を続けられるか（ai_core の睡眠継続判定用）
+  function canContinueSleeping() {
+    return Boolean(resolveSleepTier(getSleepContext()));
+  }
+
+  // 屋外睡眠を選択肢へ出すか（夜・深夜で疲れあり／体力か元気が低下／体力危険）
+  function shouldOfferOutdoorSleep(lifeObj) {
+    const g = (k) => (lifeObj && Number.isFinite(Number(lifeObj[k]))) ? Math.round(Number(lifeObj[k])) : 100;
+    const health = g('health'), energy = g('energy');
+    if (health < 30) return true;
+    if (health < 50 || energy < 50) return true;
+    let isNight = false;
+    if (typeof getTimePeriodInfo === 'function' && typeof TIME_STEP !== 'undefined') {
+      const ph = getTimePeriodInfo(TIME_STEP);
+      isNight = Boolean(ph && (ph.phaseIdx === 3 || ph.phaseIdx === 4));
+    }
+    return isNight && (health < 70 || energy < 70);
+  }
+
+  function stepSleepTurn() {
     const stats = getBodyStats();
     const pos = getRobotPos();
-    const curBld = (!AE.state.inWater && VW) ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
-    if (AE.state.inWater || (AE.state.sleepTurnsLeft || 0) <= 0 || !curBld || !curBld.canSleep) {
+    const slCtx = getSleepContext();
+    const tierInfo = resolveSleepTier(slCtx);
+    if ((AE.state.sleepTurnsLeft || 0) <= 0 || !tierInfo) {
       AE.state.sleepTurnsLeft = 0;
       saveState();
       return null;
@@ -9145,20 +9279,28 @@
     AE.state.lastMemoryChangeNotice = '';
     AE.state.lastAiMovePlan = null;
     AE.state.lastTransferAudit = null;
-    if (AE.state.sleepTurnsLeft === 0) {
+    const woke = AE.state.sleepTurnsLeft === 0;
+    if (woke) {
+      standUpFromSitIfPossible(pos, stats);
       const gKey = normalizeGoalKey(AE.state.currentGoalTarget);
       if (gKey === 'sleep' || gKey === 'bld:home') clearCurrentGoal();
     }
     saveState();
-    const wakeNote = AE.state.sleepTurnsLeft === 0 ? '（目が覚めた）' : `（あと${AE.state.sleepTurnsLeft}ターン）`;
+    if (woke) {
+      // 起床フック（将来：1日の出来事の要約→長期記憶整理）。今回は空枠
+      runSleepWakeHooks({ tier: tierInfo.tier, gainPerTurn: tierInfo.gainPerTurn, outdoor: !slCtx.building, stats });
+    }
+    const wakeNote = woke ? '（目が覚めた）' : `（あと${AE.state.sleepTurnsLeft}ターン）`;
+    const where = slCtx.building ? '自分の家の中で' : 'その場で';
     return {
       ok: true, isSleepingTurn: true, skippedApi: true,
-      healthGain: stats.sleepHealthGain,
-      energyGain: stats.sleepEnergyGain,
-      fulfillmentGain: stats.sleepFulfillmentGain,
+      sleepTier: tierInfo.tier,
+      healthGain: tierInfo.gainPerTurn,
+      energyGain: tierInfo.gainPerTurn,
+      fulfillmentGain: tierInfo.gainPerTurn,
       motionHint: 'sleep',
-      actionLabel: `💤 自分の家の中でぐっすり眠っている${wakeNote}`,
-      physicalResult: `自分の家の中でぐっすり眠って休んだ${wakeNote}`
+      actionLabel: `💤 ${where}ぐっすり眠っている${wakeNote}`,
+      physicalResult: `${where}ぐっすり眠って休んだ${wakeNote}`
     };
   }
 
@@ -11716,21 +11858,29 @@
       return { ok: false, motionHint: 'idle', actionLabel: '💧 飲める水がなかった', physicalResult: '持ち物にも同じ高さの隣1マスにも飲める水がなかった' };
     }
 
-    // 9. sleep（#6 5ターン各+50回復 / 10ターン各+100回復 の2段階睡眠）
+    // 9. sleep（睡眠Tier共通表：屋外=Tier1(5T×+5) / 施設ON時の家=Tier5(5T×+10 または 10T×+10)）
     if (action === 'sleep') {
-      if (AE.state.inWater) {
+      const slCtx = getSleepContext();
+      if (slCtx.inWater) {
         saveState();
-        return { ok: false, motionHint: 'swim', actionLabel: '🏊 水の中では眠れなかった', physicalResult: '水の中では眠れなかった（眠れるのは自分の家の室内のみ）' };
+        return {
+          ok: false, motionHint: 'swim', actionLabel: '🏊 水の中では眠れなかった',
+          physicalResult: slCtx.legacyOn ? '水の中では眠れなかった（眠れるのは地上の屋外か自分の家の室内）' : '水の中では眠れなかった'
+        };
       }
-      if (!insideBldNow || !insideBldNow.canSleep) {
+      if (slCtx.carrying) {
+        saveState();
+        return { ok: false, motionHint: 'idle', actionLabel: '💤 抱えたままでは眠れなかった', physicalResult: '空箱を抱えたままでは眠れなかった' };
+      }
+      if (slCtx.building && !slCtx.building.canSleep) {
         saveState();
         return {
           ok: false, motionHint: 'idle',
-          actionLabel: '🏠 自分の家の中でないと眠れなかった',
-          physicalResult: '屋外や指定のない他の建物の中では眠れなかった（眠れるのは[H1]自分の家の室内のみ）'
+          actionLabel: '🏠 ここでは眠れなかった',
+          physicalResult: '指定のない他の建物の中では眠れなかった（眠れるのは地上の屋外か[H1]自分の家の室内）'
         };
       }
-      if (!isFacilityRuleLearned(insideBldNow)) {
+      if (slCtx.building && !slCtx.ruleLearned) {
         saveState();
         return {
           ok: false, motionHint: 'look',
@@ -11738,21 +11888,37 @@
           physicalResult: '初めて入った家のため使い方がまだ分からない（先にinteractで1ターン調べてルールを覚える必要がある）'
         };
       }
+      if (!slCtx.building && slCtx.grounded === false) {
+        saveState();
+        return { ok: false, motionHint: 'idle', actionLabel: '💤 空中では眠れなかった', physicalResult: '足場のない空中では眠れなかった' };
+      }
+      const tierInfo = resolveSleepTier(slCtx);
+      if (!tierInfo) {
+        saveState();
+        return { ok: false, motionHint: 'idle', actionLabel: '💤 ここでは眠れなかった', physicalResult: 'ここでは眠れなかった' };
+      }
       const wantLongSleep = (reqN >= 8)
         || /10|100|全回復|ぐっすり|長め|長時間/.test(target);
-      const planTurns = wantLongSleep ? CONST.SLEEP_LONG_TURNS : CONST.SLEEP_FIXED_TURNS;
-      const totalGain = planTurns * stats.sleepHealthGain;
+      const planTurns = (wantLongSleep || !tierInfo.shortTurns) ? tierInfo.turns : tierInfo.shortTurns;
+      const gainEach = tierInfo.gainPerTurn;
+      const totalGain = planTurns * gainEach;
       AE.state.sleepTurnsLeft = Math.max(0, planTurns - 1);
       AE.state.isResting = false;
       saveState();
+      const homeSleep = Boolean(slCtx.building);
       return {
         ok: true, isSleepingTurn: true,
-        healthGain: stats.sleepHealthGain,
-        energyGain: stats.sleepEnergyGain,
-        fulfillmentGain: stats.sleepFulfillmentGain,
+        sleepTier: tierInfo.tier,
+        healthGain: gainEach,
+        energyGain: gainEach,
+        fulfillmentGain: gainEach,
         motionHint: 'sleep',
-        actionLabel: `💤 自分の家の中で眠りについた（${planTurns}ターン・各+${totalGain}）`,
-        physicalResult: `自分の家の中でぐっすり眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+${stats.sleepHealthGain}で計+${totalGain}回復）`
+        actionLabel: homeSleep
+          ? `💤 自分の家の中で眠りについた（${planTurns}ターン・各+${totalGain}）`
+          : `💤 その場で横になって眠りについた（${planTurns}ターン・各+${totalGain}）`,
+        physicalResult: homeSleep
+          ? `自分の家の中でぐっすり眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+${gainEach}で計+${totalGain}回復）`
+          : `その場で横になって眠りについた（${planTurns}ターン消費・毎ターン体力/元気/充実+${gainEach}で計+${totalGain}回復）`
       };
     }
 
@@ -12394,11 +12560,15 @@
       important: false
     };
 
-    // 14. sleep（#6 5T/+50・10T/+100の2段階睡眠）
-    const canSleepNow = Boolean(!inWater && !carrying && insideBld && insideBld.canSleep && ruleLearned);
+    // 14. sleep（睡眠Tier共通表：屋外Tier1 / 施設ON時の家Tier5）
+    const slAuditCtx = getSleepContext();
+    const slAuditTier = resolveSleepTier(slAuditCtx);
+    const canSleepNow = Boolean(slAuditTier);
     res.sleep = {
       canRun: canSleepNow,
-      detail: canSleepNow ? '自分の家で5T(+50)/10T(+100)睡眠可' : '家の中(ルール習得済)のみ可',
+      detail: canSleepNow
+        ? (slAuditTier.tier === 5 ? '自分の家で5T(+50)/10T(+100)睡眠可' : `その場で${slAuditTier.turns}T(各+${slAuditTier.turns * slAuditTier.gainPerTurn})睡眠可`)
+        : (isLegacyFacilitiesEnabled() ? '水中・空中・運搬中・家以外の建物内は不可' : (slAuditCtx.inWater ? '水中では不可' : '足場がないため不可')),
       important: canSleepNow && curHealth < 30
     };
 
@@ -12671,6 +12841,11 @@
   AE.getRobotBaseSubY = getRobotBaseSubY;
   AE.getFootprintRect = (x, z, w) => window.VoxelWorld.getFootprintRect(x, z, w);
   AE.stepSleepTurn = stepSleepTurn;
+  AE.SLEEP_TIER_TABLE = SLEEP_TIER_TABLE;
+  AE.resolveSleepTier = resolveSleepTier;
+  AE.getSleepContext = getSleepContext;
+  AE.canContinueSleeping = canContinueSleeping;
+  AE.sleepWakeHooks = sleepWakeHooks;
   AE.executeAction = executeAction;
   AE.updateSixGaugesAndExp = updateSixGaugesAndExp;
   AE.updateHiddenParamWithStreak = updateHiddenParamWithStreak;

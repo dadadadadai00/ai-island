@@ -285,9 +285,22 @@
       }
     }
 
-    // #6 家の中の睡眠を2段階化（5ターン各+50 / 10ターン各+100）
-    if (ctx.legacyOn && ctx.insideId === 'home' && !ctx.isRuleUnlearned && !ctx.carryingChest) {
-      list.push('sleep(眠る/n:5で5ターン各+50回復、n:10で10ターン各+100回復・体力/元気/充実)');
+    // #6/#7 睡眠（SLEEP_TIER_TABLE / resolveSleepTier 統一：屋外Tier1・施設ON時の家Tier5）
+    const aeMod = window.ActionEngine;
+    const sleepTier = (aeMod && typeof aeMod.resolveSleepTier === 'function')
+      ? aeMod.resolveSleepTier()
+      : ((ctx.legacyOn && ctx.insideId === 'home' && !ctx.isRuleUnlearned && !ctx.carryingChest)
+          ? { tier: 5, turns: 10, shortTurns: 5, gainPerTurn: 10 }
+          : null);
+    if (sleepTier) {
+      if (sleepTier.tier === 5 && ctx.legacyOn && ctx.insideId === 'home') {
+        const shortTotal = (sleepTier.shortTurns || 5) * sleepTier.gainPerTurn;
+        const longTotal = sleepTier.turns * sleepTier.gainPerTurn;
+        list.push(`sleep(眠る/n:${sleepTier.shortTurns || 5}で${sleepTier.shortTurns || 5}ターン各+${shortTotal}回復、n:${sleepTier.turns}で${sleepTier.turns}ターン各+${longTotal}回復・体力/元気/充実)`);
+      } else {
+        const totalGain = sleepTier.turns * sleepTier.gainPerTurn;
+        list.push(`sleep(眠る/${sleepTier.turns}ターン・体力/元気/充実が各+${totalGain}回復)`);
+      }
     }
 
     return list;

@@ -1190,13 +1190,18 @@
       const VW = window.VoxelWorld;
 
       if (AE && AE.state && (AE.state.sleepTurnsLeft > 0)) {
-        const curPos = (typeof AE.getRobotPos === 'function')
-          ? AE.getRobotPos()
-          : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
-        const curBld = (!AE.state.inWater && VW && typeof VW.getBuildingAt === 'function')
-          ? VW.getBuildingAt(curPos.x, curPos.y, curPos.z)
-          : null;
-        if (!AE.state.inWater && curBld && curBld.canSleep) {
+        const canContinue = (typeof AE.canContinueSleeping === 'function')
+          ? AE.canContinueSleeping()
+          : (() => {
+              const curPos = (typeof AE.getRobotPos === 'function')
+                ? AE.getRobotPos()
+                : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+              const curBld = (!AE.state.inWater && VW && typeof VW.getBuildingAt === 'function')
+                ? VW.getBuildingAt(curPos.x, curPos.y, curPos.z)
+                : null;
+              return Boolean(!AE.state.inWater && curBld && curBld.canSleep);
+            })();
+        if (canContinue) {
           const sleepPayload = buildPerceptionPayload('text', false);
           const sleepOut = applySleepAutoTurn(beforeSnapshot, sleepPayload, false);
           if (sleepOut && sleepOut.ok) {
