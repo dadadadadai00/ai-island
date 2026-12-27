@@ -593,7 +593,7 @@
     const isClosedIndoor = Boolean(insideId && insideId !== 'balloon');
     const distantLabel = insideId === 'balloon'
       ? '周囲に見える場所(気球から360°見渡せる)'
-      : (isClosedIndoor ? '外の様子' : '遠くに見える(移動が必要)');
+      : (isClosedIndoor ? '外の様子' : '遠くに見える');
     const fallbackAdj = '前:平ら(土) / 右前:平ら(土) / 右:平ら(土) / 右後:平ら(土) / 後:平ら(土) / 左後:平ら(土) / 左:平ら(土) / 左前:平ら(土) / 上:空 / 下:地面 / 前上:空 / 右上:空 / 後上:空 / 左上:空 / 前下:土(掘れる) / 右下:土(掘れる) / 後下:土(掘れる) / 左下:土(掘れる)';
 
     if (eng && typeof eng.getRelativeSurroundings === 'function') {

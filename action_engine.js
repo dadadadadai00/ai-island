@@ -68,6 +68,19 @@
     5: Object.freeze({ tier: 5, key: 'home', turns: CONST.SLEEP_LONG_TURNS, shortTurns: CONST.SLEEP_FIXED_TURNS, gainPerTurn: CONST.SLEEP_TURN_RECOVERY })
   });
 
+  // 視界距離の共通テーブル（カテゴリ別・XZ歩数基準）。
+  // getRelativeSurroundings / findUnrecognizedVisibleTargets / describeVisibleDistantHint の3箇所で共通参照する
+  const VISION_RANGE = Object.freeze({
+    building: 25,
+    nature:   25,
+    chest:    25,
+    spring:   25,
+    sign:     25,
+    item:     18,
+    sea:      14,
+    distantLimit: 12
+  });
+
   function isLegacyFacilitiesEnabled() {
     const VW = window.VoxelWorld;
     if (VW && typeof VW.isLegacyFacilitiesEnabled === 'function') {
@@ -1333,6 +1346,62 @@
     const wRank = stats ? stats.wRank : 1;
     if (VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, obj.y + 0.5, obj.z, wRank, 1, obj.y, h)) return true;
     if (h >= 2 && VW.hasLineOfSight(pos.x, eyeY, pos.z, obj.x, obj.y + h - 0.5, obj.z, wRank, 1, obj.y, h)) return true;
+    return false;
+  }
+
+  // カテゴリ共通の視界判定（距離上限は VISION_RANGE のXZ歩数基準、遮蔽は3D視線判定へ統一）
+  function isTargetInVision(pos, eyeY, target, stats, kind) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos || !target) return false;
+    const wRank = stats ? stats.wRank : 1;
+    const hRank = stats ? stats.hRank : 1;
+    const maxRange = Number.isFinite(VISION_RANGE[kind]) ? VISION_RANGE[kind] : VISION_RANGE.nature;
+
+    if (kind === 'building' || kind === 'spring') {
+      const targetW = target.wRank || 1;
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, targetW);
+      if (dist > maxRange) return false;
+      const ty = Number.isFinite(target.floorY) ? target.floorY : (Number.isFinite(target.y) ? target.y : (target.baseY || 0));
+      if (dist <= 1 && Math.abs(pos.y - ty) <= hRank + 2) return true;
+      const eyeTargetY = Number.isFinite(target.eyeTargetY) ? target.eyeTargetY : (ty + 0.6);
+      return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, eyeTargetY, target.z, wRank, targetW);
+    }
+
+    if (kind === 'chest') {
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
+      if (dist > maxRange) return false;
+      if (isWithinChestOneCell(pos.x, pos.y, pos.z, target)) return true;
+      return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, target.y + 0.5, target.z, wRank, 1);
+    }
+
+    if (kind === 'sign') {
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
+      if (dist > maxRange) return false;
+      if (dist <= 1 && Math.abs(target.y - pos.y) <= hRank) return true;
+      return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, target.y + 0.6, target.z, wRank, 1);
+    }
+
+    if (kind === 'nature') {
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
+      if (dist > maxRange) return false;
+      if (dist <= 1 && Math.round(target.y) === Math.round(pos.y)) return true;
+      return hasLineOfSightToNature(pos, eyeY, target, stats);
+    }
+
+    if (kind === 'item') {
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
+      if (dist > maxRange) return false;
+      if (dist <= 1 && Math.abs(target.y - pos.y) <= hRank + 1) return true;
+      return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, target.y + 0.8, target.z, wRank, 1);
+    }
+
+    if (kind === 'sea') {
+      const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
+      if (dist > maxRange) return false;
+      const sy = Number.isFinite(target.y) ? target.y : (VW.CONST.SEA_SURFACE_Y + 1);
+      return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, sy, target.z, wRank, 1);
+    }
+
     return false;
   }
 
@@ -3359,9 +3428,8 @@
       (VW.getChests ? VW.getChests() : []).forEach(ch => {
         if (!ch || !isChestVisibleExposed(ch) || isKnownEmptyChest(ch)) return;
         if (isChestHorizAdjacent8(pos.x, pos.y, pos.z, ch.x, ch.y, ch.z)) return;
+        if (!isTargetInVision(pos, eyeY, ch, stats, 'chest')) return;
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, ch.x, ch.z, 1);
-        if (dist > 15) return;
-        if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, ch.x, ch.y + 0.5, ch.z, stats.wRank, 1)) return;
         const tRect = VW.getFootprintRect(ch.x, ch.z, 1);
         const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
         found.push({ dist, text: `${rel}(${formatDistantStepDistance(dist)})に${formatChestLabel(ch, true)}` });
@@ -3370,7 +3438,7 @@
       const sp = (typeof VW.getSignPos === 'function') ? VW.getSignPos() : null;
       if (sp) {
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, sp.x, sp.z, 1);
-        if (dist > 1 && dist <= 15 && VW.hasLineOfSight(pos.x, eyeY, pos.z, sp.x, sp.y + 0.6, sp.z, stats.wRank, 1)) {
+        if (dist > 1 && isTargetInVision(pos, eyeY, sp, stats, 'sign')) {
           const tRect = VW.getFootprintRect(sp.x, sp.z, 1);
           const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
           found.push({ dist, text: `${rel}(${formatDistantStepDistance(dist)})に木の板` });
@@ -3379,8 +3447,8 @@
 
       VW.getVitalFacilities().forEach(f => {
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, f.x, f.z, f.wRank);
-        if (dist <= 1 || dist > 15) return;
-        if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, f.x, f.eyeTargetY, f.z, stats.wRank, f.wRank)) return;
+        if (dist <= 1) return;
+        if (!isTargetInVision(pos, eyeY, f, stats, f.isPlacedSpring ? 'spring' : 'building')) return;
         const tRect = VW.getFootprintRect(f.x, f.z, 1);
         const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
         const label = f.isPlacedSpring ? '湧き水' : (f.isVehicle ? formatBldLabel(f, true, false) : `${formatBldLabel(f, true, false)}の入口`);
@@ -3390,9 +3458,9 @@
       (typeof VW.getNatureObjects === 'function' ? VW.getNatureObjects() : []).forEach(obj => {
         if (!obj) return;
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
-        if (dist <= 1 || dist > 15) return;
+        if (dist <= 1) return;
         if (isNatureWalkUnreachable(obj)) return;
-        if (!hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
+        if (!isTargetInVision(pos, eyeY, obj, stats, 'nature')) return;
         const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
         const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
         const label = VW.formatNatureLabel(obj, true);
@@ -3404,8 +3472,8 @@
       (VW.items || []).forEach(it => {
         if (!it || it.count <= 0) return;
         const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1);
-        if (dist <= 1 || dist > 15) return;
-        if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, it.x, it.y + 0.8, it.z, stats.wRank, 1)) return;
+        if (dist <= 1) return;
+        if (!isTargetInVision(pos, eyeY, it, stats, 'item')) return;
         const tRect = VW.getFootprintRect(it.x, it.z, 1);
         const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rot8);
         found.push({ dist, text: `${rel}(${formatDistantStepDistance(dist)})に${formatItemName(it.id, true)}` });
@@ -3437,11 +3505,9 @@
       if (isKindRecognized(kindKey)) return;
       const key = `bld:${b.id}`;
       if (isTargetRecognized(key)) return;
+      if (!isTargetInVision(pos, eyeY, b, stats, 'building')) return;
       const by = Number.isFinite(b.y) ? b.y : (b.baseY || 0);
-      const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, b.x, b.z, 1);
-      const inSight = (dist <= 1 && Math.abs(pos.y - by) <= 3)
-        || VW.hasLineOfSight(pos.x, eyeY, pos.z, b.x, by + 0.6, b.z, stats.wRank, 1);
-      if (!inSight) return;
+      const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, b.x, b.z, b.wRank || 1);
       const tRect = VW.getFootprintRect(b.x, b.z, 1);
       const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       const disp = getBuildingDisplayInfo(b);
@@ -3466,10 +3532,8 @@
       if (isKindRecognized(kindKey)) return;
       const key = `chest:${ch.id}`;
       if (isTargetRecognized(key)) return;
+      if (!isTargetInVision(pos, eyeY, ch, stats, 'chest')) return;
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, ch.x, ch.z, 1);
-      const inSight = isWithinChestOneCell(pos.x, pos.y, pos.z, ch)
-        || VW.hasLineOfSight(pos.x, eyeY, pos.z, ch.x, ch.y + 0.5, ch.z, stats.wRank, 1);
-      if (!inSight) return;
       const tRect = VW.getFootprintRect(ch.x, ch.z, 1);
       const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       list.push({
@@ -3491,9 +3555,8 @@
       if (!it || it.count <= 0 || !it.id) return;
       const kindKey = `item:${it.id}`;
       if (isKindRecognized(kindKey)) return;
+      if (!isTargetInVision(pos, eyeY, it, stats, 'item')) return;
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1);
-      if (dist > 16) return;
-      if (dist > 1 && !VW.hasLineOfSight(pos.x, eyeY, pos.z, it.x, it.y + 0.8, it.z, stats.wRank, 1)) return;
       const tRect = VW.getFootprintRect(it.x, it.z, 1);
       const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       const itemName = formatItemName(it.id, false);
@@ -3517,9 +3580,8 @@
       const kindKey = `nature:${obj.typeId}`;
       const key = `nature:${obj.id}`;
       if (isKindRecognized(kindKey) || isTargetRecognized(key)) return;
+      if (!isTargetInVision(pos, eyeY, obj, stats, 'nature')) return;
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, obj.x, obj.z, 1);
-      if (dist > 18) return;
-      if (dist > 1 && !hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
       const tRect = VW.getFootprintRect(obj.x, obj.z, 1);
       const rel = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       const lbl = VW.formatNatureLabel(obj, true);
@@ -3562,6 +3624,83 @@
       hasActiveGoal,
       unknownCount: unrec.length,
       unknownWords
+    };
+  }
+
+  // 稼働中の発見対象と発見済み数の共通サマリー（内部・検証用。AIプロンプトへは渡さない）
+  // 施設OFF時は稼働中の自然物のみ、施設ON時は建物・気球・宝箱も合算し、総数と発見済み数の対象集合を厳密に一致させる
+  function getDiscoverySummary() {
+    const VW = window.VoxelWorld;
+    const legacyEnabled = isLegacyFacilitiesEnabled();
+    const natureStat = { total: 0, discovered: 0, undiscovered: 0, walkableTotal: 0, walkableDiscovered: 0, aerialTotal: 0, aerialDiscovered: 0 };
+    const buildingStat = { total: 0, discovered: 0, undiscovered: 0 };
+    const balloonStat = { total: 0, discovered: 0, undiscovered: 0 };
+    const chestStat = { total: 0, discovered: 0, undiscovered: 0 };
+
+    if (VW) {
+      const natureObjs = (typeof VW.getNatureObjects === 'function') ? VW.getNatureObjects().filter(Boolean) : [];
+      natureObjs.forEach(obj => {
+        const key = `nature:${obj.id}`;
+        const kindKey = `nature:${obj.typeId}`;
+        const isDisc = Boolean(isTargetRecognized(key) || isKindRecognized(kindKey));
+        const mode = (typeof VW.getNatureAccessMode === 'function') ? VW.getNatureAccessMode(obj) : 'walk';
+        natureStat.total++;
+        if (isDisc) natureStat.discovered++;
+        if (mode === 'walk') {
+          natureStat.walkableTotal++;
+          if (isDisc) natureStat.walkableDiscovered++;
+        } else {
+          natureStat.aerialTotal++;
+          if (isDisc) natureStat.aerialDiscovered++;
+        }
+      });
+      natureStat.undiscovered = natureStat.total - natureStat.discovered;
+
+      if (legacyEnabled) {
+        getActiveBuildingsList().forEach(b => {
+          if (!b || b.fallenOut) return;
+          const key = `bld:${b.id}`;
+          if (b.isVehicle) {
+            const isDisc = Boolean(isTargetRecognized(key) || isKindRecognized('balloon') || (AE.state && AE.state.discoveredBalloon));
+            balloonStat.total++;
+            if (isDisc) balloonStat.discovered++;
+          } else {
+            const isDisc = Boolean(isTargetRecognized(key) || isKindRecognized('building') || isBuildingVisited(b));
+            buildingStat.total++;
+            if (isDisc) buildingStat.discovered++;
+          }
+        });
+        buildingStat.undiscovered = buildingStat.total - buildingStat.discovered;
+        balloonStat.undiscovered = balloonStat.total - balloonStat.discovered;
+
+        const chests = (typeof VW.getChests === 'function') ? VW.getChests().filter(ch => ch && ch.id) : [];
+        chests.forEach(ch => {
+          const key = `chest:${ch.id}`;
+          const isDisc = Boolean(
+            isTargetRecognized(key)
+            || isKindRecognized('chest')
+            || (AE.state && AE.state.discoveredChests && AE.state.discoveredChests[ch.id])
+          );
+          chestStat.total++;
+          if (isDisc) chestStat.discovered++;
+        });
+        chestStat.undiscovered = chestStat.total - chestStat.discovered;
+      }
+    }
+
+    const total = natureStat.total + buildingStat.total + balloonStat.total + chestStat.total;
+    const discovered = natureStat.discovered + buildingStat.discovered + balloonStat.discovered + chestStat.discovered;
+    return {
+      legacyEnabled,
+      total,
+      discovered,
+      undiscovered: total - discovered,
+      byCategory: {
+        nature: natureStat,
+        building: buildingStat,
+        balloon: balloonStat,
+        chest: chestStat
+      }
     };
   }
 
@@ -4155,23 +4294,40 @@
         const ut = unrecTargets[0];
         const utDir = (ut.rel && ut.rel !== '足元') ? ut.rel : '前';
         const utTarget = ut.code ? `[${ut.code}]` : ut.name;
-        const moveOpt2 = (canWalkOrSwimAny && ut.walkUnreachable)
-          ? '②まわりを見わたして考える(posture / target:観察)'
-          : canWalkOrSwimAny
-          ? `②そのまま${ut.label}へ近づく(move / target:${utTarget})`
-          : (diggableAnyRel ? `②周囲の土を掘って道を作る(dig / dir:${diggableAnyRel})` : '②その場に座ってようすをみる(posture / target:座り)');
-        const moveOpt3 = canWalkOrSwimAny
-          ? '③別の方向へ移動して探索する(move)'
-          : '③その場でジャンプして周りを見る(posture / target:ジャンプ)';
-        sets.push({
-          subject: `初めて見る${utDir}の${ut.label}`,
-          options: [
+        const opt5 = `⑤${makeRestOrAlt(false, false, Boolean(!insideBld && !inWaterNow && nearSpring) || hasRestInSets())}`;
+        let unrecOpts;
+        if (ut.walkUnreachable) {
+          const opt2 = canWalkOrSwimAny
+            ? '②別の方向へ移動して探索する(move)'
+            : (diggableAnyRel ? `②周囲の土を掘って道を作る(dig / dir:${diggableAnyRel})` : '②その場に座ってようすをみる(posture / target:座り)');
+          const opt4 = (canWalkOrSwimAny || diggableAnyRel)
+            ? '④その場に座って考える(posture / target:座り)'
+            : '④その場でジャンプして周りを見る(posture / target:ジャンプ)';
+          unrecOpts = [
+            `①${utDir}の${ut.label}に狙いを定めて確認する(point / dir:${utDir} / target:${utTarget})`,
+            opt2,
+            '③まわりを見わたす(posture / target:観察)',
+            opt4,
+            opt5
+          ];
+        } else {
+          const moveOpt2 = canWalkOrSwimAny
+            ? `②そのまま${ut.label}へ近づく(move / target:${utTarget})`
+            : (diggableAnyRel ? `②周囲の土を掘って道を作る(dig / dir:${diggableAnyRel})` : '②その場に座ってようすをみる(posture / target:座り)');
+          const moveOpt3 = canWalkOrSwimAny
+            ? '③別の方向へ移動して探索する(move)'
+            : '③その場でジャンプして周りを見る(posture / target:ジャンプ)';
+          unrecOpts = [
             `①${utDir}の${ut.label}に狙いを定めて確認する(point / dir:${utDir} / target:${utTarget})`,
             moveOpt2,
             moveOpt3,
             '④まわりを見わたす(posture / target:観察)',
-            `⑤${makeRestOrAlt(false, false, Boolean(!insideBld && !inWaterNow && nearSpring) || hasRestInSets())}`
-          ]
+            opt5
+          ];
+        }
+        sets.push({
+          subject: `初めて見る${utDir}の${ut.label}`,
+          options: unrecOpts
         });
       }
     }
@@ -5685,7 +5841,16 @@
     checkChestDiscoveryInSight(pos, stats);
 
     const reachable = [];
-    const distant = [];
+    // 優先度: 0=未発見の大物 / 1=既知の大物・ランドマーク / 2=未発見の落ち物 / 3=海・岸 / 4=既知の落ち物
+    const distantEntries = [];
+    const pushDistant = (text, dist, priority) => {
+      distantEntries.push({
+        text,
+        dist: Number.isFinite(dist) ? dist : 999,
+        priority: Number.isFinite(priority) ? priority : 4,
+        seq: distantEntries.length
+      });
+    };
 
     if (AE.state.carriedChest) {
       reachable.push('両手:空の宝箱を抱えている(平らな移動・下り・[F2]保管庫への入室と預け入れ・place/target:宝箱で下ろすのみ可)');
@@ -5698,10 +5863,8 @@
       const dy = f.floorY - pos.y;
       const heightTag = dy >= 3 ? '(高い所)' : (dy <= -3 ? '(低い所)' : '');
 
-      let inSight = false;
-      if (dist <= 1 && Math.abs(pos.y - f.floorY) <= stats.hRank + 2) inSight = true;
-      else if (VW.hasLineOfSight(pos.x, eyeY, pos.z, f.x, f.eyeTargetY, f.z, stats.wRank, f.wRank)) inSight = true;
-      if (!inSight) return;
+      const visKind = f.isPlacedSpring ? 'spring' : 'building';
+      if (!isTargetInVision(pos, eyeY, f, stats, visKind)) return;
 
       if (f.isPlacedSpring) {
         visibleKeysSet.add(`spring:${f.x},${f.y},${f.z}`);
@@ -5713,7 +5876,7 @@
           reachable.push(`${relDir}:湧き水(${drinkPart}restで休憩可${bottleHint})`);
         } else {
           const sameHNote = (dist <= 1 && dy !== 0) ? '(高さ違い・同高度へ移動が必要)' : '';
-          distant.push(`${relDir}(${formatDistantStepDistance(dist)})${heightTag}${sameHNote}:湧き水`);
+          pushDistant(`${relDir}(${formatDistantStepDistance(dist)})${heightTag}${sameHNote}:湧き水`, dist, 1);
         }
         return;
       }
@@ -5721,7 +5884,8 @@
       const bKey = `bld:${f.id}`;
       const bKindKey = f.isVehicle ? 'balloon' : 'building';
       visibleKeysSet.add(bKey);
-      const unrecTag = (!isKindRecognized(bKindKey) && !isTargetRecognized(bKey)) ? '(初見)' : '';
+      const isUnrecBld = (!isKindRecognized(bKindKey) && !isTargetRecognized(bKey));
+      const unrecTag = isUnrecBld ? '(初見)' : '';
       const bldLbl = formatBldLabel(f, true, true);
       const atFrontDoor = !AE.state.inWater && VW.isAtBuildingEntrance(pos.x, pos.y, pos.z, f);
       const atDiagDoor = !AE.state.inWater && !atFrontDoor
@@ -5747,12 +5911,13 @@
         const entCell = getBuildingEntranceCell(f, pos);
         const entRect = VW.getFootprintRect(entCell.x, entCell.z, 1);
         const entRel = worldVecToRelativeDir(entRect.centerWX - selfRect.centerWX, entRect.centerWZ - selfRect.centerWZ, rotY);
+        const bldPrio = isUnrecBld ? 0 : 1;
         if (f.isVehicle && dist <= 1 && dy !== 0) {
-          distant.push(`${bodyRel}(高さ違い・同高度側面からのみ搭乗可):${bldLbl}${unrecTag}`);
+          pushDistant(`${bodyRel}(高さ違い・同高度側面からのみ搭乗可):${bldLbl}${unrecTag}`, dist, bldPrio);
         } else if (!f.isVehicle && dist <= 1) {
-          distant.push(`${entRel}(すぐ近く)${heightTag}:${bldLbl}の入口前(いまは壁側)${unrecTag}`);
+          pushDistant(`${entRel}(すぐ近く)${heightTag}:${bldLbl}の入口前(いまは壁側)${unrecTag}`, dist, bldPrio);
         } else {
-          distant.push(`${bodyRel}(${formatDistantStepDistance(dist)})${heightTag}:${bldLbl}${unrecTag}`);
+          pushDistant(`${bodyRel}(${formatDistantStepDistance(dist)})${heightTag}:${bldLbl}${unrecTag}`, dist, bldPrio);
         }
       }
     });
@@ -5765,7 +5930,8 @@
       const dy = ch.y - pos.y;
       const heightTag = dy >= 3 ? '(高い所)' : (dy <= -3 ? '(低い所)' : '');
       const cKey = `chest:${ch.id}`;
-      const unrecTag = (!isKindRecognized('chest') && !isTargetRecognized(cKey)) ? '(初見)' : '';
+      const isUnrecChest = (!isKindRecognized('chest') && !isTargetRecognized(cKey));
+      const unrecTag = isUnrecChest ? '(初見)' : '';
       const adj8 = !AE.state.inWater && isChestHorizAdjacent8(pos.x, pos.y, pos.z, ch.x, ch.y, ch.z);
 
       if (adj8) {
@@ -5784,11 +5950,11 @@
 
       if (ch.x === pos.x && ch.z === pos.z && dy === -1) return;
       if (isKnownEmptyChest(ch)) return;
-      if (!VW.hasLineOfSight(pos.x, eyeY, pos.z, ch.x, ch.y + 0.5, ch.z, stats.wRank, 1)) return;
+      if (!isTargetInVision(pos, eyeY, ch, stats, 'chest')) return;
 
       visibleKeysSet.add(cKey);
       const sameHNote = (dist <= 1 && dy !== 0) ? '高さ違い・同高度へ移動が必要' : formatDistantStepDistance(dist);
-      distant.push(`${relDir}(${sameHNote})${heightTag}:${formatChestLabel(ch, true)}${unrecTag}`);
+      pushDistant(`${relDir}(${sameHNote})${heightTag}:${formatChestLabel(ch, true)}${unrecTag}`, dist, isUnrecChest ? 0 : 1);
     });
 
     const signPos = (typeof VW.getSignPos === 'function') ? VW.getSignPos() : null;
@@ -5801,9 +5967,9 @@
       if (!AE.state.inWater && sDist <= 1 && Math.abs(dy) <= stats.hRank) {
         visibleKeysSet.add('sign:tutorial');
         reachable.push(`${relDir}:文字が書かれた木の板(interactで読める)`);
-      } else if (VW.hasLineOfSight(pos.x, eyeY, pos.z, signPos.x, signPos.y + 0.6, signPos.z, stats.wRank, 1)) {
+      } else if (isTargetInVision(pos, eyeY, signPos, stats, 'sign')) {
         visibleKeysSet.add('sign:tutorial');
-        distant.push(`${relDir}(${formatDistantStepDistance(sDist)})${heightTag}:木の板`);
+        pushDistant(`${relDir}(${formatDistantStepDistance(sDist)})${heightTag}:木の板`, sDist, 1);
       }
     }
 
@@ -5816,7 +5982,8 @@
       const dy = obj.y - pos.y;
       const heightTag = dy >= 3 ? '(高い所)' : (dy <= -3 ? '(低い所)' : '');
       const nKey = `nature:${obj.id}`;
-      const unrecTag = (!isKindRecognized(`nature:${obj.typeId}`) && !isTargetRecognized(nKey)) ? '(初見)' : '';
+      const isUnrecNat = (!isKindRecognized(`nature:${obj.typeId}`) && !isTargetRecognized(nKey));
+      const unrecTag = isUnrecNat ? '(初見)' : '';
       const lbl = VW.formatNatureLabel(obj, true);
       const adj8 = !AE.state.inWater && Math.round(obj.y) === Math.round(pos.y)
         && Math.max(Math.abs(obj.x - pos.x), Math.abs(obj.z - pos.z)) === 1;
@@ -5851,24 +6018,24 @@
         return;
       }
 
-      if (!hasLineOfSightToNature(pos, eyeY, obj, stats)) return;
+      if (!isTargetInVision(pos, eyeY, obj, stats, 'nature')) return;
       visibleKeysSet.add(nKey);
+      const natPrio = isUnrecNat ? 0 : 1;
       if (isNatureWalkUnreachable(obj)) {
         // 事実のみ伝える（移動手段などのメタ情報は渡さない）
-        distant.push(`${relDir}(${formatDistantStepDistance(dist)})(空の高いところに浮かんでいる):${lbl}${unrecTag}`);
+        pushDistant(`${relDir}(${formatDistantStepDistance(dist)})(空の高いところに浮かんでいる):${lbl}${unrecTag}`, dist, natPrio);
         return;
       }
       const sameHNote = (dist <= 1 && dy !== 0) ? '高さ違い・同高度へ移動が必要' : formatDistantStepDistance(dist);
-      distant.push(`${relDir}(${sameHNote})${heightTag}:${lbl}${unrecTag}`);
+      pushDistant(`${relDir}(${sameHNote})${heightTag}:${lbl}${unrecTag}`, dist, natPrio);
     });
 
     const drops = [];
     const seenDrop = new Set();
     (VW.items || []).forEach(it => {
       if (!it || it.count <= 0) return;
+      if (!isTargetInVision(pos, eyeY, it, stats, 'item')) return;
       const dist = getStepDistXZ(pos.x, pos.z, stats.wRank, it.x, it.z, 1);
-      if (dist > 18) return;
-      if (dist > 1 && !VW.hasLineOfSight(pos.x, eyeY, pos.z, it.x, it.y + 0.8, it.z, stats.wRank, 1)) return;
       const key = `${it.id}|${it.x},${it.y},${it.z}`;
       if (seenDrop.has(key)) return;
       seenDrop.add(key);
@@ -5877,11 +6044,12 @@
       const relDir = worldVecToRelativeDir(tRect.centerWX - selfRect.centerWX, tRect.centerWZ - selfRect.centerWZ, rotY);
       const lbl = formatItemName(it.id, true);
       const qtyTxt = it.count > 1 ? `×${it.count}` : '';
-      const unrecTag = !isKindRecognized(`item:${it.id}`) ? '(初見)' : '';
+      const isUnrecItem = !isKindRecognized(`item:${it.id}`);
+      const unrecTag = isUnrecItem ? '(初見)' : '';
       if (!AE.state.inWater && dist <= 1 && Math.abs(it.y - pos.y) <= stats.hRank + 1) {
         reachable.push(`${relDir}:${lbl}${qtyTxt}(pickupで拾える)${unrecTag}`);
       } else {
-        distant.push(`${relDir}(${formatDistantStepDistance(dist)}):落ちている${lbl}${qtyTxt}${unrecTag}`);
+        pushDistant(`${relDir}(${formatDistantStepDistance(dist)}):落ちている${lbl}${qtyTxt}${unrecTag}`, dist, isUnrecItem ? 2 : 4);
       }
       drops.push(`${relDir}(${formatStepDistance(dist)}):${lbl}${qtyTxt}`);
     });
@@ -6002,40 +6170,45 @@
 
     if (!AE.state.inWater) {
       const seaDirs = [];
+      let seaMinDist = VISION_RANGE.sea;
       ['前', '右', '左', '後'].forEach(rel => {
         const wd = relativeDirToWorldDir(rel, rotY);
-        for (let d = 2; d <= 14; d += 2) {
+        for (let d = 2; d <= VISION_RANGE.sea; d += 2) {
           const sx = pos.x + wd.dx * d, sz = pos.z + wd.dz * d;
           if (VW.isSeaXZ(sx, sz)) {
-            if (VW.hasLineOfSight(pos.x, eyeY, pos.z, sx, VW.CONST.SEA_SURFACE_Y + 1, sz, stats.wRank, 1)) seaDirs.push(rel);
+            if (isTargetInVision(pos, eyeY, { x: sx, y: VW.CONST.SEA_SURFACE_Y + 1, z: sz }, stats, 'sea')) {
+              seaDirs.push(rel);
+              if (d < seaMinDist) seaMinDist = d;
+            }
             break;
           }
           if (!VW.isLandXZ(sx, sz)) break;
         }
       });
-      if (seaDirs.length) distant.push(`${seaDirs.join('・')}の先:海`);
+      if (seaDirs.length) pushDistant(`${seaDirs.join('・')}の先:海`, seaMinDist, 3);
     } else {
       const landDirs = [];
       HORIZ_REL_DIRS_8.forEach(rel => {
         const wd = relativeDirToWorldDir(rel, rotY);
-        for (let d = 1; d <= 14; d++) {
+        for (let d = 1; d <= VISION_RANGE.sea; d++) {
           const sx = pos.x + wd.dx * d, sz = pos.z + wd.dz * d;
           if (VW.isLandXZ(sx, sz)) {
-            landDirs.push(d <= 1 ? `${rel}(目の前):島の岸` : `${rel}の先:島の岸`);
+            landDirs.push({ text: d <= 1 ? `${rel}(目の前):島の岸` : `${rel}の先:島の岸`, dist: d });
             break;
           }
         }
       });
-      if (landDirs.length) distant.push(...landDirs.slice(0, 3));
+      landDirs.slice(0, 3).forEach(ld => pushDistant(ld.text, ld.dist, 3));
     }
 
+    distantEntries.sort((a, b) => (a.priority - b.priority) || (a.dist - b.dist) || (a.seq - b.seq));
     const rSlice = reachable.slice(0, 6);
-    const dSlice = distant.slice(0, 8);
+    const dSlice = distantEntries.slice(0, VISION_RANGE.distantLimit).map(e => e.text);
     const memoryPlaces = buildMemoryPlacesSummary(pos, stats, rotY, false, null, visibleKeysSet);
     return {
       reachable: rSlice,
       distant: dSlice,
-      visible: [...rSlice, ...dSlice].slice(0, 8),
+      visible: [...rSlice, ...dSlice].slice(0, VISION_RANGE.distantLimit),
       memoryPlaces,
       adjacentText: adjLabels.join(' / '),
       drops: drops.slice(0, 6)
@@ -12782,6 +12955,9 @@
   AE.buildCommandAuditCopyText = buildCommandAuditCopyText;
   AE.getStoredChestsList = getStoredChestsList;
   AE.getDiscoveryPhaseInfo = getDiscoveryPhaseInfo;
+  AE.getDiscoverySummary = getDiscoverySummary;
+  AE.VISION_RANGE = VISION_RANGE;
+  AE.isTargetInVision = isTargetInVision;
   AE.setPendingGoalDecision = setPendingGoalDecision;
   AE.recordSpatialPlace = recordSpatialPlace;
   AE.isVoxelSeen = isVoxelSeen;
