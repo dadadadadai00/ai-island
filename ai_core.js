@@ -823,6 +823,19 @@
       ? window.captureNormalizedBagSlots()
       : null;
 
+    if (!isReplay && actionRes && actionRes.ok
+        && (dec.action === 'craft' || dec.action === 'build')
+        && typeof window.recordInventionToDex === 'function') {
+      try {
+        window.recordInventionToDex({
+          action: dec.action,
+          actionRes,
+          day: (typeof GAME_DAY !== 'undefined') ? GAME_DAY : 1,
+          timeStep: (typeof TIME_STEP !== 'undefined') ? TIME_STEP : 0
+        });
+      } catch (e) {}
+    }
+
     const isZeroTurn = Boolean(actionRes && actionRes.isZeroTurnRecovery);
     if (!isZeroTurn) {
       advanceTurnClock();

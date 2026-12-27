@@ -87,6 +87,29 @@ const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
 const RANGE_OVERLAY_STORAGE_KEY = 'ais_island_range_overlay_v1';
 const TRANSFER_AUDIT_STORAGE_KEY = 'ais_island_transfer_audit_v1';
+const INVENTION_DEX_STORAGE_KEY = 'ai_island_invention_dex_v1';
+const INVENTION_DEX_MAX_ITEMS = 100;
+
+let CURRENT_ISLAND_RUN_ID = '';
+
+function sanitizeIslandRunId(raw) {
+  const s = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  return s;
+}
+
+function generateIslandRunId() {
+  const ts = Date.now().toString(36);
+  const rnd = Math.random().toString(36).slice(2, 6);
+  return `run_${ts}_${rnd}`;
+}
+
+function ensureIslandRunId() {
+  if (!CURRENT_ISLAND_RUN_ID) {
+    CURRENT_ISLAND_RUN_ID = generateIslandRunId();
+  }
+  return CURRENT_ISLAND_RUN_ID;
+}
+window.getCurrentIslandRunId = ensureIslandRunId;
 
 const MEMORY_LIMITS = window.MEMORY_LIMITS = {
   RECENT: 5,
@@ -500,6 +523,14 @@ function applyLoadedWorldData(d) {
   if (!d || typeof d !== 'object') return;
   window._PENDING_LOADED_WORLD_DATA = d;
 
+  const loadedRunId = sanitizeIslandRunId(d.islandRunId);
+  if (loadedRunId) {
+    CURRENT_ISLAND_RUN_ID = loadedRunId;
+  } else {
+    CURRENT_ISLAND_RUN_ID = ensureIslandRunId();
+    d.islandRunId = CURRENT_ISLAND_RUN_ID;
+  }
+
   if (d.life) life = new LifeCore(d.life);
   if (d.voxelWorld && window.VoxelWorld && typeof window.VoxelWorld.importState === 'function') {
     window.VoxelWorld.importState(d.voxelWorld);
@@ -549,9 +580,20 @@ function applyLoadedWorldData(d) {
 (function loadLocalWorldState() {
   try {
     const raw = safeStorage.getItem(WORLD_SAVE_KEY);
-    if (!raw) return;
-    applyLoadedWorldData(JSON.parse(raw));
-  } catch (e) {}
+    if (!raw) {
+      ensureIslandRunId();
+      return;
+    }
+    const parsed = JSON.parse(raw);
+    const hadRunId = Boolean(parsed && typeof parsed === 'object' && sanitizeIslandRunId(parsed.islandRunId));
+    applyLoadedWorldData(parsed);
+    if (!hadRunId && parsed && typeof parsed === 'object') {
+      parsed.islandRunId = ensureIslandRunId();
+      safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(parsed));
+    }
+  } catch (e) {
+    ensureIslandRunId();
+  }
 })();
 
 function saveWorldState() {
@@ -563,6 +605,7 @@ function saveWorldState() {
     ? window.VoxelWorld.exportState() : null;
 
   const payload = {
+    islandRunId: ensureIslandRunId(),
     life: life.exportSave(),
     robot: ROBOT,
     voxelWorld,
@@ -624,6 +667,7 @@ function resetGameDirectly() {
 
   keysToRemove.forEach(k => safeStorage.removeItem(k));
   window._PENDING_LOADED_WORLD_DATA = null;
+  CURRENT_ISLAND_RUN_ID = generateIslandRunId();
   if (window.AICommCore && typeof window.AICommCore.clearTimeMachine === 'function') {
     window.AICommCore.clearTimeMachine();
   }
@@ -1501,6 +1545,7 @@ function openModal(id) {
   if (typeof activePointers !== 'undefined') activePointers.clear();
   if (typeof isDragging !== 'undefined') isDragging = false;
   if (id === 'modal-diary') switchDiaryMainTab(currentDiaryMainTab || 'report');
+  if (id === 'modal-dex') renderInventionDexModal();
   if (id === 'modal-bag') renderRobotBagModal();
   if (id === 'modal-exchange') renderExchangeModal();
   if (id === 'modal-storage') renderStorageModal();
@@ -1526,6 +1571,8 @@ function openModal(id) {
     if (mc) mc.scrollTop = 0;
     const dBody = document.getElementById('diary-scroll-body');
     if (id === 'modal-diary' && dBody) dBody.scrollTop = 0;
+    const dexBody = document.getElementById('dex-scroll-body');
+    if (id === 'modal-dex' && dexBody) dexBody.scrollTop = 0;
   }
 }
 
@@ -1675,6 +1722,595 @@ function showToast(msg) {
   t.style.opacity = '1';
   setTimeout(() => { t.style.opacity = '0'; }, 2400);
 }
+
+// ============================================================================
+// 📘 Step C-2：AI図面・発明図鑑（独立保存・他セーブ持ち越し・観賞専用）
+// ※AIプロンプト・物理判定・島ローカルセーブとは完全分離（ネタバレゼロ）
+// ============================================================================
+const DEX_ALLOWED_CATEGORIES = new Set(['build', 'tool', 'food']);
+const DEX_ALLOWED_STRUCT_TYPES = new Set(['bed', 'shelter', 'hut', 'step', 'marker']);
+const DEX_ALLOWED_TOOL_SHAPES = new Set(['pole', 'rod', 'hammer', 'shovel', 'blade', 'scoop', 'tool', 'food']);
+const DEX_STRUCT_TYPE_LABELS = {
+  bed: '寝床',
+  shelter: '囲い',
+  hut: '小屋',
+  step: '足場',
+  marker: '目印'
+};
+const DEX_TOOL_TAG_LABELS = {
+  reach: '高所採取',
+  fish: '海釣り',
+  cut: '切断',
+  smash: '粉砕',
+  dig: '掘削',
+  scoop: 'すくう'
+};
+const DEX_DEFAULT_COLOR = '#8b5a2b';
+
+let currentInventionDexTab = 'all';
+
+function sanitizeDexColor(rawColor, fallback = DEX_DEFAULT_COLOR) {
+  const s = String(rawColor || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
+}
+
+function sanitizeDexText(raw, maxLen = 16, fallback = '') {
+  const cleaned = String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  return cleaned || fallback;
+}
+
+function sanitizeDexStringArray(rawList, maxItems = 12, maxLen = 32) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (let i = 0; i < rawList.length && out.length < maxItems; i++) {
+    const s = String(rawList[i] ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+function sanitizeInventionDexEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawCat = String(raw.category || '').trim().toLowerCase();
+  if (!DEX_ALLOWED_CATEGORIES.has(rawCat)) return null;
+
+  const key = String(raw.key || '').trim().replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 96);
+  if (!key) return null;
+
+  const runId = sanitizeIslandRunId(raw.runId) || 'run_legacy';
+  const sourceId = String(raw.sourceId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  const code = (rawCat === 'build')
+    ? String(raw.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12)
+    : '';
+
+  const defaultName = rawCat === 'build'
+    ? '建築図面'
+    : (rawCat === 'food' ? '手作り料理' : '手作り道具');
+  const name = sanitizeDexText(raw.name, 16, defaultName);
+  const intent = sanitizeDexText(raw.intent, 24, '');
+  const color = sanitizeDexColor(raw.color, DEX_DEFAULT_COLOR);
+
+  const rawStructType = String(raw.structureType || 'marker').trim().toLowerCase();
+  const structureType = DEX_ALLOWED_STRUCT_TYPES.has(rawStructType) ? rawStructType : 'marker';
+  const rawPlannedType = String(raw.plannedType || structureType).trim().toLowerCase();
+  const plannedType = DEX_ALLOWED_STRUCT_TYPES.has(rawPlannedType) ? rawPlannedType : structureType;
+  const buildState = (rawCat === 'build' && String(raw.buildState || '').trim().toLowerCase() === 'building')
+    ? 'building'
+    : 'built';
+
+  const rawShape = String(raw.shape || (rawCat === 'food' ? 'food' : 'tool')).trim().toLowerCase();
+  const shape = DEX_ALLOWED_TOOL_SHAPES.has(rawShape)
+    ? rawShape
+    : (rawCat === 'food' ? 'food' : 'tool');
+
+  const rawDurTier = Math.floor(Number(raw.durabilityTier) || 1);
+  const durabilityTier = (rawCat === 'build')
+    ? (buildState === 'building' ? 0 : Math.max(1, Math.min(5, rawDurTier)))
+    : 0;
+
+  const rawSleepTier = Math.floor(Number(raw.sleepTier) || 0);
+  const sleepTier = (rawCat === 'build' && buildState === 'built' && rawSleepTier >= 2 && rawSleepTier <= 4)
+    ? rawSleepTier
+    : 0;
+
+  const climbable = (rawCat === 'build' && buildState === 'built') ? Boolean(raw.climbable) : false;
+
+  const rawRecTier = Math.floor(Number(raw.recoveryTier) || 0);
+  const recoveryTier = (rawCat === 'food')
+    ? Math.max(1, Math.min(5, rawRecTier || 1))
+    : 0;
+
+  const toolTags = (rawCat === 'tool') ? sanitizeDexStringArray(raw.toolTags, 6, 20) : [];
+  const materials = sanitizeDexStringArray(raw.materials, 12, 32);
+
+  const createdDay = Math.max(1, Math.floor(Number(raw.createdDay) || 1));
+  const updatedDay = Math.max(createdDay, Math.floor(Number(raw.updatedDay) || createdDay));
+  const nowFallback = Date.now();
+  const createdAt = (Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0)
+    ? Math.floor(Number(raw.createdAt))
+    : nowFallback;
+  const updatedAt = (Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) >= createdAt)
+    ? Math.floor(Number(raw.updatedAt))
+    : createdAt;
+
+  return {
+    key,
+    runId,
+    category: rawCat,
+    sourceId,
+    code,
+    name,
+    intent,
+    color,
+    shape,
+    structureType,
+    plannedType,
+    buildState,
+    durabilityTier,
+    sleepTier,
+    climbable,
+    recoveryTier,
+    toolTags,
+    materials,
+    createdDay,
+    updatedDay,
+    createdAt,
+    updatedAt
+  };
+}
+
+function loadInventionDexEntries() {
+  try {
+    const raw = safeStorage.getItem(INVENTION_DEX_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const rawItems = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === 'object' && Array.isArray(parsed.items) ? parsed.items : []);
+    const seen = new Set();
+    const cleaned = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const item = sanitizeInventionDexEntry(rawItems[i]);
+      if (!item || seen.has(item.key)) continue;
+      seen.add(item.key);
+      cleaned.push(item);
+    }
+    cleaned.sort((a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt));
+    return cleaned.slice(0, INVENTION_DEX_MAX_ITEMS);
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveInventionDexEntries(list) {
+  const safeList = (Array.isArray(list) ? list : [])
+    .map(sanitizeInventionDexEntry)
+    .filter(Boolean);
+  safeList.sort((a, b) => (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt));
+  const trimmed = safeList.slice(0, INVENTION_DEX_MAX_ITEMS);
+  try {
+    safeStorage.setItem(INVENTION_DEX_STORAGE_KEY, JSON.stringify({
+      version: 1,
+      items: trimmed
+    }));
+  } catch (e) {}
+  return trimmed;
+}
+
+function recordInventionToDex(input = {}) {
+  if (!input || typeof input !== 'object') return null;
+  const act = String(input.action || '').trim().toLowerCase();
+  const res = input.actionRes;
+  if (!res || !res.ok) return null;
+
+  const runId = ensureIslandRunId();
+  const dayNow = Math.max(1, Math.floor(Number(input.day) || (typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1)));
+  let candidate = null;
+
+  if (act === 'craft') {
+    const rec = (res.craftedRecord && typeof res.craftedRecord === 'object') ? res.craftedRecord : null;
+    const sourceId = String((rec && rec.id) || res.craftedItemId || '').trim();
+    if (!sourceId) return null;
+    const isFood = (rec && rec.craftKind === 'food') || res.craftedKind === 'food';
+    candidate = {
+      key: `${runId}:craft:${sourceId}`,
+      runId,
+      category: isFood ? 'food' : 'tool',
+      sourceId,
+      code: '',
+      name: (rec && rec.name) || res.craftedItemName || (isFood ? '手作り料理' : '手作り道具'),
+      intent: (rec && rec.intent) || '',
+      color: (rec && rec.design && rec.design.color) || DEX_DEFAULT_COLOR,
+      shape: isFood ? 'food' : ((rec && rec.design && rec.design.shape) || 'tool'),
+      recoveryTier: isFood ? ((rec && rec.recoveryTier) || res.craftedRecoveryTier || 1) : 0,
+      toolTags: isFood ? [] : ((rec && Array.isArray(rec.toolTags)) ? rec.toolTags : (Array.isArray(res.craftedToolTags) ? res.craftedToolTags : [])),
+      materials: (rec && Array.isArray(rec.materials)) ? rec.materials : [],
+      createdDay: (rec && rec.craftedDay) || dayNow,
+      updatedDay: dayNow
+    };
+  } else if (act === 'build') {
+    let st = (res.builtStructure && typeof res.builtStructure === 'object') ? res.builtStructure : null;
+    if (!st && res.builtStructureId && window.VoxelWorld && typeof window.VoxelWorld.findStructureByTarget === 'function') {
+      st = window.VoxelWorld.findStructureByTarget(res.builtStructureId);
+    }
+    const sourceId = String((st && st.id) || res.builtStructureId || '').trim();
+    if (!sourceId) return null;
+    const mats = (st && Array.isArray(st.investedMaterials) && st.investedMaterials.length)
+      ? st.investedMaterials
+      : ((st && Array.isArray(st.materials)) ? st.materials : []);
+    candidate = {
+      key: `${runId}:build:${sourceId}`,
+      runId,
+      category: 'build',
+      sourceId,
+      code: (st && st.code) || res.builtStructureCode || '',
+      name: (st && st.name) || res.builtStructureName || '建築図面',
+      intent: (st && st.intent) || '',
+      color: (st && st.design && st.design.color) || DEX_DEFAULT_COLOR,
+      structureType: (st && st.structureType) || res.builtStructureType || 'marker',
+      plannedType: (st && st.plannedType) || (st && st.structureType) || res.builtStructureType || 'marker',
+      buildState: (st && st.buildState) || res.builtBuildState || 'built',
+      durabilityTier: (st && st.durabilityTier) || res.builtDurabilityTier || 1,
+      sleepTier: (st && st.sleepTier) || res.builtSleepTier || 0,
+      climbable: Boolean((st && st.climbable) || res.builtClimbable),
+      materials: mats,
+      createdDay: (st && st.builtDay) || dayNow,
+      updatedDay: dayNow
+    };
+  } else {
+    return null;
+  }
+
+  const list = loadInventionDexEntries();
+  const maxUpdatedAt = list.reduce((mx, item) => Math.max(mx, item.updatedAt || 0), 0);
+  const nowTs = Math.max(Date.now(), maxUpdatedAt + 1);
+  const existingIdx = list.findIndex(item => item.key === candidate.key);
+
+  if (existingIdx >= 0) {
+    const prev = list[existingIdx];
+    candidate.createdDay = Math.min(prev.createdDay, candidate.createdDay || prev.createdDay);
+    candidate.updatedDay = Math.max(prev.updatedDay, dayNow);
+    candidate.createdAt = prev.createdAt;
+    candidate.updatedAt = nowTs;
+    list.splice(existingIdx, 1);
+  } else {
+    candidate.createdAt = nowTs;
+    candidate.updatedAt = nowTs;
+  }
+
+  const safeEntry = sanitizeInventionDexEntry(candidate);
+  if (!safeEntry) return null;
+
+  list.unshift(safeEntry);
+  saveInventionDexEntries(list);
+
+  if (isModalVisibleById('modal-dex')) {
+    renderInventionDexModal();
+  }
+  return safeEntry;
+}
+window.recordInventionToDex = recordInventionToDex;
+window.loadInventionDexEntries = loadInventionDexEntries;
+
+function summarizeDexMaterials(materials) {
+  const counts = Object.create(null);
+  const order = [];
+  (Array.isArray(materials) ? materials : []).forEach(mid => {
+    const id = String(mid || '').trim();
+    if (!id) return;
+    if (!counts[id]) {
+      counts[id] = 0;
+      order.push(id);
+    }
+    counts[id] += 1;
+  });
+  return order.map(id => {
+    const info = BAG_ICON_MAP[id] || { icon: '📦', label: id };
+    return { id, icon: info.icon, label: info.label, count: counts[id] };
+  });
+}
+
+function buildDexMiniSvg(entry) {
+  const c = sanitizeDexColor(entry && entry.color, DEX_DEFAULT_COLOR);
+  const cat = entry ? entry.category : 'tool';
+
+  if (cat === 'build') {
+    if (entry.buildState === 'building') {
+      const matCount = Array.isArray(entry.materials) ? entry.materials.length : 0;
+      if (matCount <= 1) {
+        // 建設中（1個）：杭とロープ枠
+        return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+          + `<rect x="7" y="13" width="34" height="24" rx="3" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 3"/>`
+          + `<rect x="5" y="10" width="4" height="10" rx="1" fill="${c}"/><rect x="39" y="10" width="4" height="10" rx="1" fill="${c}"/>`
+          + `<rect x="5" y="29" width="4" height="10" rx="1" fill="${c}"/><rect x="39" y="29" width="4" height="10" rx="1" fill="${c}"/>`
+          + `<circle cx="24" cy="25" r="4" fill="${c}" opacity="0.85"/>`
+          + `</svg>`;
+      }
+      // 建設中（2個以上）：土台と柱
+      return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+        + `<rect x="6" y="34" width="36" height="8" rx="2" fill="${c}"/>`
+        + `<rect x="10" y="14" width="5" height="21" rx="1.5" fill="${c}" opacity="0.9"/>`
+        + `<rect x="33" y="14" width="5" height="21" rx="1.5" fill="${c}" opacity="0.9"/>`
+        + `<rect x="9" y="12" width="30" height="4" rx="1.5" fill="#cbd5e1" stroke="${c}" stroke-width="1.2"/>`
+        + `</svg>`;
+    }
+
+    const st = entry.structureType || 'marker';
+    if (st === 'bed') {
+      return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+        + `<rect x="6" y="26" width="36" height="11" rx="3" fill="${c}"/>`
+        + `<rect x="8" y="22" width="12" height="7" rx="3" fill="#f8fafc" stroke="${c}" stroke-width="1.5"/>`
+        + `<rect x="20" y="23" width="20" height="6" rx="2" fill="#e2e8f0"/>`
+        + `<rect x="8" y="36" width="4" height="5" fill="#475569"/><rect x="36" y="36" width="4" height="5" fill="#475569"/>`
+        + `</svg>`;
+    }
+    if (st === 'shelter') {
+      return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+        + `<rect x="7" y="16" width="34" height="24" rx="3" fill="${c}" opacity="0.22" stroke="${c}" stroke-width="3"/>`
+        + `<rect x="7" y="13" width="34" height="6" rx="2" fill="${c}"/>`
+        + `<rect x="19" y="25" width="10" height="15" rx="2" fill="#f8fafc" stroke="${c}" stroke-width="1.5"/>`
+        + `</svg>`;
+    }
+    if (st === 'hut') {
+      return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+        + `<polygon points="24,6 5,22 43,22" fill="${c}"/>`
+        + `<rect x="10" y="21" width="28" height="20" rx="2" fill="#f8fafc" stroke="${c}" stroke-width="2.5"/>`
+        + `<rect x="20" y="27" width="8" height="14" rx="1.5" fill="${c}" opacity="0.85"/>`
+        + `</svg>`;
+    }
+    if (st === 'step') {
+      return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+        + `<rect x="6" y="29" width="36" height="11" rx="2" fill="${c}"/>`
+        + `<rect x="16" y="18" width="26" height="11" rx="2" fill="${c}" opacity="0.82" stroke="#ffffff" stroke-width="1"/>`
+        + `<rect x="26" y="9" width="16" height="9" rx="2" fill="${c}" opacity="0.65" stroke="#ffffff" stroke-width="1"/>`
+        + `</svg>`;
+    }
+    // marker（目印）
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<rect x="21" y="12" width="5" height="29" rx="2" fill="#475569"/>`
+      + `<polygon points="26,12 41,18 26,25" fill="${c}"/>`
+      + `<rect x="14" y="38" width="19" height="4" rx="2" fill="${c}" opacity="0.85"/>`
+      + `</svg>`;
+  }
+
+  if (cat === 'food') {
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<path d="M16 14 Q14 10 17 7 M24 13 Q22 9 25 6 M32 14 Q30 10 33 7" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/>`
+      + `<ellipse cx="24" cy="24" rx="14" ry="6" fill="${c}" opacity="0.88"/>`
+      + `<path d="M9 24 C9 35 16 39 24 39 C32 39 39 35 39 24 Z" fill="#f8fafc" stroke="${c}" stroke-width="2.5"/>`
+      + `</svg>`;
+  }
+
+  // tool（道具7形状）
+  const shape = entry.shape || 'tool';
+  if (shape === 'rod') {
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<line x1="9" y1="39" x2="34" y2="11" stroke="${c}" stroke-width="3.5" stroke-linecap="round"/>`
+      + `<path d="M34 11 Q39 20 35 30" fill="none" stroke="#64748b" stroke-width="1.8"/>`
+      + `<circle cx="35" cy="32" r="3" fill="${c}"/>`
+      + `</svg>`;
+  }
+  if (shape === 'pole') {
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<line x1="10" y1="38" x2="38" y2="10" stroke="${c}" stroke-width="4.5" stroke-linecap="round"/>`
+      + `<circle cx="38" cy="10" r="3.5" fill="#f59e0b"/>`
+      + `</svg>`;
+  }
+  if (shape === 'hammer') {
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<line x1="12" y1="38" x2="30" y2="20" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>`
+      + `<rect x="22" y="10" width="16" height="10" rx="2.5" transform="rotate(45 30 15)" fill="${c}"/>`
+      + `</svg>`;
+  }
+  if (shape === 'shovel' || shape === 'scoop') {
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<line x1="11" y1="37" x2="29" y2="19" stroke="#64748b" stroke-width="3.5" stroke-linecap="round"/>`
+      + `<path d="M26 16 L36 8 C40 12 40 18 35 23 L29 22 Z" fill="${c}"/>`
+      + `</svg>`;
+  }
+  if (shape === 'blade') {
+    return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+      + `<line x1="10" y1="38" x2="19" y2="29" stroke="#475569" stroke-width="4.5" stroke-linecap="round"/>`
+      + `<polygon points="18,28 38,9 34,24 22,31" fill="${c}"/>`
+      + `</svg>`;
+  }
+  return `<svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true">`
+    + `<circle cx="24" cy="24" r="14" fill="${c}" opacity="0.18" stroke="${c}" stroke-width="2.5"/>`
+    + `<line x1="15" y1="33" x2="33" y2="15" stroke="${c}" stroke-width="4" stroke-linecap="round"/>`
+    + `<circle cx="33" cy="15" r="3.5" fill="#475569"/>`
+    + `</svg>`;
+}
+
+function buildDexStatusBadges(entry) {
+  const badges = [];
+  if (entry.category === 'build') {
+    const typeLabel = DEX_STRUCT_TYPE_LABELS[entry.structureType] || '目印';
+    if (entry.buildState === 'building') {
+      const matCnt = Array.isArray(entry.materials) ? entry.materials.length : 0;
+      badges.push({ text: `建設中（素材${matCnt}個）`, cls: 'dex-badge building' });
+      const planLabel = DEX_STRUCT_TYPE_LABELS[entry.plannedType] || typeLabel;
+      badges.push({ text: `予定：${planLabel}`, cls: 'dex-badge neutral' });
+    } else {
+      badges.push({ text: `完成 Lv${entry.durabilityTier || 1}`, cls: 'dex-badge built' });
+      badges.push({ text: typeLabel, cls: 'dex-badge type' });
+      if (entry.sleepTier >= 2) {
+        badges.push({ text: `睡眠 Lv${entry.sleepTier}`, cls: 'dex-badge accent' });
+      } else if (entry.climbable) {
+        badges.push({ text: '登れる足場', cls: 'dex-badge accent' });
+      }
+    }
+  } else if (entry.category === 'food') {
+    badges.push({ text: `回復 Lv${entry.recoveryTier || 1}`, cls: 'dex-badge food' });
+  } else {
+    badges.push({ text: '道具', cls: 'dex-badge tool' });
+    (Array.isArray(entry.toolTags) ? entry.toolTags : []).forEach(tag => {
+      badges.push({ text: DEX_TOOL_TAG_LABELS[tag] || tag, cls: 'dex-badge accent' });
+    });
+  }
+  return badges;
+}
+
+function renderInventionDexModal() {
+  const listEl = document.getElementById('dex-card-list');
+  const countEl = document.getElementById('dex-total-badge');
+  const clearBtn = document.getElementById('dex-clear-btn');
+  if (!listEl) return;
+
+  const allEntries = loadInventionDexEntries();
+  const buildCount = allEntries.filter(e => e.category === 'build').length;
+  const toolCount = allEntries.filter(e => e.category === 'tool').length;
+  const foodCount = allEntries.filter(e => e.category === 'food').length;
+
+  if (countEl) {
+    countEl.textContent = `${allEntries.length} / ${INVENTION_DEX_MAX_ITEMS}件`;
+  }
+  if (clearBtn) {
+    clearBtn.disabled = allEntries.length === 0;
+  }
+
+  const tabCounts = { all: allEntries.length, build: buildCount, tool: toolCount, food: foodCount };
+  const tabLabels = { all: 'すべて', build: '建築図面', tool: '道具', food: '回復' };
+  ['all', 'build', 'tool', 'food'].forEach(tab => {
+    const btn = document.getElementById(`tab-dex-${tab}`);
+    if (btn) {
+      btn.classList.toggle('active', tab === currentInventionDexTab);
+      btn.textContent = `${tabLabels[tab]}(${tabCounts[tab]})`;
+    }
+  });
+
+  const filtered = (currentInventionDexTab === 'all')
+    ? allEntries
+    : allEntries.filter(e => e.category === currentInventionDexTab);
+
+  listEl.innerHTML = '';
+
+  if (!filtered.length) {
+    const empty = document.createElement('div');
+    empty.className = 'dex-empty-box';
+    empty.textContent = allEntries.length === 0
+      ? 'まだ記録がありません。AIが道具・回復アイテムの作成や建築を行うと、自動で図鑑に保存されます（島を初期化しても残ります）。'
+      : 'この分類にはまだ記録がありません。';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  const currentRun = ensureIslandRunId();
+
+  filtered.forEach(entry => {
+    const card = document.createElement('div');
+    card.className = 'dex-card';
+
+    const thumb = document.createElement('div');
+    thumb.className = 'dex-thumb';
+    thumb.style.borderColor = entry.color;
+    thumb.innerHTML = buildDexMiniSvg(entry);
+
+    const swatch = document.createElement('span');
+    swatch.className = 'dex-color-dot';
+    swatch.style.backgroundColor = entry.color;
+    thumb.appendChild(swatch);
+
+    const body = document.createElement('div');
+    body.className = 'dex-card-body';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'dex-card-top';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'dex-card-name';
+    nameEl.textContent = entry.code ? `[${entry.code}] ${entry.name}` : entry.name;
+    topRow.appendChild(nameEl);
+
+    if (entry.runId && entry.runId !== currentRun) {
+      const carryTag = document.createElement('span');
+      carryTag.className = 'dex-carry-tag';
+      carryTag.textContent = '別周回';
+      topRow.appendChild(carryTag);
+    }
+    body.appendChild(topRow);
+
+    const badgeRow = document.createElement('div');
+    badgeRow.className = 'dex-badge-row';
+    buildDexStatusBadges(entry).forEach(b => {
+      const sp = document.createElement('span');
+      sp.className = b.cls;
+      sp.textContent = b.text;
+      badgeRow.appendChild(sp);
+    });
+    body.appendChild(badgeRow);
+
+    if (entry.intent) {
+      const intentEl = document.createElement('div');
+      intentEl.className = 'dex-card-intent';
+      intentEl.textContent = `ねらい：${entry.intent}`;
+      body.appendChild(intentEl);
+    }
+
+    const matSummary = summarizeDexMaterials(entry.materials);
+    if (matSummary.length) {
+      const matWrap = document.createElement('div');
+      matWrap.className = 'dex-mat-row';
+      matSummary.forEach(m => {
+        const chip = document.createElement('span');
+        chip.className = 'dex-mat-chip';
+        chip.textContent = `${m.icon}${m.label}×${m.count}`;
+        matWrap.appendChild(chip);
+      });
+      body.appendChild(matWrap);
+    }
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'dex-card-meta';
+    const createdCal = getCalendarInfo(entry.createdDay, 0);
+    if (entry.updatedDay > entry.createdDay) {
+      const updatedCal = getCalendarInfo(entry.updatedDay, 0);
+      metaEl.textContent = `作成：${createdCal.fullDateLabel} ／ 更新：${updatedCal.fullDateLabel}`;
+    } else {
+      metaEl.textContent = `作成：${createdCal.fullDateLabel}`;
+    }
+    body.appendChild(metaEl);
+
+    card.appendChild(thumb);
+    card.appendChild(body);
+    listEl.appendChild(card);
+  });
+}
+window.renderInventionDexModal = renderInventionDexModal;
+
+function switchInventionDexTab(tabName) {
+  currentInventionDexTab = ['all', 'build', 'tool', 'food'].includes(tabName) ? tabName : 'all';
+  renderInventionDexModal();
+  const scrollBody = document.getElementById('dex-scroll-body');
+  if (scrollBody) scrollBody.scrollTop = 0;
+}
+window.switchInventionDexTab = switchInventionDexTab;
+
+function openInventionDexModal() {
+  closeFanMenu();
+  if (typeof cancelBagAcquireModalAnimation === 'function') {
+    cancelBagAcquireModalAnimation(true);
+  }
+  openModal('modal-dex');
+}
+window.openInventionDexModal = openInventionDexModal;
+
+function clearInventionDex(skipConfirm = false) {
+  const current = loadInventionDexEntries();
+  if (!current.length) return false;
+  if (!skipConfirm && typeof confirm === 'function') {
+    const ok = confirm('📘 AI図面・発明図鑑の記録をすべて消去しますか？\n（島のセーブデータは消えません）');
+    if (!ok) return false;
+  }
+  safeStorage.removeItem(INVENTION_DEX_STORAGE_KEY);
+  renderInventionDexModal();
+  showToast('🗑️ 図鑑を空にしました');
+  return true;
+}
+window.clearInventionDex = clearInventionDex;
 
 syncZoneFeatureToggleUI();
 syncRangeOverlayToggleUI();
