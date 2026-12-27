@@ -174,6 +174,7 @@
     })();
 
     const canCraftNow = Boolean(AE && typeof AE.canCraftNow === 'function' && AE.canCraftNow());
+    const canBuildNow = Boolean(AE && typeof AE.canBuildNow === 'function' && AE.canBuildNow());
 
     return {
       legacyOn,
@@ -191,7 +192,8 @@
       isThirstFull,
       isHungerFull,
       canEatFruitNow,
-      canCraftNow
+      canCraftNow,
+      canBuildNow
     };
   }
 
@@ -304,13 +306,16 @@
         const longTotal = sleepTier.turns * sleepTier.gainPerTurn;
         list.push(`sleep(眠る/n:${sleepTier.shortTurns || 5}で${sleepTier.shortTurns || 5}ターン各+${shortTotal}回復、n:${sleepTier.turns}で${sleepTier.turns}ターン各+${longTotal}回復・体力/元気/充実)`);
       } else {
-        const totalGain = sleepTier.turns * sleepTier.gainPerTurn;
-        list.push(`sleep(眠る/${sleepTier.turns}ターン・体力/元気/充実が各+${totalGain}回復)`);
+        list.push(`sleep(眠る/${sleepTier.turns}ターン・体力/元気/充実が回復)`);
       }
     }
 
     if (ctx.canCraftNow) {
       list.push('craft(手持ちの素材を2〜3個組み合わせて道具を作る)');
+    }
+
+    if (ctx.canBuildNow) {
+      list.push('build(手持ちの素材で隣の空き地に建築する)');
     }
 
     return list;
@@ -419,8 +424,11 @@
     const craftJsonHint = ctx.canCraftNow
       ? ' ※action:"craft"時のみ追加: "craft":{"materials":["素材1","素材2"],"name":"道具名","intent":"ねらい","shape":"pole/rod/hammer/shovel/blade/scoop/tool","color":"色"}'
       : '';
+    const buildJsonHint = ctx.canBuildNow
+      ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1","素材2"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"}'
+      : '';
     rules.push(
-      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}`
+      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}${buildJsonHint}`
     );
 
     return rules.join('\n');
@@ -799,7 +807,7 @@
     return map[low] || '前';
   }
 
-  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep', 'craft'];
+  const VALID_ACTION_IDS = ['move', 'point', 'interact', 'dig', 'place', 'pickup', 'eat', 'drink', 'posture', 'throw', 'push', 'play', 'rest', 'sleep', 'craft', 'build'];
 
   function normalizeAction(rawAction, rawTarget = '') {
     const s = String(rawAction ?? '').trim().toLowerCase();
@@ -943,7 +951,7 @@
     const s = String(rawTarget || '').trim();
     if (!s || s === 'なし' || s.toLowerCase() === 'none') return false;
     if (/降り|おり|外|出る|出口|観察|すべて|全部|取り出|預け|立ち|しゃが|座り|ジャンプ|周囲|地面|足元/.test(s)) return false;
-    if (/\[?(?:B|F|H|V|C|N)\d+\]?/i.test(s)) return true;
+    if (/\[?(?:B|F|H|V|C|N|S)\d+\]?/i.test(s)) return true;
     if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板|りんごの木|リンゴの木|ヤシの木|桜の木|杉の木|岩|温泉の源泉|温泉|源泉|おんせん|げんせん|hot_spring/i.test(s)) return true;
     return false;
   }
@@ -963,6 +971,24 @@
       intent: String(rawCraft.intent || '').trim().slice(0, 32),
       shape: String(rawCraft.shape ?? rawDesign.shape ?? '').trim().slice(0, 20),
       color: String(rawCraft.color ?? rawDesign.color ?? '').trim().slice(0, 20)
+    };
+  }
+
+  function normalizeBuildPayload(rawBuild) {
+    if (!rawBuild || typeof rawBuild !== 'object') return null;
+    let materials = [];
+    if (Array.isArray(rawBuild.materials)) {
+      materials = rawBuild.materials.map(x => String(x || '').trim()).filter(Boolean).slice(0, 6);
+    } else if (typeof rawBuild.materials === 'string' && rawBuild.materials.trim()) {
+      materials = rawBuild.materials.split(/[、,・\/／\s　&＆＋+と]+/).map(x => x.trim()).filter(Boolean).slice(0, 6);
+    }
+    const rawDesign = (rawBuild.design && typeof rawBuild.design === 'object') ? rawBuild.design : {};
+    return {
+      materials,
+      name: String(rawBuild.name || '').trim().slice(0, 24),
+      intent: String(rawBuild.intent || '').trim().slice(0, 32),
+      style: String(rawBuild.style ?? rawDesign.style ?? '').trim().slice(0, 20),
+      color: String(rawBuild.color ?? rawDesign.color ?? '').trim().slice(0, 20)
     };
   }
 
@@ -988,6 +1014,7 @@
 
     const thought = sanitizeThoughtText(obj.thought, target !== 'なし' ? target : goalTarget);
     const craft = normalizeCraftPayload(obj.craft);
+    const build = normalizeBuildPayload(obj.build);
 
     const AE = window.ActionEngine;
     if (VALID_ACTION_IDS.includes(action) && AE && typeof AE.setPendingGoalDecision === 'function') {
@@ -996,6 +1023,7 @@
 
     const out = { goal, goalTarget, action, dir, n, target, emotion, thought };
     if (craft) out.craft = craft;
+    if (build) out.build = build;
     return out;
   }
 

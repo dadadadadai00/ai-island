@@ -472,6 +472,13 @@ function isFlatCurveCellSafe(gx, gy, gz) {
   if (VW.isSolid(ix, iy, iz)) return false;
   if (!VW.isSolid(ix, iy - 1, iz)) return false;
   if (typeof VW.isNatureBlock === 'function' && (VW.isNatureBlock(ix, iy, iz) || VW.isNatureBlock(ix, iy - 1, iz))) return false;
+  if (typeof VW.isStructureBlock === 'function') {
+    if (VW.isStructureBlock(ix, iy, iz)) return false;
+    if (VW.isStructureBlock(ix, iy - 1, iz)) {
+      const belowSt = (typeof VW.getStructureAt === 'function') ? VW.getStructureAt(ix, iy - 1, iz) : null;
+      if (!belowSt || !belowSt.climbable) return false;
+    }
+  }
   if (typeof VW.getBuildingAt === 'function' && (VW.getBuildingAt(ix, iy, iz) || VW.getBuildingAt(ix, iy - 1, iz))) return false;
   if (typeof VW.isChestBlock === 'function' && (VW.isChestBlock(ix, iy, iz) || VW.isChestBlock(ix, iy - 1, iz))) return false;
   if (typeof VW.isSignBlock === 'function' && (VW.isSignBlock(ix, iy, iz) || VW.isSignBlock(ix, iy - 1, iz))) return false;
@@ -2078,6 +2085,74 @@ function buildNatureObjects() {
   });
 }
 
+// --- 2-C AI建築物（10グループ目・1×1×1・clearGroupWithDispose で安全解放） ---
+const aiStructuresGroup = new THREE.Group();
+scene.add(aiStructuresGroup);
+
+function buildAiStructures() {
+  clearGroupWithDispose(aiStructuresGroup);
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getStructures !== 'function') return;
+  const list = VW.getStructures();
+  if (!Array.isArray(list) || list.length === 0) return;
+
+  list.forEach(st => {
+    if (!st) return;
+    const wx = VW.voxelToWorldX(st.x);
+    const wy = VW.voxelToWorldY(st.y);
+    const wz = VW.voxelToWorldZ(st.z);
+    const style = (st.design && st.design.style) || st.structureType || 'marker';
+    const rawColor = (st.design && st.design.color) || '#8b5a2b';
+    const mainColor = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#8b5a2b';
+
+    const g = new THREE.Group();
+    g.position.set(wx, wy, wz);
+    const mainMat = new THREE.MeshLambertMaterial({ color: mainColor });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+
+    if (style === 'bed') {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.16), frameMat);
+      base.position.y = 0.02;
+      const matMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.035, 0.14), mainMat);
+      matMesh.position.y = 0.055;
+      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 0.04), new THREE.MeshLambertMaterial({ color: 0xf8fafc }));
+      pillow.position.set(0, 0.08, -0.04);
+      g.add(base, matMesh, pillow);
+    } else if (style === 'shelter') {
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.025, 0.18), frameMat);
+      floor.position.y = 0.0125;
+      const wallBack = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.025), mainMat);
+      wallBack.position.set(0, 0.085, -0.0775);
+      const wallL = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.16), mainMat);
+      wallL.position.set(-0.0775, 0.085, 0);
+      const wallR = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.14, 0.16), mainMat);
+      wallR.position.set(0.0775, 0.085, 0);
+      g.add(floor, wallBack, wallL, wallR);
+    } else if (style === 'hut') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.12, 0.17), mainMat);
+      body.position.y = 0.06;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.09, 4), frameMat);
+      roof.rotation.y = Math.PI / 4;
+      roof.position.y = 0.165;
+      g.add(body, roof);
+    } else if (style === 'step') {
+      const block = new THREE.Mesh(new THREE.BoxGeometry(0.195, 0.18, 0.195), mainMat);
+      block.position.y = 0.09;
+      const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.025, 0.20), frameMat);
+      topTrim.position.y = 0.1875;
+      g.add(block, topTrim);
+    } else {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.14, 8), frameMat);
+      post.position.y = 0.07;
+      const topMark = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.09), mainMat);
+      topMark.position.y = 0.15;
+      g.add(post, topMark);
+    }
+
+    aiStructuresGroup.add(g);
+  });
+}
+
 // --- 施設：交換所（1×1×1統一・底落ち時は非表示） ---
 const exchangeSpotGroup = new THREE.Group();
 scene.add(exchangeSpotGroup);
@@ -3509,6 +3584,7 @@ function rebuildTerrainAndItems() {
 
   buildPlacedSprings();
   buildNatureObjects();
+  buildAiStructures();
   buildExchangeSpot();
   buildStorageSpot();
   buildHomeSpot();

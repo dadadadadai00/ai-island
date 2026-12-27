@@ -40,7 +40,8 @@
       SIGN:       12, // チュートリアル看板（1×1×1・確認で消滅）
       CHEST:      13, // 宝箱グループ（1×1×1・よじ登り＆運搬対応・操作は同高度周囲8方向）
       WET_4:      14, // 地下5段目(y=-21..-25・掘削可能)
-      NATURE:     15  // 自然オブジェクト（木・岩・1×1×1 または 高さ2の2×1×1・掘削不可）
+      NATURE:     15, // 自然オブジェクト（木・岩・1×1×1 または 高さ2の2×1×1・掘削不可）
+      STRUCTURE:  16  // AI建築物（1×1×1・寝床/囲い/小屋/足場/目印・掘削不可）
     },
     BLOCK_COLOR: {
       1:  0xa7f3d0,
@@ -57,7 +58,8 @@
       12: 0xf59e0b,
       13: 0xb45309,
       14: 0x603813,
-      15: 0x22c55e
+      15: 0x22c55e,
+      16: 0xb45309
     }
   };
 
@@ -578,6 +580,151 @@
   VW.chests = createDefaultChests();
   VW.naturalSprings = createDefaultNaturalSprings();
   VW.natureObjects = createDefaultNatureObjects();
+  VW.structures = [];
+
+  const STRUCTURE_DEFAULT_NAMES = Object.freeze({
+    bed: 'ねどこ',
+    shelter: 'かこい',
+    hut: 'こや',
+    step: 'あしば',
+    marker: 'めじるし'
+  });
+
+  function sanitizeStructureEntry(raw, idx = 0) {
+    if (!raw || typeof raw !== 'object') return null;
+    const allowedTypes = ['bed', 'shelter', 'hut', 'step', 'marker'];
+    const rawType = String(raw.structureType || (raw.design && raw.design.style) || 'marker').trim().toLowerCase();
+    const structureType = allowedTypes.includes(rawType) ? rawType : 'marker';
+    const rawStyle = String((raw.design && raw.design.style) || structureType).trim().toLowerCase();
+    const style = allowedTypes.includes(rawStyle) ? rawStyle : structureType;
+    const rawColor = String((raw.design && raw.design.color) || '#8b5a2b').trim();
+    const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor.toLowerCase() : '#8b5a2b';
+    const defaultName = STRUCTURE_DEFAULT_NAMES[structureType] || 'めじるし';
+    const safeName = String(raw.name || '').replace(/\s+/g, ' ').trim().slice(0, 16) || defaultName;
+    const safeIntent = String(raw.intent || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+    const id = String(raw.id || `struct_${idx + 1}`).trim() || `struct_${idx + 1}`;
+    const code = String(raw.code || `S${idx + 1}`).trim().toUpperCase() || `S${idx + 1}`;
+    const x = Math.round(Number(raw.x) || 0);
+    const y = Math.max(CONST.MIN_Y, Math.min(CONST.MAX_Y, Math.round(Number(raw.y) || 0)));
+    const z = Math.round(Number(raw.z) || 0);
+    const climbable = (raw.climbable !== undefined) ? Boolean(raw.climbable) : (structureType === 'step');
+    const rawSleepTier = Number(raw.sleepTier);
+    const sleepTier = Number.isFinite(rawSleepTier) && rawSleepTier >= 2 && rawSleepTier <= 4
+      ? Math.floor(rawSleepTier)
+      : (structureType === 'bed' ? 2 : (structureType === 'shelter' ? 3 : (structureType === 'hut' ? 4 : 0)));
+    const materials = Array.isArray(raw.materials)
+      ? raw.materials.map(m => String(m || '').trim()).filter(Boolean).slice(0, 4)
+      : [];
+    const builtDay = Math.max(1, Math.floor(Number(raw.builtDay) || 1));
+    return {
+      id,
+      code,
+      name: safeName,
+      intent: safeIntent,
+      structureType,
+      materials,
+      design: { style, color },
+      x,
+      y,
+      z,
+      climbable,
+      sleepTier,
+      builtDay
+    };
+  }
+
+  function getStructures() {
+    return Array.isArray(VW.structures) ? VW.structures : [];
+  }
+
+  function getStructureAt(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const list = getStructures();
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (s && Math.round(s.x) === ix && Math.round(s.y) === iy && Math.round(s.z) === iz) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  function formatStructureLabel(obj, withCode = true) {
+    if (!obj) return 'めじるし';
+    const name = obj.name || STRUCTURE_DEFAULT_NAMES[obj.structureType] || 'めじるし';
+    const code = obj.code ? String(obj.code).toUpperCase() : '';
+    return (withCode && code) ? `[${code}]${name}` : name;
+  }
+
+  function findStructureByTarget(rawTarget) {
+    const raw = String(rawTarget || '').trim();
+    if (!raw || raw === 'なし') return null;
+    const upper = raw.toUpperCase();
+    const lower = raw.toLowerCase();
+    const list = getStructures();
+    if (!list.length) return null;
+
+    // 1. コード一致（[S1] / S1）
+    const codeM = upper.match(/\[?(S\d+)\]?/);
+    if (codeM) {
+      const hitCode = list.find(s => s && String(s.code || '').toUpperCase() === codeM[1]);
+      if (hitCode) return hitCode;
+    }
+
+    // 2. ID一致・名前完全一致
+    const cleaned = raw.replace(/^\[S\d+\]\s*/i, '').trim();
+    const cleanedLower = cleaned.toLowerCase();
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (!s) continue;
+      if (String(s.id || '').toLowerCase() === lower) return s;
+      const nm = String(s.name || '').trim();
+      if (nm && (nm === raw || nm === cleaned || nm.toLowerCase() === cleanedLower)) return s;
+    }
+
+    // 3. 最長一致
+    let best = null;
+    let bestLen = 0;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (!s) continue;
+      const nm = String(s.name || '').trim();
+      if (nm && nm.length >= 2 && (raw.includes(nm) || cleaned.includes(nm))) {
+        if (nm.length > bestLen) {
+          best = s;
+          bestLen = nm.length;
+        }
+      }
+    }
+    return best;
+  }
+
+  function findAdjacentStructures8(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const list = getStructures();
+    const hits = [];
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (!s) continue;
+      if (Math.round(s.y) !== iy) continue;
+      const dx = Math.abs(Math.round(s.x) - ix);
+      const dz = Math.abs(Math.round(s.z) - iz);
+      if (dx <= 1 && dz <= 1 && (dx !== 0 || dz !== 0)) {
+        hits.push(s);
+      }
+    }
+    return hits;
+  }
+
+  function addStructure(entry) {
+    if (!Array.isArray(VW.structures)) VW.structures = [];
+    const safe = sanitizeStructureEntry(entry, VW.structures.length);
+    if (!safe || !inBounds(safe.x, safe.y, safe.z)) return null;
+    if (get(safe.x, safe.y, safe.z) !== B.AIR) return null;
+    VW.structures.push(safe);
+    set(safe.x, safe.y, safe.z, B.STRUCTURE);
+    return safe;
+  }
 
   function isNaturalSpringAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
@@ -1216,7 +1363,7 @@
   function isSolid(x, y, z) { return get(x, y, z) !== B.AIR; }
   function isOpaqueTerrain(x, y, z) {
     const id = get(x, y, z);
-    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN && id !== B.CHEST && id !== B.NATURE;
+    return id !== B.AIR && id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN && id !== B.CHEST && id !== B.NATURE && id !== B.STRUCTURE;
   }
   function isLooseSoil(x, y, z) { return get(x, y, z) === B.LOOSE_SOIL; }
   function isBuilding(x, y, z) { return get(x, y, z) === B.BUILDING; }
@@ -1225,6 +1372,7 @@
   function isSignBlock(x, y, z) { return get(x, y, z) === B.SIGN; }
   function isChestBlock(x, y, z) { return get(x, y, z) === B.CHEST; }
   function isNatureBlock(x, y, z) { return get(x, y, z) === B.NATURE; }
+  function isStructureBlock(x, y, z) { return get(x, y, z) === B.STRUCTURE; }
 
   function getSignPos() {
     if (!isLegacyFacilitiesEnabled()) return null;
@@ -1257,7 +1405,7 @@
 
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
-    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE) return false;
+    if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE || id === B.STRUCTURE) return false;
     return true;
   }
 
@@ -1314,11 +1462,14 @@
       fellOutChests: [],
       fellSigns: [],
       fellOutSigns: [],
+      fellStructures: [],
+      fellOutStructures: [],
       fellItems: 0,
       fellOutItems: 0
     };
     const bStartY = new Map();
     const cStartY = new Map();
+    const sStartY = new Map();
     let signStart = null;
 
     if (isLegacyFacilitiesEnabled()) {
@@ -1398,6 +1549,53 @@
       }
     }
 
+    // AI建築物（施設OFFでも稼働）：下の段（y昇順）から順に落とし、grid と s.y を完全同期する
+    if (Array.isArray(VW.structures) && VW.structures.length > 0) {
+      let structChanged = true;
+      let structSafety = 0;
+      while (structChanged && structSafety < 80) {
+        structChanged = false;
+        structSafety++;
+        const ordered = VW.structures
+          .map((s, idx) => ({ s, idx }))
+          .filter(it => it && it.s)
+          .sort((a, b) => (Math.round(Number(a.s.y) || 0) - Math.round(Number(b.s.y) || 0)));
+        const removeIds = new Set();
+        for (let k = 0; k < ordered.length; k++) {
+          const st = ordered[k].s;
+          const sx = Math.round(Number(st.x) || 0);
+          const curY = Math.round(Number(st.y) || 0);
+          const sz = Math.round(Number(st.z) || 0);
+          if (curY >= CONST.MIN_Y && !isSolid(sx, curY - 1, sz)) {
+            if (!sStartY.has(st.id)) sStartY.set(st.id, curY);
+            if (get(sx, curY, sz) === B.STRUCTURE) set(sx, curY, sz, B.AIR);
+            let ny = curY - 1;
+            while (ny >= CONST.MIN_Y && !isSolid(sx, ny - 1, sz)) {
+              ny--;
+            }
+            if (ny < CONST.MIN_Y) {
+              removeIds.add(st.id);
+              result.fellOutStructures.push({
+                id: st.id,
+                code: st.code || 'S1',
+                name: st.name || 'めじるし',
+                x: sx,
+                fromY: sStartY.get(st.id),
+                z: sz
+              });
+            } else {
+              st.y = ny;
+              set(sx, ny, sz, B.STRUCTURE);
+            }
+            structChanged = true;
+          }
+        }
+        if (removeIds.size > 0) {
+          VW.structures = VW.structures.filter(st => st && !removeIds.has(st.id));
+        }
+      }
+    }
+
     for (let i = (VW.items || []).length - 1; i >= 0; i--) {
       const it = VW.items[i];
       if (!it || it.count <= 0) continue;
@@ -1423,6 +1621,12 @@
       const c = getChests().find(x => x && x.id === id);
       if (c && c.y < fromY) {
         result.fellChests.push({ id: c.id, code: c.code || 'C1', name: '宝箱', x: c.x, fromY, toY: c.y, z: c.z });
+      }
+    });
+    sStartY.forEach((fromY, id) => {
+      const st = getStructures().find(x => x && x.id === id);
+      if (st && st.y < fromY) {
+        result.fellStructures.push({ id: st.id, code: st.code || 'S1', name: st.name || 'めじるし', x: st.x, fromY, toY: st.y, z: st.z });
       }
     });
     if (signStart) {
@@ -1670,6 +1874,8 @@
             grid[idx] = B.AIR;
           } else if (blk === B.NATURE && !getNatureObjectAt(x, y, z)) {
             grid[idx] = B.AIR;
+          } else if (blk === B.STRUCTURE && !getStructureAt(x, y, z)) {
+            grid[idx] = B.AIR;
           }
         }
       }
@@ -1705,6 +1911,16 @@
         if (inBounds(obj.x, obj.y + dy, obj.z)) {
           set(obj.x, obj.y + dy, obj.z, B.NATURE);
         }
+      }
+    });
+
+    if (!Array.isArray(VW.structures)) VW.structures = [];
+    VW.structures = VW.structures
+      .map((st, idx) => sanitizeStructureEntry(st, idx))
+      .filter(Boolean);
+    VW.structures.forEach(st => {
+      if (inBounds(st.x, st.y, st.z)) {
+        set(st.x, st.y, st.z, B.STRUCTURE);
       }
     });
 
@@ -1790,6 +2006,7 @@
 
     VW.naturalSprings = createDefaultNaturalSprings();
     VW.natureObjects = createDefaultNatureObjects();
+    VW.structures = [];
 
     if (isLegacyFacilitiesEnabled()) {
       set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
@@ -1808,7 +2025,7 @@
         const wy = y * CONST.SUB_SIZE + 0.10;
         for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
           const id = grid[idxOf(x, y, z)];
-          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE) continue;
+          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE || id === B.STRUCTURE) continue;
           const forceGreenBottom = (y === -2);
           if (!forceGreenBottom && !isExposed(x, y, z)) continue;
           cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
@@ -1848,7 +2065,8 @@
       items: JSON.parse(JSON.stringify(VW.items || [])),
       chests: JSON.parse(JSON.stringify(VW.chests || [])),
       naturalSprings: JSON.parse(JSON.stringify(VW.naturalSprings || [])),
-      natureObjects: JSON.parse(JSON.stringify(VW.natureObjects || []))
+      natureObjects: JSON.parse(JSON.stringify(VW.natureObjects || [])),
+      structures: JSON.parse(JSON.stringify(VW.structures || []))
     };
   }
 
@@ -1990,6 +2208,14 @@
       VW.natureObjects = createDefaultNatureObjects();
     }
 
+    if (Array.isArray(saved.structures)) {
+      VW.structures = saved.structures
+        .map((st, idx) => sanitizeStructureEntry(st, idx))
+        .filter(Boolean);
+    } else {
+      VW.structures = [];
+    }
+
     enforceStaticStructures();
     settleGravityStructures();
     checkAndCollapseSprings();
@@ -2013,6 +2239,15 @@
   VW.findAdjacentNatureObjects8 = findAdjacentNatureObjects8;
   VW.isNatureBlock = isNatureBlock;
   VW.createDefaultNatureObjects = createDefaultNatureObjects;
+  VW.STRUCTURE_DEFAULT_NAMES = STRUCTURE_DEFAULT_NAMES;
+  VW.sanitizeStructureEntry = sanitizeStructureEntry;
+  VW.getStructures = getStructures;
+  VW.getStructureAt = getStructureAt;
+  VW.formatStructureLabel = formatStructureLabel;
+  VW.findStructureByTarget = findStructureByTarget;
+  VW.findAdjacentStructures8 = findAdjacentStructures8;
+  VW.addStructure = addStructure;
+  VW.isStructureBlock = isStructureBlock;
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;
   VW.getBuildingUnvisitedCode = getBuildingUnvisitedCode;
