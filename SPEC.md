@@ -2,7 +2,7 @@
 
 - **対象リポジトリ**: `dadadadadai00/ai-island`（本番ブランチ：`main`）
 - **最終更新日**: 2026年12月28日
-- **基準バージョン**: 12/11版 仕様記録メモ ＋ 最新稼働コード（PR #1〜#42 反映済み・島側土台ベース一式＋記憶モード即切替＋能力値の器完了）
+- **基準バージョン**: 12/11版 仕様記録メモ ＋ 最新稼働コード（PR #1〜#45 反映済み・表ゲージ `wish` 人間用UI＋天候サイクル＆建築連動完了）
 - **位置づけ**: 新しいチャットや開発作業の最初に読む共通の前提メモ。動かしながら観察し、必要に応じて柔軟に見直す。
 
 ---
@@ -38,7 +38,7 @@
 
 ---
 
-## 2. 現在の最新仕様（PR #1〜#42 反映済みの稼働コード基準）
+## 2. 現在の最新仕様（PR #1〜#45 反映済みの稼働コード基準）
 
 > **現在の稼働モード**：`VoxelWorld.CONST.LEGACY_FACILITIES_ENABLED = false` により、**「🟢 自然環境テスト土台」が稼働中**で、従来の既存施設・宝箱・看板・気球・プール型湧き水設置は **「⏸️ 一時停止・温存中」** となっている（フラグを `true` に戻せば一括復帰可能）。
 
@@ -166,7 +166,16 @@
   - **Tier 5（自分の家・施設ON時のみ温存中）**：短縮 `5ターン × +10 ＝ 各+50`／標準 `10ターン × +10 ＝ 各+100`（`key: 'home'`）。
 - **危機・回復・ゲームオーバー復帰の統一（PR #30）**：
   - **睡眠・休憩ターン中の体力保護**：睡眠中および休憩実行ターンは、低ゲージ連動体力減少（`applyLowGaugeLinkedDrain`）および飢餓ダメージ（`starveHealthDrain`）を適用しない。
-  - **ゲームオーバー復帰（`handleGameOverReset`）**：体力0（または冒険MAX落下）でゲームオーバーとなった後、初期座標 `(2, 0, 2)`・体力/水分/空腹/元気 `100`・**充実 `60`**（開始初期値と統一）・姿勢 `stand` へ復帰する。`EXP_AND_SCORE_ENABLED = false` の間は復帰案内から「当日経験がリセットされ」の文言を省き「（島中央へ戻ります）」と表記する。
+  - **ゲームオーバー復帰（`handleGameOverReset`）**：体力0でゲームオーバーとなった後、初期座標 `(2, 0, 2)`・体力/水分/空腹/元気 `100`・**充実 `60`**（開始初期値と統一）・姿勢 `stand` へ復帰する。`EXP_AND_SCORE_ENABLED = false` の間は復帰案内から「当日経験がリセットされ」の文言を省き「（島中央へ戻ります）」と表記する。
+- **天候サイクル（晴れ／くもり／雨）＋建築連動（かこい・こや）（PR #45）**：
+  - **単一情報源と3種天候**：`brain.js` で `sunny`（晴れ）／`cloudy`（くもり）／`rain`（雨）を管理し、単一窓口関数群（`normalizeWeatherKey` / `getWeatherKey` / `getWeatherInfo` / `setWeatherKey` / `cycleWeatherKey` / `rollWeatherForNewDay`、不正値は `'sunny'` フォールバック）を公開。島初期化直後（1年目3月1日・朝）は常に `'sunny'` 固定、2日目以降は日跨ぎ時に季節別確率表（春：晴55/曇25/雨20、夏：晴50/曇20/雨30、秋：晴55/曇25/雨20、冬：晴45/曇35/雨20）で抽選する。
+  - **雨よけ専用判定（`ActionEngine.getRainShelterContext()`）**：施設ON時の室内、および屋外非水中かつ同高度周囲8マスにある **完成済み（`buildState === 'built'`）の `shelter`（かこい）または `hut`（こや）のみ** を雨よけ対象とする（未完成 `building`・`bed`・`step`・`marker`・水中は対象外）。
+  - **雨の最小物理効果（`updateSixGaugesAndExp`・3色監査🔴0/🟡0維持）**：
+    - 雨＋雨よけなし屋外の通常行動ターンは **元気（`energy`）のみ追加 `-1`**（無効行動・0ターン回復では非適用）。
+    - 雨＋雨よけなし屋外の睡眠ターン（`bed` 含む）は毎ターンの **元気・充実回復を各 `-1`**（最低 `+1` 保証、`SLEEP_TIER_TABLE` 定義は不変、`recovery` 能力ボーナスと正常共存）。完成済み `shelter` / `hut` そばや室内ではペナルティなし。
+    - 25ターン目の日跨ぎ境界では、`applyDecisionToWorld`・`applySleepAutoTurn` の両方で `advanceTurnClock()` より前にターン開始前の天気を退避（`actionRes.turnWeather`）して判定ズレを防ぐ。
+    - 事実ログは雨よけなし時に `（雨に濡れた）`、完成済みかこい・こやでしのいだ睡眠／休憩時に `（〇〇で雨をしのいだ）` のみ追記（晴れ・くもり・無効行動・0ターン回復時は非追記）。
+  - **ネタバレゼロ・UI表示・同期**：AIプロンプト（`ai_input.js` の `getTimeAndPostureLine`）へ渡すのは現在の空模様の事実（`天気:晴れ` / `天気:くもり` / `天気:雨`）のみとし、攻略誘導や仕様数値は一切送らない。上部 `#ui-time`（`☀️晴｜朝 1/25` 形式）・日記帳「今の状態」・1ターン答え合わせレポート1行目ヘッダーへ表示し、島ローカルセーブ（旧セーブ欠損時は `'sunny'` 補完）・タイムマシン・手動テストパッド（1手戻る／記憶・復帰／日付送り抽選）・`resetPhysicalHistory`・島初期化と完全同期する（図鑑キー・記憶モード設定・`ROBOT.abilities` へ非干渉）。
 
 ---
 
@@ -209,15 +218,18 @@
   - **`rolling`（回転式・既定）**：従来の記憶レポート10件のみで稼働し、プロンプト構造は一切変更しない。
   - **`long_term`（長期記憶）**：AIが自由に読み書きできる完全白紙メモ `ROBOT.longTermMemo`（**最大5行×各45文字**・毎ターン更新任意・変更なし時は `memo` キー省略・攻略誘導ゼロ）を追加する。
   - **保護・同期・表示**：モード切替時は裏のメモを消さず保持し、`rolling` 時および無効行動時は更新しない二重ガードを実装。島ローカルセーブ・タイムマシン・手動テストパッド・島初期化と完全同期する（図鑑キー `ai_island_invention_dex_v1` とは独立分離）。日記帳レポートタブの「🗒️ 長期メモ（AI自由記入）」カード、および通信レポート／1ターン答え合わせコピーへ漢字表記・HTML無害化で表示する。
-- **能力値の器：裏ゲージ自動蓄積＋表ゲージ空き枠（PR #42）**：
-  - **データ構造と単一参照**：`ROBOT.abilities = { hidden, wish }` の4項目（`forage`・`stamina`・`craft`・`recovery`、各 `0〜100`）と、単一参照関数 `getEffectiveAbility(key)` / `getEffectiveAbilities()`（`clamp(hidden + wish, 0, 200)`）を `brain.js` に統一。表ゲージ（`wish`）は **UI未接続のため稼働時は `0` 固定**（`normalizeAbilityState()` は将来の人間用UI接続に備え `0〜100` の有限数値を受理）。
+- **能力値の器：裏ゲージ自動蓄積＋表ゲージ（`wish`）人間用UI接続（PR #42・#44）**：
+  - **データ構造と単一参照**：`ROBOT.abilities = { hidden, wish }` の4項目（`forage`・`stamina`・`craft`・`recovery`）と、単一参照関数 `getEffectiveAbility(key)` / `getEffectiveAbilities()`（`clamp(hidden + wish, 0, 200)`）を `brain.js` に統一。`normalizeAbilityState()` は **`hidden` を4項目独立 `0〜100`（合計上限カットなし）** で維持しつつ、**`wish` のみ有限整数化＋先頭優先で合計上限 `WISH_TOTAL_CAP = 100` 以内へ安全カット** する。
+  - **表ゲージ（`wish`：願い枠）人間用UI＆単一窓口（PR #44）**：
+    - 操作は単一窓口関数群（`getWishTotal` / `getWishRemaining` / `setWishAbility` / `adjustWishAbility` / `resetWishAbilities`）に集約し、合計上限 `WISH_TOTAL_CAP = 100`・`WISH_STEP = 5`（`－5` / `＋5`）で配分可能。不正キー・`NaN`・負数・残り枠超過を安全に丸め、値に変化がないときは無駄な `saveWorldState()` を呼ばない。
+    - 中央下「＋」扇メニュー3つ目（`🌟 願い`）から専用モーダル `#modal-wish` を開き、残り枠（`残り XX / 100`）・4項目（採取・観察／足腰・体力／手先・工作〔※効果は今後調整〕／休養・適応）・ワンタップ「すべて0に戻す」（確認ダイアログなし・トースト通知・合計0時無効）・「閉じる」を漢字表記で提供。`openWishModal()` は `closeFanMenu()`＋`cancelBagAcquireModalAnimation(true)` でリュック自動演出と競合回避し、`data-allow-inner-scroll="1"` で共通ピンチズームへ連動する。
   - **裏ゲージ自動蓄積**：有効行動が成功（`ok === true`）したときのみ該当1項目へ `+1`（上限 `100`）。失敗・無効行動・睡眠の自動スキップ経過ターンでは加算しない。
   - **物理判定・見た目への最小接続（実能力 `0` では従来と完全同一・3色監査🔴0/🟡0維持）**：
     - `forage`：`resolveGatherRule` で **元の `0 < baseChance < 1` のときのみ** `Math.min(0.30, effectiveForage * 0.0015)` を加算（合計上限 `0.95`、`0%` 不可判定は絶対に成功させない）。
     - `stamina`：長距離歩行疲労を軽減（実能力40以上で6〜10歩 `-1→0`、80以上で11歩以上 `-2→-1`）し、`world.js` のジャンプ・踏みつけ弾み係数（`powFactor`）へ接続。
-    - `craft`：蓄積の器として確保（既存クラフト・建築の成功条件や3色監査へ非干渉）。
+    - `craft`：蓄積の器として確保（既存クラフト・建築の成功条件や3色監査へ非干渉、`#modal-wish` にも「※効果は今後調整」と注記）。
     - `recovery`：睡眠ターンの体力・元気回復へ毎ターン微ボーナス（実能力50以上で `+1`、100以上で `+2`）。`rest` には非適用で、`SLEEP_TIER_TABLE` の定義自体は変更しない。
-  - **ネタバレ完全遮断・UI整理・同期**：旧ロックフラグ・旧5項目データ・AIへの旧特徴送信処理・日記帳の旧スライダー＆裏ゲージ表示パネルを完全撤去し、日記帳を **2タブ（レポート／今の状態）** へ整理。裏ゲージはプレイヤーへ非表示・操作不可、AIプロンプトへは数値・名称とも完全非露出とする。島ローカルセーブ（旧セーブ互換含む）・タイムマシン・手動テストパッド（1手戻る／記憶・復帰）・`resetPhysicalHistory`・島初期化と完全同期し、図鑑キー（`ai_island_invention_dex_v1`）・記憶モード設定（`ai_memory_mode_v1`）へは干渉しない。
+  - **ネタバレ完全遮断・UI整理・同期**：旧ロックフラグ・旧5項目データ・AIへの旧特徴送信処理・日記帳の旧スライダー＆裏ゲージ表示パネルを完全撤去し、日記帳を **2タブ（レポート／今の状態）** へ整理。裏ゲージ（`hidden`）・合算実能力・境界値/計算式は `#modal-wish` を含む通常画面UIへ一切表示せず、`ai_input.js`（AIプロンプト・選択肢・3色監査）へも `wish`・`hidden` ともに完全非露出とする（開発者確認は1ターン答え合わせコピー末尾 `[内部監査・AI非送信]` のみ）。島ローカルセーブ（旧セーブ互換含む）・タイムマシン・手動テストパッド（1手戻る／記憶・復帰）・`resetPhysicalHistory`・島初期化と完全同期し、図鑑キー（`ai_island_invention_dex_v1`）・記憶モード設定（`ai_memory_mode_v1`）へは干渉しない。
 
 ---
 
@@ -234,17 +246,20 @@
   - 再利用可能なヘルパー `createHotSpringVisualMesh(opts)` で 1×1×1 の石縁＋温泉らしい湯色（乳白エメラルド系）＋軽量な湯気4粒を描画（全ジオメトリ・マテリアルをヘルパー内で完結生成）。`buildNatureObjects()` の先頭で湯気配列（`hotSpringSteams`）を必ずクリアし、既存の `clearGroupWithDispose(natureObjectsGroup)` へ統合して破棄済み参照や配列増殖を防止。湯気位相は経過時間変数 `hotSpringElapsedTime` ベースで計算する。
   - `[N7]浮かぶ岩` は上空 `y=5` に浮遊岩メッシュとして描画し、同じ `natureObjectsGroup` 内で管理・解放する。
   - 自由クラフト道具・動的回復アイテムの地面3D描画（形状7種／料理＋色）は `itemGroup` 内で管理し、AI建築物（建設中1個＝杭とロープ枠＋旗／建設中2個＝土台と柱／完成5種：`bed`/`shelter`/`hut`/`step`/`marker`＋Lv1〜Lv5補強パーツ・透過白なしの素材カラー実体描画）は10グループ目 `aiStructuresGroup`（`buildAiStructures()`）で軽量プリミティブ完結生成して管理・解放する。
-- **AI図面・発明図鑑ウィンドウ＆他セーブ持ち越し（Step C-2・PR #39）**：
-  - 中央下の「＋」扇メニュー（`#fan-menu-wrapper`）を **`🎒 持ち物` と `📘 図鑑` の2つ並び** とし、人間側専用の観賞モーダル `#modal-dex`（4タブ：すべて／建築図面／道具／回復・累計素材集約表示・軽量SVGミニ図示・漢字表記統一・`data-allow-inner-scroll="1"` による共通ピンチズーム＆縦スクロール連動）を提供。
+- **天候3Dビジュアル（空色・星・照明連動＋使い回し軽量雨粒・PR #45）**：
+  - `world.js` の `updateEnvironmentAndUI()` で天候（晴れ／くもり／雨）に応じて空色・星透明度・`WORLD_LIGHTING`（環境光・キーライト）を連動させる。
+  - 雨粒演出は起動時に1回だけ生成して使い回す `THREE.LineSegments`（140本・島全体25×25の地上帯をカバー）とし、既存の10グループ解放（`clearGroupWithDispose`）の対象外として保護。`animate()` で `dt` ベースの循環落下を行い、晴れ・くもり・地下カメラ・室内では `visible = false` に切り替える。
+- **AI図面・発明図鑑ウィンドウ＆他セーブ持ち越し（Step C-2・PR #39・#44 更新）**：
+  - 中央下の「＋」扇メニュー（`#fan-menu-wrapper`）を **`🎒 持ち物`・`📘 図鑑`・`🌟 願い` の3つ並びアーチ配置** とし、図鑑モーダル `#modal-dex`（4タブ：すべて／建築図面／道具／回復・累計素材集約表示・軽量SVGミニ図示・漢字表記統一・`data-allow-inner-scroll="1"` による共通ピンチズーム＆縦スクロール連動）および表ゲージ配分モーダル `#modal-wish` を提供。
   - **独立保存基盤**：島ローカルセーブとは別の専用キー **`ai_island_invention_dex_v1`**（`brain.js` の `safeStorage` 経由・最大100件・破損JSON復旧・`textContent` HTML無害化・`#rrggbb` 色検証）で保存し、**島の初期化・セーブ読込・タイムマシン・1手戻りを実行しても図鑑データは消えない**（削除は図鑑内の確認付き「🗑️ 図鑑を空にする」ボタンのみ・0件時無効化）。
   - **周回分離と重複上書き**：島セーブと同期する `islandRunId` を使い、同一周回の建築（`${islandRunId}:build:${structure.id}`）は1枚の図面カードへ最新段階（建設中→Lv1完成→Lv2〜Lv5強化＆昇格・累計素材・更新日）を上書き更新し、初期化後の新周回は別カードとして分離保持。道具／回復は `${islandRunId}:craft:${craftedId}` で記録する。
   - **フック分離・競合ガード・ネタバレゼロ**：`ai_core.js` の `applyDecisionToWorld` で `!isReplay && actionRes.ok` のときのみ記録し（手動テストパッド・タイムマシン再テスト・失敗ターンでのゴミ混入を防止）、図鑑起動時は `closeFanMenu()`＋`cancelBagAcquireModalAnimation(true)` でリュック自動演出と競合回避。図鑑データ・`islandRunId` は `ai_input.js`・プロンプト・選択肢・3色監査・物理判定へ一切渡さない。
-- **検証ツール**：右端「📋」コマンド3色監査＆5ターン統合報告書コピー、通信レポート＆1ターン答え合わせコピー（記憶モード・長期メモ状態、および末尾のAI送信文外側に `[内部監査・AI非送信] 実能力: ...` 1行を出力）、タイムマシン（戻す・進む・再テスト）、入出庫検算、手動テストパッド（1手戻る20回・記憶/復帰）。
-- **手動テストパッドの検証ボタン（PR #7・#10・#15・#36 最新化）**：
-  - 日付送り＆全回復：`+1日` / `+5日`（翌月） / `🍎8月へ` / `💚全回復`
-  - 状態再現：`💧満タン` / `❤️危険25` / `🎣釣り素材`（枝・繊維・石各1付与・トーストのみ、`AUTO_CRAFT_FISHING_ROD_ENABLED = false` の間は自動合成せず素材として付与） / ※既存施設ON時のみ `🎒土5宝1`
+- **検証ツール**：右端「📋」コマンド3色監査＆5ターン統合報告書コピー、通信レポート＆1ターン答え合わせコピー（1行目ヘッダーの天気表示、記憶モード・長期メモ状態、および末尾のAI送信文外側に `[内部監査・AI非送信] 実能力: ...` 1行を出力）、タイムマシン（戻す・進む・再テスト）、入出庫検算、手動テストパッド（1手戻る20回・記憶/復帰）。
+- **手動テストパッドの検証ボタン（PR #7・#10・#15・#36・#45 最新化）**：
+  - 日付送り＆全回復：`+1日` / `+5日`（翌月） / `🍎8月へ`（いずれも日跨ぎ天気抽選＋UI/3D同期連動） / `💚全回復`
+  - 状態再現（スマホ幅4列均等配置）：`💧満タン` / `❤️危険25` / `🎣釣り素材`（枝・繊維・石各1付与・トーストのみ、`AUTO_CRAFT_FISHING_ROD_ENABLED = false` の間は自動合成せず素材として付与） / **`☀️天気`（押すたびに `晴れ→くもり→雨→晴れ` 切替・即セーブ・1手戻る履歴対応・3D即反映）** / ※既存施設ON時のみ `🎒土5宝1`
   - 行動ボタン行は既存施設OFF時に `🎈気球`・`🚪降車` の代わりとして `🔍調`・`🤲拾` を表示（行動ボタンによるアイテム入手時はリュック自動演出に対応）。
-- **3Dパーツ解放（PR #4・#8・#24・#27・#34・#38 更新）**：`world.js` の毎ターン描き直し時は、毎回作り直す **10グループ**（アイテム〔クラフト道具・回復品含む〕・湧き水・自然オブジェクト〔温泉の源泉・湯気・浮かぶ岩含む〕・**AI建築物（`aiStructuresGroup`）**・交換所・保管庫・家・気球・宝箱・看板）の古いジオメトリ・マテリアルのみを `clearGroupWithDispose` で安全に解放する。共有テクスチャ5枚・行動範囲オーバーレイ・ロボット（箱型／3D骨組み）・室内表示は保護対象として解放しない。
+- **3Dパーツ解放（PR #4・#8・#24・#27・#34・#38 更新）**：`world.js` の毎ターン描き直し時は、毎回作り直す **10グループ**（アイテム〔クラフト道具・回復品含む〕・湧き水・自然オブジェクト〔温泉の源泉・湯気・浮かぶ岩含む〕・**AI建築物（`aiStructuresGroup`）**・交換所・保管庫・家・気球・宝箱・看板）の古いジオメトリ・マテリアルのみを `clearGroupWithDispose` で安全に解放する。共有テクスチャ5枚・軽量雨粒（`rainLines`）・行動範囲オーバーレイ・ロボット（箱型／3D骨組み）・室内表示は保護対象として解放しない。
 
 ---
 
@@ -255,11 +270,11 @@
 - **施設モード**：`LEGACY_FACILITIES_ENABLED = false`（自然環境テスト土台のみ稼働、既存施設・宝箱・看板・気球はコード温存のまま一時停止、`true` で一括復帰可）。
 - **初期座標・初期持ち物**：座標 `(2, 0, 2)`・素手スタート（空配列 `[]`）。
 - **初期ゲージ**：体力 `100` / 水分 `100` / 空腹 `100` / 元気 `100` / 充実 `60`（ゲームオーバー復帰時も同じ値へ統一）。
-- **初期暦・季節**：1年目 **3月1日（春）**・`TIME_STEP = 0`（朝）・0歳スタート。
+- **初期暦・季節・天気**：1年目 **3月1日（春）**・`TIME_STEP = 0`（朝）・0歳・**天気 `sunny`（晴れ）** スタート（2日目以降に日跨ぎ季節別抽選）。
 - **果実・魚の回復量**：`RECOVERY_TIER_TABLE` の **Tier 2 基準（0ターン・5ゲージ各+20回復・経験除く）**。
 - **釣り竿自動合成＆建築劣化**：`AUTO_CRAFT_FISHING_ROD_ENABLED = false`（自由クラフト・建築優先・コード温存）、`STRUCTURE_DECAY_ENABLED = false`（勝手に壊れない受け皿）。
 - **記憶モード（PR #41）**：既定は `rolling`（回転式）。設定画面 `#setting-memory-mode`（`ai_memory_mode_v1`）から次ターン即切替で `long_term`（完全白紙メモ・最大5行×各45文字）へ変更可能。
-- **能力値の器（PR #42）**：4項目（`forage`・`stamina`・`craft`・`recovery`）の裏ゲージ自動蓄積（有効行動成功時 `+1`・上限100・プレイヤー非表示＆AI完全非露出）が稼働中。表ゲージ（`wish`）は UI未接続のため稼働時は `0` 固定（`normalizeAbilityState()` は将来の人間用UI接続に備え `0〜100` の有限数値を受理）。
+- **能力値の器＆表ゲージUI（PR #42・#44）**：4項目（`forage`・`stamina`・`craft`・`recovery`）の裏ゲージ自動蓄積（有効行動成功時 `+1`・上限100・プレイヤー非表示＆AI完全非露出）が稼働中。表ゲージ（`wish`）は既定 `0`、中央下「＋」扇メニュー3つ目の `🌟 願い` モーダル（`#modal-wish`）から合計上限 `100`・`5` 刻みでいつでも配分・0リセット可能。
 
 #### 🧪 テスト用仮設定・一時ロック中の機能
 - **1ターン基本消費の緩和**：本来 `-2` のところ、テスト用に **`-1` へ一時緩和**（`BASE_TURN_DRAIN: 1`, `BASE_ACTION_DRAIN: 0`。`BASE_ACTION_DRAIN` を `1` に戻す1か所で復帰可能）。
@@ -279,16 +294,16 @@
 ### ✅ 稼働中（`index.html` から読み込み・10ファイル）
 | ファイル | 役割 |
 |---|---|
-| `index.html` | 画面レイアウト・6ゲージ・日記帳（2タブ：レポート〔長期メモカード付き〕／今の状態）・「＋」扇メニュー（持ち物＆図鑑の2つ並び）・AI図面・発明図鑑モーダル（`#modal-dex`・4タブ・内側スクロール・確認付き全消去）・持ち物（自動閉じ注記欄付き）・施設・設定（モデル即切替＆記憶モード即切替 `#setting-memory-mode`）・表現モーダル・予備ルール同期 |
+| `index.html` | 画面レイアウト・6ゲージ・日記帳（2タブ：レポート〔長期メモカード付き〕／今の状態）・「＋」扇メニュー（持ち物・図鑑・願いの3つ並びアーチ配置）・AI図面・発明図鑑モーダル（`#modal-dex`・4タブ・内側スクロール・確認付き全消去）・願いモーダル（`#modal-wish`・残り枠・4項目5刻み配分・ワンタップ0リセット・内側スクロール）・持ち物（自動閉じ注記欄付き）・施設・設定（モデル即切替＆記憶モード即切替 `#setting-memory-mode`）・表現モーダル・予備ルール同期 |
 | `voxel_world.js` | 単一3Dボクセル空間（31,250マス）・`LEGACY_FACILITIES_ENABLED`・自然の湧き水・自然オブジェクト7種（`[N6]温泉の源泉`・上空 `[N7]浮かぶ岩`・`investigateRules` 時間帯ルール・`accessMode` 含む）・AI段階建築物（`BLOCK.STRUCTURE = 16`・`VW.structures`・`buildState`/`plannedType`/`investedMaterials`/`durabilityTier`・旧セーブ `built` 補完・下段からの重力落下同期）・アイテム21種＋動的クラフト品メタデータ・高さ2視界対応・建物/宝箱温存・重力・セーブ基盤 |
-| `brain.js` | 20種モーション＆表情定義・6ゲージ管理・5段階判定・時間軸/季節/年齢（`CALENDAR_CONFIG`）・`safeStorage`メモリ控え・モデル切替＆記憶モード設定（`ai_memory_mode_v1`・`ROBOT.longTermMemo` 正規化）同期・能力値の器（`ABILITY_KEYS`・`normalizeAbilityState`・単一参照 `getEffectiveAbility`/`getEffectiveAbilities`・内部監査要約 `getAbilityDebugSummary`・旧セーブ互換）・日記帳2タブ描画・全21種アイテムアイコン＆動的クラフト道具/回復品のリュック表示＆2段階入手UI演出＆タイマー制御・`islandRunId` 管理＆独立保存キー `ai_island_invention_dex_v1` のAI図面・発明図鑑ストア（上限100件・破損JSON復旧・HTML/色無害化・重複上書き・軽量SVGミニ図示・モーダルUI＆競合ガード）・統合ローカルセーブ |
-| `action_engine.js` | 16コマンド物理実行（`craft`/`build` 含む）・自然の湧き水＆自然物7種の通行/上乗り不可と落下着地ガード・湧き水休憩ループ対策＆休憩/座り確実解除・2-A/Step A 採取道具ルール共通表（`TOOL_TAGS`〔`reach`/`fish`/`cut`〕/`GATHER_RULE_TABLE`〔`tree_cut`/`grass_gather`/`beach_search`/`sea_fishing`〕・`canGatherGrassHere()`・水辺粘土掘り・全21種名称統一・`AUTO_CRAFT_FISHING_ROD_ENABLED = false`）・能力値の器連動（`resolveGatherRule` の `forage` ガード付き確率加算、`updateSixGaugesAndExp` の `stamina` 歩行疲労軽減＆`recovery` 睡眠ターン回復微増、`accumulateHiddenAbilityForAction` による成功時裏ゲージ蓄積）・2-B/Step B AI自由クラフト（道具＆動的回復アイテム `craftKind: 'food'`・回復5段階テーブル `RECOVERY_TIER_TABLE`・生果実/生魚Tier 2基準・建築耐久5段階テーブル `STRUCTURE_DURABILITY_TABLE`・`STRUCTURE_DECAY_ENABLED = false`）・2-C/Step C-1 AI段階建築（初手1〜4個・杭ロープ枠→土台柱→Lv1完成→Lv2〜Lv5強化＆昇格・`BUILD_MAX_IN_PROGRESS = 2`・未完成物理ガード・`canBuildNow`・足場1段登り/2段目積み/落下着地ガード/重力落下空間記憶同期・`craftedRecord`/`builtStructure` 返却）・自然採取/調べ方/時間帯別ルール/最長一致解決/回復・`natureReachFailed`・海釣り・アイテム消滅（魚＆動的回復品1日）＆`throw`期限引継ぎ・視界基準統一（`VISION_RANGE`/`isTargetInVision`）＆発見数サマリー（`getDiscoverySummary`）・睡眠5段階テーブル（`SLEEP_TIER_TABLE`/`resolveSleepTier`/`canContinueSleeping`/`sleepWakeHooks`）・危機回復統一・自由目的地自動迂回＆1段登り即ターン終了＆ダイクストラ探索統一・目標維持＆`point`目標整合＆連続失敗目標クリア・初回成功リアクション統一・空間記憶・既存施設ルール温存・コマンド3色監査 |
-| `world.js` | Three.js 3D描画・箱型＆3D骨組みリグ（`powFactor` を `getEffectiveAbility('stamina')` へ接続）・二次ベジェ角丸め曲線歩行アニメ（内側安全ガード `isFlatCurveCellSafe` の建築物対応付き）＆平地一定速度化（`WALK_SPEED_WORLD=0.56`）＆距離ベース足踏み同期（`walkStridePhase`）＆滑らか旋回＆屋外FPV向き連動＆青ライン曲線共用・自然物7種（`createHotSpringVisualMesh` による温泉の源泉＆経過時間ベース湯気4粒・上空 `[N7]浮かぶ岩` 含む）・自由クラフト道具＆動的回復アイテム地面描画・AI段階建築物3D描画（杭ロープ枠・土台柱・完成5種＆Lv1〜Lv5補強の素材カラー実体パーツ・`aiStructuresGroup`/`buildAiStructures`）・自然の湧き水描画・4種カメラ・10グループ3Dメモリ解放・監査パネル・手動テストパッド（日付送り/全回復/釣り素材/行動時リュック演出連携・`longTermMemo`/`abilities` の1手戻る＆記憶/復帰同期） |
-| `ai_input.js` | AI送信プロンプト構築（ネタバレ防止・能力値/特徴情報の完全非露出・記憶モード `long_term` 時のみ完全白紙メモの読み書き枠を付与・湧き水「素手」整理＆水ボトル非露出・自然物/草地/波打ち際/海辺/睡眠Tier別〔回復数値非露出〕選択肢整理・`canCraftNow`/`canBuildNow` 連動の条件付き露出＆最小1行抽象JSONヒント・屋外遠距離見出し「遠くに見える」・果実/魚/動的回復品の `isFullGaugeFoodItem` 統一・自由迂回移動＆1段登り即終了案内）・返答正規化（16コマンド対応・`normalizeCraftPayload`/`normalizeBuildPayload`・`memo` 任意更新パース・未知行動を素通し・`isAutoGoalTargetCandidate` の温泉の源泉/`S`コード対応）・思考文の番号補完 |
+| `brain.js` | 20種モーション＆表情定義・6ゲージ管理・5段階判定・時間軸/季節/年齢（`CALENDAR_CONFIG`）・天候サイクル単一情報源（`WEATHER_CATALOG`/`WEATHER_SEASON_WEIGHTS`・`getWeatherKey`/`setWeatherKey`/`cycleWeatherKey`/`rollWeatherForNewDay`・旧セーブ `'sunny'` 補完）・`safeStorage`メモリ控え・モデル切替＆記憶モード設定（`ai_memory_mode_v1`・`ROBOT.longTermMemo` 正規化）同期・能力値の器＆表ゲージUI（`ABILITY_KEYS`・`WISH_TOTAL_CAP=100`/`WISH_STEP=5`・`normalizeAbilityState`〔`wish` のみ先頭優先100上限カット、`hidden` は4項目独立0〜100維持〕・単一参照 `getEffectiveAbility`/`getEffectiveAbilities`・表ゲージ単一窓口 `getWishTotal`/`getWishRemaining`/`setWishAbility`/`adjustWishAbility`/`resetWishAbilities`・`openWishModal`/`renderWishModal`・内部監査要約 `getAbilityDebugSummary`・旧セーブ互換）・日記帳2タブ描画（天気表示含む）・全21種アイテムアイコン＆動的クラフト道具/回復品のリュック表示＆2段階入手UI演出＆タイマー制御・`islandRunId` 管理＆独立保存キー `ai_island_invention_dex_v1` のAI図面・発明図鑑ストア（上限100件・破損JSON復旧・HTML/色無害化・重複上書き・軽量SVGミニ図示・モーダルUI＆競合ガード）・統合ローカルセーブ |
+| `action_engine.js` | 16コマンド物理実行（`craft`/`build` 含む）・自然の湧き水＆自然物7種の通行/上乗り不可と落下着地ガード・湧き水休憩ループ対策＆休憩/座り確実解除・2-A/Step A 採取道具ルール共通表（`TOOL_TAGS`〔`reach`/`fish`/`cut`〕/`GATHER_RULE_TABLE`〔`tree_cut`/`grass_gather`/`beach_search`/`sea_fishing`〕・`canGatherGrassHere()`・水辺粘土掘り・全21種名称統一・`AUTO_CRAFT_FISHING_ROD_ENABLED = false`）・能力値の器連動（`resolveGatherRule` の `forage` ガード付き確率加算、`updateSixGaugesAndExp` の `stamina` 歩行疲労軽減＆`recovery` 睡眠ターン回復微増、`accumulateHiddenAbilityForAction` による成功時裏ゲージ蓄積）・天候＆建築連動（雨よけ専用判定 `getRainShelterContext`〔室内および完成済み `shelter`/`hut` 周囲8マスのみ対象〕、`updateSixGaugesAndExp` の雨最小効果＆無効行動/0ターン回復ガード＆事実ログ追記）・2-B/Step B AI自由クラフト（道具＆動的回復アイテム `craftKind: 'food'`・回復5段階テーブル `RECOVERY_TIER_TABLE`・生果実/生魚Tier 2基準・建築耐久5段階テーブル `STRUCTURE_DURABILITY_TABLE`・`STRUCTURE_DECAY_ENABLED = false`）・2-C/Step C-1 AI段階建築（初手1〜4個・杭ロープ枠→土台柱→Lv1完成→Lv2〜Lv5強化＆昇格・`BUILD_MAX_IN_PROGRESS = 2`・未完成物理ガード・`canBuildNow`・足場1段登り/2段目積み/落下着地ガード/重力落下空間記憶同期・`craftedRecord`/`builtStructure` 返却）・自然採取/調べ方/時間帯別ルール/最長一致解決/回復・`natureReachFailed`・海釣り・アイテム消滅（魚＆動的回復品1日）＆`throw`期限引継ぎ・視界基準統一（`VISION_RANGE`/`isTargetInVision`）＆発見数サマリー（`getDiscoverySummary`）・睡眠5段階テーブル（`SLEEP_TIER_TABLE`/`resolveSleepTier`/`canContinueSleeping`/`sleepWakeHooks`）・危機回復統一・自由目的地自動迂回＆1段登り即ターン終了＆ダイクストラ探索統一・目標維持＆`point`目標整合＆連続失敗目標クリア・初回成功リアクション統一・空間記憶・既存施設ルール温存・コマンド3色監査 |
+| `world.js` | Three.js 3D描画・箱型＆3D骨組みリグ（`powFactor` を `getEffectiveAbility('stamina')` へ接続）・二次ベジェ角丸め曲線歩行アニメ（内側安全ガード `isFlatCurveCellSafe` の建築物対応付き）＆平地一定速度化（`WALK_SPEED_WORLD=0.56`）＆距離ベース足踏み同期（`walkStridePhase`）＆滑らか旋回＆屋外FPV向き連動＆青ライン曲線共用・天候3Dビジュアル（空色/星/照明連動＋起動時1回生成・使い回し軽量雨粒 `THREE.LineSegments` 140本・`dt` ベース循環落下・上部 `#ui-time` 天気表示）・自然物7種（`createHotSpringVisualMesh` による温泉の源泉＆経過時間ベース湯気4粒・上空 `[N7]浮かぶ岩` 含む）・自由クラフト道具＆動的回復アイテム地面描画・AI段階建築物3D描画（杭ロープ枠・土台柱・完成5種＆Lv1〜Lv5補強の素材カラー実体パーツ・`aiStructuresGroup`/`buildAiStructures`）・自然の湧き水描画・4種カメラ・10グループ3Dメモリ解放・監査パネル・手動テストパッド（日付送り日跨ぎ抽選/全回復/釣り素材/天気切替ボタン/行動時リュック演出連携・`longTermMemo`/`abilities`/`weather` の1手戻る＆記憶/復帰同期） |
+| `ai_input.js` | AI送信プロンプト構築（ネタバレ防止・能力値/特徴情報の完全非露出・`getTimeAndPostureLine` への `天気:晴れ/くもり/雨` 事実のみ付与・記憶モード `long_term` 時のみ完全白紙メモの読み書き枠を付与・湧き水「素手」整理＆水ボトル非露出・自然物/草地/波打ち際/海辺/睡眠Tier別〔回復数値非露出〕選択肢整理・`canCraftNow`/`canBuildNow` 連動の条件付き露出＆最小1行抽象JSONヒント・屋外遠距離見出し「遠くに見える」・果実/魚/動的回復品の `isFullGaugeFoodItem` 統一・自由迂回移動＆1段登り即終了案内）・返答正規化（16コマンド対応・`normalizeCraftPayload`/`normalizeBuildPayload`・`memo` 任意更新パース・未知行動を素通し・`isAutoGoalTargetCandidate` の温泉の源泉/`S`コード対応）・思考文の番号補完 |
 | `ai_api.js` | Groq API 実通信・JSON抽出・3モデル手動固定＆実返答 `data.model` 優先表示・思考トークン消費ログ |
 | `ai_camera.js` | AI視点5方向パノラマ撮影・キャラ視点目線＆画角制御・室内/ゴンドラ同期 |
-| `ai_core.js` | 1ターン2段階進行オーケストレーター・`craft`/`build` 受け渡し＆AI実ターン成功時（`!isReplay && actionRes.ok`）の図鑑自動記録フック・記憶モードに応じた `longTermMemo` 更新（`rolling` 時＆無効行動時の二重ガード）・有効行動成功時の裏ゲージ蓄積呼び出し（睡眠自動スキップ非加算）・AIターン入手時リュック演出連携＆次ターン開始時キャンセル・初回リアクション統一モーション決定・屋外＆AI建築物そば含む睡眠自動スキップ（`canContinueSleeping` 連動）・ゲームオーバー復帰表記（EXP OFF時文言整理）・429日本語案内・タイムマシン復元（`longTermMemo`/`abilities` 同期）・`resetPhysicalHistory`・記憶10件整理 |
-| `ai_monitor_ui.js` | 下部進行ビジュアライザー・通信レポート＆答え合わせコピー（記憶モード・長期メモ状態、および末尾AI送信文外側の `[内部監査・AI非送信] 実能力` 1行出力）・モーダル共通ピンチズーム（`#modal-dex` 含む全 `.modal-overlay` 自動連動） |
+| `ai_core.js` | 1ターン2段階進行オーケストレーター・日跨ぎ天気抽選＆25ターン目境界の事前天気退避（`applyDecisionToWorld`/`applySleepAutoTurn` 両対応）・`craft`/`build` 受け渡し＆AI実ターン成功時（`!isReplay && actionRes.ok`）の図鑑自動記録フック・記憶モードに応じた `longTermMemo` 更新（`rolling` 時＆無効行動時の二重ガード）・有効行動成功時の裏ゲージ蓄積呼び出し（睡眠自動スキップ非加算）・AIターン入手時リュック演出連携＆次ターン開始時キャンセル・初回リアクション統一モーション決定・屋外＆AI建築物そば含む睡眠自動スキップ（`canContinueSleeping` 連動）・ゲームオーバー復帰表記（EXP OFF時文言整理）・429日本語案内・タイムマシン復元（`longTermMemo`/`abilities`/`weather` 同期）・`resetPhysicalHistory`・記憶10件整理 |
+| `ai_monitor_ui.js` | 下部進行ビジュアライザー・通信レポート＆答え合わせコピー（1行目ヘッダーの天気表示、記憶モード・長期メモ状態、および末尾AI送信文外側の `[内部監査・AI非送信] 実能力` 1行出力）・モーダル共通ピンチズーム（`#modal-dex`/`#modal-wish` 含む全 `.modal-overlay` 自動連動） |
 
 ### 💤 温存中（休止・将来活用のため保持・15ファイル）
 - **エリア定義（3）**：`area_sky.js`（天5エリア）、`area_earth.js`（地5エリア）、`area_side.js`（育成5エリア＋旧マイホーム）
@@ -307,10 +322,10 @@
 
 ## 4. 今後の拡張予定（未実装・再検討の将来構想ロードマップ）
 
-> ※本章は **未実装または再検討中の将来構想** をまとめたものであり、2章の現行稼働仕様（PR #41 毎ターン任意・完全白紙メモの記憶モード即切替、PR #42 4項目能力値の器・成功時 `+1` 蓄積・最小物理接続）とは明確に区別する。
+> ※本章は **未実装または再検討中の将来構想** をまとめたものであり、2章の現行稼働仕様（PR #41 毎ターン任意・完全白紙メモの記憶モード即切替、PR #42・#44 4項目能力値の器＋表ゲージ `wish` 人間用UI、PR #45 天候サイクル＆建築連動）とは明確に区別する。
 
 ### 段階拡張の目安（天・地 各5エリア・将来構想）
-- **第1段階（マイホーム＋天1・地1）**：睡眠時の自動要約を含むハイブリッド3層記憶コア（未実装構想／現行は PR #41 の毎ターン任意・完全白紙メモが稼働中）、人間用UI（宇宙船・コロニー等）からの表ゲージ（`wish`）操作接続、体格連動の物理＆基礎代謝、裏ゲージの連続失敗ペナルティや極端値イベント（滝落下ゲームオーバー等・いずれも未実装・再検討構想）、自律住人（ミント・ルカ等）との自由会話（将来はキャラごとに別モデルを割り当てて並列独立通信）。
+- **第1段階（マイホーム＋天1・地1）**：睡眠時の自動要約を含むハイブリッド3層記憶コア（未実装構想／現行は PR #41 の毎ターン任意・完全白紙メモが稼働中）、宇宙船・コロニー等の人間側本演出（表ゲージ `wish` 操作自体は PR #44 の `#modal-wish` で稼働済み）、体格連動の物理＆基礎代謝、裏ゲージの連続失敗ペナルティや極端値イベント（滝落下ゲームオーバー等・いずれも未実装・再検討構想）、自律住人（ミント・ルカ等）との自由会話（将来はキャラごとに別モデルを割り当てて並列独立通信）。
 - **第2段階（天2・地2）**：環境・アイテムの性質タグ拡充、環境変化・体調変化、シンプルな道具活用。
 - **第3段階（天3・地3）**：危機イベント・お化け・2Dバトル・心理変化。
 - **第4段階（天4・地4）**：寿命・世代交代・記憶継承。
@@ -331,4 +346,4 @@
   - 物理判定・行動実行・ゲージ・記憶の更新には一切使わず、1ターン答え合わせレポートと画面表示のみに出す。
   - 設定画面（または定数）で **ON/OFF 切替** できるようにし、枠を埋めるために無理に5件書かせない指示にする。
 - **検証時の注意**: `openai/gpt-oss-120b` を優先して試し、`qwen/qwen3.8-27b`（出力上限800tok）や `20B` ではトークン増・JSON崩れ・思考切れが増えないかをON/OFF比較する。
-- **状況**: PR #1〜#42（島側土台ベース一式＋記憶モード即切替＋能力値の器）まで稼働完了し、`SPEC.md` 同期が一巡した状態。次は人間用UI（表ゲージ `wish` 操作等）や観察実験・拡張テーマへ進める段階。
+- **状況**: PR #1〜#45（島側土台ベース一式＋記憶モード即切替＋能力値の器＆表ゲージ `wish` 人間用UI＋天候サイクル＆建築連動）まで稼働完了し、`SPEC.md` 同期が一巡した状態。次は環境づくり続編や観察実験・拡張テーマへ進める段階。
