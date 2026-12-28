@@ -21,10 +21,10 @@
 
   const CONST = AE.CONST = {
     STORAGE_KEY: 'ais_island_action_state_v7',
-    WALK_MAX_STEP: 15,      // テスト用3倍設定（本番ケースAへ戻す時は 5 へ変更）
+    WALK_MAX_STEP: 5,       // 素の徒歩1ターン最大歩数（将来装備で 5/10/15/20/25 へ段階拡張予定）
     CLIMB_STEP_COST: 1,     // 1段よじ登りの歩数コスト（1歩消費・登った時点でターン終了）
     BALLOON_MAX_STEP: 15,   // 気球の1ターン最大移動マス数
-    FIXED_MOVE_STEP: 15,    // 互換予約
+    FIXED_MOVE_STEP: 5,     // 互換予約
     CHEST_MAX_SLOTS: 5,
     MAX_DIVE_TURNS: 3,
     SLEEP_FIXED_TURNS: 5,
@@ -414,7 +414,7 @@
   }
 
   function getMoveLimits() {
-    const walkMaxStep = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 15));
+    const walkMaxStep = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 5));
     const balloonMaxStep = Math.max(1, Math.floor(Number(CONST.BALLOON_MAX_STEP) || 15));
     return { walkMaxStep, balloonMaxStep };
   }
