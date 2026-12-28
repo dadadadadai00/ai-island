@@ -2022,9 +2022,19 @@
     } else if (spec && spec.searchAround && Number.isFinite(Number(spec.searchAround.chance))) {
       baseChance = Number(spec.searchAround.chance);
     }
+    const forageAbility = (typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function')
+      ? Math.max(0, Math.min(200, Number(window.getEffectiveAbility('forage')) || 0))
+      : 0;
+    const forageBonus = (baseChance !== null && baseChance > 0 && baseChance < 1)
+      ? Math.min(0.30, forageAbility * 0.0015)
+      : 0;
     const chance = (baseChance === null)
       ? null
-      : Math.max(0, Math.min(1, baseChance + bestChanceAdd));
+      : (baseChance <= 0
+        ? 0
+        : (baseChance >= 1
+          ? 1
+          : Math.max(0, Math.min(0.95, baseChance + bestChanceAdd + forageBonus))));
 
     let dailyLimit = null;
     if (key === 'sea_fishing') {
@@ -14653,16 +14663,25 @@
     }
 
     if (actionRes && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
-      lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health + (actionRes.healthGain || 0)));
+      const effRecovery = (actionRes.isSleepingTurn && typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function')
+        ? Math.max(0, Math.min(200, Number(window.getEffectiveAbility('recovery')) || 0))
+        : 0;
+      const sleepRecoveryBonus = effRecovery >= 100 ? 2 : (effRecovery >= 50 ? 1 : 0);
+      lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health + (actionRes.healthGain || 0) + sleepRecoveryBonus));
       lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger + (actionRes.hungerGain || 0)));
-      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy + (actionRes.energyGain || 0)));
+      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy + (actionRes.energyGain || 0) + sleepRecoveryBonus));
       lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment + (actionRes.fulfillmentGain || 0)));
     } else {
       const baseDrain = stats.baseTurnDrain + stats.baseActionDrain;
       const steps = Math.max(0, Math.floor(Number(actionRes && actionRes.moveSteps) || 0));
       const isBalloon = Boolean(actionRes && actionRes.isBalloonMove);
-      const walkFatigue = (!isBalloon && steps >= 11) ? 2 : ((!isBalloon && steps >= 6) ? 1 : 0);
+      let walkFatigue = (!isBalloon && steps >= 11) ? 2 : ((!isBalloon && steps >= 6) ? 1 : 0);
+      if (walkFatigue > 0 && typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function') {
+        const effStamina = Math.max(0, Math.min(200, Number(window.getEffectiveAbility('stamina')) || 0));
+        if (steps >= 11 && effStamina >= 80) walkFatigue = 1;
+        else if (steps >= 6 && steps <= 10 && effStamina >= 40) walkFatigue = 0;
+      }
 
       lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
       lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain + (actionRes.thirstGain || 0)));
@@ -14687,8 +14706,36 @@
     }
   }
 
-  function updateHiddenParamWithStreak() {
-    // ロック済みのため処理なし（互換維持）
+  function resolveAbilityKeyForAction(actionId, actionRes) {
+    const act = String(actionId || '').trim().toLowerCase();
+    if (!act) return null;
+    if (act === 'point' || act === 'pickup') return 'forage';
+    if (act === 'interact') {
+      if (actionRes && ((Number(actionRes.energyGain) || 0) > 0 || (Number(actionRes.fulfillmentGain) || 0) > 0)) {
+        return 'recovery';
+      }
+      return 'forage';
+    }
+    if (act === 'move' || act === 'dig' || act === 'push' || act === 'throw') return 'stamina';
+    if (act === 'craft' || act === 'build' || act === 'place') return 'craft';
+    if (act === 'sleep' || act === 'rest' || act === 'eat' || act === 'drink' || act === 'play' || act === 'posture') return 'recovery';
+    return null;
+  }
+
+  function accumulateHiddenAbilityForAction(robotObj, actionId, actionRes) {
+    if (!robotObj || typeof robotObj !== 'object') return null;
+    if (!actionRes || actionRes.ok !== true || actionRes.invalidAction || actionRes.skippedApi) return null;
+    const key = resolveAbilityKeyForAction(actionId, actionRes);
+    if (!key) return null;
+    const ab = (typeof window !== 'undefined' && typeof window.ensureRobotAbilities === 'function')
+      ? window.ensureRobotAbilities(robotObj)
+      : (robotObj.abilities = (robotObj.abilities && typeof robotObj.abilities === 'object')
+        ? robotObj.abilities
+        : { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } });
+    const prev = Number(ab.hidden[key]) || 0;
+    const next = Math.max(0, Math.min(100, prev + 1));
+    ab.hidden[key] = next;
+    return { key, prev, next };
   }
 
   function handleStageClearAdvance(robotObj, lifeObj) {
@@ -15475,7 +15522,8 @@
   AE.formatItemName = formatItemName;
   AE.executeAction = executeAction;
   AE.updateSixGaugesAndExp = updateSixGaugesAndExp;
-  AE.updateHiddenParamWithStreak = updateHiddenParamWithStreak;
+  AE.resolveAbilityKeyForAction = resolveAbilityKeyForAction;
+  AE.accumulateHiddenAbilityForAction = accumulateHiddenAbilityForAction;
   AE.handleStageClearAdvance = handleStageClearAdvance;
   AE.handleGameOverReset = handleGameOverReset;
 })();

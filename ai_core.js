@@ -272,10 +272,7 @@
       sizeLevel: 'tiny',
       bodyType: 'slim1',
       rigType: ROBOT.rigType || 'box',
-      traits: deepClone(ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
-      hiddenParams: deepClone(ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
-      failStreaks: deepClone(ROBOT.failStreaks || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
-      failDebt: deepClone(ROBOT.failDebt || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
+      abilities: deepClone(typeof window.normalizeAbilityState === 'function' ? window.normalizeAbilityState(ROBOT.abilities) : (ROBOT.abilities || {})),
       diaryPages: deepClone(Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.slice(-lim.RECENT) : []),
       memoryReport: memSnap,
       longTermMemo: longMemoSnap
@@ -333,9 +330,16 @@
     }
     if (typeof ROBOT !== 'undefined' && ROBOT && snap.robot) {
       Object.keys(snap.robot).forEach(k => {
-        if (k === 'longTermMemory') return;
+        if (k === 'longTermMemory' || k === 'traits' || k === 'hiddenParams' || k === 'failStreaks' || k === 'failDebt') return;
         ROBOT[k] = deepClone(snap.robot[k]);
       });
+      delete ROBOT.traits;
+      delete ROBOT.hiddenParams;
+      delete ROBOT.failStreaks;
+      delete ROBOT.failDebt;
+      ROBOT.abilities = (typeof window.normalizeAbilityState === 'function')
+        ? window.normalizeAbilityState(snap.robot.abilities)
+        : deepClone(snap.robot.abilities || { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } });
       ROBOT.sizeLevel = 'tiny';
       ROBOT.bodyType = 'slim1';
       delete ROBOT.longTermMemory;
@@ -432,6 +436,9 @@
       ROBOT.diaryPages = [];
       ROBOT.memoryReport = { recent: [], important: [], outcomes: [] };
       ROBOT.longTermMemo = [];
+      ROBOT.abilities = (typeof window.createZeroAbilityState === 'function')
+        ? window.createZeroAbilityState()
+        : { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } };
     }
     clearTimeMachine();
   }
@@ -445,14 +452,6 @@
       }
     } catch (e) {}
     return String(emotionId || 'normal');
-  }
-
-  function getHiddenFieldForAction(actionId) {
-    if (actionId === 'move') return 'adventure';
-    if (actionId === 'play' || actionId === 'posture') return 'art';
-    if (actionId === 'dig' || actionId === 'place' || actionId === 'throw' || actionId === 'push') return 'power';
-    if (actionId === 'interact') return 'kindness';
-    return 'wisdom';
   }
 
   // #3 距離別モーション（look_far=立ってキョロキョロ / look=かがんでのぞき込む）
@@ -880,8 +879,8 @@
 
     if (AE) {
       AE.updateSixGaugesAndExp(life, actionRes);
-      if (!window.TRAITS_SYSTEM_LOCKED) {
-        AE.updateHiddenParamWithStreak(ROBOT, getHiddenFieldForAction(dec.action), Boolean(actionRes.ok));
+      if (typeof AE.accumulateHiddenAbilityForAction === 'function') {
+        AE.accumulateHiddenAbilityForAction(ROBOT, dec.action, actionRes);
       }
     }
 

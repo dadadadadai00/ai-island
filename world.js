@@ -4698,8 +4698,10 @@ function updateRobotUnifiedAnimation(t) {
   const emoKey = POSE_TABLE[ROBOT.emotion] ? ROBOT.emotion : 'normal';
   const p = POSE_TABLE[emoKey];
   const eSpec = (typeof getExpressionSpec === 'function' ? getExpressionSpec(emoKey) : null) || { tool: false };
-  const effP = getEffectiveParams();
-  const powFactor = 0.75 + (Math.min(100, effP.power) / 100) * 0.52;
+  const effStamina = (typeof window.getEffectiveAbility === 'function')
+    ? Math.max(0, Math.min(200, Number(window.getEffectiveAbility('stamina')) || 0))
+    : 0;
+  const powFactor = 0.75 + (Math.min(100, effStamina) / 100) * 0.52;
   const phase = t * p.spd;
   const wave = Math.sin(phase), cosW = Math.cos(phase), absW = Math.abs(wave);
 
@@ -5989,6 +5991,7 @@ function captureDebugSnapshot() {
       isResting: Boolean(ROBOT.isResting),
       insideBuildingId: ROBOT.insideBuildingId || null,
       carriedChest: ROBOT.carriedChest ? JSON.parse(JSON.stringify(ROBOT.carriedChest)) : null,
+      abilities: JSON.parse(JSON.stringify(typeof window.normalizeAbilityState === 'function' ? window.normalizeAbilityState(ROBOT.abilities) : (ROBOT.abilities || {}))),
       longTermMemo: Array.isArray(ROBOT.longTermMemo) ? JSON.parse(JSON.stringify(ROBOT.longTermMemo)) : []
     };
   }
@@ -6041,6 +6044,9 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
     ROBOT.isResting = snap.robot.isResting;
     ROBOT.insideBuildingId = snap.robot.insideBuildingId;
     ROBOT.carriedChest = snap.robot.carriedChest ? JSON.parse(JSON.stringify(snap.robot.carriedChest)) : null;
+    ROBOT.abilities = (typeof window.normalizeAbilityState === 'function')
+      ? window.normalizeAbilityState(snap.robot.abilities)
+      : JSON.parse(JSON.stringify(snap.robot.abilities || { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } }));
     ROBOT.longTermMemo = (typeof window.normalizeLongTermMemo === 'function')
       ? window.normalizeLongTermMemo(snap.robot.longTermMemo)
       : (Array.isArray(snap.robot.longTermMemo) ? JSON.parse(JSON.stringify(snap.robot.longTermMemo)) : []);

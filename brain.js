@@ -70,8 +70,47 @@ const POSE_TABLE = {
   struggle: { spd: 15,  bounce: 0.11, bodyX: 0.22, headX: -0.18, shLX: -1.85, shLZ: 0.55, elLX: -0.95, shRX: -1.45, shRZ: -0.65, elRX: -1.15, hipX: -0.95, kneeX: 1.35, mode: 'struggle' }
 };
 
-// キャラの特徴・裏ゲージはテスト土台で一時停止
-const TRAITS_SYSTEM_LOCKED = window.TRAITS_SYSTEM_LOCKED = true;
+// 能力値の器（実能力 = 裏ゲージ[自動蓄積] + 表ゲージ[願い枠・今回0固定]）
+const ABILITY_KEYS = window.ABILITY_KEYS = Object.freeze(['forage', 'stamina', 'craft', 'recovery']);
+const ABILITY_LIMITS = window.ABILITY_LIMITS = Object.freeze({
+  HIDDEN_MIN: 0,
+  HIDDEN_MAX: 100,
+  WISH_MIN: 0,
+  WISH_MAX: 100,
+  EFFECTIVE_MIN: 0,
+  EFFECTIVE_MAX: 200
+});
+
+function createZeroAbilityMap() {
+  return { forage: 0, stamina: 0, craft: 0, recovery: 0 };
+}
+
+function createZeroAbilityState() {
+  return {
+    hidden: createZeroAbilityMap(),
+    wish: createZeroAbilityMap()
+  };
+}
+
+function clampAbilityPart(val, minVal, maxVal) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(minVal, Math.min(maxVal, n));
+}
+
+function normalizeAbilityState(raw) {
+  const out = createZeroAbilityState();
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const rawHidden = (src.hidden && typeof src.hidden === 'object') ? src.hidden : {};
+  const rawWish = (src.wish && typeof src.wish === 'object') ? src.wish : {};
+  ABILITY_KEYS.forEach(k => {
+    out.hidden[k] = clampAbilityPart(rawHidden[k], ABILITY_LIMITS.HIDDEN_MIN, ABILITY_LIMITS.HIDDEN_MAX);
+    out.wish[k] = clampAbilityPart(rawWish[k], ABILITY_LIMITS.WISH_MIN, ABILITY_LIMITS.WISH_MAX);
+  });
+  return out;
+}
+window.createZeroAbilityState = createZeroAbilityState;
+window.normalizeAbilityState = normalizeAbilityState;
 
 let currentDiaryMainTab = 'report';
 const TURNS_PER_DAY = 25;
@@ -548,10 +587,7 @@ function createZeroRobotState() {
     sleepTurnsLeft: 0,
     isResting: false,
     insideBuildingId: null,
-    traits: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    hiddenParams: { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
-    failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
+    abilities: createZeroAbilityState(),
     diaryPages: [],
     memoryReport: createEmptyMemoryReport(),
     longTermMemo: []
@@ -560,17 +596,44 @@ function createZeroRobotState() {
 
 let ROBOT = createZeroRobotState();
 
-function getEffectiveParams() {
-  const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  const h = ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  return {
-    adventure: Math.max(0, Math.min(200, (t.adventure || 0) + (h.adventure || 0))),
-    art:       Math.max(0, Math.min(200, (t.art || 0) + (h.art || 0))),
-    power:     Math.max(0, Math.min(200, (t.power || 0) + (h.power || 0))),
-    kindness:  Math.max(0, Math.min(200, (t.kindness || 0) + (h.kindness || 0))),
-    wisdom:    Math.max(0, Math.min(200, (t.wisdom || 0) + (h.wisdom || 0)))
-  };
+function ensureRobotAbilities(robotObj) {
+  const target = robotObj || (typeof ROBOT !== 'undefined' ? ROBOT : null);
+  if (!target || typeof target !== 'object') return createZeroAbilityState();
+  target.abilities = normalizeAbilityState(target.abilities);
+  return target.abilities;
 }
+
+function getEffectiveAbility(key, robotObj) {
+  if (!ABILITY_KEYS.includes(key)) return 0;
+  const ab = ensureRobotAbilities(robotObj);
+  const sum = (Number(ab.hidden[key]) || 0) + (Number(ab.wish[key]) || 0);
+  return Math.max(ABILITY_LIMITS.EFFECTIVE_MIN, Math.min(ABILITY_LIMITS.EFFECTIVE_MAX, sum));
+}
+
+function getEffectiveAbilities(robotObj) {
+  const ab = ensureRobotAbilities(robotObj);
+  const out = {};
+  ABILITY_KEYS.forEach(k => {
+    const sum = (Number(ab.hidden[k]) || 0) + (Number(ab.wish[k]) || 0);
+    out[k] = Math.max(ABILITY_LIMITS.EFFECTIVE_MIN, Math.min(ABILITY_LIMITS.EFFECTIVE_MAX, sum));
+  });
+  return out;
+}
+
+function getAbilityDebugSummary(robotObj) {
+  const ab = ensureRobotAbilities(robotObj);
+  const eff = getEffectiveAbilities(robotObj);
+  return ABILITY_KEYS.map(k => {
+    const h = Math.round((Number(ab.hidden[k]) || 0) * 100) / 100;
+    const w = Math.round((Number(ab.wish[k]) || 0) * 100) / 100;
+    const e = Math.round((Number(eff[k]) || 0) * 100) / 100;
+    return `${k}:${e}(裏${h}+表${w})`;
+  }).join(' / ');
+}
+window.ensureRobotAbilities = ensureRobotAbilities;
+window.getEffectiveAbility = getEffectiveAbility;
+window.getEffectiveAbilities = getEffectiveAbilities;
+window.getAbilityDebugSummary = getAbilityDebugSummary;
 
 function applyRobotBulbColor() {
   if (typeof sharedBulbMat !== 'undefined' && sharedBulbMat) {
@@ -643,10 +706,11 @@ function applyLoadedWorldData(d) {
       y: Math.round(Number(d.robot.pos.y) || 0),
       z: Math.round(Number(d.robot.pos.z) || 2)
     };
-    ROBOT.traits = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.traits || {});
-    ROBOT.hiddenParams = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.hiddenParams || {});
-    ROBOT.failStreaks = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failStreaks || {});
-    ROBOT.failDebt = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failDebt || {});
+    delete ROBOT.traits;
+    delete ROBOT.hiddenParams;
+    delete ROBOT.failStreaks;
+    delete ROBOT.failDebt;
+    ROBOT.abilities = normalizeAbilityState(d.robot.abilities);
     ROBOT.memoryReport = normalizeMemoryReport(d.robot.memoryReport);
     ROBOT.longTermMemo = normalizeLongTermMemo(d.robot.longTermMemo);
     ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-MEMORY_LIMITS.RECENT) : [];
@@ -1482,11 +1546,11 @@ function openStorageModal() {
 window.openStorageModal = openStorageModal;
 
 // ============================================================================
-// 📖 日記帳（3タブ：レポート / 今の状態 / キャラの特徴）＆基本表現モーダル
+// 📖 日記帳（2タブ：レポート / 今の状態）＆基本表現モーダル
 // ============================================================================
 function switchDiaryMainTab(tabKey) {
-  currentDiaryMainTab = (tabKey === 'status' || tabKey === 'traits') ? tabKey : 'report';
-  ['report', 'status', 'traits'].forEach(k => {
+  currentDiaryMainTab = (tabKey === 'status') ? 'status' : 'report';
+  ['report', 'status'].forEach(k => {
     const btn = document.getElementById(`tab-diary-${k}`);
     const panel = document.getElementById(`diary-tab-panel-${k}`);
     if (btn) btn.classList.toggle('active', k === currentDiaryMainTab);
@@ -1497,37 +1561,6 @@ function switchDiaryMainTab(tabKey) {
   renderDiaryModal();
 }
 window.switchDiaryMainTab = switchDiaryMainTab;
-
-// キャラの特徴スライダーはテスト土台で停止中（誤操作防止）
-function onTraitSliderInput() { return; }
-
-function updateHiddenParamsUI() {
-  const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  const h = ROBOT.hiddenParams || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  const s = ROBOT.failStreaks || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-
-  ['adventure', 'art', 'power', 'kindness', 'wisdom'].forEach(k => {
-    const tVal = Math.max(0, Math.min(100, Math.round(t[k] || 0)));
-    const hVal = Math.max(-100, Math.min(100, Math.round(h[k] || 0)));
-    const sumVal = tVal + hVal;
-    const barEl = document.getElementById(`eff-bar-${k}`);
-    const valEl = document.getElementById(`eff-val-${k}`);
-    if (barEl) {
-      barEl.style.width = `${Math.max(0, Math.min(100, hVal))}%`;
-      barEl.className = 'eff-bar-fill' + (hVal > 0 ? ' up' : (hVal < 0 ? ' down' : ''));
-    }
-    if (valEl) {
-      const streakNote = (s[k] || 0) > 0 ? ` 連敗${s[k]}` : '';
-      valEl.innerText = `裏${hVal} (計${sumVal}/200)${streakNote}`;
-    }
-  });
-
-  const advTotal = Math.max(0, (t.adventure || 0)) + Math.max(0, (h.adventure || 0));
-  const advBadge = document.getElementById('adv-total-badge');
-  if (advBadge) {
-    advBadge.innerText = `冒険合計 ${advTotal}/200（停止中）`;
-  }
-}
 
 function formatMemoryLineForUI(item) {
   if (!item) return '';
@@ -1773,16 +1806,6 @@ function renderDiaryModal() {
     ].join('');
   }
   renderBagGridInto(document.getElementById('bag-grid'), getActiveTransferAudit());
-
-  // タブ3：キャラの特徴（暗転・使用停止中）
-  const t = ROBOT.traits || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 };
-  ['adventure', 'art', 'power', 'kindness', 'wisdom'].forEach(k => {
-    const sl = document.getElementById(`param-${k}`);
-    const vl = document.getElementById(`val-param-${k}`);
-    if (sl) { sl.value = t[k] ?? 0; sl.disabled = true; }
-    if (vl) vl.innerText = `${t[k] ?? 0} / 100`;
-  });
-  updateHiddenParamsUI();
 }
 
 function saveSettings() {
