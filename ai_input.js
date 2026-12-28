@@ -425,12 +425,14 @@
     const buildJsonHint = ctx.canBuildNow
       ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"} ※既存建築へ足す時はtargetに番号を指定'
       : '';
+    const isLongTerm = getAiMemoryModeSafe() === 'long_term';
+    const memoJsonField = isLongTerm ? ',"memo":null' : '';
     rules.push(
-      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}${buildJsonHint}`
+      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"${memoJsonField}}${craftJsonHint}${buildJsonHint}`
     );
-    if (getAiMemoryModeSafe() === 'long_term') {
+    if (isLongTerm) {
       rules.push(
-        '※忘れたくない体験や気づきを【自分のメモ】へ残したい・書き換えたい時は "memo":["45字以内"(最大5行)] を含める(変更しない時は省略可)'
+        '※"memo"は忘れたくない体験や気づきを【自分のメモ】へ残す・書き換える時だけ ["45字以内"(最大5行)]、変えない時は null'
       );
     }
 
@@ -746,10 +748,7 @@
   }
 
   function normalizeLongTermMemoInput(raw) {
-    if (typeof raw === 'undefined') {
-      return { provided: false, lines: null };
-    }
-    if (Array.isArray(raw) || typeof raw === 'string') {
+    if (Array.isArray(raw)) {
       return { provided: true, lines: sanitizeLongTermMemoLines(raw) };
     }
     return { provided: false, lines: null };
