@@ -1313,6 +1313,78 @@ window.WORLD_LIGHTING = {
 };
 
 // ============================================================================
+// 【天候ビジュアル土台：使い回し軽量雨粒（LineSegments 1回生成・解放対象外）】
+// ============================================================================
+const RAIN_DROP_COUNT = 140;
+const RAIN_Y_MIN = -0.5;
+const RAIN_Y_MAX = 14.5;
+const RAIN_DROP_LEN = 0.55;
+const rainDropSpeeds = new Float32Array(RAIN_DROP_COUNT);
+const rainPositions = new Float32Array(RAIN_DROP_COUNT * 6);
+for (let i = 0; i < RAIN_DROP_COUNT; i++) {
+  const rx = (Math.random() - 0.5) * 26;
+  const ry = RAIN_Y_MIN + Math.random() * (RAIN_Y_MAX - RAIN_Y_MIN);
+  const rz = (Math.random() - 0.5) * 26;
+  rainDropSpeeds[i] = 10.5 + Math.random() * 4.0;
+  const b = i * 6;
+  rainPositions[b]     = rx;
+  rainPositions[b + 1] = ry;
+  rainPositions[b + 2] = rz;
+  rainPositions[b + 3] = rx + 0.06;
+  rainPositions[b + 4] = ry + RAIN_DROP_LEN;
+  rainPositions[b + 5] = rz;
+}
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+const rainMat = new THREE.LineBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.45, depthWrite: false });
+const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+rainLines.visible = false;
+rainLines.frustumCulled = false;
+scene.add(rainLines);
+
+function blendSkyHexColor(baseHex, targetHex, ratio) {
+  const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+  const br = (baseHex >> 16) & 0xff, bg = (baseHex >> 8) & 0xff, bb = baseHex & 0xff;
+  const tr = (targetHex >> 16) & 0xff, tg = (targetHex >> 8) & 0xff, tb = targetHex & 0xff;
+  const r = Math.round(br + (tr - br) * t);
+  const g = Math.round(bg + (tg - bg) * t);
+  const b = Math.round(bb + (tb - bb) * t);
+  return (r << 16) | (g << 8) | b;
+}
+
+function computeWeatherSkyHex(baseHex, weatherKey) {
+  if (weatherKey === 'cloudy') return blendSkyHexColor(baseHex, 0x475569, 0.35);
+  if (weatherKey === 'rain') return blendSkyHexColor(baseHex, 0x1e293b, 0.55);
+  return baseHex;
+}
+
+function syncRainVisibility() {
+  const wKey = (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny';
+  const isUnderground = (typeof manualCameraMode !== 'undefined' && manualCameraMode === 'underground');
+  const legacyOn = !(window.VoxelWorld && typeof window.VoxelWorld.isLegacyFacilitiesEnabled === 'function')
+    || window.VoxelWorld.isLegacyFacilitiesEnabled();
+  const isInsideBuilding = Boolean(legacyOn && typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId);
+  rainLines.visible = (wKey === 'rain' && !isUnderground && !isInsideBuilding);
+}
+
+function updateRainParticlesVisual(dt) {
+  if (!rainLines.visible || dt <= 0) return;
+  const stepDt = Math.min(0.05, dt);
+  const posAttr = rainGeo.getAttribute('position');
+  const arr = posAttr.array;
+  for (let i = 0; i < RAIN_DROP_COUNT; i++) {
+    const b = i * 6;
+    let y = arr[b + 1] - rainDropSpeeds[i] * stepDt;
+    if (y < RAIN_Y_MIN) {
+      y = RAIN_Y_MAX;
+    }
+    arr[b + 1] = y;
+    arr[b + 4] = y + RAIN_DROP_LEN;
+  }
+  posAttr.needsUpdate = true;
+}
+
+// ============================================================================
 // 【単一ボクセル描画メッシュ＆行動範囲・デバッグ可視化】
 // ============================================================================
 const MAX_SUB_INSTANCES = 24000;
@@ -5515,15 +5587,35 @@ function updateEnvironmentAndUI() {
   }
 
   const tp = getTimePeriodInfo(TIME_STEP);
+  const wInf = (typeof window.getWeatherInfo === 'function')
+    ? window.getWeatherInfo()
+    : { key: 'sunny', label: '晴れ', short: '晴', icon: '☀️' };
+  const wKey = wInf.key || 'sunny';
   let starOpacity = tp.starOpacity;
   if (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') {
     starOpacity = Math.min(1.0, starOpacity + 0.25);
   }
-  scene.background.setHex(tp.skyHex);
+  if (wKey === 'cloudy') starOpacity *= 0.35;
+  else if (wKey === 'rain') starOpacity *= 0.12;
+
+  scene.background.setHex(computeWeatherSkyHex(tp.skyHex, wKey));
   starMat.opacity = starOpacity;
 
+  if (window.WORLD_LIGHTING) {
+    if (wKey === 'cloudy') {
+      window.WORLD_LIGHTING.setBaseLights({ ambientColor: 0xe2e8f0, ambientIntensity: 0.74, keyIntensity: 0.12 });
+    } else if (wKey === 'rain') {
+      window.WORLD_LIGHTING.setBaseLights({ ambientColor: 0xcbd5e1, ambientIntensity: 0.66, keyIntensity: 0.08 });
+    } else {
+      window.WORLD_LIGHTING.resetBaseLights();
+    }
+  }
+  syncRainVisibility();
+
   const timeEl = document.getElementById('ui-time');
-  if (timeEl) timeEl.innerText = `${tp.label} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
+  if (timeEl) timeEl.innerText = `${wInf.icon}${wInf.short}｜${tp.short} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
+  const weatherBtn = document.getElementById('debug-pad-weather-btn');
+  if (weatherBtn) weatherBtn.textContent = `${wInf.icon}${wInf.label}`;
 
   updateDebugManualPadStatus();
   if (!isWalkingSteps && !deferRangeVisualUntilArrival) {
@@ -5975,6 +6067,7 @@ function captureDebugSnapshot() {
   const snap = {
     gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
     timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
+    weather: (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny',
     voxelState: (VW && typeof VW.exportState === 'function') ? VW.exportState() : null,
     actionState: (AE && typeof AE.exportState === 'function') ? AE.exportState() : null,
     robot: null,
@@ -6030,6 +6123,7 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
 
   if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = Math.max(1, Math.floor(snap.gameDay));
   if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = Math.max(0, Math.floor(snap.timeStep));
+  if (typeof window.setWeatherKey === 'function') window.setWeatherKey(snap.weather);
 
   if (snap.voxelState && VW && typeof VW.importState === 'function') {
     VW.importState(snap.voxelState);
@@ -6084,6 +6178,9 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
   const addDays = Math.max(1, Math.floor(Number(deltaDays) || 1));
   GAME_DAY = Math.max(1, Math.floor(Number(GAME_DAY) || 1)) + addDays;
   TIME_STEP = 0;
+  if (typeof window.rollWeatherForNewDay === 'function') {
+    window.rollWeatherForNewDay(GAME_DAY);
+  }
 
   if (AE && typeof AE.expireTimedItemsOnNewDay === 'function') {
     const expRes = AE.expireTimedItemsOnNewDay(GAME_DAY);
@@ -6092,7 +6189,9 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
     }
   }
   const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
-  const label = cal ? `${cal.seasonIcon} ${cal.fullDateLabel}（${GAME_DAY}日目・${cal.age}歳）` : `${GAME_DAY}日目`;
+  const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;
+  const wNote = (wInf && wInf.label) ? `・${wInf.icon}${wInf.label}` : '';
+  const label = cal ? `${cal.seasonIcon} ${cal.fullDateLabel}（${GAME_DAY}日目・${cal.age}歳${wNote}）` : `${GAME_DAY}日目`;
   if (typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
     DIARY_LOGS.push(`⏩ [検証] ${label}へ進めた`);
   }
@@ -6188,6 +6287,10 @@ function applyDebugQuickState(presetId) {
     const delta = computeDaysToNextAugustFirst();
     msg = advanceDebugCalendarDays(delta, '🍎 8月へ');
     needTerrainRebuild = true;
+  } else if (presetId === 'cycle_weather') {
+    if (typeof window.cycleWeatherKey === 'function') window.cycleWeatherKey();
+    const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : { icon: '☀️', label: '晴れ' };
+    msg = `${wInf.icon} 天気を「${wInf.label}」に切り替えました`;
   }
 
   if (needTerrainRebuild) rebuildTerrainAndItems();
@@ -6427,12 +6530,14 @@ function ensureDebugManualPadUI() {
   calRow.appendChild(mkBtn('💚全回復', '#15803d', () => applyDebugQuickState('full_recover')));
   pad.appendChild(calRow);
 
-  // 状態再現ショートカット（満タン / 危険25 / 🎣釣り素材 / 既存施設ON時は土5宝1）
+  // 状態再現ショートカット（満タン / 危険25 / 🎣釣り素材 / 天気切替 / 既存施設ON時は土5宝1）
   const presetRow = document.createElement('div');
-  presetRow.style.cssText = `display:grid;grid-template-columns:repeat(${legacyOn ? 4 : 3},1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);`;
+  presetRow.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);';
   presetRow.appendChild(mkBtn('💧満タン', '#0284c7', () => applyDebugQuickState('full_diet')));
   presetRow.appendChild(mkBtn('❤️危険25', '#dc2626', () => applyDebugQuickState('danger_low')));
   presetRow.appendChild(mkBtn('🎣釣り素材', '#0f766e', () => applyDebugQuickState('add_fishing_mats')));
+  const initWInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : { icon: '☀️', label: '晴れ' };
+  presetRow.appendChild(mkBtn(`${initWInf.icon}${initWInf.label}`, '#2563eb', () => applyDebugQuickState('cycle_weather'), 'debug-pad-weather-btn'));
   if (legacyOn) {
     presetRow.appendChild(mkBtn('🎒土5宝1', '#b45309', () => applyDebugQuickState('add_mats')));
   }
@@ -6655,15 +6760,19 @@ updateAllCamerasTransform();
 updateEnvironmentAndUI();
 
 const clock = new THREE.Clock();
+let prevAnimElapsed = 0;
 
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+  const dt = Math.min(0.05, Math.max(0, t - prevAnimElapsed));
+  prevAnimElapsed = t;
   hotSpringElapsedTime = t;
 
   updateRobotUnifiedAnimation(t);
   updateProductionBlinkAnimation(t);
   updateTargetIndicators(t);
+  updateRainParticlesVisual(dt);
 
   if (cameraDirty) {
     updateAllCamerasTransform();

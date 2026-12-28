@@ -279,6 +279,74 @@ function getTimePeriodInfo(step = TIME_STEP) {
   return             { label: '🌌 深夜', short: '深夜', en: 'LATE_NIGHT', phaseIdx: 4, skyHex: 0x030712, starOpacity: 1.00 };
 }
 
+// 天候サイクル（単一情報源：sunny / cloudy / rain）
+const WEATHER_KEYS = window.WEATHER_KEYS = Object.freeze(['sunny', 'cloudy', 'rain']);
+const WEATHER_CATALOG = window.WEATHER_CATALOG = Object.freeze({
+  sunny:  Object.freeze({ key: 'sunny',  label: '晴れ',   short: '晴', icon: '☀️' }),
+  cloudy: Object.freeze({ key: 'cloudy', label: 'くもり', short: '曇', icon: '☁️' }),
+  rain:   Object.freeze({ key: 'rain',   label: '雨',     short: '雨', icon: '☔' })
+});
+const WEATHER_SEASON_WEIGHTS = window.WEATHER_SEASON_WEIGHTS = Object.freeze({
+  spring: Object.freeze({ sunny: 0.55, cloudy: 0.25, rain: 0.20 }),
+  summer: Object.freeze({ sunny: 0.50, cloudy: 0.20, rain: 0.30 }),
+  autumn: Object.freeze({ sunny: 0.55, cloudy: 0.25, rain: 0.20 }),
+  winter: Object.freeze({ sunny: 0.45, cloudy: 0.35, rain: 0.20 })
+});
+
+let WORLD_WEATHER = 'sunny';
+
+function normalizeWeatherKey(raw) {
+  const k = (typeof raw === 'string') ? raw.trim().toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(WEATHER_CATALOG, k) ? k : 'sunny';
+}
+
+function getWeatherKey() {
+  WORLD_WEATHER = normalizeWeatherKey(WORLD_WEATHER);
+  return WORLD_WEATHER;
+}
+
+function getWeatherInfo(key = null) {
+  const k = (key === null || key === undefined) ? getWeatherKey() : normalizeWeatherKey(key);
+  return WEATHER_CATALOG[k] || WEATHER_CATALOG.sunny;
+}
+
+function setWeatherKey(key) {
+  WORLD_WEATHER = normalizeWeatherKey(key);
+  return WORLD_WEATHER;
+}
+
+function cycleWeatherKey() {
+  const cur = getWeatherKey();
+  const idx = WEATHER_KEYS.indexOf(cur);
+  const next = WEATHER_KEYS[(idx + 1) % WEATHER_KEYS.length] || 'sunny';
+  return setWeatherKey(next);
+}
+
+function rollWeatherForNewDay(day = GAME_DAY, randFn = Math.random) {
+  const d = Math.max(1, Math.floor(Number(day) || 1));
+  if (d <= 1) return setWeatherKey('sunny');
+  const cal = getCalendarInfo(d, 0);
+  const weights = (cal && WEATHER_SEASON_WEIGHTS[cal.seasonKey])
+    ? WEATHER_SEASON_WEIGHTS[cal.seasonKey]
+    : WEATHER_SEASON_WEIGHTS.spring;
+  const rRaw = (typeof randFn === 'function') ? Number(randFn()) : Math.random();
+  const r = Number.isFinite(rRaw) ? Math.max(0, Math.min(0.999999, rRaw)) : 0;
+  let acc = 0;
+  for (let i = 0; i < WEATHER_KEYS.length; i++) {
+    const k = WEATHER_KEYS[i];
+    acc += Number(weights[k]) || 0;
+    if (r < acc) return setWeatherKey(k);
+  }
+  return setWeatherKey('sunny');
+}
+
+window.normalizeWeatherKey = normalizeWeatherKey;
+window.getWeatherKey = getWeatherKey;
+window.getWeatherInfo = getWeatherInfo;
+window.setWeatherKey = setWeatherKey;
+window.cycleWeatherKey = cycleWeatherKey;
+window.rollWeatherForNewDay = rollWeatherForNewDay;
+
 function getExpressionSpec(key) {
   return DEFAULT_EXPRESSIONS.find(e => e.key === key) || DEFAULT_EXPRESSIONS[0];
 }
@@ -768,6 +836,7 @@ function applyLoadedWorldData(d) {
   if (Array.isArray(d.logs) && d.logs.length) DIARY_LOGS = d.logs;
   GAME_DAY = Math.max(1, Number(d.day) || 1);
   TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(d.time) || 0));
+  setWeatherKey(d.weather);
 
   if (d.actionState && window.ActionEngine && typeof window.ActionEngine.importState === 'function') {
     window.ActionEngine.importState(d.actionState);
@@ -844,6 +913,7 @@ function saveWorldState() {
     logs: DIARY_LOGS.slice(-50),
     day: GAME_DAY,
     time: TIME_STEP,
+    weather: getWeatherKey(),
     lastMessage: msgEl ? msgEl.innerText : '',
     actionState
   };
@@ -1875,7 +1945,8 @@ function renderDiaryModal() {
     }
     if (calBar) {
       const tpNow = getTimePeriodInfo(TIME_STEP);
-      calBar.textContent = `${cal.seasonIcon} ${cal.fullDateLabel} ${tpNow.short}（通算${cal.day}日目・${TIME_STEP + 1}/${TURNS_PER_DAY}T）｜🎂 年齢：${cal.age}歳 / ${cal.lifespanMax}歳`;
+      const wNow = getWeatherInfo();
+      calBar.textContent = `${cal.seasonIcon} ${cal.fullDateLabel} ${tpNow.short}（通算${cal.day}日目・${TIME_STEP + 1}/${TURNS_PER_DAY}T）｜${wNow.icon} ${wNow.label}｜🎂 年齢：${cal.age}歳 / ${cal.lifespanMax}歳`;
     }
     const hInf = getGaugeStatusInfo(st.health);
     const tInf = getGaugeStatusInfo(st.thirst);

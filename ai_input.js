@@ -482,8 +482,10 @@
     if (insideId) {
       placeSuffix = ` / 場所:${resolveBuildingDisplayLabel(insideId)}の中`;
     }
+    const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;
+    const weatherSuffix = (wInf && wInf.label) ? ` / 天気:${wInf.label}` : '';
     const carrySuffix = (legacyOn && aeSt && aeSt.carriedChest) ? ' / 両手:空の宝箱を抱えている' : '';
-    return `[時間と姿勢] ${datePart} ${slotName} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
+    return `[時間と姿勢] ${datePart} ${slotName}${weatherSuffix} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
   }
 
   function getCurrentGoalLine() {
