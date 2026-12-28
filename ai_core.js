@@ -38,6 +38,7 @@
     pickup: '拾う', eat: '食べる', drink: '飲む', posture: '姿勢',
     throw: '投げる', push: '押す', play: '遊ぶ', rest: '休憩', sleep: '眠る', craft: '工作', build: '建築'
   };
+  const VALID_ACTION_SET = new Set(Object.keys(ACTION_JP_MAP));
 
   function sleepMs(ms) {
     return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
@@ -174,6 +175,31 @@
     return ROBOT.memoryReport;
   }
 
+  function ensureLongTermMemo() {
+    if (typeof ROBOT === 'undefined' || !ROBOT) return [];
+    const normalized = (typeof window.normalizeLongTermMemo === 'function')
+      ? window.normalizeLongTermMemo(ROBOT.longTermMemo)
+      : (Array.isArray(ROBOT.longTermMemo) ? ROBOT.longTermMemo.filter(x => typeof x === 'string' && x.trim()).slice(0, 5) : []);
+    ROBOT.longTermMemo = normalized;
+    return ROBOT.longTermMemo;
+  }
+
+  function areMemoLinesEqual(a, b) {
+    const arrA = Array.isArray(a) ? a : [];
+    const arrB = Array.isArray(b) ? b : [];
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i++) {
+      if (arrA[i] !== arrB[i]) return false;
+    }
+    return true;
+  }
+
+  function getAiMemoryModeSafe() {
+    return (typeof window.getAiMemoryMode === 'function' && window.getAiMemoryMode() === 'long_term')
+      ? 'long_term'
+      : 'rolling';
+  }
+
   function saveTimeMachineStore() {
     const payload = {
       history: tmState.history.slice(-MAX_TM_HISTORY),
@@ -232,6 +258,7 @@
   function captureWorldSnapshot() {
     const lim = getMemoryLimits();
     const memSnap = deepClone(ensureMemoryReport());
+    const longMemoSnap = deepClone(ensureLongTermMemo()) || [];
     const robotSnap = (typeof ROBOT !== 'undefined' && ROBOT) ? {
       pos: deepClone(ROBOT.pos || { x: 2, y: 0, z: 2 }),
       rotY: Number.isFinite(ROBOT.rotY) ? ROBOT.rotY : Math.PI,
@@ -250,7 +277,8 @@
       failStreaks: deepClone(ROBOT.failStreaks || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
       failDebt: deepClone(ROBOT.failDebt || { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }),
       diaryPages: deepClone(Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.slice(-lim.RECENT) : []),
-      memoryReport: memSnap
+      memoryReport: memSnap,
+      longTermMemo: longMemoSnap
     } : null;
 
     const lifeSnap = (typeof life !== 'undefined' && life) ? {
@@ -317,6 +345,9 @@
       }
       ROBOT.diaryPages = deepClone(rep.recent) || [];
       ST.shortTermMemory = deepClone(rep.recent) || [];
+      ROBOT.longTermMemo = Array.isArray(snap.robot.longTermMemo)
+        ? ensureLongTermMemo()
+        : (ROBOT.longTermMemo = []);
     }
     if (typeof life !== 'undefined' && life && snap.life) {
       life.health = snap.life.health;
@@ -400,6 +431,7 @@
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.diaryPages = [];
       ROBOT.memoryReport = { recent: [], important: [], outcomes: [] };
+      ROBOT.longTermMemo = [];
     }
     clearTimeMachine();
   }
@@ -771,7 +803,10 @@
       thoughtText,
       actionLabel: `${isReplay ? '■[再テスト] ' : ''}${actionRes.actionLabel}`,
       physicalResult: actionRes.physicalResult, error: '',
-      usageSummary: ''
+      usageSummary: '',
+      memoryMode: getAiMemoryModeSafe(),
+      longTermMemoUpdated: false,
+      longTermMemoLines: deepClone(ensureLongTermMemo()) || []
     };
 
     if (!isReplay && beforeSnapshot) {
@@ -807,6 +842,8 @@
     const isMovingBefore = Boolean(beforeSnapshot ? beforeSnapshot.lastTurnWasMoving : ST.lastTurnWasMoving);
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
     const beforeGauges = snapshotLifeGauges();
+    const memoryMode = getAiMemoryModeSafe();
+    const beforeLongTermMemo = deepClone(ensureLongTermMemo()) || [];
 
     const dec = (SYS.input && typeof SYS.input.normalizeDecision === 'function')
       ? SYS.input.normalizeDecision(decInput)
@@ -862,6 +899,23 @@
     const dirSuffix = (dec.dir && dec.dir !== 'なし' && ['move', 'dig', 'place', 'throw', 'push', 'build'].includes(dec.action))
       ? `(${dec.dir})` : '';
     recordTurnMemoryReport(`${actJp}${dirSuffix}`, actionRes);
+
+    let longTermMemoUpdated = false;
+    const isValidActionForMemo = Boolean(
+      dec && VALID_ACTION_SET.has(dec.action) && !(actionRes && actionRes.invalidAction)
+    );
+    if (memoryMode === 'long_term' && isValidActionForMemo && dec.hasMemoUpdate && Array.isArray(dec.memo)) {
+      const nextMemo = (typeof window.normalizeLongTermMemo === 'function')
+        ? window.normalizeLongTermMemo(dec.memo)
+        : dec.memo.slice(0, 5);
+      if (!areMemoLinesEqual(beforeLongTermMemo, nextMemo)) {
+        if (typeof ROBOT !== 'undefined' && ROBOT) {
+          ROBOT.longTermMemo = nextMemo;
+        }
+        longTermMemoUpdated = true;
+      }
+    }
+    const afterLongTermMemo = deepClone(ensureLongTermMemo()) || [];
 
     ST.lastTurnWasMoving = Boolean(actionRes.moved);
     DIARY_LOGS.push(`${isReplay ? '■' : (isZeroTurn ? '✨' : '📖')} ${GAME_DAY}日目：${actionRes.physicalResult}${isZeroTurn ? '（0ターン）' : ''}`);
@@ -991,7 +1045,10 @@
       thoughtText,
       actionLabel: `${replayPrefix}${actionRes.actionLabel || ''}`,
       physicalResult: actionRes.physicalResult, error: '',
-      usageSummary
+      usageSummary,
+      memoryMode,
+      longTermMemoUpdated,
+      longTermMemoLines: afterLongTermMemo
     };
 
     if (!isReplay && beforeSnapshot) {
@@ -1276,7 +1333,10 @@
           actionLabel: errUi.isRateLimit ? '⏳ 利用上限(429)のため停止（回復なし）' : '❌ 通信エラーで輪っか停止（回復なし）',
           physicalResult: errUi.isRateLimit ? 'API上限到達のため行動停止（別モデル切替で再開可）' : '通信失敗のため行動・回復ともに停止',
           error: errUi.auditErrorText,
-          usageSummary: res.usageSummary || ''
+          usageSummary: res.usageSummary || '',
+          memoryMode: getAiMemoryModeSafe(),
+          longTermMemoUpdated: false,
+          longTermMemoLines: deepClone(ensureLongTermMemo()) || []
         };
         if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
           SYS.ui.setTrueLoopState('error', errUi.loopBarText);

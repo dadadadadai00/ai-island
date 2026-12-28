@@ -148,10 +148,12 @@
     .diary-report-card.important { background: #fffbeb; border-color: #fcd34d; }
     .diary-report-card.outcome { background: #fef2f2; border-color: #fca5a5; }
     .diary-report-card.learned-rules { background: #eff6ff; border-color: #93c5fd; }
+    .diary-report-card.longterm-memo { background: #f0fdf4; border-color: #86efac; }
     .diary-report-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 900; color: #1e293b; }
     .diary-report-card.important .diary-report-head { color: #92400e; }
     .diary-report-card.outcome .diary-report-head { color: #991b1b; }
     .diary-report-card.learned-rules .diary-report-head { color: #1e40af; }
+    .diary-report-card.longterm-memo .diary-report-head { color: #166534; }
     .diary-report-cnt { font-size: 9.5px; font-weight: 800; color: #64748b; background: rgba(255,255,255,0.8); padding: 1px 6px; border-radius: 999px; border: 1px solid #e2e8f0; }
     .diary-report-list { font-size: 10.5px; font-weight: 700; color: #334155; line-height: 1.48; display: flex; flex-direction: column; gap: 2px; }
     .diary-rules-list { list-style: disc; padding-left: 16px; margin: 2px 0 0; font-size: 10.5px; font-weight: 700; color: #1e293b; line-height: 1.5; display: flex; flex-direction: column; gap: 3px; }
@@ -446,6 +448,14 @@
           <div class="diary-report-list" id="diary-mem-outcome">（まだ記憶はありません）</div>
         </div>
 
+        <div class="diary-report-card longterm-memo" id="diary-longterm-memo-card">
+          <div class="diary-report-head">
+            <span>🗒️ 長期メモ（AI自由記入）</span>
+            <span class="diary-report-cnt" id="cnt-longterm-memo">0 / 5行（停止中・回転式）</span>
+          </div>
+          <div class="diary-report-list" id="diary-longterm-memo">（まだ記入はありません）</div>
+        </div>
+
         <div style="font-size:11px; font-weight:900; color:#334155; flex-shrink:0; margin-top:2px;">📖 行動日記（全記録）</div>
         <div class="diary-log-box" id="diary-action-logs" data-allow-inner-scroll="1"></div>
       </div>
@@ -654,6 +664,14 @@
             <option value="openai/gpt-oss-120b">openai/gpt-oss-120b（主人公向き）</option>
             <option value="openai/gpt-oss-20b">openai/gpt-oss-20b（シンプルキャラ・敵向き）</option>
             <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b（会話・住人・店員向き）</option>
+          </select>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-label">🗒️ 記憶モード（初期化不要・次ターン即切替）</label>
+          <select id="setting-memory-mode" class="setting-input" onchange="if(window.onMemoryModeChange){window.onMemoryModeChange(this.value);}">
+            <option value="rolling">回転式（標準・記憶10件のみ）</option>
+            <option value="long_term">長期記憶（AI白紙メモあり・最大5行）</option>
           </select>
         </div>
 
