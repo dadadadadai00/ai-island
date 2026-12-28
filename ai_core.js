@@ -297,6 +297,7 @@
     return {
       gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
       timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
+      weather: (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny',
       turnSequenceNo: ST.turnSequenceNo || 0,
       lastTurnWasMoving: Boolean(ST.lastTurnWasMoving),
       robot: robotSnap,
@@ -318,6 +319,7 @@
 
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;
+    if (typeof window.setWeatherKey === 'function') window.setWeatherKey(snap.weather);
     ST.turnSequenceNo = Number.isFinite(snap.turnSequenceNo) ? snap.turnSequenceNo : 0;
     ST.lastTurnWasMoving = Boolean(snap.lastTurnWasMoving);
 
@@ -440,6 +442,7 @@
         ? window.createZeroAbilityState()
         : { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } };
     }
+    if (typeof window.setWeatherKey === 'function') window.setWeatherKey('sunny');
     clearTimeMachine();
   }
 
@@ -507,12 +510,17 @@
     if (++TIME_STEP >= maxTurns) {
       TIME_STEP = 0;
       GAME_DAY++;
+      if (typeof window.rollWeatherForNewDay === 'function') {
+        window.rollWeatherForNewDay(GAME_DAY);
+      }
       if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
         life.commitTodayExpToConfirmed();
       }
       const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
+      const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;
+      const wNote = (wInf && wInf.label) ? `（${wInf.icon}${wInf.label}）` : '';
       const dayTitle = cal ? `${cal.seasonIcon} ${cal.fullDateLabel}（${GAME_DAY}日目・${cal.age}歳）` : `🌅 ${GAME_DAY}日目`;
-      DIARY_LOGS.push(`${dayTitle}の朝を迎えた`);
+      DIARY_LOGS.push(`${dayTitle}の朝を迎えた${wNote}`);
       if (window.ActionEngine && typeof window.ActionEngine.expireTimedItemsOnNewDay === 'function') {
         const expRes = window.ActionEngine.expireTimedItemsOnNewDay(GAME_DAY);
         if (expRes && Array.isArray(expRes.expiredNotes) && expRes.expiredNotes.length > 0) {
@@ -732,6 +740,11 @@
 
     if (!actionRes) return { ok: false, recoveryPromise: Promise.resolve(false) };
 
+    const turnWeatherKey = (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny';
+    const turnWeatherInfo = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo(turnWeatherKey) : { label: '晴れ' };
+    const turnWeatherLabel = (turnWeatherInfo && turnWeatherInfo.label) ? turnWeatherInfo.label : '晴れ';
+    actionRes.turnWeather = turnWeatherKey;
+
     advanceTurnClock();
     if (AE) AE.updateSixGaugesAndExp(life, actionRes);
     const afterGauges = snapshotLifeGauges();
@@ -790,6 +803,7 @@
     ST.lastTurnAudit = {
       hasData: true, turnNo: ST.turnSequenceNo, time: auditNowTime,
       day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: 'text',
+      weatherLabel: turnWeatherLabel,
       skippedSleep: true,
       isMovingBefore: false, isMovingAfter: false,
       modelId: '睡眠中（API通信スキップ）',
@@ -873,6 +887,12 @@
     }
 
     const isZeroTurn = Boolean(actionRes && actionRes.isZeroTurnRecovery);
+    const turnWeatherKey = (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny';
+    const turnWeatherInfo = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo(turnWeatherKey) : { label: '晴れ' };
+    const turnWeatherLabel = (turnWeatherInfo && turnWeatherInfo.label) ? turnWeatherInfo.label : '晴れ';
+    if (actionRes && typeof actionRes === 'object') {
+      actionRes.turnWeather = turnWeatherKey;
+    }
     if (!isZeroTurn) {
       advanceTurnClock();
     }
@@ -1029,6 +1049,7 @@
     ST.lastTurnAudit = {
       hasData: true, turnNo: ST.turnSequenceNo, time: auditNowTime,
       day: typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, mode: 'text',
+      weatherLabel: turnWeatherLabel,
       skippedSleep: false,
       isZeroTurn,
       isMovingBefore, isMovingAfter: ST.lastTurnWasMoving,

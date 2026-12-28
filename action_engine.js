@@ -11165,6 +11165,55 @@
     };
   }
 
+  // 雨よけ判定専用関数：施設ON時の室内、または同高度周囲8マスの完成済み shelter/hut のみ雨をしのげる
+  // （未完成 building・bed・step・marker・水中は対象外）
+  function getRainShelterContext(posOverride = null) {
+    const VW = window.VoxelWorld;
+    const pos = posOverride || getRobotPos();
+    const inWater = Boolean(AE.state.inWater);
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
+      ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
+      : null;
+    if (building) {
+      return {
+        sheltered: true,
+        shelterType: 'building',
+        shelterName: building.name ? String(building.name) : '建物',
+        structure: null,
+        building
+      };
+    }
+    if (!inWater && VW && typeof VW.findAdjacentStructures8 === 'function') {
+      const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
+      let best = null;
+      for (let i = 0; i < adjStructs.length; i++) {
+        const st = adjStructs[i];
+        if (!st || st.buildState !== 'built') continue;
+        if (st.type !== 'shelter' && st.type !== 'hut') continue;
+        if (!best || (st.type === 'hut' && best.type !== 'hut')) {
+          best = st;
+        }
+      }
+      if (best) {
+        return {
+          sheltered: true,
+          shelterType: best.type,
+          shelterName: best.name ? String(best.name) : (best.type === 'hut' ? 'こや' : 'かこい'),
+          structure: best,
+          building: null
+        };
+      }
+    }
+    return {
+      sheltered: false,
+      shelterType: null,
+      shelterName: '',
+      structure: null,
+      building: null
+    };
+  }
+
   // 睡眠Tierの共通解決関数：使えるもののうち最大Tierの行を返す（眠れないときは null）
   function resolveSleepTier(ctx) {
     const c = ctx || getSleepContext();
@@ -14662,16 +14711,43 @@
       return;
     }
 
+    const turnWeatherKey = (actionRes && typeof actionRes.turnWeather === 'string')
+      ? actionRes.turnWeather
+      : (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function' ? window.getWeatherKey() : 'sunny');
+    const isRainTurn = (turnWeatherKey === 'rain');
+    const rainShelterCtx = isRainTurn ? getRainShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
+    const isInvalidTurn = Boolean(actionRes && actionRes.invalidAction);
+    let rainExposed = false;
+    let rainShelteredName = '';
+
     if (actionRes && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
       const effRecovery = (actionRes.isSleepingTurn && typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function')
         ? Math.max(0, Math.min(200, Number(window.getEffectiveAbility('recovery')) || 0))
         : 0;
       const sleepRecoveryBonus = effRecovery >= 100 ? 2 : (effRecovery >= 50 ? 1 : 0);
+
+      let effEnergyGain = (actionRes.energyGain || 0) + sleepRecoveryBonus;
+      let effFulfillmentGain = (actionRes.fulfillmentGain || 0);
+
+      if (isRainTurn) {
+        if (rainShelterCtx.sheltered) {
+          if (rainShelterCtx.shelterType === 'shelter' || rainShelterCtx.shelterType === 'hut') {
+            rainShelteredName = rainShelterCtx.shelterName;
+          }
+        } else {
+          rainExposed = true;
+          if (actionRes.isSleepingTurn) {
+            if (effEnergyGain > 0) effEnergyGain = Math.max(1, effEnergyGain - 1);
+            if (effFulfillmentGain > 0) effFulfillmentGain = Math.max(1, effFulfillmentGain - 1);
+          }
+        }
+      }
+
       lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health + (actionRes.healthGain || 0) + sleepRecoveryBonus));
       lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger + (actionRes.hungerGain || 0)));
-      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy + (actionRes.energyGain || 0) + sleepRecoveryBonus));
-      lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment + (actionRes.fulfillmentGain || 0)));
+      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy + effEnergyGain));
+      lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment + effFulfillmentGain));
     } else {
       const baseDrain = stats.baseTurnDrain + stats.baseActionDrain;
       const steps = Math.max(0, Math.floor(Number(actionRes && actionRes.moveSteps) || 0));
@@ -14683,16 +14759,34 @@
         else if (steps >= 6 && steps <= 10 && effStamina >= 40) walkFatigue = 0;
       }
 
+      const rainEnergyDrain = (isRainTurn && !rainShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
+      if (rainEnergyDrain > 0) rainExposed = true;
+
       lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
       lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - baseDrain + (actionRes.hungerGain || 0)));
-      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - baseDrain - walkFatigue + (actionRes.energyGain || 0)));
+      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - baseDrain - walkFatigue - rainEnergyDrain + (actionRes.energyGain || 0)));
       lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - baseDrain + (actionRes.fulfillmentGain || 0)));
 
       applyLowGaugeLinkedDrain(lifeObj, actionRes);
 
       if (lifeObj.thirst <= 0 || lifeObj.hunger <= 0 || lifeObj.energy <= 0) {
         lifeObj.health = Math.max(0, lifeObj.health - (stats.starveHealthDrain || 0));
+      }
+    }
+
+    if (actionRes && typeof actionRes === 'object') {
+      actionRes.rainExposed = rainExposed;
+      actionRes.rainShelteredBy = rainShelteredName;
+      if (typeof actionRes.physicalResult === 'string' && actionRes.physicalResult) {
+        if (rainExposed && !actionRes.physicalResult.includes('（雨に濡れた）')) {
+          actionRes.physicalResult += '（雨に濡れた）';
+        } else if (rainShelteredName && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
+          const note = `（${rainShelteredName}で雨をしのいだ）`;
+          if (!actionRes.physicalResult.includes(note)) {
+            actionRes.physicalResult += note;
+          }
+        }
       }
     }
     if ((actionRes.fallDamage || 0) > 0 && typeof window.triggerHealthDamageFlash === 'function') {
@@ -15482,6 +15576,7 @@
   AE.SLEEP_TIER_TABLE = SLEEP_TIER_TABLE;
   AE.resolveSleepTier = resolveSleepTier;
   AE.getSleepContext = getSleepContext;
+  AE.getRainShelterContext = getRainShelterContext;
   AE.canContinueSleeping = canContinueSleeping;
   AE.sleepWakeHooks = sleepWakeHooks;
   AE.TOOL_TAGS = TOOL_TAGS;

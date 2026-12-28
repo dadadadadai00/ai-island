@@ -401,8 +401,9 @@
       ? (a.longTermMemoUpdated ? '更新あり' : '変化なし')
       : '停止中（回転式）';
 
+    const weatherPart = a.weatherLabel ? ` / ${a.weatherLabel}` : '';
     const lines = [
-      `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
+      `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}${weatherPart}）===`,
       `使用モデル: ${a.modelId}`,
       `記憶モード: ${auditModeShort}（長期メモ: ${memoStatusText}・${memoLines.length}/5行）`
     ];
