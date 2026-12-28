@@ -426,13 +426,13 @@
       ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"} ※既存建築へ足す時はtargetに番号を指定'
       : '';
     const isLongTerm = getAiMemoryModeSafe() === 'long_term';
-    const memoJsonField = isLongTerm ? ',"memo":null' : '';
+    const memoJsonField = isLongTerm ? ',"memo":["45字以内"(最大5行)]またはnull' : '';
     rules.push(
       `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"${memoJsonField}}${craftJsonHint}${buildJsonHint}`
     );
     if (isLongTerm) {
       rules.push(
-        '※"memo"は忘れたくない体験や気づきを【自分のメモ】へ残す・書き換える時だけ ["45字以内"(最大5行)]、変えない時は null'
+        '※【最近の記憶】はすぐ押し出される。新しい発見・体験・気づきがあれば"memo"へ残したい全行(["45字以内",...])を書いて更新する(変更がない時のみnull)'
       );
     }
 
