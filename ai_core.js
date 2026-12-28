@@ -743,7 +743,11 @@
     const turnWeatherKey = (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny';
     const turnWeatherInfo = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo(turnWeatherKey) : { label: '晴れ' };
     const turnWeatherLabel = (turnWeatherInfo && turnWeatherInfo.label) ? turnWeatherInfo.label : '晴れ';
+    const turnTimeStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
+    const turnCal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, turnTimeStep) : null;
     actionRes.turnWeather = turnWeatherKey;
+    actionRes.turnTimeStep = turnTimeStep;
+    actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
 
     advanceTurnClock();
     if (AE) AE.updateSixGaugesAndExp(life, actionRes);
@@ -890,8 +894,12 @@
     const turnWeatherKey = (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny';
     const turnWeatherInfo = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo(turnWeatherKey) : { label: '晴れ' };
     const turnWeatherLabel = (turnWeatherInfo && turnWeatherInfo.label) ? turnWeatherInfo.label : '晴れ';
+    const turnTimeStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
+    const turnCal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, turnTimeStep) : null;
     if (actionRes && typeof actionRes === 'object') {
       actionRes.turnWeather = turnWeatherKey;
+      actionRes.turnTimeStep = turnTimeStep;
+      actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
     }
     if (!isZeroTurn) {
       advanceTurnClock();

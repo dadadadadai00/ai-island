@@ -5703,6 +5703,8 @@ function updateEnvironmentAndUI() {
 
   const timeEl = document.getElementById('ui-time');
   if (timeEl) timeEl.innerText = `${wInf.icon}${wInf.short}｜${tp.short} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
+  const timeBtn = document.getElementById('debug-pad-time-btn');
+  if (timeBtn) timeBtn.textContent = tp.label;
   const weatherBtn = document.getElementById('debug-pad-weather-btn');
   if (weatherBtn) weatherBtn.textContent = `${wInf.icon}${wInf.label}`;
 
@@ -6381,6 +6383,15 @@ function applyDebugQuickState(presetId) {
     const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : { icon: '☀️', label: '晴れ' };
     msg = `${wInf.icon} 天気を「${wInf.label}」に切り替えました`;
     buildNatureObjects();
+  } else if (presetId === 'cycle_time_period') {
+    const curStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
+    const nextStep = curStep < 5 ? 5 : (curStep < 10 ? 10 : (curStep < 15 ? 15 : (curStep < 20 ? 20 : 0)));
+    if (typeof TIME_STEP !== 'undefined') TIME_STEP = nextStep;
+    const tpInf = (typeof getTimePeriodInfo === 'function')
+      ? getTimePeriodInfo(nextStep)
+      : { label: '☀️ 朝', short: '朝' };
+    msg = `${tpInf.label}（${nextStep + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 25}T）に切り替えました`;
+    buildNatureObjects();
   }
 
   if (needTerrainRebuild) rebuildTerrainAndItems();
@@ -6620,18 +6631,27 @@ function ensureDebugManualPadUI() {
   calRow.appendChild(mkBtn('💚全回復', '#15803d', () => applyDebugQuickState('full_recover')));
   pad.appendChild(calRow);
 
-  // 状態再現ショートカット（満タン / 危険25 / 🎣釣り素材 / 天気切替 / 既存施設ON時は土5宝1）
+  // 状態再現ショートカット（満タン / 危険25 / 🎣釣り素材 / 既存施設ON時は土5宝1）
   const presetRow = document.createElement('div');
-  presetRow.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);';
+  presetRow.style.cssText = `display:grid;grid-template-columns:repeat(${legacyOn ? 4 : 3},1fr);gap:4px;margin-bottom:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.30);`;
   presetRow.appendChild(mkBtn('💧満タン', '#0284c7', () => applyDebugQuickState('full_diet')));
   presetRow.appendChild(mkBtn('❤️危険25', '#dc2626', () => applyDebugQuickState('danger_low')));
   presetRow.appendChild(mkBtn('🎣釣り素材', '#0f766e', () => applyDebugQuickState('add_fishing_mats')));
-  const initWInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : { icon: '☀️', label: '晴れ' };
-  presetRow.appendChild(mkBtn(`${initWInf.icon}${initWInf.label}`, '#2563eb', () => applyDebugQuickState('cycle_weather'), 'debug-pad-weather-btn'));
   if (legacyOn) {
     presetRow.appendChild(mkBtn('🎒土5宝1', '#b45309', () => applyDebugQuickState('add_mats')));
   }
   pad.appendChild(presetRow);
+
+  // 環境切替ショートカット（時間帯1タップ送り / 天気切替の2列配置）
+  const envRow = document.createElement('div');
+  envRow.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin-bottom:5px;';
+  const initTpInf = (typeof getTimePeriodInfo === 'function')
+    ? getTimePeriodInfo(typeof TIME_STEP !== 'undefined' ? TIME_STEP : 0)
+    : { label: '☀️ 朝' };
+  envRow.appendChild(mkBtn(initTpInf.label, '#4f46e5', () => applyDebugQuickState('cycle_time_period'), 'debug-pad-time-btn'));
+  const initWInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : { icon: '☀️', label: '晴れ' };
+  envRow.appendChild(mkBtn(`${initWInf.icon}${initWInf.label}`, '#2563eb', () => applyDebugQuickState('cycle_weather'), 'debug-pad-weather-btn'));
+  pad.appendChild(envRow);
 
   const histRow = document.createElement('div');
   histRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.35);';

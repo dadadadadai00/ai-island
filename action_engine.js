@@ -362,6 +362,42 @@
     distantLimit: 12
   });
 
+  // 夜・深夜の視界距離（暗さ連動：朝昼夕は VISION_RANGE、夜・深夜は暗がりで見通しが落ちる）
+  const NIGHT_VISION_RANGE = Object.freeze({
+    building:  14,
+    nature:    14,
+    structure: 14,
+    chest:     14,
+    spring:    14,
+    sign:      14,
+    item:      10,
+    sea:       10
+  });
+  const LATE_NIGHT_VISION_RANGE = Object.freeze({
+    building:  9,
+    nature:    9,
+    structure: 9,
+    chest:     9,
+    spring:    9,
+    sign:      9,
+    item:      6,
+    sea:       7
+  });
+
+  // 時間帯を加味した視界距離の単一取得関数（isTargetInVision・海/岸ループで共通参照）
+  function getEffectiveVisionRange(kind, stepOverride = null) {
+    const step = Number.isFinite(stepOverride)
+      ? Math.max(0, Math.floor(stepOverride))
+      : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
+    const phaseIdx = (typeof getTimePeriodInfo === 'function')
+      ? Number(getTimePeriodInfo(step).phaseIdx)
+      : (step < 5 ? 0 : (step < 10 ? 1 : (step < 15 ? 2 : (step < 20 ? 3 : 4))));
+    const table = phaseIdx >= 4 ? LATE_NIGHT_VISION_RANGE : (phaseIdx === 3 ? NIGHT_VISION_RANGE : VISION_RANGE);
+    if (Number.isFinite(table[kind])) return table[kind];
+    if (Number.isFinite(table.nature)) return table.nature;
+    return Number.isFinite(VISION_RANGE[kind]) ? VISION_RANGE[kind] : VISION_RANGE.nature;
+  }
+
   function isLegacyFacilitiesEnabled() {
     const VW = window.VoxelWorld;
     if (VW && typeof VW.isLegacyFacilitiesEnabled === 'function') {
@@ -2126,7 +2162,7 @@
     if (!VW || !pos || !target) return false;
     const wRank = stats ? stats.wRank : 1;
     const hRank = stats ? stats.hRank : 1;
-    const maxRange = Number.isFinite(VISION_RANGE[kind]) ? VISION_RANGE[kind] : VISION_RANGE.nature;
+    const maxRange = getEffectiveVisionRange(kind);
 
     if (kind === 'building' || kind === 'spring') {
       const targetW = target.wRank || 1;
@@ -7900,12 +7936,13 @@
       adjLabels.push(`${rel}下:${describeOutdoorSlantAdjCell(pos, wd, -1)}`);
     });
 
+    const seaVisionRange = getEffectiveVisionRange('sea');
     if (!AE.state.inWater) {
       const seaDirs = [];
-      let seaMinDist = VISION_RANGE.sea;
+      let seaMinDist = seaVisionRange;
       ['前', '右', '左', '後'].forEach(rel => {
         const wd = relativeDirToWorldDir(rel, rotY);
-        for (let d = 2; d <= VISION_RANGE.sea; d += 2) {
+        for (let d = 2; d <= seaVisionRange; d += 2) {
           const sx = pos.x + wd.dx * d, sz = pos.z + wd.dz * d;
           if (VW.isSeaXZ(sx, sz)) {
             if (isTargetInVision(pos, eyeY, { x: sx, y: VW.CONST.SEA_SURFACE_Y + 1, z: sz }, stats, 'sea')) {
@@ -7922,7 +7959,7 @@
       const landDirs = [];
       HORIZ_REL_DIRS_8.forEach(rel => {
         const wd = relativeDirToWorldDir(rel, rotY);
-        for (let d = 1; d <= VISION_RANGE.sea; d++) {
+        for (let d = 1; d <= seaVisionRange; d++) {
           const sx = pos.x + wd.dx * d, sz = pos.z + wd.dz * d;
           if (VW.isLandXZ(sx, sz)) {
             landDirs.push({ text: d <= 1 ? `${rel}(目の前):島の岸` : `${rel}の先:島の岸`, dist: d });
@@ -11225,17 +11262,20 @@
       let best = null;
       for (let i = 0; i < adjStructs.length; i++) {
         const st = adjStructs[i];
+        const stType = st ? (st.structureType || st.type) : '';
         if (!st || st.buildState !== 'built') continue;
-        if (st.type !== 'shelter' && st.type !== 'hut') continue;
-        if (!best || (st.type === 'hut' && best.type !== 'hut')) {
+        if (stType !== 'shelter' && stType !== 'hut') continue;
+        const bestType = best ? (best.structureType || best.type) : '';
+        if (!best || (stType === 'hut' && bestType !== 'hut')) {
           best = st;
         }
       }
       if (best) {
+        const bestType = best.structureType || best.type;
         return {
           sheltered: true,
-          shelterType: best.type,
-          shelterName: best.name ? String(best.name) : (best.type === 'hut' ? 'こや' : 'かこい'),
+          shelterType: bestType,
+          shelterName: best.name ? String(best.name) : (bestType === 'hut' ? 'こや' : 'かこい'),
           structure: best,
           building: null
         };
@@ -11246,6 +11286,96 @@
       shelterType: null,
       shelterName: '',
       structure: null,
+      building: null
+    };
+  }
+
+  // 夜の冷え判定（案A：深夜 21〜25T は年中冷える、冬 12〜2月は夜 16〜20T も冷える）
+  function isNightColdTurn(stepOverride = null, seasonKeyOverride = null) {
+    const step = Number.isFinite(stepOverride)
+      ? Math.max(0, Math.floor(stepOverride))
+      : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
+    const phaseIdx = (typeof getTimePeriodInfo === 'function')
+      ? Number(getTimePeriodInfo(step).phaseIdx)
+      : (step < 5 ? 0 : (step < 10 ? 1 : (step < 15 ? 2 : (step < 20 ? 3 : 4))));
+    if (phaseIdx >= 4) return true;
+    if (phaseIdx === 3) {
+      const seasonKey = (typeof seasonKeyOverride === 'string' && seasonKeyOverride)
+        ? seasonKeyOverride
+        : getCurrentCalendarSafe().seasonKey;
+      return seasonKey === 'winter';
+    }
+    return false;
+  }
+
+  // 防寒判定専用関数（雨よけ getRainShelterContext とは独立）：
+  // 施設ON時の室内、同高度周囲8マスの完成済み shelter/hut、または N6 温泉の源泉（hot_spring）のみ冷えをしのげる
+  // （水中・未完成 building・bed・step・marker は対象外）
+  function getColdShelterContext(posOverride = null) {
+    const VW = window.VoxelWorld;
+    const pos = posOverride || getRobotPos();
+    const inWater = Boolean(AE.state.inWater);
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
+      ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
+      : null;
+    if (building) {
+      return {
+        sheltered: true,
+        shelterType: 'building',
+        shelterName: building.name ? String(building.name) : '建物',
+        structure: null,
+        nature: null,
+        building
+      };
+    }
+    if (!inWater && VW && typeof VW.findAdjacentStructures8 === 'function') {
+      const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
+      let best = null;
+      for (let i = 0; i < adjStructs.length; i++) {
+        const st = adjStructs[i];
+        const stType = st ? (st.structureType || st.type) : '';
+        if (!st || st.buildState !== 'built') continue;
+        if (stType !== 'shelter' && stType !== 'hut') continue;
+        const bestType = best ? (best.structureType || best.type) : '';
+        if (!best || (stType === 'hut' && bestType !== 'hut')) {
+          best = st;
+        }
+      }
+      if (best) {
+        const bestType = best.structureType || best.type;
+        return {
+          sheltered: true,
+          shelterType: bestType,
+          shelterName: best.name ? String(best.name) : (bestType === 'hut' ? 'こや' : 'かこい'),
+          structure: best,
+          nature: null,
+          building: null
+        };
+      }
+    }
+    if (!inWater && VW && typeof VW.findAdjacentNatureObjects8 === 'function') {
+      const adjNatures = VW.findAdjacentNatureObjects8(pos.x, pos.y, pos.z);
+      for (let i = 0; i < adjNatures.length; i++) {
+        const obj = adjNatures[i];
+        if (obj && obj.typeId === 'hot_spring') {
+          return {
+            sheltered: true,
+            shelterType: 'hot_spring',
+            shelterName: obj.name ? String(obj.name) : '温泉の源泉',
+            structure: null,
+            nature: obj,
+            building: null
+          };
+        }
+      }
+    }
+    return {
+      sheltered: false,
+      shelterType: null,
+      shelterName: '',
+      structure: null,
+      nature: null,
       building: null
     };
   }
@@ -14750,11 +14880,21 @@
     const turnWeatherKey = (actionRes && typeof actionRes.turnWeather === 'string')
       ? actionRes.turnWeather
       : (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function' ? window.getWeatherKey() : 'sunny');
+    const turnTimeStep = (actionRes && Number.isFinite(actionRes.turnTimeStep))
+      ? Math.max(0, Math.floor(actionRes.turnTimeStep))
+      : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
+    const turnSeasonKey = (actionRes && typeof actionRes.turnSeasonKey === 'string' && actionRes.turnSeasonKey)
+      ? actionRes.turnSeasonKey
+      : getCurrentCalendarSafe().seasonKey;
     const isRainTurn = (turnWeatherKey === 'rain');
+    const isColdTurn = isNightColdTurn(turnTimeStep, turnSeasonKey);
     const rainShelterCtx = isRainTurn ? getRainShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
+    const coldShelterCtx = isColdTurn ? getColdShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const isInvalidTurn = Boolean(actionRes && actionRes.invalidAction);
     let rainExposed = false;
     let rainShelteredName = '';
+    let coldExposed = false;
+    let coldShelteredName = '';
 
     if (actionRes && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
       const effRecovery = (actionRes.isSleepingTurn && typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function')
@@ -14772,10 +14912,24 @@
           }
         } else {
           rainExposed = true;
-          if (actionRes.isSleepingTurn) {
-            if (effEnergyGain > 0) effEnergyGain = Math.max(1, effEnergyGain - 1);
-            if (effFulfillmentGain > 0) effFulfillmentGain = Math.max(1, effFulfillmentGain - 1);
+        }
+      }
+
+      if (isColdTurn) {
+        if (coldShelterCtx.sheltered) {
+          if (coldShelterCtx.shelterType === 'shelter' || coldShelterCtx.shelterType === 'hut' || coldShelterCtx.shelterType === 'hot_spring') {
+            coldShelteredName = coldShelterCtx.shelterName;
           }
+        } else {
+          coldExposed = true;
+        }
+      }
+
+      if (actionRes.isSleepingTurn) {
+        const envSleepPenalty = Math.min(2, (rainExposed ? 1 : 0) + (coldExposed ? 1 : 0));
+        if (envSleepPenalty > 0) {
+          if (effEnergyGain > 0) effEnergyGain = Math.max(1, effEnergyGain - envSleepPenalty);
+          if (effFulfillmentGain > 0) effFulfillmentGain = Math.max(1, effFulfillmentGain - envSleepPenalty);
         }
       }
 
@@ -14796,13 +14950,29 @@
       }
 
       const rainEnergyDrain = (isRainTurn && !rainShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
+      const coldEnergyDrain = (isColdTurn && !coldShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
       if (rainEnergyDrain > 0) rainExposed = true;
+      if (coldEnergyDrain > 0) coldExposed = true;
+      const envEnergyDrain = Math.min(2, rainEnergyDrain + coldEnergyDrain);
+
+      // craft（手先・工作）能力の物理接続：craft / build 成功ターンのみ単一参照
+      // 実能力50以上で元気の基本消費ぶんのみ1軽減（環境ペナルティは打ち消さずプラス反転もしない）、100以上で充実+1
+      const isCraftOrBuildSuccess = Boolean(
+        actionRes && actionRes.ok && !isInvalidTurn && (actionRes.craftedItemId || actionRes.builtStructureId)
+      );
+      let craftEnergyRelief = 0;
+      let craftFulfillmentBonus = 0;
+      if (isCraftOrBuildSuccess && typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function') {
+        const effCraft = Math.max(0, Math.min(200, Number(window.getEffectiveAbility('craft')) || 0));
+        if (effCraft >= 50) craftEnergyRelief = Math.min(1, baseDrain);
+        if (effCraft >= 100) craftFulfillmentBonus = 1;
+      }
 
       lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
       lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - baseDrain + (actionRes.hungerGain || 0)));
-      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - baseDrain - walkFatigue - rainEnergyDrain + (actionRes.energyGain || 0)));
-      lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - baseDrain + (actionRes.fulfillmentGain || 0)));
+      lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - (baseDrain - craftEnergyRelief) - walkFatigue - envEnergyDrain + (actionRes.energyGain || 0)));
+      lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - baseDrain + (actionRes.fulfillmentGain || 0) + craftFulfillmentBonus));
 
       applyLowGaugeLinkedDrain(lifeObj, actionRes);
 
@@ -14814,11 +14984,33 @@
     if (actionRes && typeof actionRes === 'object') {
       actionRes.rainExposed = rainExposed;
       actionRes.rainShelteredBy = rainShelteredName;
-      if (typeof actionRes.physicalResult === 'string' && actionRes.physicalResult) {
-        if (rainExposed && !actionRes.physicalResult.includes('（雨に濡れた）')) {
-          actionRes.physicalResult += '（雨に濡れた）';
-        } else if (rainShelteredName && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
-          const note = `（${rainShelteredName}で雨をしのいだ）`;
+      actionRes.coldExposed = coldExposed;
+      actionRes.coldShelteredBy = coldShelteredName;
+      if (typeof actionRes.physicalResult === 'string' && actionRes.physicalResult && !isInvalidTurn) {
+        const isRestOrSleep = Boolean(actionRes.isSleepingTurn || actionRes.isRestingTurn);
+        const noteParts = [];
+        if (rainExposed && coldExposed) {
+          noteParts.push('雨と夜の冷えがこたえた');
+        } else if (rainExposed) {
+          noteParts.push('雨に濡れた');
+        } else if (coldExposed) {
+          noteParts.push('夜の冷えがこたえた');
+        }
+        if (isRestOrSleep) {
+          if (rainShelteredName && coldShelteredName) {
+            if (rainShelteredName === coldShelteredName) {
+              noteParts.push(`${rainShelteredName}で雨と冷えをしのいだ`);
+            } else {
+              noteParts.push(`${rainShelteredName}で雨を、${coldShelteredName}で冷えをしのいだ`);
+            }
+          } else if (rainShelteredName) {
+            noteParts.push(`${rainShelteredName}で雨をしのいだ`);
+          } else if (coldShelteredName) {
+            noteParts.push(`${coldShelteredName}で冷えをしのいだ`);
+          }
+        }
+        if (noteParts.length > 0) {
+          const note = `（${noteParts.join('・')}）`;
           if (!actionRes.physicalResult.includes(note)) {
             actionRes.physicalResult += note;
           }
@@ -15547,6 +15739,7 @@
   AE.getDiscoveryPhaseInfo = getDiscoveryPhaseInfo;
   AE.getDiscoverySummary = getDiscoverySummary;
   AE.VISION_RANGE = VISION_RANGE;
+  AE.getEffectiveVisionRange = getEffectiveVisionRange;
   AE.isTargetInVision = isTargetInVision;
   AE.setPendingGoalDecision = setPendingGoalDecision;
   AE.recordSpatialPlace = recordSpatialPlace;
@@ -15613,6 +15806,8 @@
   AE.resolveSleepTier = resolveSleepTier;
   AE.getSleepContext = getSleepContext;
   AE.getRainShelterContext = getRainShelterContext;
+  AE.isNightColdTurn = isNightColdTurn;
+  AE.getColdShelterContext = getColdShelterContext;
   AE.canContinueSleeping = canContinueSleeping;
   AE.sleepWakeHooks = sleepWakeHooks;
   AE.TOOL_TAGS = TOOL_TAGS;
