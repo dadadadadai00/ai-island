@@ -2614,7 +2614,7 @@ window.clearInventionDex = clearInventionDex;
 const WISH_ABILITY_META = Object.freeze([
   { key: 'forage',   icon: '🌿', label: '採取・観察', desc: '見つけやすさ・採取の手ぎわ' },
   { key: 'stamina',  icon: '🦵', label: '足腰・体力', desc: '長距離歩行の疲れにくさ・足腰の力' },
-  { key: 'craft',    icon: '🛠️', label: '手先・工作', desc: 'ものづくりの器用さ', note: '※効果は今後調整' },
+  { key: 'craft',    icon: '🛠️', label: '手先・工作', desc: 'ものづくり・建築の手ぎわと疲れにくさ' },
   { key: 'recovery', icon: '🌙', label: '休養・適応', desc: '眠ったときの回復のしやすさ' }
 ]);
 
