@@ -434,6 +434,9 @@
     if (transferAudit && transferAudit.barText) {
       lines.push(`入出庫検算: ${transferAudit.barText}`);
     }
+    if (typeof window.getAbilityDebugSummary === 'function') {
+      lines.push(`[内部監査・AI非送信] 実能力: ${window.getAbilityDebugSummary()}`);
+    }
     lines.push('================================================');
     return lines.join('\n');
   }

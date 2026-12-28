@@ -21,14 +21,6 @@
       fulfillment: '充実'
     },
 
-    TRAIT_LABELS: {
-      adventure: 'ぼうけん',
-      art:       'げいじゅつ',
-      power:     'ちから',
-      kindness:  'やさしさ',
-      wisdom:    'かしこさ'
-    },
-
     REL_DIRS: [
       '前', '右前', '右', '右後', '後', '左後', '左', '左前',
       '上', '下',
@@ -584,18 +576,6 @@
     return `[覚えた設備] ${parts.join(' / ')}`;
   }
 
-  function getTraitsLine() {
-    if (window.TRAITS_SYSTEM_LOCKED) return '';
-    const base = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.traits) ? ROBOT.traits : {};
-    const hidden = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.hiddenParams) ? ROBOT.hiddenParams : {};
-    const parts = Object.keys(INPUT_CONFIG.TRAIT_LABELS).map(key => {
-      const label = INPUT_CONFIG.TRAIT_LABELS[key];
-      const total = Math.round((Number(base[key]) || 0) + (Number(hidden[key]) || 0));
-      return `${label}:${total}`;
-    });
-    return `[特徴] ${parts.join(' ')}`;
-  }
-
   function getBagLine() {
     const rawBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
       ? window.ActionEngine.state.bag : [];
@@ -795,8 +775,6 @@
     blocks.push(getGaugesLine());
     const facilitiesLine = getLearnedFacilitiesLine();
     if (facilitiesLine) blocks.push(facilitiesLine);
-    const traitsLine = getTraitsLine();
-    if (traitsLine) blocks.push(traitsLine);
     blocks.push(
       getBagLine(),
       ...surroundingsLines,
