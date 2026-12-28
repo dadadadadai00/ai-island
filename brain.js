@@ -70,13 +70,17 @@ const POSE_TABLE = {
   struggle: { spd: 15,  bounce: 0.11, bodyX: 0.22, headX: -0.18, shLX: -1.85, shLZ: 0.55, elLX: -0.95, shRX: -1.45, shRZ: -0.65, elRX: -1.15, hipX: -0.95, kneeX: 1.35, mode: 'struggle' }
 };
 
-// 能力値の器（実能力 = 裏ゲージ[自動蓄積] + 表ゲージ[願い枠・今回0固定]）
+// 能力値の器（実能力 = 裏ゲージ[自動蓄積] + 表ゲージ[願い枠・合計100上限]）
 const ABILITY_KEYS = window.ABILITY_KEYS = Object.freeze(['forage', 'stamina', 'craft', 'recovery']);
+const WISH_TOTAL_CAP = window.WISH_TOTAL_CAP = 100;
+const WISH_STEP = window.WISH_STEP = 5;
 const ABILITY_LIMITS = window.ABILITY_LIMITS = Object.freeze({
   HIDDEN_MIN: 0,
   HIDDEN_MAX: 100,
   WISH_MIN: 0,
   WISH_MAX: 100,
+  WISH_TOTAL_CAP,
+  WISH_STEP,
   EFFECTIVE_MIN: 0,
   EFFECTIVE_MAX: 200
 });
@@ -103,9 +107,15 @@ function normalizeAbilityState(raw) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const rawHidden = (src.hidden && typeof src.hidden === 'object') ? src.hidden : {};
   const rawWish = (src.wish && typeof src.wish === 'object') ? src.wish : {};
+  let remainingWish = ABILITY_LIMITS.WISH_TOTAL_CAP;
   ABILITY_KEYS.forEach(k => {
+    // 裏ゲージ（hidden）は4項目それぞれ独立して 0〜100 を維持（合計上限カットなし）
     out.hidden[k] = clampAbilityPart(rawHidden[k], ABILITY_LIMITS.HIDDEN_MIN, ABILITY_LIMITS.HIDDEN_MAX);
-    out.wish[k] = clampAbilityPart(rawWish[k], ABILITY_LIMITS.WISH_MIN, ABILITY_LIMITS.WISH_MAX);
+    // 表ゲージ（wish）は 0〜100 の有限整数へ丸め、先頭優先で総枠100以内に収める
+    const clampedWish = Math.floor(clampAbilityPart(rawWish[k], ABILITY_LIMITS.WISH_MIN, ABILITY_LIMITS.WISH_MAX));
+    const assignedWish = Math.max(0, Math.min(clampedWish, remainingWish));
+    out.wish[k] = assignedWish;
+    remainingWish = Math.max(0, remainingWish - assignedWish);
   });
   return out;
 }
@@ -634,6 +644,79 @@ window.ensureRobotAbilities = ensureRobotAbilities;
 window.getEffectiveAbility = getEffectiveAbility;
 window.getEffectiveAbilities = getEffectiveAbilities;
 window.getAbilityDebugSummary = getAbilityDebugSummary;
+
+// 表ゲージ（願い枠）操作の単一窓口関数群
+function getWishTotal(robotObj) {
+  const ab = ensureRobotAbilities(robotObj);
+  return ABILITY_KEYS.reduce((sum, k) => sum + (Number(ab.wish[k]) || 0), 0);
+}
+
+function getWishRemaining(robotObj) {
+  return Math.max(0, ABILITY_LIMITS.WISH_TOTAL_CAP - getWishTotal(robotObj));
+}
+
+function setWishAbility(key, value, robotObj) {
+  if (!ABILITY_KEYS.includes(key)) return false;
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return false;
+  const rawNum = Number(value);
+  if (!Number.isFinite(rawNum)) return false;
+
+  const targetRobot = robotObj || (typeof ROBOT !== 'undefined' ? ROBOT : null);
+  if (!targetRobot || typeof targetRobot !== 'object') return false;
+
+  const ab = ensureRobotAbilities(targetRobot);
+  const prev = Number(ab.wish[key]) || 0;
+  const otherSum = ABILITY_KEYS.reduce((sum, k) => sum + (k === key ? 0 : (Number(ab.wish[k]) || 0)), 0);
+  const maxAllowed = Math.max(
+    ABILITY_LIMITS.WISH_MIN,
+    Math.min(ABILITY_LIMITS.WISH_MAX, ABILITY_LIMITS.WISH_TOTAL_CAP - otherSum)
+  );
+  const next = Math.max(ABILITY_LIMITS.WISH_MIN, Math.min(maxAllowed, Math.floor(rawNum)));
+  if (next === prev) return false;
+
+  ab.wish[key] = next;
+  if (!robotObj || robotObj === ROBOT) {
+    saveWorldState();
+    if (typeof renderWishModal === 'function') renderWishModal();
+  }
+  return true;
+}
+
+function adjustWishAbility(key, delta, robotObj) {
+  if (!ABILITY_KEYS.includes(key)) return false;
+  if (delta === null || delta === undefined || delta === '' || typeof delta === 'boolean') return false;
+  const d = Number(delta);
+  if (!Number.isFinite(d) || d === 0) return false;
+
+  const targetRobot = robotObj || (typeof ROBOT !== 'undefined' ? ROBOT : null);
+  if (!targetRobot || typeof targetRobot !== 'object') return false;
+
+  const ab = ensureRobotAbilities(targetRobot);
+  const cur = Number(ab.wish[key]) || 0;
+  return setWishAbility(key, cur + d, robotObj);
+}
+
+function resetWishAbilities(robotObj) {
+  const targetRobot = robotObj || (typeof ROBOT !== 'undefined' ? ROBOT : null);
+  if (!targetRobot || typeof targetRobot !== 'object') return false;
+
+  const ab = ensureRobotAbilities(targetRobot);
+  const hadAny = ABILITY_KEYS.some(k => (Number(ab.wish[k]) || 0) > 0);
+  if (!hadAny) return false;
+
+  ABILITY_KEYS.forEach(k => { ab.wish[k] = 0; });
+  if (!robotObj || robotObj === ROBOT) {
+    saveWorldState();
+    if (typeof renderWishModal === 'function') renderWishModal();
+    if (typeof showToast === 'function') showToast('🌟 願いをすべて0に戻しました');
+  }
+  return true;
+}
+window.getWishTotal = getWishTotal;
+window.getWishRemaining = getWishRemaining;
+window.setWishAbility = setWishAbility;
+window.adjustWishAbility = adjustWishAbility;
+window.resetWishAbilities = resetWishAbilities;
 
 function applyRobotBulbColor() {
   if (typeof sharedBulbMat !== 'undefined' && sharedBulbMat) {
@@ -1664,6 +1747,7 @@ function openModal(id) {
   if (typeof isDragging !== 'undefined') isDragging = false;
   if (id === 'modal-diary') switchDiaryMainTab(currentDiaryMainTab || 'report');
   if (id === 'modal-dex') renderInventionDexModal();
+  if (id === 'modal-wish') renderWishModal();
   if (id === 'modal-bag') renderRobotBagModal();
   if (id === 'modal-exchange') renderExchangeModal();
   if (id === 'modal-storage') renderStorageModal();
@@ -1692,6 +1776,8 @@ function openModal(id) {
     if (id === 'modal-diary' && dBody) dBody.scrollTop = 0;
     const dexBody = document.getElementById('dex-scroll-body');
     if (id === 'modal-dex' && dexBody) dexBody.scrollTop = 0;
+    const wishBody = document.getElementById('wish-scroll-body');
+    if (id === 'modal-wish' && wishBody) wishBody.scrollTop = 0;
   }
 }
 
@@ -2450,6 +2536,114 @@ function clearInventionDex(skipConfirm = false) {
   return true;
 }
 window.clearInventionDex = clearInventionDex;
+
+// ============================================================================
+// 🌟 表ゲージ（願い枠）人間用UIモーダル（裏ゲージ・合算値は完全非表示）
+// ============================================================================
+const WISH_ABILITY_META = Object.freeze([
+  { key: 'forage',   icon: '🌿', label: '採取・観察', desc: '見つけやすさ・採取の手ぎわ' },
+  { key: 'stamina',  icon: '🦵', label: '足腰・体力', desc: '長距離歩行の疲れにくさ・足腰の力' },
+  { key: 'craft',    icon: '🛠️', label: '手先・工作', desc: 'ものづくりの器用さ', note: '※効果は今後調整' },
+  { key: 'recovery', icon: '🌙', label: '休養・適応', desc: '眠ったときの回復のしやすさ' }
+]);
+
+function renderWishModal() {
+  if (typeof document === 'undefined') return;
+  const listEl = document.getElementById('wish-card-list');
+  const badgeEl = document.getElementById('wish-remaining-badge');
+  const resetBtn = document.getElementById('wish-reset-btn');
+  if (!listEl && !badgeEl && !resetBtn) return;
+
+  const ab = ensureRobotAbilities();
+  const total = getWishTotal();
+  const remaining = getWishRemaining();
+
+  if (badgeEl) {
+    badgeEl.textContent = `残り ${remaining} / ${ABILITY_LIMITS.WISH_TOTAL_CAP}`;
+  }
+  if (resetBtn) {
+    resetBtn.disabled = (total <= 0);
+  }
+  if (!listEl) return;
+
+  listEl.innerHTML = '';
+  WISH_ABILITY_META.forEach(item => {
+    const val = Math.max(ABILITY_LIMITS.WISH_MIN, Math.min(ABILITY_LIMITS.WISH_MAX, Number(ab.wish[item.key]) || 0));
+
+    const card = document.createElement('div');
+    card.className = 'wish-card';
+    card.dataset.wishKey = item.key;
+
+    const topRow = document.createElement('div');
+    topRow.className = 'wish-card-top';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'wish-card-title';
+    titleWrap.textContent = `${item.icon} ${item.label}`;
+
+    const valEl = document.createElement('div');
+    valEl.className = 'wish-card-val';
+    valEl.textContent = String(val);
+
+    topRow.appendChild(titleWrap);
+    topRow.appendChild(valEl);
+
+    const descEl = document.createElement('div');
+    descEl.className = 'wish-card-desc';
+    descEl.textContent = item.desc;
+
+    card.appendChild(topRow);
+    card.appendChild(descEl);
+
+    if (item.note) {
+      const noteEl = document.createElement('div');
+      noteEl.className = 'wish-card-note';
+      noteEl.textContent = item.note;
+      card.appendChild(noteEl);
+    }
+
+    const barBg = document.createElement('div');
+    barBg.className = 'wish-bar-bg';
+    const barFill = document.createElement('div');
+    barFill.className = 'wish-bar-fill';
+    barFill.style.width = `${Math.max(0, Math.min(100, val))}%`;
+    barBg.appendChild(barFill);
+    card.appendChild(barBg);
+
+    const ctrlRow = document.createElement('div');
+    ctrlRow.className = 'wish-ctrl-row';
+
+    const minusBtn = document.createElement('button');
+    minusBtn.type = 'button';
+    minusBtn.className = 'wish-step-btn minus';
+    minusBtn.textContent = `－${ABILITY_LIMITS.WISH_STEP}`;
+    minusBtn.disabled = (val <= ABILITY_LIMITS.WISH_MIN);
+    minusBtn.onclick = () => adjustWishAbility(item.key, -ABILITY_LIMITS.WISH_STEP);
+
+    const plusBtn = document.createElement('button');
+    plusBtn.type = 'button';
+    plusBtn.className = 'wish-step-btn plus';
+    plusBtn.textContent = `＋${ABILITY_LIMITS.WISH_STEP}`;
+    plusBtn.disabled = (val >= ABILITY_LIMITS.WISH_MAX || remaining <= 0);
+    plusBtn.onclick = () => adjustWishAbility(item.key, ABILITY_LIMITS.WISH_STEP);
+
+    ctrlRow.appendChild(minusBtn);
+    ctrlRow.appendChild(plusBtn);
+    card.appendChild(ctrlRow);
+
+    listEl.appendChild(card);
+  });
+}
+window.renderWishModal = renderWishModal;
+
+function openWishModal() {
+  closeFanMenu();
+  if (typeof cancelBagAcquireModalAnimation === 'function') {
+    cancelBagAcquireModalAnimation(true);
+  }
+  openModal('modal-wish');
+}
+window.openWishModal = openWishModal;
 
 syncZoneFeatureToggleUI();
 syncRangeOverlayToggleUI();
