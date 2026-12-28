@@ -433,8 +433,11 @@
     const buildJsonHint = ctx.canBuildNow
       ? ' ※action:"build"時のみ追加: "build":{"materials":["素材1"],"name":"建築名","intent":"ねらい","style":"bed/shelter/hut/step/marker","color":"色"} ※既存建築へ足す時はtargetに番号を指定'
       : '';
+    const memoJsonHint = getAiMemoryModeSafe() === 'long_term'
+      ? ' ※メモを変えたい時だけ任意で追加(変えない時はキーごと省略): "memo":["45字以内"(最大5行・書き換え自由)]'
+      : '';
     rules.push(
-      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}${buildJsonHint}`
+      `出力JSON: {"goal":"いまの目標(20字以内)","goalTarget":"対象番号・対象名またはなし","action":"行動ID","dir":"相対方向","n":整数(1〜${topMax}),"target":"対象番号・対象名またはなし","emotion":"normal","thought":"40字以内の独り言"}${craftJsonHint}${buildJsonHint}${memoJsonHint}`
     );
 
     return rules.join('\n');
@@ -726,6 +729,59 @@
     return lines;
   }
 
+  function getAiMemoryModeSafe() {
+    if (typeof window.getAiMemoryMode === 'function') {
+      return window.getAiMemoryMode() === 'long_term' ? 'long_term' : 'rolling';
+    }
+    return 'rolling';
+  }
+
+  function sanitizeLongTermMemoLines(raw) {
+    if (typeof window.normalizeLongTermMemo === 'function') {
+      return window.normalizeLongTermMemo(raw);
+    }
+    let rawLines = [];
+    if (Array.isArray(raw)) rawLines = raw;
+    else if (typeof raw === 'string') rawLines = raw.split(/\r\n|\r|\n/);
+    else return [];
+    const out = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const item = rawLines[i];
+      if (item == null || typeof item === 'object') continue;
+      const cleaned = String(item)
+        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 45)
+        .trim();
+      if (!cleaned) continue;
+      out.push(cleaned);
+      if (out.length >= 5) break;
+    }
+    return out;
+  }
+
+  function normalizeLongTermMemoInput(raw) {
+    if (typeof raw === 'undefined') {
+      return { provided: false, lines: null };
+    }
+    if (Array.isArray(raw) || typeof raw === 'string') {
+      return { provided: true, lines: sanitizeLongTermMemoLines(raw) };
+    }
+    return { provided: false, lines: null };
+  }
+
+  function getLongTermMemoLines() {
+    if (getAiMemoryModeSafe() !== 'long_term') return [];
+    const src = (typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.longTermMemo))
+      ? sanitizeLongTermMemoLines(ROBOT.longTermMemo)
+      : [];
+    const lines = ['【自分のメモ】(最大5行・各45文字以内・空でもよい)'];
+    if (src.length) src.forEach(t => lines.push(`・${t}`));
+    else lines.push('・（まだなし）');
+    return lines;
+  }
+
   function buildUserPrompt() {
     const surroundingsLines = getSurroundingsLines();
     const blocks = [
@@ -745,7 +801,8 @@
       getBagLine(),
       ...surroundingsLines,
       ...getOptionSetsLines(),
-      ...getMemoryReportLines()
+      ...getMemoryReportLines(),
+      ...getLongTermMemoLines()
     );
     return blocks.join('\n');
   }
@@ -1026,6 +1083,7 @@
     const thought = sanitizeThoughtText(obj.thought, target !== 'なし' ? target : goalTarget);
     const craft = normalizeCraftPayload(obj.craft);
     const build = normalizeBuildPayload(obj.build);
+    const memoParsed = normalizeLongTermMemoInput(obj.memo);
 
     const AE = window.ActionEngine;
     if (VALID_ACTION_IDS.includes(action) && AE && typeof AE.setPendingGoalDecision === 'function') {
@@ -1035,6 +1093,10 @@
     const out = { goal, goalTarget, action, dir, n, target, emotion, thought };
     if (craft) out.craft = craft;
     if (build) out.build = build;
+    if (memoParsed.provided) {
+      out.memo = memoParsed.lines;
+      out.hasMemoUpdate = true;
+    }
     return out;
   }
 

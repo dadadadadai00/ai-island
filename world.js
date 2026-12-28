@@ -5988,7 +5988,8 @@ function captureDebugSnapshot() {
       sleepTurnsLeft: Number(ROBOT.sleepTurnsLeft) || 0,
       isResting: Boolean(ROBOT.isResting),
       insideBuildingId: ROBOT.insideBuildingId || null,
-      carriedChest: ROBOT.carriedChest ? JSON.parse(JSON.stringify(ROBOT.carriedChest)) : null
+      carriedChest: ROBOT.carriedChest ? JSON.parse(JSON.stringify(ROBOT.carriedChest)) : null,
+      longTermMemo: Array.isArray(ROBOT.longTermMemo) ? JSON.parse(JSON.stringify(ROBOT.longTermMemo)) : []
     };
   }
   if (typeof life !== 'undefined' && life) {
@@ -6040,6 +6041,9 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
     ROBOT.isResting = snap.robot.isResting;
     ROBOT.insideBuildingId = snap.robot.insideBuildingId;
     ROBOT.carriedChest = snap.robot.carriedChest ? JSON.parse(JSON.stringify(snap.robot.carriedChest)) : null;
+    ROBOT.longTermMemo = (typeof window.normalizeLongTermMemo === 'function')
+      ? window.normalizeLongTermMemo(snap.robot.longTermMemo)
+      : (Array.isArray(snap.robot.longTermMemo) ? JSON.parse(JSON.stringify(snap.robot.longTermMemo)) : []);
   }
   if (snap.actionState && AE && typeof AE.importState === 'function') {
     AE.importState(snap.actionState);

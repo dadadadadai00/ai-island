@@ -140,6 +140,38 @@ function normalizeMemoryReport(raw) {
   return base;
 }
 
+const LONG_TERM_MEMO_LIMITS = window.LONG_TERM_MEMO_LIMITS = {
+  MAX_LINES: 5,
+  MAX_CHARS: 45
+};
+
+function normalizeLongTermMemo(raw) {
+  let rawLines = [];
+  if (Array.isArray(raw)) {
+    rawLines = raw;
+  } else if (typeof raw === 'string') {
+    rawLines = raw.split(/\r\n|\r|\n/);
+  } else {
+    return [];
+  }
+  const out = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const item = rawLines[i];
+    if (item == null || typeof item === 'object') continue;
+    const cleaned = String(item)
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, LONG_TERM_MEMO_LIMITS.MAX_CHARS)
+      .trim();
+    if (!cleaned) continue;
+    out.push(cleaned);
+    if (out.length >= LONG_TERM_MEMO_LIMITS.MAX_LINES) break;
+  }
+  return out;
+}
+window.normalizeLongTermMemo = normalizeLongTermMemo;
+
 function getSeasonInfoByMonth(month) {
   const m = ((Math.floor(Number(month) || 1) - 1) % 12 + 12) % 12 + 1;
   if (m >= 3 && m <= 5)  return { key: 'spring', label: '春', icon: '🌸', en: 'SPRING' };
@@ -354,6 +386,57 @@ window.onGroqModelChange = function(modelId) {
   if (typeof showToast === 'function') showToast(`🧠 モデル固定：${map[chosen]}`);
 };
 
+const MEMORY_MODE_STORAGE_KEY = 'ai_memory_mode_v1';
+const MEMORY_MODE_LABELS = {
+  rolling:   '回転式（標準・記憶10件のみ）',
+  long_term: '長期記憶（AI白紙メモあり・最大5行）'
+};
+const MEMORY_MODE_SHORT_LABELS = {
+  rolling:   '回転式',
+  long_term: '長期記憶'
+};
+
+function normalizeAiMemoryMode(mode) {
+  return String(mode || '').trim() === 'long_term' ? 'long_term' : 'rolling';
+}
+
+function getAiMemoryMode() {
+  const saved = (safeStorage.getItem(MEMORY_MODE_STORAGE_KEY) || '').trim();
+  return normalizeAiMemoryMode(saved);
+}
+window.getAiMemoryMode = getAiMemoryMode;
+
+function getAiMemoryModeLabel(mode) {
+  const m = normalizeAiMemoryMode(mode || getAiMemoryMode());
+  return MEMORY_MODE_LABELS[m] || MEMORY_MODE_LABELS.rolling;
+}
+window.getAiMemoryModeLabel = getAiMemoryModeLabel;
+
+function getAiMemoryModeShortLabel(mode) {
+  const m = normalizeAiMemoryMode(mode || getAiMemoryMode());
+  return MEMORY_MODE_SHORT_LABELS[m] || MEMORY_MODE_SHORT_LABELS.rolling;
+}
+window.getAiMemoryModeShortLabel = getAiMemoryModeShortLabel;
+
+function syncMemoryModeSelectUI() {
+  const sel = document.getElementById('setting-memory-mode');
+  if (!sel) return;
+  sel.value = getAiMemoryMode();
+}
+window.syncMemoryModeSelectUI = syncMemoryModeSelectUI;
+
+window.onMemoryModeChange = function(mode) {
+  const chosen = normalizeAiMemoryMode(mode);
+  safeStorage.setItem(MEMORY_MODE_STORAGE_KEY, chosen);
+  syncMemoryModeSelectUI();
+  if (typeof isModalVisibleById === 'function' && isModalVisibleById('modal-diary') && typeof renderDiaryModal === 'function') {
+    renderDiaryModal();
+  }
+  if (typeof showToast === 'function') {
+    showToast(`🗒️ 記憶モード：${MEMORY_MODE_SHORT_LABELS[chosen]}（次ターンから反映）`);
+  }
+};
+
 window.isResidentsVisible = function() { return false; };
 
 function getGaugeStatusInfo(val) {
@@ -470,7 +553,8 @@ function createZeroRobotState() {
     failStreaks:  { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     failDebt:     { adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 },
     diaryPages: [],
-    memoryReport: createEmptyMemoryReport()
+    memoryReport: createEmptyMemoryReport(),
+    longTermMemo: []
   };
 }
 
@@ -564,6 +648,7 @@ function applyLoadedWorldData(d) {
     ROBOT.failStreaks = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failStreaks || {});
     ROBOT.failDebt = Object.assign({ adventure: 0, art: 0, power: 0, kindness: 0, wisdom: 0 }, d.robot.failDebt || {});
     ROBOT.memoryReport = normalizeMemoryReport(d.robot.memoryReport);
+    ROBOT.longTermMemo = normalizeLongTermMemo(d.robot.longTermMemo);
     ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-MEMORY_LIMITS.RECENT) : [];
     if (!ROBOT.memoryReport.recent.length && ROBOT.diaryPages.length) {
       ROBOT.memoryReport.recent = ROBOT.diaryPages.slice(-MEMORY_LIMITS.RECENT);
@@ -1553,6 +1638,7 @@ function openModal(id) {
   if (id === 'modal-settings') {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
+    syncMemoryModeSelectUI();
     syncZoneFeatureToggleUI();
     syncRangeOverlayToggleUI();
     syncTransferAuditToggleUI();
@@ -1590,8 +1676,9 @@ function closeModal(id) {
 function renderDiaryModal() {
   const st = life.getState();
   ROBOT.memoryReport = normalizeMemoryReport(ROBOT.memoryReport);
+  ROBOT.longTermMemo = normalizeLongTermMemo(ROBOT.longTermMemo);
 
-  // タブ1：レポート（記憶10件＋行動日記）
+  // タブ1：レポート（記憶10件＋長期メモ＋行動日記）
   renderMemoryListInto(
     document.getElementById('diary-mem-recent'),
     document.getElementById('cnt-mem-recent'),
@@ -1613,6 +1700,30 @@ function renderDiaryModal() {
     MEMORY_LIMITS.OUTCOMES,
     '（まだ失敗・成功の経験はありません）'
   );
+
+  const memoListEl = document.getElementById('diary-longterm-memo');
+  const memoCntEl = document.getElementById('cnt-longterm-memo');
+  const memMode = getAiMemoryMode();
+  const memoLines = ROBOT.longTermMemo;
+  if (memoCntEl) {
+    const stateLabel = memMode === 'long_term' ? '稼働中・長期記憶' : '停止中・回転式';
+    memoCntEl.textContent = `${memoLines.length} / ${LONG_TERM_MEMO_LIMITS.MAX_LINES}行（${stateLabel}）`;
+  }
+  if (memoListEl) {
+    memoListEl.innerHTML = '';
+    if (!memoLines.length) {
+      const empty = document.createElement('div');
+      empty.style.color = '#64748b';
+      empty.textContent = '（まだ記入はありません）';
+      memoListEl.appendChild(empty);
+    } else {
+      memoLines.forEach((line, idx) => {
+        const row = document.createElement('div');
+        row.textContent = `${idx + 1}. ${line}`;
+        memoListEl.appendChild(row);
+      });
+    }
+  }
 
   const logEl = document.getElementById('diary-action-logs');
   if (logEl) {
@@ -1680,6 +1791,11 @@ function saveSettings() {
   if (modelSel && modelMap[modelSel.value]) {
     safeStorage.setItem(GROQ_MANUAL_MODEL_STORAGE_KEY, modelSel.value);
     syncGroqModelSelectUI();
+  }
+  const memModeSel = document.getElementById('setting-memory-mode');
+  if (memModeSel) {
+    safeStorage.setItem(MEMORY_MODE_STORAGE_KEY, normalizeAiMemoryMode(memModeSel.value));
+    syncMemoryModeSelectUI();
   }
   const zoneChk = document.getElementById('setting-zone-toggle');
   if (zoneChk) {

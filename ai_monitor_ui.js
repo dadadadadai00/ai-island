@@ -380,18 +380,31 @@
   // コピペ中身：system指示文＋日本語送信データ全文＋トークン/思考消費＋生返答JSON＋物理結果＋(#3検算)
   function buildTurnCopyText() {
     const a = ST.lastTurnAudit;
+    const liveMode = (typeof window.getAiMemoryMode === 'function') ? window.getAiMemoryMode() : 'rolling';
+    const liveModeShort = liveMode === 'long_term' ? '長期記憶' : '回転式';
     if (!a.hasData) {
       const p = buildLivePayloadSafe();
       return [
         '=== 【通信前プレビュー（まだ1ターン未実行）】 ===',
+        `記憶モード: ${liveModeShort}`,
         '', '--- [system指示文] ---', p.systemText || '(なし)',
         '', '--- [送信予定の日本語データ] ---', p.promptText || '(なし)'
       ].join('\n');
     }
 
+    const auditMode = (a.memoryMode === 'long_term' || a.memoryMode === 'rolling') ? a.memoryMode : liveMode;
+    const auditModeShort = auditMode === 'long_term' ? '長期記憶' : '回転式';
+    const memoLines = Array.isArray(a.longTermMemoLines)
+      ? a.longTermMemoLines
+      : ((typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.longTermMemo)) ? ROBOT.longTermMemo : []);
+    const memoStatusText = auditMode === 'long_term'
+      ? (a.longTermMemoUpdated ? '更新あり' : '変化なし')
+      : '停止中（回転式）';
+
     const lines = [
       `=== 【1ターン答え合わせレポート】第${a.turnNo}ターン（${a.day}日目 / ${a.time}）===`,
-      `使用モデル: ${a.modelId}`
+      `使用モデル: ${a.modelId}`,
+      `記憶モード: ${auditModeShort}（長期メモ: ${memoStatusText}・${memoLines.length}/5行）`
     ];
     if (a.usageSummary) {
       lines.push(`トークン・思考消費: ${a.usageSummary}`);
@@ -415,6 +428,7 @@
       lines.push(`モーション: ${a.motionLabel}`, `生返答JSON: ${a.rawResponse}`);
     }
     lines.push('', '--- [3] 実行後の物理結果 ---', `表示ログ: ${a.actionLabel}`, `物理結果: ${a.physicalResult}`);
+    lines.push(`長期メモ(${memoLines.length}/5行): ${memoLines.length ? memoLines.join(' / ') : '（なし）'}`);
 
     const transferAudit = getActiveTransferAuditSafe();
     if (transferAudit && transferAudit.barText) {
@@ -629,11 +643,25 @@
         const usageHtml = a.usageSummary
           ? `<div style="font-size:10px;color:#0369a1;margin-top:2px;"><strong>📊 消費：</strong>${API.escapeHtml(a.usageSummary)}</div>`
           : '';
+        const liveMode = (typeof window.getAiMemoryMode === 'function') ? window.getAiMemoryMode() : 'rolling';
+        const auditMode = (a.memoryMode === 'long_term' || a.memoryMode === 'rolling') ? a.memoryMode : liveMode;
+        const memModeShort = auditMode === 'long_term' ? '長期記憶' : '回転式';
+        const memoLines = Array.isArray(a.longTermMemoLines)
+          ? a.longTermMemoLines
+          : ((typeof ROBOT !== 'undefined' && ROBOT && Array.isArray(ROBOT.longTermMemo)) ? ROBOT.longTermMemo : []);
+        const memoStatus = auditMode === 'long_term'
+          ? (a.longTermMemoUpdated ? '更新あり' : '変化なし')
+          : '停止中';
+        const memoPreview = memoLines.length
+          ? ` ／ ${memoLines.map(x => API.escapeHtml(x)).join(' / ')}`
+          : '';
+        const memoHtml = `<div style="font-size:10px;color:#166534;margin-top:2px;"><strong>🗒️ 記憶：</strong>${API.escapeHtml(memModeShort)}（${API.escapeHtml(memoStatus)}・${memoLines.length}/5行）${memoPreview}</div>`;
         rSumEl.innerHTML = [
           `<div><strong>💬 気持ち：</strong>${API.escapeHtml(a.thoughtText)}</div>`,
           `<div><strong>🧭 行動：</strong><code>${API.escapeHtml(a.actionId)}</code> ／ 相対方向:<strong>${API.escapeHtml(a.dirName)}</strong> ／ n:${API.escapeHtml(String(a.nVal ?? 1))}${extra}</div>`,
           `<div><strong>🤖 動き：</strong>${API.escapeHtml(a.motionLabel)}</div>`,
           usageHtml,
+          memoHtml,
           auditLineHtml
         ].join('');
       }
