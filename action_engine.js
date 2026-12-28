@@ -183,6 +183,30 @@
       baseChance: 0.5,
       dailyLimit: 1,
       bonusRules: Object.freeze([])
+    }),
+    wildflower_patch_search: Object.freeze({
+      key: 'wildflower_patch_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    tide_pool_search: Object.freeze({
+      key: 'tide_pool_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
+    }),
+    hilltop_stump_search: Object.freeze({
+      key: 'hilltop_stump_search',
+      requiredTags: Object.freeze([]),
+      baseQty: 1,
+      baseChance: 0.5,
+      dailyLimit: 1,
+      bonusRules: Object.freeze([])
     })
   });
 
@@ -869,7 +893,7 @@
   function hasExplicitNatureName(rawText) {
     const s = String(rawText || '').trim();
     if (!s) return false;
-    return /りんご|リンゴ|ヤシ|桜|さくら|杉|すぎ|岩|温泉|源泉|おんせん|げんせん|浮か|floating|hot_spring/i.test(s);
+    return /りんご|リンゴ|ヤシ|桜|さくら|杉|すぎ|岩|温泉|源泉|おんせん|げんせん|浮か|floating|hot_spring|野花|のばな|しげみ|wildflower_patch|潮だまり|しおだまり|tide_pool|切り株|きりかぶ|hilltop_stump/i.test(s);
   }
 
   function sanitizeGoalTargetText(rawTarget) {
@@ -2676,15 +2700,27 @@
     if (randVal < chance) {
       obj.lastSearchSuccessDay = today;
       let pickedItemId = sa.itemId;
-      if (Array.isArray(sa.dropPool) && sa.dropPool.length > 0) {
+      let activeDropPool = Array.isArray(sa.dropPool) ? sa.dropPool : null;
+      if (Array.isArray(sa.seasonalItemRules) && sa.seasonalItemRules.length > 0) {
+        const curMonth = getCurrentCalendarSafe().month;
+        for (let i = 0; i < sa.seasonalItemRules.length; i++) {
+          const sr = sa.seasonalItemRules[i];
+          if (sr && Array.isArray(sr.months) && sr.months.map(Number).includes(curMonth)) {
+            if (sr.itemId) pickedItemId = sr.itemId;
+            activeDropPool = Array.isArray(sr.dropPool) ? sr.dropPool : null;
+            break;
+          }
+        }
+      }
+      if (Array.isArray(activeDropPool) && activeDropPool.length > 0) {
         const poolRand = (typeof AE._debugRandomPoolOverride === 'function')
           ? Number(AE._debugRandomPoolOverride())
           : Math.random();
         let acc = 0;
-        const totalWeight = sa.dropPool.reduce((sum, e) => sum + Math.max(0, Number(e && e.weight) || 0), 0) || 1;
+        const totalWeight = activeDropPool.reduce((sum, e) => sum + Math.max(0, Number(e && e.weight) || 0), 0) || 1;
         const targetW = Math.max(0, Math.min(0.999999, poolRand)) * totalWeight;
-        for (let i = 0; i < sa.dropPool.length; i++) {
-          const entry = sa.dropPool[i];
+        for (let i = 0; i < activeDropPool.length; i++) {
+          const entry = activeDropPool[i];
           acc += Math.max(0, Number(entry && entry.weight) || 0);
           if (targetW < acc && entry && entry.itemId) {
             pickedItemId = entry.itemId;
@@ -6428,7 +6464,7 @@
               ]
             });
           }
-        } else if (nat.typeId === 'rock') {
+        } else if (!nSpec.harvest && !nSpec.observe && !nSpec.hotSpring && nSpec.searchAround) {
           sets.push({
             subject: `${nRel}の${nLbl}`,
             options: [

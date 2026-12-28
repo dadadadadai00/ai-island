@@ -1928,6 +1928,8 @@ function buildNatureObjects() {
       )
     : { month: 3, seasonKey: 'spring' };
   const curMonth = cal ? cal.month : 3;
+  const curWeather = (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny';
+  const isRainWeather = (curWeather === 'rain');
 
   objs.forEach((obj, objIdx) => {
     if (!obj) return;
@@ -2142,6 +2144,93 @@ function buildNatureObjects() {
       );
       frChipB.position.set(-0.075, 0.018, -0.040);
       g.add(frMain, frSpike, frChipA, frChipB);
+    } else if (obj.typeId === 'wildflower_patch') {
+      // 1×1×1 野花のしげみ（冬12〜2月は花なし・春〜秋は花3輪、雨はしっとり濃い色味）
+      const isWinter = (curMonth === 12 || curMonth <= 2);
+      const bushColorA = isWinter ? 0x4d7c0f : (isRainWeather ? 0x15803d : 0x22c55e);
+      const bushColorB = isWinter ? 0x65a30d : (isRainWeather ? 0x166534 : 0x4ade80);
+      const bushA = new THREE.Mesh(
+        new THREE.SphereGeometry(0.068, 10, 8),
+        new THREE.MeshLambertMaterial({ color: bushColorA })
+      );
+      bushA.scale.set(1.18, 0.56, 1.12);
+      bushA.position.set(-0.012, 0.036, 0.008);
+      const bushB = new THREE.Mesh(
+        new THREE.SphereGeometry(0.052, 10, 8),
+        new THREE.MeshLambertMaterial({ color: bushColorB })
+      );
+      bushB.scale.set(1.10, 0.62, 1.05);
+      bushB.position.set(0.032, 0.032, -0.022);
+      g.add(bushA, bushB);
+
+      if (!isWinter) {
+        const flowerColors = isRainWeather
+          ? [0xeab308, 0xe2e8f0, 0xf472b6]
+          : [0xfacc15, 0xfef9c3, 0xf9a8d4];
+        const flowerOffsets = [
+          [-0.034, 0.068, 0.022],
+          [0.036, 0.062, -0.018],
+          [0.004, 0.074, -0.028]
+        ];
+        for (let f = 0; f < 3; f++) {
+          const fl = new THREE.Mesh(
+            new THREE.SphereGeometry(0.016, 8, 6),
+            new THREE.MeshLambertMaterial({ color: flowerColors[f] })
+          );
+          fl.position.set(flowerOffsets[f][0], flowerOffsets[f][1], flowerOffsets[f][2]);
+          g.add(fl);
+        }
+      }
+    } else if (obj.typeId === 'tide_pool') {
+      // 1×1×1 潮だまり（低い石縁＋薄い水面ディスク＋小石、雨は濃い濡れ色）
+      const rimColor = isRainWeather ? 0x475569 : 0x94a3b8;
+      const waterColor = isRainWeather ? 0x0284c7 : 0x38bdf8;
+      const waterMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.072, 0.072, 0.014, 12),
+        new THREE.MeshLambertMaterial({ color: waterColor })
+      );
+      waterMesh.position.y = 0.008;
+      const rimA = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.040, 0),
+        new THREE.MeshLambertMaterial({ color: rimColor })
+      );
+      rimA.scale.set(1.2, 0.55, 0.9);
+      rimA.position.set(-0.056, 0.018, -0.036);
+      const rimB = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.036, 0),
+        new THREE.MeshLambertMaterial({ color: rimColor })
+      );
+      rimB.scale.set(1.1, 0.50, 1.0);
+      rimB.position.set(0.054, 0.016, 0.038);
+      const shell = new THREE.Mesh(
+        new THREE.SphereGeometry(0.014, 8, 6),
+        new THREE.MeshLambertMaterial({ color: 0xfde68a })
+      );
+      shell.scale.set(1.2, 0.65, 1.0);
+      shell.position.set(0.022, 0.016, -0.020);
+      g.add(waterMesh, rimA, rimB, shell);
+    } else if (obj.typeId === 'hilltop_stump') {
+      // 1×1×1 見晴らしの切り株（幹＋年輪の上面＋苔、雨はしっとり濃い木肌）
+      const barkColor = isRainWeather ? 0x5c341d : 0x7c4a2d;
+      const ringColor = isRainWeather ? 0xb8895a : 0xd4a373;
+      const mossColor = isRainWeather ? 0x15803d : 0x4d7c0f;
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.058, 0.072, 0.088, 10),
+        new THREE.MeshLambertMaterial({ color: barkColor })
+      );
+      trunk.position.y = 0.044;
+      const topRing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.052, 0.054, 0.010, 10),
+        new THREE.MeshLambertMaterial({ color: ringColor })
+      );
+      topRing.position.y = 0.090;
+      const moss = new THREE.Mesh(
+        new THREE.SphereGeometry(0.026, 8, 6),
+        new THREE.MeshLambertMaterial({ color: mossColor })
+      );
+      moss.scale.set(1.15, 0.50, 1.0);
+      moss.position.set(-0.042, 0.076, 0.026);
+      g.add(trunk, topRing, moss);
     } else {
       // 将来の追加自然オブジェクト用フォールバック
       const fallbackH = obj.h || 1;
@@ -6291,6 +6380,7 @@ function applyDebugQuickState(presetId) {
     if (typeof window.cycleWeatherKey === 'function') window.cycleWeatherKey();
     const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : { icon: '☀️', label: '晴れ' };
     msg = `${wInf.icon} 天気を「${wInf.label}」に切り替えました`;
+    buildNatureObjects();
   }
 
   if (needTerrainRebuild) rebuildTerrainAndItems();
