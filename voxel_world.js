@@ -295,11 +295,142 @@
       investigate: {
         defaultText: '{label}は空の高いところで静かに浮かんでいた。ごつごつした岩肌にそっとふれて確かめた'
       }
+    },
+    // 野花のしげみ（南西の草地・3〜11月は花、冬12〜2月は草を採取・季節/天候/時間帯連動）
+    wildflower_patch: {
+      typeId: 'wildflower_patch',
+      name: '野花のしげみ',
+      icon: '🌼',
+      category: '草花',
+      size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
+      aliases: ['野花のしげみ', '野花', 'のばな', 'しげみ', 'wildflower_patch'],
+      investigateRules: [
+        {
+          label: '冬',
+          months: [12, 1, 2],
+          searchFoundText: '冷たい空気の中、花のない{ground}をそっとかき分けて、{item}を1個手に入れた',
+          searchNotFoundText: '冷たい空気の中、花のない{ground}をそっと探してみたが、いまは何も見つからなかった',
+          searchLimitText: '冬の静かな{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        },
+        {
+          label: '雨',
+          weathers: ['rain'],
+          searchFoundText: '雨粒をはじくしっとりした{ground}をそっと探って、{item}を1個手に入れた',
+          searchNotFoundText: '雨粒をはじくしっとりした{ground}を探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '雨に濡れた{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        },
+        {
+          label: '夜',
+          times: ['夜', '深夜'],
+          searchFoundText: '暗がりの中でほのかに香る{ground}をそっと探って、{item}を1個手に入れた',
+          searchNotFoundText: '暗がりの中でほのかに香る{ground}を探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '夜の静かな{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        }
+      ],
+      searchAround: {
+        radius: 1,
+        itemId: 'flower',
+        seasonalItemRules: [
+          { months: [12, 1, 2], itemId: 'grass' }
+        ],
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: '野花のしげみの周囲'
+      }
+    },
+    // 潮だまり（南東の海辺寄り・流木/石を採取・天候/時間帯連動）
+    tide_pool: {
+      typeId: 'tide_pool',
+      name: '潮だまり',
+      icon: '🐚',
+      category: '水辺',
+      size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
+      aliases: ['潮だまり', 'しおだまり', 'tide_pool'],
+      investigateRules: [
+        {
+          label: '雨',
+          weathers: ['rain'],
+          searchFoundText: '雨の波紋が広がる{ground}の水ぎわを探って、{item}を1個手に入れた',
+          searchNotFoundText: '雨の波紋が広がる{ground}の水ぎわを探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '雨の波紋が広がる{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        },
+        {
+          label: '夕方',
+          times: ['夕方'],
+          searchFoundText: '夕焼けを映してきらめく{ground}の水ぎわを探って、{item}を1個手に入れた',
+          searchNotFoundText: '夕焼けを映してきらめく{ground}の水ぎわを探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '夕焼けを映す{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        },
+        {
+          label: '夜',
+          times: ['夜', '深夜'],
+          searchFoundText: '星空を映す静かな{ground}の水ぎわを探って、{item}を1個手に入れた',
+          searchNotFoundText: '星空を映す静かな{ground}の水ぎわを探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '星空を映す{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        }
+      ],
+      searchAround: {
+        radius: 1,
+        itemId: 'driftwood',
+        dropPool: [
+          { itemId: 'driftwood', weight: 0.6 },
+          { itemId: 'stone',     weight: 0.4 }
+        ],
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: '潮だまりの周囲'
+      }
+    },
+    // 見晴らしの切り株（北側高台の上・枝/繊維を採取・天候/時間帯連動）
+    hilltop_stump: {
+      typeId: 'hilltop_stump',
+      name: '見晴らしの切り株',
+      icon: '🪵',
+      category: '切り株',
+      size: { w: 1, h: 1, d: 1 },
+      accessMode: 'walk',
+      aliases: ['見晴らしの切り株', '切り株', 'きりかぶ', 'hilltop_stump'],
+      investigateRules: [
+        {
+          label: '雨',
+          weathers: ['rain'],
+          searchFoundText: '雨にしっとり湿った苔むす{ground}を探って、{item}を1個手に入れた',
+          searchNotFoundText: '雨にしっとり湿った苔むす{ground}を探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '雨にしっとり湿った{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        },
+        {
+          label: '夜',
+          times: ['夜', '深夜'],
+          searchFoundText: '夜風と星空の下、静かな高台の{ground}を探って、{item}を1個手に入れた',
+          searchNotFoundText: '夜風と星空の下、静かな高台の{ground}を探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '夜風と星空の下、静かな高台の{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        },
+        {
+          label: '朝夕',
+          times: ['朝', '夕方'],
+          searchFoundText: '見晴らしのよい高台に光が差し込む中、{ground}を探って、{item}を1個手に入れた',
+          searchNotFoundText: '見晴らしのよい高台に光が差し込む中、{ground}を探ってみたが、いまは何も見つからなかった',
+          searchLimitText: '光が差し込む高台の{ground}を確かめたが、今日はもうめぼしいものは見当たらなかった'
+        }
+      ],
+      searchAround: {
+        radius: 1,
+        itemId: 'branch',
+        dropPool: [
+          { itemId: 'branch', weight: 0.6 },
+          { itemId: 'fiber',  weight: 0.4 }
+        ],
+        chance: 0.5,
+        dailyLimit: 1,
+        groundLabel: '見晴らしの切り株の周囲'
+      }
     }
   };
 
   // 移動条件（accessMode）の既定値。未指定の自然物はすべて歩いて近づける 'walk' として扱う
-  //   'walk'   : 地上を歩いて近づける（既存6種）
+  //   'walk'   : 地上を歩いて近づける（既存6種＋追加3種）
   //   'flight' : 空の高いところにあり、歩いては近づけない
   //   'boat'   : 将来用（水の上など）
   const NATURE_ACCESS_MODES = VW.NATURE_ACCESS_MODES = ['walk', 'flight', 'boat'];
@@ -314,14 +445,18 @@
 
   function createDefaultNatureObjects() {
     const spots = [
-      { id: 'nature_apple_1',      code: 'N1', typeId: 'apple_tree',  x:  5, y: 0, z:  4 },
-      { id: 'nature_palm_1',       code: 'N2', typeId: 'palm_tree',   x:  8, y: 0, z:  5 },
-      { id: 'nature_sakura_1',     code: 'N3', typeId: 'sakura_tree', x: -1, y: 0, z:  5 },
-      { id: 'nature_cedar_1',      code: 'N4', typeId: 'cedar_tree',  x: -5, y: 0, z:  3 },
-      { id: 'nature_rock_1',       code: 'N5', typeId: 'rock',        x: -4, y: 0, z: -3 },
-      { id: 'nature_hot_spring_1', code: 'N6', typeId: 'hot_spring',  x: -6, y: 0, z: -6 },
+      { id: 'nature_apple_1',         code: 'N1',  typeId: 'apple_tree',       x:  5, y: 0, z:  4 },
+      { id: 'nature_palm_1',          code: 'N2',  typeId: 'palm_tree',        x:  8, y: 0, z:  5 },
+      { id: 'nature_sakura_1',        code: 'N3',  typeId: 'sakura_tree',      x: -1, y: 0, z:  5 },
+      { id: 'nature_cedar_1',         code: 'N4',  typeId: 'cedar_tree',       x: -5, y: 0, z:  3 },
+      { id: 'nature_rock_1',          code: 'N5',  typeId: 'rock',             x: -4, y: 0, z: -3 },
+      { id: 'nature_hot_spring_1',    code: 'N6',  typeId: 'hot_spring',       x: -6, y: 0, z: -6 },
       // 上空 y=5 の浮かぶ岩（地上 y=0 の平地通行・曲線歩行と干渉しない位置。旧セーブへは自動注入せず初期化時のみ出現）
-      { id: 'nature_floating_rock_1', code: 'N7', typeId: 'floating_rock', x: 9, y: 5, z: -5 }
+      { id: 'nature_floating_rock_1', code: 'N7',  typeId: 'floating_rock',    x:  9, y: 5, z: -5 },
+      // 環境づくり②：生態スポット3種（いずれも旧セーブへは自動注入せず初期化時のみ出現）
+      { id: 'nature_wildflower_1',    code: 'N8',  typeId: 'wildflower_patch', x: -6, y: 0, z:  9 },
+      { id: 'nature_tide_pool_1',     code: 'N9',  typeId: 'tide_pool',        x: 11, y: 0, z: 11 },
+      { id: 'nature_hilltop_stump_1', code: 'N10', typeId: 'hilltop_stump',    x:  4, y: 5, z: -9 }
     ];
     return spots.map(sp => {
       const spec = NATURE_CATALOG[sp.typeId] || {};
@@ -916,13 +1051,14 @@
     return NATURE_TIME_SLOT_ALIASES[s] || NATURE_TIME_SLOT_ALIASES[s.toLowerCase()] || '';
   }
 
-  // 現在の時間帯・月・日（月内の日）を取得（brain.js の getTimePeriodInfo / getCalendarInfo を単一情報源として実行時に参照）
+  // 現在の時間帯・月・日（月内の日）・天気を取得（brain.js の getTimePeriodInfo / getCalendarInfo / getWeatherKey を単一情報源として実行時に参照）
   function getNatureTimeContextNow() {
     const day = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? Math.max(1, Math.floor(GAME_DAY)) : 1;
     const step = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
     let time = '';
     let month = 0;
     let dayOfMonth = 0;
+    let weather = 'sunny';
     try {
       if (typeof getTimePeriodInfo === 'function') {
         const tp = getTimePeriodInfo(step);
@@ -933,12 +1069,17 @@
         month = Math.floor(Number(cal && cal.month) || 0);
         dayOfMonth = Math.floor(Number(cal && cal.dayOfMonth) || 0);
       }
+      if (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function') {
+        weather = String(window.getWeatherKey() || 'sunny').trim().toLowerCase() || 'sunny';
+      } else if (typeof getWeatherKey === 'function') {
+        weather = String(getWeatherKey() || 'sunny').trim().toLowerCase() || 'sunny';
+      }
     } catch (e) { /* 取得できない場合は条件なしルールのみ一致 */ }
-    return { time, month, day: dayOfMonth };
+    return { time, month, day: dayOfMonth, weather };
   }
 
   // investigateRules（配列）を上から順に見て、最初に一致したルールを返す（一致なしは null）
-  //   条件キー：times（時間帯）/ months（月）/ days（月内の日）。未指定・空配列は「制限なし」
+  //   条件キー：times（時間帯）/ months（月）/ days（月内の日）/ weathers（天気）。未指定・空配列は「制限なし」
   function resolveNatureInvestigateRule(specOrObj, timeCtx) {
     let spec = specOrObj;
     if (spec && !Array.isArray(spec.investigateRules) && spec.typeId) {
@@ -952,6 +1093,7 @@
     const ctxTime = normalizeNatureTimeSlot(ctxRaw.time);
     const ctxMonth = Math.floor(Number(ctxRaw.month) || 0);
     const ctxDay = Math.floor(Number(ctxRaw.day !== undefined ? ctxRaw.day : ctxRaw.dayOfMonth) || 0);
+    const ctxWeather = String(ctxRaw.weather || '').trim().toLowerCase();
     for (let i = 0; i < rules.length; i++) {
       const r = rules[i];
       if (!r || typeof r !== 'object') continue;
@@ -964,6 +1106,10 @@
       }
       if (Array.isArray(r.days) && r.days.length > 0) {
         if (!r.days.map(Number).includes(ctxDay)) continue;
+      }
+      if (Array.isArray(r.weathers) && r.weathers.length > 0) {
+        const ws = r.weathers.map(w => String(w || '').trim().toLowerCase()).filter(Boolean);
+        if (!ctxWeather || !ws.includes(ctxWeather)) continue;
       }
       return r;
     }
