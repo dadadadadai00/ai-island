@@ -6061,7 +6061,7 @@ function ensureDebugSettingsUI() {
 
   const lims = (window.ActionEngine && typeof window.ActionEngine.getMoveLimits === 'function')
     ? window.ActionEngine.getMoveLimits()
-    : { walkMaxStep: 15, balloonMaxStep: 15 };
+    : { walkMaxStep: 5, balloonMaxStep: 15 };
 
   const block = document.createElement('div');
   block.id = 'debug-settings-block';

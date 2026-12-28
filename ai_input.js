@@ -92,11 +92,11 @@
     if (AE && typeof AE.getMoveLimits === 'function') {
       const lim = AE.getMoveLimits();
       return {
-        walkMaxStep: Math.max(1, Math.floor(Number(lim.walkMaxStep) || 15)),
+        walkMaxStep: Math.max(1, Math.floor(Number(lim.walkMaxStep) || 5)),
         balloonMaxStep: Math.max(1, Math.floor(Number(lim.balloonMaxStep) || 15))
       };
     }
-    const defWalk = (AE && AE.CONST && Number(AE.CONST.WALK_MAX_STEP)) || 15;
+    const defWalk = (AE && AE.CONST && Number(AE.CONST.WALK_MAX_STEP)) || 5;
     const defBal  = (AE && AE.CONST && Number(AE.CONST.BALLOON_MAX_STEP)) || 15;
     return { walkMaxStep: defWalk, balloonMaxStep: defBal };
   }
@@ -344,7 +344,9 @@
 
     const walkFatigue = wMax > 10
       ? `徒歩は基本各-${baseDrain}に加え6〜10マスで体力・元気-1、11〜${wMax}マスで-2。`
-      : `徒歩も基本各-${baseDrain}。`;
+      : (wMax > 5
+          ? `徒歩は基本各-${baseDrain}に加え6〜${wMax}マスで体力・元気-1。`
+          : `徒歩も基本各-${baseDrain}。`);
 
     const rules = ctx.legacyOn
       ? [
@@ -352,14 +354,14 @@
           '生存最優先: 体力0で倒れてゲームオーバー。体力・水分・満腹度が30未満の(危険)時は、探索より回復(飲食・[F2]保管庫から水や食料を取出・[H1]自分の家でsleep)を最優先する。水ボトルとおにぎりは非常用に少し手元へ残す。',
           '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンは向き直り1ターン消費)。気球から降りて目標へ歩く時はgoalTargetを維持しtargetのみ「降りる」にする。',
           '分類と記憶: 未訪問建物は[B1]建物等と見え、中に入りinteractでルール習得。[V1]気球・[C1]宝箱はそのまま認識。空間記憶は入室・開封・操作の瞬間に残る。',
-          `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動と気球は5ゲージ各-${baseDrain}。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
+          `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11以上)。通常行動と気球は5ゲージ各-${baseDrain}。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
         ]
       : [
           '探査ロボットとして状態・目標・周囲・選択肢・記憶から次の1行動を決め、JSONオブジェクト1個のみ出力する。',
           '生存最優先: 体力0で倒れてゲームオーバー。体力・水分・満腹度が30未満の(危険)時は、探索より回復を最優先する。',
           '目標(goal): 1つの目標(goal/goalTarget)を達成まで基本維持。別目標へ変える時は新goalTargetと短い理由をthoughtへ書く(切替ターンは向き直り1ターン消費)。',
           '発見と記憶: 島の中を歩いて自分の目で確かめ、体験した事実だけを記憶に残す。',
-          `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11〜${topMax})。通常行動は5ゲージ各-${baseDrain}。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
+          `移動と消費: 1マス=1m(目の前1/すぐ近く2〜3/近い4〜6/少し先7〜10/遠い11以上)。通常行動は5ゲージ各-${baseDrain}。${walkFatigue}回復アイテム飲食成功は0ターン(時刻・他ゲージ消費なし)。30未満1項目ごとに体力追加-1。`
         ];
 
     const physParts = [];
@@ -1048,7 +1050,9 @@
     const action = normalizeAction(obj.action, target);
     const dir = normalizeDir(obj.dir);
     const rawN = Number(obj.n ?? obj.steps ?? obj.count ?? 1);
-    const maxN = action === 'move' ? Math.max(lims.walkMaxStep, lims.balloonMaxStep) : 99;
+    const maxN = action === 'move'
+      ? (isLegacyFacilitiesEnabled() ? Math.max(lims.walkMaxStep, lims.balloonMaxStep) : lims.walkMaxStep)
+      : 99;
     const n = Number.isFinite(rawN) ? Math.max(1, Math.min(maxN, Math.round(rawN))) : 1;
     const emotion = normalizeEmotion(obj.emotion);
     let goal = String(obj.goal || '').replace(/\s+/g, ' ').trim().slice(0, 32);
