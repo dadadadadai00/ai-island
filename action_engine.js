@@ -52,7 +52,7 @@
       fish: 1,
       water_bottle: 60
     },
-    DAMAGE_ENABLED: false,
+    DAMAGE_ENABLED: true,
     EXP_AND_SCORE_ENABLED: false,
     FUMBLE_ENABLED: false,
     GEM_POINTS_BY_LAYER: { 1: 10, 2: 30, 3: 50, 4: 80, 5: 100 },
@@ -12713,12 +12713,13 @@
             applyPosToRobot(pos.x + dx, ev.destY, pos.z + dz, ev.nextPosture);
             scanVisibleVoxelsToMemory({ x: pos.x + dx, y: ev.destY, z: pos.z + dz }, stats);
             saveState();
+            const jDmgText = jDmg > 0 ? '（衝撃で少し痛かった）' : '';
             return {
               ok: true, moved: true, moveSteps: 1, fallDamage: jDmg, rawFallDamage: jRawDmg, fulfillmentGain: 0,
               stepPath: [{ x: pos.x + dx, y: ev.destY, z: pos.z + dz, absX: pos.x + dx, absZ: pos.z + dz, subY: ev.destY, posture: ev.nextPosture, inWater: Boolean(ev.enterWater), inSpring: false, rotY: jRot, stepKind: ev.enterWater ? 'enter_water' : 'jump_step', diffSub: jDiff, horizSteps: 1, splash: jSplash, dodgeCell: ev.dodgeCell || null }],
               motionHint: 'jump',
               actionLabel: jSplash ? `💦 ${dir.rel}の海へ跳び込んだ` : `🦘 ${dir.rel}へジャンプした`,
-              physicalResult: jSplash ? `${dir.rel}の海へジャンプして飛び込んだ` : `${dir.rel}へジャンプした`
+              physicalResult: (jSplash ? `${dir.rel}の海へジャンプして飛び込んだ` : `${dir.rel}へジャンプした`) + jDmgText
             };
           }
         }
@@ -13472,6 +13473,7 @@
           const stepPath = [];
           const robGrav = resolveRobotAfterGravity(pos, stats, stepPath);
           const fallNotes = formatGravityFallNotes(gravRes);
+          if (robGrav.underFallDmg > 0) fallNotes.push('足場が抜けて落ちて少し痛かった');
           saveState();
           return {
             ok: true, moved: robGrav.digDropSub > 0, stepPath, fallDamage: robGrav.underFallDmg,
@@ -13603,6 +13605,7 @@
                   };
                 }
                 const fallNotes = formatGravityFallNotes(gravRes);
+                if (robGrav.underFallDmg > 0) fallNotes.push('足場が抜けて落ちて少し痛かった');
                 saveState();
                 return {
                   ok: true, moved: robGrav.digDropSub > 0, stepPath, fallDamage: robGrav.underFallDmg,
@@ -13827,6 +13830,7 @@
           };
         }
         const fallNotes = formatGravityFallNotes(gravRes);
+        if (robGrav.underFallDmg > 0) fallNotes.push('足場が抜けて落ちて少し痛かった');
         saveState();
         if (movedSoil) {
           return {
@@ -14895,6 +14899,7 @@
     let rainShelteredName = '';
     let coldExposed = false;
     let coldShelteredName = '';
+    let starveDamageApplied = 0;
 
     if (actionRes && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
       const effRecovery = (actionRes.isSleepingTurn && typeof window !== 'undefined' && typeof window.getEffectiveAbility === 'function')
@@ -14977,7 +14982,11 @@
       applyLowGaugeLinkedDrain(lifeObj, actionRes);
 
       if (lifeObj.thirst <= 0 || lifeObj.hunger <= 0 || lifeObj.energy <= 0) {
-        lifeObj.health = Math.max(0, lifeObj.health - (stats.starveHealthDrain || 0));
+        const starveDrain = stats.starveHealthDrain || 0;
+        if (starveDrain > 0) {
+          lifeObj.health = Math.max(0, lifeObj.health - starveDrain);
+          starveDamageApplied = starveDrain;
+        }
       }
     }
 
@@ -14986,6 +14995,7 @@
       actionRes.rainShelteredBy = rainShelteredName;
       actionRes.coldExposed = coldExposed;
       actionRes.coldShelteredBy = coldShelteredName;
+      if (starveDamageApplied > 0) actionRes.starveDamage = starveDamageApplied;
       if (typeof actionRes.physicalResult === 'string' && actionRes.physicalResult && !isInvalidTurn) {
         const isRestOrSleep = Boolean(actionRes.isSleepingTurn || actionRes.isRestingTurn);
         const noteParts = [];
@@ -14995,6 +15005,9 @@
           noteParts.push('雨に濡れた');
         } else if (coldExposed) {
           noteParts.push('夜の冷えがこたえた');
+        }
+        if (starveDamageApplied > 0) {
+          noteParts.push('限界の消耗で体がこたえた');
         }
         if (isRestOrSleep) {
           if (rainShelteredName && coldShelteredName) {
@@ -15017,7 +15030,7 @@
         }
       }
     }
-    if ((actionRes.fallDamage || 0) > 0 && typeof window.triggerHealthDamageFlash === 'function') {
+    if (((actionRes.fallDamage || 0) > 0 || starveDamageApplied > 0) && typeof window.triggerHealthDamageFlash === 'function') {
       window.triggerHealthDamageFlash();
     }
 
