@@ -6267,17 +6267,32 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
 function advanceDebugCalendarDays(deltaDays, customLabel = '') {
   const AE = window.ActionEngine;
   const addDays = Math.max(1, Math.floor(Number(deltaDays) || 1));
-  GAME_DAY = Math.max(1, Math.floor(Number(GAME_DAY) || 1)) + addDays;
+  const prevDay = Math.max(1, Math.floor(Number(GAME_DAY) || 1));
+  GAME_DAY = prevDay + addDays;
   TIME_STEP = 0;
-  if (typeof window.rollWeatherForNewDay === 'function') {
-    window.rollWeatherForNewDay(GAME_DAY);
+
+  let expiredNotes = [];
+  if (AE && typeof AE.runDailyWorldUpdate === 'function') {
+    const dailyRes = AE.runDailyWorldUpdate({
+      day: GAME_DAY,
+      prevDay,
+      deltaDays: addDays,
+      source: 'debug_pad',
+      skipExpCommit: true
+    });
+    if (dailyRes && Array.isArray(dailyRes.expiredNotes)) expiredNotes = dailyRes.expiredNotes;
+  } else {
+    if (typeof window.rollWeatherForNewDay === 'function') {
+      window.rollWeatherForNewDay(GAME_DAY);
+    }
+    if (AE && typeof AE.expireTimedItemsOnNewDay === 'function') {
+      const expRes = AE.expireTimedItemsOnNewDay(GAME_DAY);
+      if (expRes && Array.isArray(expRes.expiredNotes)) expiredNotes = expRes.expiredNotes;
+    }
   }
 
-  if (AE && typeof AE.expireTimedItemsOnNewDay === 'function') {
-    const expRes = AE.expireTimedItemsOnNewDay(GAME_DAY);
-    if (expRes && Array.isArray(expRes.expiredNotes) && expRes.expiredNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
-      expRes.expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
-    }
+  if (expiredNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
+    expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
   }
   const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
   const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;

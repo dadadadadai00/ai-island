@@ -508,26 +508,39 @@
     ST.turnSequenceNo++;
     const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 24;
     if (++TIME_STEP >= maxTurns) {
+      const prevDay = Math.max(1, Math.floor(Number(GAME_DAY) || 1));
       TIME_STEP = 0;
       GAME_DAY++;
-      if (typeof window.rollWeatherForNewDay === 'function') {
-        window.rollWeatherForNewDay(GAME_DAY);
-      }
-      if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
-        life.commitTodayExpToConfirmed();
+      let dailyRes = null;
+      if (window.ActionEngine && typeof window.ActionEngine.runDailyWorldUpdate === 'function') {
+        dailyRes = window.ActionEngine.runDailyWorldUpdate({
+          day: GAME_DAY,
+          prevDay,
+          deltaDays: 1,
+          source: 'turn'
+        });
+      } else {
+        if (typeof window.rollWeatherForNewDay === 'function') {
+          window.rollWeatherForNewDay(GAME_DAY);
+        }
+        if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
+          life.commitTodayExpToConfirmed();
+        }
       }
       const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
       const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;
       const wNote = (wInf && wInf.label) ? `（${wInf.icon}${wInf.label}）` : '';
       const dayTitle = cal ? `${cal.seasonIcon} ${cal.fullDateLabel}（${GAME_DAY}日目・${cal.age}歳）` : `🌅 ${GAME_DAY}日目`;
       DIARY_LOGS.push(`${dayTitle}の朝を迎えた${wNote}`);
-      if (window.ActionEngine && typeof window.ActionEngine.expireTimedItemsOnNewDay === 'function') {
-        const expRes = window.ActionEngine.expireTimedItemsOnNewDay(GAME_DAY);
-        if (expRes && Array.isArray(expRes.expiredNotes) && expRes.expiredNotes.length > 0) {
-          expRes.expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
-        }
+      const expiredNotes = (dailyRes && Array.isArray(dailyRes.expiredNotes))
+        ? dailyRes.expiredNotes
+        : ((window.ActionEngine && typeof window.ActionEngine.expireTimedItemsOnNewDay === 'function')
+          ? ((window.ActionEngine.expireTimedItemsOnNewDay(GAME_DAY) || {}).expiredNotes || [])
+          : []);
+      if (expiredNotes.length > 0) {
+        expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
       }
-      if (window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
+      if (!dailyRes && window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
         window.ActionEngine.syncAllNatureObjects();
       }
     }
