@@ -1304,12 +1304,16 @@ window.WORLD_LIGHTING = {
     if (Number.isFinite(opts.ambientIntensity)) baseAmbientLight.intensity = opts.ambientIntensity;
     if (opts.keyColor !== undefined) dirLight.color.set(opts.keyColor);
     if (Number.isFinite(opts.keyIntensity)) dirLight.intensity = opts.keyIntensity;
+    if (opts.keyPosition && Number.isFinite(opts.keyPosition.x) && Number.isFinite(opts.keyPosition.y) && Number.isFinite(opts.keyPosition.z)) {
+      dirLight.position.set(opts.keyPosition.x, opts.keyPosition.y, opts.keyPosition.z);
+    }
     if (opts.fillColor !== undefined) underLight.color.set(opts.fillColor);
     if (Number.isFinite(opts.fillIntensity)) underLight.intensity = opts.fillIntensity;
   },
   resetBaseLights() {
     baseAmbientLight.color.setHex(0xffffff); baseAmbientLight.intensity = 0.82;
     dirLight.color.setHex(0xffffff); dirLight.intensity = 0.24;
+    dirLight.position.set(8, 16, 10);
     underLight.color.setHex(0xffffff); underLight.intensity = 0.14;
   },
   addEffectLight(lightObj) { if (lightObj) effectLightGroup.add(lightObj); return lightObj; },
@@ -1386,6 +1390,217 @@ function updateRainParticlesVisual(dt) {
     arr[b + 4] = y + RAIN_DROP_LEN;
   }
   posAttr.needsUpdate = true;
+}
+
+// ============================================================================
+// 【空・太陽・月ビジュアル（起動時1回生成・使い回し・clearGroupWithDispose 対象外）】
+// ============================================================================
+function makeToonSunCanvasTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 128, 128);
+  const cx = 64, cy = 64;
+  // やわらかい光の輪
+  const glow = ctx.createRadialGradient(cx, cy, 24, cx, cy, 62);
+  glow.addColorStop(0, 'rgba(255, 244, 150, 0.95)');
+  glow.addColorStop(0.65, 'rgba(255, 200, 75, 0.45)');
+  glow.addColorStop(1, 'rgba(255, 190, 60, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, 62, 0, Math.PI * 2); ctx.fill();
+  // 三角の光線12本
+  ctx.fillStyle = '#fbbf24';
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const tipX = cx + Math.cos(a) * 56;
+    const tipY = cy + Math.sin(a) * 56;
+    const leftX = cx + Math.cos(a - 0.16) * 38;
+    const leftY = cy + Math.sin(a - 0.16) * 38;
+    const rightX = cx + Math.cos(a + 0.16) * 38;
+    const rightY = cy + Math.sin(a + 0.16) * 38;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY); ctx.lineTo(leftX, leftY); ctx.lineTo(rightX, rightY);
+    ctx.closePath(); ctx.fill();
+  }
+  // 太陽本体
+  ctx.fillStyle = '#fde047';
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  // にっこり顔
+  ctx.fillStyle = '#78350f';
+  ctx.beginPath(); ctx.arc(cx - 11, cy - 5, 3.6, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 11, cy - 5, 3.6, 0, Math.PI * 2); ctx.fill();
+  // ほっぺ
+  ctx.fillStyle = 'rgba(248, 113, 113, 0.65)';
+  ctx.beginPath(); ctx.arc(cx - 18, cy + 4, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 18, cy + 4, 5, 0, Math.PI * 2); ctx.fill();
+  // 笑顔の口
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy + 2, 11, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeToonMoonCanvasTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 128, 128);
+  const cx = 64, cy = 64;
+  // やわらかい月明かり
+  const glow = ctx.createRadialGradient(cx, cy, 18, cx, cy, 58);
+  glow.addColorStop(0, 'rgba(254, 249, 195, 0.72)');
+  glow.addColorStop(0.7, 'rgba(254, 240, 138, 0.22)');
+  glow.addColorStop(1, 'rgba(254, 240, 138, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, 58, 0, Math.PI * 2); ctx.fill();
+  // 三日月シルエット
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fillStyle = '#fef08a'; ctx.fill();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.beginPath(); ctx.arc(cx + 15, cy - 8, 28, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // にっこり目・口
+  ctx.strokeStyle = '#713f12';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx - 12, cy - 2, 4.5, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx - 10, cy + 12, 6, 0.15 * Math.PI, 0.75 * Math.PI); ctx.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeOrbitalSunGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 64, 64);
+  const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+  g.addColorStop(0, 'rgba(255, 248, 210, 0.85)');
+  g.addColorStop(0.45, 'rgba(255, 210, 110, 0.35)');
+  g.addColorStop(1, 'rgba(255, 200, 90, 0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(32, 32, 31, 0, Math.PI * 2); ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const celestialGroup = new THREE.Group();
+scene.add(celestialGroup);
+
+const toonSunTex = makeToonSunCanvasTexture();
+const toonMoonTex = makeToonMoonCanvasTexture();
+const orbitalSunGlowTex = makeOrbitalSunGlowTexture();
+
+const toonSunMat = new THREE.SpriteMaterial({ map: toonSunTex, transparent: true, opacity: 1, depthWrite: false, fog: false });
+const toonSunSprite = new THREE.Sprite(toonSunMat);
+toonSunSprite.scale.set(7.6, 7.6, 1);
+toonSunSprite.visible = false;
+celestialGroup.add(toonSunSprite);
+
+const toonMoonMat = new THREE.SpriteMaterial({ map: toonMoonTex, transparent: true, opacity: 1, depthWrite: false, fog: false });
+const toonMoonSprite = new THREE.Sprite(toonMoonMat);
+toonMoonSprite.scale.set(6.2, 6.2, 1);
+toonMoonSprite.visible = false;
+celestialGroup.add(toonMoonSprite);
+
+const orbitalSunGeo = new THREE.SphereGeometry(2.1, 16, 12);
+const orbitalSunMat = new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 1, depthWrite: false, fog: false });
+const orbitalSunMesh = new THREE.Mesh(orbitalSunGeo, orbitalSunMat);
+orbitalSunMesh.visible = false;
+celestialGroup.add(orbitalSunMesh);
+
+const orbitalSunGlowMat = new THREE.SpriteMaterial({ map: orbitalSunGlowTex, transparent: true, opacity: 0.7, depthWrite: false, fog: false });
+const orbitalSunGlowSprite = new THREE.Sprite(orbitalSunGlowMat);
+orbitalSunGlowSprite.scale.set(8.8, 8.8, 1);
+orbitalSunGlowSprite.visible = false;
+celestialGroup.add(orbitalSunGlowSprite);
+
+const orbitalMoonGeo = new THREE.SphereGeometry(1.5, 16, 12);
+const orbitalMoonMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 1, depthWrite: false, fog: false });
+const orbitalMoonMesh = new THREE.Mesh(orbitalMoonGeo, orbitalMoonMat);
+orbitalMoonMesh.visible = false;
+celestialGroup.add(orbitalMoonMesh);
+
+let latestSkyVisualState = null;
+
+function isCelestialHiddenByView() {
+  const isUnderground = (typeof manualCameraMode !== 'undefined' && manualCameraMode === 'underground');
+  const legacyOn = !(window.VoxelWorld && typeof window.VoxelWorld.isLegacyFacilitiesEnabled === 'function')
+    || window.VoxelWorld.isLegacyFacilitiesEnabled();
+  const isInsideBuilding = Boolean(legacyOn && typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId);
+  return isUnderground || isInsideBuilding;
+}
+
+function syncCelestialVisualFromState(skyState) {
+  latestSkyVisualState = skyState || null;
+  if (!skyState || isCelestialHiddenByView()) {
+    celestialGroup.visible = false;
+    return;
+  }
+  celestialGroup.visible = true;
+  const isToon = (skyState.renderMode === 'toon');
+  const sun = skyState.sun;
+  const moon = skyState.moon;
+
+  toonSunSprite.visible = Boolean(isToon && sun && sun.visible && sun.opacity > 0);
+  toonMoonSprite.visible = Boolean(isToon && moon && moon.visible && moon.opacity > 0);
+  orbitalSunMesh.visible = Boolean(!isToon && sun && sun.visible && sun.opacity > 0);
+  orbitalSunGlowSprite.visible = orbitalSunMesh.visible;
+  orbitalMoonMesh.visible = Boolean(!isToon && moon && moon.visible && moon.opacity > 0);
+
+  if (sun && sun.pos) {
+    toonSunSprite.position.set(sun.pos.x, sun.pos.y, sun.pos.z);
+    toonSunMat.opacity = sun.opacity;
+    const ts = Number(sun.scale) || 7.6;
+    toonSunSprite.scale.set(ts, ts, 1);
+
+    orbitalSunMesh.position.set(sun.pos.x, sun.pos.y, sun.pos.z);
+    orbitalSunMat.color.setHex(sun.colorHex || 0xffe066);
+    orbitalSunMat.opacity = sun.opacity;
+    orbitalSunGlowSprite.position.set(sun.pos.x, sun.pos.y, sun.pos.z);
+    orbitalSunGlowMat.opacity = Number((sun.opacity * 0.72).toFixed(3));
+  }
+
+  if (moon && moon.pos) {
+    toonMoonSprite.position.set(moon.pos.x, moon.pos.y, moon.pos.z);
+    toonMoonMat.opacity = moon.opacity;
+    const ms = Number(moon.scale) || 6.2;
+    toonMoonSprite.scale.set(ms, ms, 1);
+
+    orbitalMoonMesh.position.set(moon.pos.x, moon.pos.y, moon.pos.z);
+    orbitalMoonMat.color.setHex(moon.colorHex || 0xe2e8f0);
+    orbitalMoonMat.opacity = moon.opacity;
+  }
+}
+
+function updateCelestialVisualAnimation(t) {
+  if (!latestSkyVisualState) return;
+  if (isCelestialHiddenByView()) {
+    celestialGroup.visible = false;
+    return;
+  }
+  celestialGroup.visible = true;
+  if (toonSunSprite.visible) {
+    const baseScale = (latestSkyVisualState.sun && Number(latestSkyVisualState.sun.scale)) || 7.6;
+    const s = baseScale * (1 + Math.sin(t * 1.4) * 0.035);
+    toonSunSprite.scale.set(s, s, 1);
+  }
+  if (toonMoonSprite.visible) {
+    const baseScale = (latestSkyVisualState.moon && Number(latestSkyVisualState.moon.scale)) || 6.2;
+    const s = baseScale * (1 + Math.sin(t * 1.1) * 0.03);
+    toonMoonSprite.scale.set(s, s, 1);
+  }
+  if (orbitalSunGlowSprite.visible) {
+    const g = 8.8 * (1 + Math.sin(t * 1.2) * 0.04);
+    orbitalSunGlowSprite.scale.set(g, g, 1);
+  }
 }
 
 // ============================================================================
@@ -5718,24 +5933,35 @@ function updateEnvironmentAndUI() {
     ? window.getWeatherInfo()
     : { key: 'sunny', label: '晴れ', short: '晴', icon: '☀️' };
   const wKey = wInf.key || 'sunny';
-  let starOpacity = tp.starOpacity;
-  if (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') {
-    starOpacity = Math.min(1.0, starOpacity + 0.25);
-  }
-  if (wKey === 'cloudy') starOpacity *= 0.35;
-  else if (wKey === 'rain') starOpacity *= 0.12;
+  const starBoost = (hLevel >= 1 || manualCameraMode === 'robot' || manualCameraMode === 'ground') ? 0.25 : 0;
+  const skyState = (typeof window.getSkyVisualState === 'function')
+    ? window.getSkyVisualState({ starBoost })
+    : null;
 
-  scene.background.setHex(computeWeatherSkyHex(tp.skyHex, wKey));
-  starMat.opacity = starOpacity;
-
-  if (window.WORLD_LIGHTING) {
-    if (wKey === 'cloudy') {
-      window.WORLD_LIGHTING.setBaseLights({ ambientColor: 0xe2e8f0, ambientIntensity: 0.74, keyIntensity: 0.12 });
-    } else if (wKey === 'rain') {
-      window.WORLD_LIGHTING.setBaseLights({ ambientColor: 0xcbd5e1, ambientIntensity: 0.66, keyIntensity: 0.08 });
-    } else {
-      window.WORLD_LIGHTING.resetBaseLights();
+  if (skyState) {
+    scene.background.setHex(skyState.skyHex);
+    starMat.opacity = skyState.starOpacity;
+    if (window.WORLD_LIGHTING && skyState.lighting) {
+      window.WORLD_LIGHTING.setBaseLights(skyState.lighting);
     }
+    syncCelestialVisualFromState(skyState);
+  } else {
+    let starOpacity = tp.starOpacity;
+    if (starBoost > 0) starOpacity = Math.min(1.0, starOpacity + starBoost);
+    if (wKey === 'cloudy') starOpacity *= 0.35;
+    else if (wKey === 'rain') starOpacity *= 0.12;
+    scene.background.setHex(computeWeatherSkyHex(tp.skyHex, wKey));
+    starMat.opacity = starOpacity;
+    if (window.WORLD_LIGHTING) {
+      if (wKey === 'cloudy') {
+        window.WORLD_LIGHTING.setBaseLights({ ambientColor: 0xe2e8f0, ambientIntensity: 0.74, keyIntensity: 0.12 });
+      } else if (wKey === 'rain') {
+        window.WORLD_LIGHTING.setBaseLights({ ambientColor: 0xcbd5e1, ambientIntensity: 0.66, keyIntensity: 0.08 });
+      } else {
+        window.WORLD_LIGHTING.resetBaseLights();
+      }
+    }
+    syncCelestialVisualFromState(null);
   }
   syncRainVisibility();
 
@@ -6951,6 +7177,7 @@ const bodySelEl = document.getElementById('setting-body-type');
 if (bodySelEl) { bodySelEl.value = initPhys ? initPhys.bodyType : 'slim1'; bodySelEl.disabled = initPhys ? initPhys.locked : true; }
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
+if (typeof window.syncSkyVisualTierSelectUI === 'function') window.syncSkyVisualTierSelectUI();
 
 ensureCameraModeModalUI();
 ensureDebugSettingsUI();
@@ -6982,6 +7209,7 @@ function animate() {
   updateProductionBlinkAnimation(t);
   updateTargetIndicators(t);
   updateRainParticlesVisual(dt);
+  updateCelestialVisualAnimation(t);
 
   if (cameraDirty) {
     updateAllCamerasTransform();
