@@ -413,10 +413,97 @@
     return (VW && Array.isArray(VW.BUILDINGS)) ? VW.BUILDINGS.filter(b => b && !b.fallenOut) : [];
   }
 
+  // 移動5段階テーブル（Step 3-1 土台：1=5歩 / 2=10歩 / 3=15歩 / 4=20歩 / 5=25歩）
+  const MOVE_TIER_TABLE = Object.freeze({
+    1: Object.freeze({ tier: 1, maxStep: 5,  key: 'walk',  label: '素の徒歩' }),
+    2: Object.freeze({ tier: 2, maxStep: 10, key: 'tier2', label: '移動装備2' }),
+    3: Object.freeze({ tier: 3, maxStep: 15, key: 'tier3', label: '移動装備3' }),
+    4: Object.freeze({ tier: 4, maxStep: 20, key: 'tier4', label: '移動装備4' }),
+    5: Object.freeze({ tier: 5, maxStep: 25, key: 'tier5', label: '移動装備5' })
+  });
+  // 装備スロット定義（mobility を Step 3-1 で稼働、wear / tool は将来予約枠）
+  const EQUIPMENT_SLOTS = Object.freeze({
+    mobility: Object.freeze({ key: 'mobility', label: '移動',       active: true }),
+    wear:     Object.freeze({ key: 'wear',     label: '防具・衣服', active: false }),
+    tool:     Object.freeze({ key: 'tool',     label: '道具',       active: false })
+  });
+  const EQUIPMENT_SLOT_KEYS = Object.freeze(['mobility', 'wear', 'tool']);
+
+  function isEquipmentBagEntry(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    const slotKey = (typeof entry.equipSlot === 'string') ? entry.equipSlot.trim().toLowerCase() : '';
+    return EQUIPMENT_SLOT_KEYS.includes(slotKey);
+  }
+
+  function sanitizeEquipmentItem(raw, expectedSlot = null) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = String(raw.id || '').trim();
+    if (!id) return null;
+    const rawSlot = (typeof raw.equipSlot === 'string') ? raw.equipSlot.trim().toLowerCase() : '';
+    const fallbackSlot = (typeof expectedSlot === 'string') ? expectedSlot.trim().toLowerCase() : '';
+    const equipSlot = EQUIPMENT_SLOT_KEYS.includes(rawSlot)
+      ? rawSlot
+      : (EQUIPMENT_SLOT_KEYS.includes(fallbackSlot) ? fallbackSlot : '');
+    if (!equipSlot) return null;
+    const name = String(raw.name || id).trim().slice(0, 24) || id;
+    const out = {
+      id,
+      name,
+      equipSlot,
+      count: 1
+    };
+    if (raw.moveTier !== undefined && raw.moveTier !== null && raw.moveTier !== '') {
+      const mt = Number(raw.moveTier);
+      if (Number.isInteger(mt) && mt >= 1 && mt <= 5) {
+        out.moveTier = mt;
+      }
+    }
+    if (raw.isCrafted) {
+      out.isCrafted = true;
+      out.craftKind = (raw.craftKind === 'food') ? 'food' : 'tool';
+      if (typeof raw.intent === 'string') out.intent = raw.intent;
+      if (Array.isArray(raw.materials)) out.materials = raw.materials.slice(0, 4);
+      if (Array.isArray(raw.toolTags)) out.toolTags = raw.toolTags.slice();
+      if (raw.design && typeof raw.design === 'object') out.design = Object.assign({}, raw.design);
+      if (Number.isFinite(Number(raw.craftedDay))) out.craftedDay = Math.max(1, Math.floor(Number(raw.craftedDay)));
+    }
+    if (Number.isFinite(Number(raw.obtainedDay))) {
+      out.obtainedDay = Math.max(1, Math.floor(Number(raw.obtainedDay)));
+    }
+    return out;
+  }
+
+  function createEmptyEquipmentState() {
+    return { mobility: null, wear: null, tool: null };
+  }
+
+  function normalizeEquipmentState(raw) {
+    const out = createEmptyEquipmentState();
+    if (!raw || typeof raw !== 'object') return out;
+    EQUIPMENT_SLOT_KEYS.forEach(slotKey => {
+      if (raw[slotKey] && typeof raw[slotKey] === 'object') {
+        out[slotKey] = sanitizeEquipmentItem(raw[slotKey], slotKey);
+      }
+    });
+    return out;
+  }
+
+  function resolveCurrentMoveTier() {
+    const mob = (AE.state && AE.state.equipment && typeof AE.state.equipment === 'object')
+      ? AE.state.equipment.mobility
+      : null;
+    if (!mob || typeof mob !== 'object') return 1;
+    const mt = Number(mob.moveTier);
+    return (Number.isInteger(mt) && mt >= 1 && mt <= 5 && MOVE_TIER_TABLE[mt]) ? mt : 1;
+  }
+
   function getMoveLimits() {
-    const walkMaxStep = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 5));
+    const moveTier = resolveCurrentMoveTier();
+    const baseWalk = Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP) || 5));
+    const tierSpec = MOVE_TIER_TABLE[moveTier] || MOVE_TIER_TABLE[1];
+    const walkMaxStep = (moveTier === 1) ? baseWalk : tierSpec.maxStep;
     const balloonMaxStep = Math.max(1, Math.floor(Number(CONST.BALLOON_MAX_STEP) || 15));
-    return { walkMaxStep, balloonMaxStep };
+    return { walkMaxStep, balloonMaxStep, moveTier };
   }
 
   // #5 [F1]交換所・[F2]保管庫（室内で飲食・遊び・休憩不可の施設）判定
@@ -3234,6 +3321,12 @@
         if (safeCrafted) out.push(safeCrafted);
         return;
       }
+      if (isEquipmentBagEntry(entry)) {
+        if (entry.count !== undefined && Number(entry.count) <= 0) return;
+        const safeEq = sanitizeEquipmentItem(entry);
+        if (safeEq) out.push(safeEq);
+        return;
+      }
       let id = '', qty = 0, obtainedDay = null;
       if (typeof entry === 'string') { id = entry; qty = 1; }
       else if (entry.id && Number(entry.count) > 0) {
@@ -3371,6 +3464,13 @@
       AE.state.bag.push(safeCrafted);
       return 1;
     }
+    if (isEquipmentBagEntry(itemId)) {
+      if (AE.state.bag.length >= cap) return 0;
+      const safeEq = sanitizeEquipmentItem(itemId);
+      if (!safeEq) return 0;
+      AE.state.bag.push(safeEq);
+      return 1;
+    }
     const want = Math.max(0, Math.floor(Number(qty) || 0));
     if (!itemId || want <= 0) return 0;
     const maxSt = getMaxStackForItem(itemId);
@@ -3381,7 +3481,7 @@
     let rem = want;
     for (let i = 0; i < AE.state.bag.length && rem > 0; i++) {
       const s = AE.state.bag[i];
-      if (!s || s.isCrafted) continue;
+      if (!s || s.isCrafted || isEquipmentBagEntry(s)) continue;
       const sameDay = !hasExpiry || (Number(s.obtainedDay || effDay) === effDay);
       if (s.id === itemId && sameDay && s.count < maxSt) {
         const put = Math.min(rem, maxSt - s.count);
@@ -3397,6 +3497,252 @@
       rem -= put;
     }
     return want - rem;
+  }
+
+  // 装備スロット単一API（Step 3-1：所有権一貫・増殖/消失ゼロ・ネタバレゼロ）
+  function ensureEquipmentState() {
+    if (!AE.state) return createEmptyEquipmentState();
+    if (!AE.state.equipment || typeof AE.state.equipment !== 'object') {
+      AE.state.equipment = createEmptyEquipmentState();
+    } else {
+      EQUIPMENT_SLOT_KEYS.forEach(k => {
+        if (!Object.prototype.hasOwnProperty.call(AE.state.equipment, k)) {
+          AE.state.equipment[k] = null;
+        }
+      });
+    }
+    return AE.state.equipment;
+  }
+
+  function getEquipmentState() {
+    const eq = ensureEquipmentState();
+    const out = createEmptyEquipmentState();
+    EQUIPMENT_SLOT_KEYS.forEach(k => {
+      out[k] = eq[k] ? JSON.parse(JSON.stringify(eq[k])) : null;
+    });
+    out.moveTier = resolveCurrentMoveTier();
+    return out;
+  }
+
+  function findEquippableBagIndex(targetOrItem) {
+    const bag = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    if (!targetOrItem) return -1;
+    if (typeof targetOrItem === 'object') {
+      const refIdx = bag.indexOf(targetOrItem);
+      if (refIdx >= 0 && isEquipmentBagEntry(bag[refIdx])) return refIdx;
+      const tid = String(targetOrItem.id || '').trim();
+      if (tid) {
+        for (let i = 0; i < bag.length; i++) {
+          if (isEquipmentBagEntry(bag[i]) && String(bag[i].id || '') === tid) return i;
+        }
+      }
+      return -1;
+    }
+    const q = String(targetOrItem || '').trim();
+    if (!q) return -1;
+    const qLow = q.toLowerCase();
+    for (let i = 0; i < bag.length; i++) {
+      const s = bag[i];
+      if (!isEquipmentBagEntry(s)) continue;
+      if (String(s.id || '').toLowerCase() === qLow || String(s.name || '').trim() === q) return i;
+    }
+    for (let i = 0; i < bag.length; i++) {
+      const s = bag[i];
+      if (!isEquipmentBagEntry(s)) continue;
+      const nm = String(s.name || '').trim();
+      if (nm && q.includes(nm)) return i;
+    }
+    return -1;
+  }
+
+  function findEquippedSlotByTarget(targetRaw) {
+    const q = String(targetRaw || '').trim();
+    if (!q) return null;
+    const qLow = q.toLowerCase();
+    const eq = ensureEquipmentState();
+    for (let i = 0; i < EQUIPMENT_SLOT_KEYS.length; i++) {
+      const k = EQUIPMENT_SLOT_KEYS[i];
+      const item = eq[k];
+      if (!item) continue;
+      if (String(item.id || '').toLowerCase() === qLow || String(item.name || '').trim() === q) {
+        return { slotKey: k, item };
+      }
+    }
+    for (let i = 0; i < EQUIPMENT_SLOT_KEYS.length; i++) {
+      const k = EQUIPMENT_SLOT_KEYS[i];
+      const item = eq[k];
+      if (!item) continue;
+      const nm = String(item.name || '').trim();
+      if (nm && q.includes(nm)) {
+        return { slotKey: k, item };
+      }
+    }
+    return null;
+  }
+
+  function equipItem(itemOrId, slotOverride = null) {
+    const eq = ensureEquipmentState();
+    if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
+    const bagIdx = findEquippableBagIndex(itemOrId);
+    const sourceObj = (bagIdx >= 0) ? AE.state.bag[bagIdx] : ((itemOrId && typeof itemOrId === 'object') ? itemOrId : null);
+    if (!sourceObj) {
+      return { ok: false, reason: 'not_found', moveTier: resolveCurrentMoveTier() };
+    }
+    const nextItem = sanitizeEquipmentItem(sourceObj, slotOverride);
+    if (!nextItem) {
+      return { ok: false, reason: 'invalid_equipment', moveTier: resolveCurrentMoveTier() };
+    }
+    const slotKey = nextItem.equipSlot;
+    const prevItem = eq[slotKey] || null;
+    const cap = getBagSlotCap();
+
+    // 入れ替え時に旧装備を持ち物へ戻せるか事前確認（増殖・消失防止）
+    if (prevItem) {
+      const bagWillShrink = (bagIdx >= 0 && Math.floor(Number(AE.state.bag[bagIdx].count) || 1) <= 1);
+      const projectedSlots = AE.state.bag.length - (bagWillShrink ? 1 : 0);
+      if (projectedSlots >= cap) {
+        return {
+          ok: false,
+          reason: 'bag_full',
+          slot: slotKey,
+          previous: JSON.parse(JSON.stringify(prevItem)),
+          moveTier: resolveCurrentMoveTier()
+        };
+      }
+    }
+
+    // 持ち物から1個取り除く
+    let removedSlotBackup = null;
+    if (bagIdx >= 0) {
+      const curSlot = AE.state.bag[bagIdx];
+      removedSlotBackup = JSON.parse(JSON.stringify(curSlot));
+      if (Math.floor(Number(curSlot.count) || 1) > 1) {
+        curSlot.count -= 1;
+      } else {
+        AE.state.bag.splice(bagIdx, 1);
+      }
+    }
+
+    // 旧装備を持ち物へ戻す（万一失敗したら完全ロールバック）
+    if (prevItem) {
+      const returned = addBagItem(prevItem, 1);
+      if (returned <= 0) {
+        if (bagIdx >= 0 && removedSlotBackup) {
+          if (Math.floor(Number(removedSlotBackup.count) || 1) > 1 && AE.state.bag[bagIdx]) {
+            AE.state.bag[bagIdx].count += 1;
+          } else {
+            AE.state.bag.splice(bagIdx, 0, removedSlotBackup);
+          }
+        }
+        return {
+          ok: false,
+          reason: 'bag_full',
+          slot: slotKey,
+          previous: JSON.parse(JSON.stringify(prevItem)),
+          moveTier: resolveCurrentMoveTier()
+        };
+      }
+    }
+
+    eq[slotKey] = nextItem;
+    saveState();
+    if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    return {
+      ok: true,
+      slot: slotKey,
+      equipped: JSON.parse(JSON.stringify(nextItem)),
+      previous: prevItem ? JSON.parse(JSON.stringify(prevItem)) : null,
+      moveTier: resolveCurrentMoveTier()
+    };
+  }
+
+  function unequipSlot(slotKey) {
+    const key = (typeof slotKey === 'string') ? slotKey.trim().toLowerCase() : '';
+    if (!EQUIPMENT_SLOT_KEYS.includes(key)) {
+      return { ok: false, reason: 'invalid_slot', moveTier: resolveCurrentMoveTier() };
+    }
+    const eq = ensureEquipmentState();
+    const curItem = eq[key];
+    if (!curItem) {
+      return { ok: false, reason: 'empty_slot', slot: key, moveTier: resolveCurrentMoveTier() };
+    }
+    if (!Array.isArray(AE.state.bag)) AE.state.bag = [];
+    if (AE.state.bag.length >= getBagSlotCap()) {
+      return {
+        ok: false,
+        reason: 'bag_full',
+        slot: key,
+        item: JSON.parse(JSON.stringify(curItem)),
+        moveTier: resolveCurrentMoveTier()
+      };
+    }
+    const added = addBagItem(curItem, 1);
+    if (added <= 0) {
+      return {
+        ok: false,
+        reason: 'bag_full',
+        slot: key,
+        item: JSON.parse(JSON.stringify(curItem)),
+        moveTier: resolveCurrentMoveTier()
+      };
+    }
+    eq[key] = null;
+    saveState();
+    if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    return {
+      ok: true,
+      slot: key,
+      unequipped: JSON.parse(JSON.stringify(curItem)),
+      moveTier: resolveCurrentMoveTier()
+    };
+  }
+
+  function tryHandleEquipInteract(targetRaw) {
+    const q = String(targetRaw || '').trim();
+    if (!q || q === 'なし') return null;
+    const bagIdx = findEquippableBagIndex(q);
+    if (bagIdx >= 0) {
+      const targetItem = AE.state.bag[bagIdx];
+      const eqRes = equipItem(targetItem);
+      if (eqRes.ok) {
+        const name = eqRes.equipped.name || eqRes.equipped.id;
+        const prevName = (eqRes.previous && eqRes.previous.name) ? eqRes.previous.name : '';
+        const text = prevName ? `${prevName}を外して${name}を身につけた` : `${name}を身につけた`;
+        return {
+          ok: true,
+          motionHint: 'interact',
+          actionLabel: `👟 ${text}`,
+          physicalResult: text
+        };
+      }
+      const failName = (targetItem && targetItem.name) ? targetItem.name : q;
+      return {
+        ok: false,
+        motionHint: 'idle',
+        actionLabel: `🎒 持ち物がいっぱいで${failName}を身につけられなかった`,
+        physicalResult: `持ち物がいっぱいで${failName}を身につけられなかった`
+      };
+    }
+    const equippedHit = findEquippedSlotByTarget(q);
+    if (equippedHit) {
+      const unRes = unequipSlot(equippedHit.slotKey);
+      const name = (equippedHit.item && equippedHit.item.name) ? equippedHit.item.name : q;
+      if (unRes.ok) {
+        return {
+          ok: true,
+          motionHint: 'interact',
+          actionLabel: `👟 ${name}を外した`,
+          physicalResult: `${name}を外した`
+        };
+      }
+      return {
+        ok: false,
+        motionHint: 'idle',
+        actionLabel: `🎒 持ち物がいっぱいで${name}を外せなかった`,
+        physicalResult: `持ち物がいっぱいで${name}を外せなかった`
+      };
+    }
+    return null;
   }
 
   function countBuildMaterialsInBag() {
@@ -4385,7 +4731,8 @@
       goalFailStreak: 0,
       nextCraftSeq: 1,
       nextBuildSeq: 1,
-      dailyGatherCounts: {}
+      dailyGatherCounts: {},
+      equipment: createEmptyEquipmentState()
     };
   }
 
@@ -4549,6 +4896,7 @@
       AE.state.sakuraBloomRecoverDays = normalizeSakuraBloomRecoverDays(saved.sakuraBloomRecoverDays);
       AE.state.hotSpringUseDays = normalizeHotSpringUseDays(saved.hotSpringUseDays);
       AE.state.natureReachFailed = normalizeNatureReachFailed(saved.natureReachFailed);
+      AE.state.equipment = normalizeEquipmentState(saved.equipment);
       AE.state.goalFailStreak = AE.state.currentGoalTarget
         ? Math.max(0, Math.floor(Number(saved.goalFailStreak) || 0))
         : 0;
@@ -11114,6 +11462,9 @@
     const VW = window.VoxelWorld;
     const B = VW.CONST.BLOCK;
 
+    const equipInteractRes = tryHandleEquipInteract(targetRaw);
+    if (equipInteractRes) return equipInteractRes;
+
     const insideBld = !AE.state.inWater ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
     if (insideBld) {
       if (!AE.state.confirmedFacilities) AE.state.confirmedFacilities = {};
@@ -15933,6 +16284,11 @@
   }
 
   AE.getMoveLimits = getMoveLimits;
+  AE.MOVE_TIER_TABLE = MOVE_TIER_TABLE;
+  AE.EQUIPMENT_SLOTS = EQUIPMENT_SLOTS;
+  AE.getEquipmentState = getEquipmentState;
+  AE.equipItem = equipItem;
+  AE.unequipSlot = unequipSlot;
   AE.hasTag = hasTag;
   AE.isBuildingVisited = isBuildingVisited;
   AE.isFacilityRuleLearned = isFacilityRuleLearned;
