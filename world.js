@@ -4504,7 +4504,8 @@ function updateCarriedChestVisual(bobY = 0) {
 function getTargetCharacterWorldPos() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
-  const bSpec = BODY_SPECS.slim1;
+  const phys = (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState() : null;
+  const bSpec = (phys && phys.bodySpec) ? phys.bodySpec : BODY_SPECS.slim1;
   const pos = (AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : { x: ROBOT.pos.x, y: ROBOT.pos.y, z: ROBOT.pos.z };
   const inWater = Boolean(AE && AE.state && AE.state.inWater);
   const onBuilding = !inWater && Boolean(AE && AE.state && AE.state.onBuilding);
@@ -4528,8 +4529,9 @@ function applyRobotPoseGroupTransform(posture, inWater, sSpec) {
 }
 
 function syncRobot3DPosition(instant = false) {
-  const sSpec = SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS.slim1;
+  const phys = (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState() : null;
+  const sSpec = (phys && phys.sizeSpec) ? phys.sizeSpec : SIZE_SPECS.tiny;
+  const bSpec = (phys && phys.bodySpec) ? phys.bodySpec : BODY_SPECS.slim1;
   const target = getTargetCharacterWorldPos();
 
   if (scheduledRevertEmotion && ROBOT.emotion !== scheduledRevertEmotion) clearEmotionRevertTimer();
@@ -4790,7 +4792,8 @@ function updateRobotUnifiedAnimation(t) {
   updateWaterSplash(dt);
   updateBalloonBulbAnimation(t, dt, false);
 
-  const sSpec = SIZE_SPECS.tiny;
+  const phys = (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState() : null;
+  const sSpec = (phys && phys.sizeSpec) ? phys.sizeSpec : SIZE_SPECS.tiny;
   const target = getTargetCharacterWorldPos();
 
   if (!visualPosInitialized) {
@@ -5350,7 +5353,8 @@ function updateAllCamerasTransform() {
   clampCamPhiForCurrentMode();
 
   const statusPanel = document.getElementById('status-panel');
-  const sSpec = SIZE_SPECS.tiny;
+  const phys = (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState() : null;
+  const sSpec = (phys && phys.sizeSpec) ? phys.sizeSpec : SIZE_SPECS.tiny;
 
   if (manualCameraMode === 'robot') {
     robotGroup.visible = false;
@@ -6899,10 +6903,11 @@ document.getElementById('btn-settings').onclick = () => {
 };
 document.getElementById('btn-action').onclick = () => { if (typeof executeTurn === 'function') executeTurn(); };
 
+const initPhys = (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState() : null;
 const sizeSelEl = document.getElementById('setting-size-level');
-if (sizeSelEl) { sizeSelEl.value = 'tiny'; sizeSelEl.disabled = true; }
+if (sizeSelEl) { sizeSelEl.value = initPhys ? initPhys.sizeLevel : 'tiny'; sizeSelEl.disabled = initPhys ? initPhys.locked : true; }
 const bodySelEl = document.getElementById('setting-body-type');
-if (bodySelEl) { bodySelEl.value = 'slim1'; bodySelEl.disabled = true; }
+if (bodySelEl) { bodySelEl.value = initPhys ? initPhys.bodyType : 'slim1'; bodySelEl.disabled = initPhys ? initPhys.locked : true; }
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 

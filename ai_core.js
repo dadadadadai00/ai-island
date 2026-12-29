@@ -269,8 +269,8 @@
       isResting: Boolean(ROBOT.isResting),
       insideBuildingId: ROBOT.insideBuildingId || null,
       carriedChest: ROBOT.carriedChest ? deepClone(ROBOT.carriedChest) : null,
-      sizeLevel: 'tiny',
-      bodyType: 'slim1',
+      sizeLevel: (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState({ sizeLevel: ROBOT.sizeLevel }).sizeLevel : 'tiny',
+      bodyType: (typeof window.getBodyPhysiqueState === 'function') ? window.getBodyPhysiqueState({ bodyType: ROBOT.bodyType }).bodyType : 'slim1',
       rigType: ROBOT.rigType || 'box',
       abilities: deepClone(typeof window.normalizeAbilityState === 'function' ? window.normalizeAbilityState(ROBOT.abilities) : (ROBOT.abilities || {})),
       diaryPages: deepClone(Array.isArray(ROBOT.diaryPages) ? ROBOT.diaryPages.slice(-lim.RECENT) : []),
@@ -342,8 +342,11 @@
       ROBOT.abilities = (typeof window.normalizeAbilityState === 'function')
         ? window.normalizeAbilityState(snap.robot.abilities)
         : deepClone(snap.robot.abilities || { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } });
-      ROBOT.sizeLevel = 'tiny';
-      ROBOT.bodyType = 'slim1';
+      const restoredPhys = (typeof window.getBodyPhysiqueState === 'function')
+        ? window.getBodyPhysiqueState({ sizeLevel: snap.robot.sizeLevel, bodyType: snap.robot.bodyType })
+        : null;
+      ROBOT.sizeLevel = restoredPhys ? restoredPhys.sizeLevel : 'tiny';
+      ROBOT.bodyType = restoredPhys ? restoredPhys.bodyType : 'slim1';
       delete ROBOT.longTermMemory;
       const rep = ensureMemoryReport();
       if (!rep.recent.length && Array.isArray(ROBOT.diaryPages) && ROBOT.diaryPages.length) {
@@ -698,7 +701,9 @@
     } else {
       ROBOT.emotion = 'sad';
     }
-    const expEnabled = Boolean(AE && AE.CONST && AE.CONST.EXP_AND_SCORE_ENABLED);
+    const expEnabled = (AE && typeof AE.isExpAndScoreEnabled === 'function')
+      ? AE.isExpAndScoreEnabled()
+      : Boolean(AE && AE.CONST && AE.CONST.EXP_AND_SCORE_ENABLED);
     const resetSuffix = expEnabled
       ? '（当日経験がリセットされ、島中央へ戻ります）'
       : '（島中央へ戻ります）';

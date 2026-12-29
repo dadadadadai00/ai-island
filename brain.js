@@ -31,21 +31,114 @@ const DEFAULT_EXPRESSIONS = [
   { key: 'struggle', icon: '🌀', label: '模索・奮闘する', bulb: 0xf43f5e }
 ];
 
-const SIZE_SPECS = {
-  giant:  { label: '巨大', subH: 5, scaleY: 1.00, standH: 5, crawlH: 3, stairMax: 2 },
-  large:  { label: '大',   subH: 4, scaleY: 0.80, standH: 4, crawlH: 2, stairMax: 2 },
-  medium: { label: '標準', subH: 3, scaleY: 0.60, standH: 3, crawlH: 2, stairMax: 1 },
-  small:  { label: '小',   subH: 2, scaleY: 0.40, standH: 2, crawlH: 1, stairMax: 1 },
-  tiny:   { label: '極小', subH: 1, scaleY: 0.20, standH: 1, crawlH: 1, stairMax: 0 }
-};
+// Step 6：体格5段階共通テーブル（高さ1〜5 × 太さ1〜5）
+// Phase 1 土台では Tier 1×1（極小 tiny × やせっちょ slim1・1×1×1）を正式固定仕様とし、
+// 既存 SIZE_SPECS / BODY_SPECS と数値を単一情報源として共有する
+const PHYSIQUE_LOCKED_TO_TIER_1 = true;
 
-const BODY_SPECS = {
-  fat5:    { label: 'でぶっちょ', reqWidth: 5, scaleX: 1.82, scaleZ: 1.75 },
-  fat4:    { label: 'ちょいでぶ', reqWidth: 4, scaleX: 1.45, scaleZ: 1.40 },
-  normal3: { label: '標準',       reqWidth: 3, scaleX: 1.08, scaleZ: 1.05 },
-  slim2:   { label: 'ちょいやせ', reqWidth: 2, scaleX: 0.72, scaleZ: 0.72 },
-  slim1:   { label: 'やせっちょ', reqWidth: 1, scaleX: 0.38, scaleZ: 0.38 }
-};
+const BODY_HEIGHT_TIER_TABLE = Object.freeze({
+  1: Object.freeze({ tier: 1, key: 'tiny',   label: '極小', subH: 1, scaleY: 0.20, standH: 1, crawlH: 1, stairMax: 0 }),
+  2: Object.freeze({ tier: 2, key: 'small',  label: '小',   subH: 2, scaleY: 0.40, standH: 2, crawlH: 1, stairMax: 1 }),
+  3: Object.freeze({ tier: 3, key: 'medium', label: '標準', subH: 3, scaleY: 0.60, standH: 3, crawlH: 2, stairMax: 1 }),
+  4: Object.freeze({ tier: 4, key: 'large',  label: '大',   subH: 4, scaleY: 0.80, standH: 4, crawlH: 2, stairMax: 2 }),
+  5: Object.freeze({ tier: 5, key: 'giant',  label: '巨大', subH: 5, scaleY: 1.00, standH: 5, crawlH: 3, stairMax: 2 })
+});
+
+const BODY_WIDTH_TIER_TABLE = Object.freeze({
+  1: Object.freeze({ tier: 1, key: 'slim1',   label: 'やせっちょ', reqWidth: 1, scaleX: 0.38, scaleZ: 0.38 }),
+  2: Object.freeze({ tier: 2, key: 'slim2',   label: 'ちょいやせ', reqWidth: 2, scaleX: 0.72, scaleZ: 0.72 }),
+  3: Object.freeze({ tier: 3, key: 'normal3', label: '標準',       reqWidth: 3, scaleX: 1.08, scaleZ: 1.05 }),
+  4: Object.freeze({ tier: 4, key: 'fat4',    label: 'ちょいでぶ', reqWidth: 4, scaleX: 1.45, scaleZ: 1.40 }),
+  5: Object.freeze({ tier: 5, key: 'fat5',    label: 'でぶっちょ', reqWidth: 5, scaleX: 1.82, scaleZ: 1.75 })
+});
+
+const SIZE_SPECS = Object.freeze({
+  giant:  BODY_HEIGHT_TIER_TABLE[5],
+  large:  BODY_HEIGHT_TIER_TABLE[4],
+  medium: BODY_HEIGHT_TIER_TABLE[3],
+  small:  BODY_HEIGHT_TIER_TABLE[2],
+  tiny:   BODY_HEIGHT_TIER_TABLE[1]
+});
+
+const BODY_SPECS = Object.freeze({
+  fat5:    BODY_WIDTH_TIER_TABLE[5],
+  fat4:    BODY_WIDTH_TIER_TABLE[4],
+  normal3: BODY_WIDTH_TIER_TABLE[3],
+  slim2:   BODY_WIDTH_TIER_TABLE[2],
+  slim1:   BODY_WIDTH_TIER_TABLE[1]
+});
+
+function resolveBodyHeightEntry(tierOrKey) {
+  if (typeof tierOrKey === 'number' && Number.isFinite(tierOrKey)) {
+    const t = Math.floor(tierOrKey);
+    if (t === tierOrKey && BODY_HEIGHT_TIER_TABLE[t]) return BODY_HEIGHT_TIER_TABLE[t];
+    return BODY_HEIGHT_TIER_TABLE[1];
+  }
+  if (typeof tierOrKey === 'string') {
+    const k = tierOrKey.trim();
+    if (SIZE_SPECS[k]) return SIZE_SPECS[k];
+    if (/^[1-5]$/.test(k)) return BODY_HEIGHT_TIER_TABLE[Number(k)];
+  }
+  return BODY_HEIGHT_TIER_TABLE[1];
+}
+
+function resolveBodyWidthEntry(tierOrKey) {
+  if (typeof tierOrKey === 'number' && Number.isFinite(tierOrKey)) {
+    const t = Math.floor(tierOrKey);
+    if (t === tierOrKey && BODY_WIDTH_TIER_TABLE[t]) return BODY_WIDTH_TIER_TABLE[t];
+    return BODY_WIDTH_TIER_TABLE[1];
+  }
+  if (typeof tierOrKey === 'string') {
+    const k = tierOrKey.trim();
+    if (BODY_SPECS[k]) return BODY_SPECS[k];
+    if (/^[1-5]$/.test(k)) return BODY_WIDTH_TIER_TABLE[Number(k)];
+  }
+  return BODY_WIDTH_TIER_TABLE[1];
+}
+
+function getBodyPhysiqueState(opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : null;
+  const isLocked = PHYSIQUE_LOCKED_TO_TIER_1 && !(o && o.unlock === true);
+  let hEntry = BODY_HEIGHT_TIER_TABLE[1];
+  let wEntry = BODY_WIDTH_TIER_TABLE[1];
+  if (!isLocked) {
+    const rawH = (o && o.heightTier !== undefined)
+      ? o.heightTier
+      : ((o && o.sizeLevel !== undefined)
+        ? o.sizeLevel
+        : ((typeof ROBOT !== 'undefined' && ROBOT) ? ROBOT.sizeLevel : 1));
+    const rawW = (o && o.widthTier !== undefined)
+      ? o.widthTier
+      : ((o && o.bodyType !== undefined)
+        ? o.bodyType
+        : ((typeof ROBOT !== 'undefined' && ROBOT) ? ROBOT.bodyType : 1));
+    hEntry = resolveBodyHeightEntry(rawH);
+    wEntry = resolveBodyWidthEntry(rawW);
+  }
+  return {
+    locked: isLocked,
+    heightTier: hEntry.tier,
+    widthTier: wEntry.tier,
+    sizeLevel: hEntry.key,
+    bodyType: wEntry.key,
+    sizeSpec: hEntry,
+    bodySpec: wEntry,
+    hRank: hEntry.tier,
+    wRank: wEntry.tier,
+    slimRank: 6 - wEntry.tier,
+    sizeAvg: Math.round(((hEntry.tier + wEntry.tier) / 2) * 100) / 100,
+    standH: hEntry.standH,
+    crawlH: hEntry.crawlH,
+    stairMax: hEntry.stairMax,
+    reqWidth: wEntry.reqWidth
+  };
+}
+if (typeof window !== 'undefined') {
+  window.PHYSIQUE_LOCKED_TO_TIER_1 = PHYSIQUE_LOCKED_TO_TIER_1;
+  window.BODY_HEIGHT_TIER_TABLE = BODY_HEIGHT_TIER_TABLE;
+  window.BODY_WIDTH_TIER_TABLE = BODY_WIDTH_TIER_TABLE;
+  window.getBodyPhysiqueState = getBodyPhysiqueState;
+}
 
 const POSE_TABLE = {
   normal:   { spd: 3.5, bounce: 0.01, bodyX: 0.00, headX: 0.00, shLX: 0.05,  shLZ: 0.05, elLX: -0.20, shRX: -0.05, shRZ: -0.05, elRX: -0.20, hipX: -0.05, kneeX: 0.10, mode: 'breath' },
@@ -752,14 +845,15 @@ let life = new LifeCore(), GAME_DAY = 1, TIME_STEP = 0;
 let DIARY_LOGS = ['🌸 1年目 3月1日(春)：新しい朝が始まった。'];
 
 function createZeroRobotState() {
+  const phys = getBodyPhysiqueState();
   return {
     unitModel: 1,
     gen: 1,
     rigType: 'box',
     pos: { x: 2, y: 0, z: 2 },
     rotY: Math.PI,
-    sizeLevel: 'tiny',
-    bodyType: 'slim1',
+    sizeLevel: phys.sizeLevel,
+    bodyType: phys.bodyType,
     posture: 'stand',
     emotion: 'normal',
     bulbEmotion: null,
@@ -906,8 +1000,9 @@ function syncPostureForCurrentCell() {
   ROBOT.insideBuildingId = bIn ? bIn.id : null;
   if (bIn) return;
 
-  const sSpec = SIZE_SPECS.tiny;
-  const bSpec = BODY_SPECS.slim1;
+  const phys = getBodyPhysiqueState();
+  const sSpec = phys.sizeSpec;
+  const bSpec = phys.bodySpec;
   if (VW && typeof VW.getCeilingClearance === 'function') {
     const clear = VW.getCeilingClearance(ROBOT.pos.x, ROBOT.pos.y, ROBOT.pos.z, bSpec.reqWidth);
     if (ROBOT.posture === 'stand' && clear < sSpec.standH && clear >= sSpec.crawlH) {
@@ -947,8 +1042,9 @@ function applyLoadedWorldData(d) {
     ROBOT = Object.assign(createZeroRobotState(), d.robot);
     delete ROBOT.longTermMemory;
     ROBOT.rigType = (d.robot.rigType === 'stick') ? 'stick' : 'box';
-    ROBOT.sizeLevel = 'tiny';
-    ROBOT.bodyType = 'slim1';
+    const loadedPhys = getBodyPhysiqueState({ sizeLevel: d.robot.sizeLevel, bodyType: d.robot.bodyType });
+    ROBOT.sizeLevel = loadedPhys.sizeLevel;
+    ROBOT.bodyType = loadedPhys.bodyType;
     ROBOT.emotion = POSE_TABLE[d.robot.emotion] ? d.robot.emotion : 'normal';
     ROBOT.bulbEmotion = null;
     ROBOT.sleepTurnsLeft = Math.max(0, Math.floor(Number(d.robot.sleepTurnsLeft) || 0));
@@ -1960,10 +2056,11 @@ function openModal(id) {
     syncZoneFeatureToggleUI();
     syncRangeOverlayToggleUI();
     syncTransferAuditToggleUI();
+    const phys = getBodyPhysiqueState();
     const sizeSel = document.getElementById('setting-size-level');
-    if (sizeSel) { sizeSel.value = 'tiny'; sizeSel.disabled = true; }
+    if (sizeSel) { sizeSel.value = phys.sizeLevel; sizeSel.disabled = phys.locked; }
     const bodySel = document.getElementById('setting-body-type');
-    if (bodySel) { bodySel.value = 'slim1'; bodySel.disabled = true; }
+    if (bodySel) { bodySel.value = phys.bodyType; bodySel.disabled = phys.locked; }
     const groqInp = document.getElementById('setting-groq-key');
     if (groqInp) groqInp.value = safeStorage.getItem('api_groq') || '';
   }
@@ -2124,8 +2221,9 @@ function saveSettings() {
     safeStorage.setItem(TRANSFER_AUDIT_STORAGE_KEY, auditChk.checked ? '1' : '0');
     syncTransferAuditToggleUI();
   }
-  ROBOT.sizeLevel = 'tiny';
-  ROBOT.bodyType = 'slim1';
+  const phys = getBodyPhysiqueState();
+  ROBOT.sizeLevel = phys.sizeLevel;
+  ROBOT.bodyType = phys.bodyType;
   syncPostureForCurrentCell();
   safeStorage.setItem('api_groq', document.getElementById('setting-groq-key').value.trim());
 
