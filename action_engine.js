@@ -38,7 +38,8 @@
     FISHING_DAILY_ATTEMPT_LIMIT: 4,  // 外れ続け防止の1日試行上限（4回）
     FISHING_ROD_DURABILITY: 0,       // 0=土台テスト中は壊れず何度でも使用可
     AUTO_CRAFT_FISHING_ROD_ENABLED: false, // 釣り竿自動合成フラグ（false=既定OFFで自由craft/build優先・trueで旧自動合成復帰可）
-    STRUCTURE_DECAY_ENABLED: false,        // 将来用の建築劣化スイッチ（Step B時点ではfalse：勝手に壊れない）
+    STRUCTURE_DECAY_ENABLED: false,        // 建築劣化スイッチ（Step 4-1時点ではfalse、Step 4-2で修繕・リサイクル導線と同時にON）
+    TOOL_DURABILITY_ENABLED: false,        // 道具・移動装備の耐久消耗スイッチ（Step 4-1時点ではfalse、Step 4-2で修繕導線と同時にON）
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -354,6 +355,189 @@
     5: Object.freeze({ tier: 5, key: 'lv5', maxDurability: 100 })
   });
 
+  // Step 4-1：道具・移動装備の耐久5段階テーブル（5=新品 → 1=壊れかけ、0=破損）
+  const ITEM_DURABILITY_MAX = 5;
+  const ITEM_DURABILITY_TABLE = Object.freeze({
+    5: Object.freeze({ tier: 5, key: 'pristine', label: '新品' }),
+    4: Object.freeze({ tier: 4, key: 'good',     label: '良好' }),
+    3: Object.freeze({ tier: 3, key: 'worn',     label: 'やや傷み' }),
+    2: Object.freeze({ tier: 2, key: 'damaged',  label: '傷み目立つ' }),
+    1: Object.freeze({ tier: 1, key: 'critical', label: '壊れかけ' }),
+    0: Object.freeze({ tier: 0, key: 'broken',   label: '破損' })
+  });
+
+  // Step 4-1：建築の状態5段階テーブル（5=頑丈 → 1=崩れかけ、0=機能停止・要修繕）
+  const STRUCTURE_CONDITION_TABLE = Object.freeze({
+    5: Object.freeze({ tier: 5, key: 'sturdy',   label: '頑丈' }),
+    4: Object.freeze({ tier: 4, key: 'good',     label: '良好' }),
+    3: Object.freeze({ tier: 3, key: 'worn',     label: 'やや傷み' }),
+    2: Object.freeze({ tier: 2, key: 'damaged',  label: '傷み目立つ' }),
+    1: Object.freeze({ tier: 1, key: 'critical', label: '崩れかけ' }),
+    0: Object.freeze({ tier: 0, key: 'disabled', label: '機能停止' })
+  });
+
+  const RECYCLE_LEGACY_STRUCTURE_FALLBACK_MATS = Object.freeze(['branch', 'stone', 'fiber', 'large_leaf', 'wood']);
+
+  function getItemDurabilityState(itemOrSlot) {
+    const maxDurability = ITEM_DURABILITY_MAX;
+    if (!itemOrSlot || typeof itemOrSlot !== 'object') {
+      const entry = ITEM_DURABILITY_TABLE[maxDurability];
+      return {
+        durability: maxDurability,
+        maxDurability,
+        conditionTier: entry.tier,
+        key: entry.key,
+        label: entry.label,
+        isBroken: false
+      };
+    }
+    const rawDur = itemOrSlot.durability;
+    const durability = (rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
+      ? Math.max(0, Math.min(maxDurability, Math.floor(Number(rawDur))))
+      : maxDurability;
+    const entry = ITEM_DURABILITY_TABLE[durability] || ITEM_DURABILITY_TABLE[maxDurability];
+    return {
+      durability,
+      maxDurability,
+      conditionTier: entry.tier,
+      key: entry.key,
+      label: entry.label,
+      isBroken: durability <= 0
+    };
+  }
+
+  function getStructureConditionState(st) {
+    if (!st || typeof st !== 'object') {
+      const zero = STRUCTURE_CONDITION_TABLE[0];
+      return {
+        durability: 0,
+        maxDurability: 20,
+        conditionTier: 0,
+        key: zero.key,
+        label: zero.label,
+        isFunctional: false,
+        isDarkened: true
+      };
+    }
+    const isBuilding = (st.buildState === 'building');
+    const rawTier = Number(st.durabilityTier);
+    const durTier = (Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5) ? Math.floor(rawTier) : 1;
+    const rawMax = Number(st.maxDurability);
+    const maxDurability = (Number.isFinite(rawMax) && rawMax > 0)
+      ? Math.floor(rawMax)
+      : ((STRUCTURE_DURABILITY_TABLE[durTier] && STRUCTURE_DURABILITY_TABLE[durTier].maxDurability) || 20);
+    const rawDur = st.durability;
+    const durability = isBuilding
+      ? maxDurability
+      : ((rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
+        ? Math.max(0, Math.min(maxDurability, Math.floor(Number(rawDur))))
+        : maxDurability);
+    let conditionTier = 0;
+    if (durability > 0) {
+      const ratio = durability / maxDurability;
+      if (ratio > 0.8) conditionTier = 5;
+      else if (ratio > 0.6) conditionTier = 4;
+      else if (ratio > 0.4) conditionTier = 3;
+      else if (ratio > 0.2) conditionTier = 2;
+      else conditionTier = 1;
+    }
+    const entry = STRUCTURE_CONDITION_TABLE[conditionTier] || STRUCTURE_CONDITION_TABLE[0];
+    return {
+      durability,
+      maxDurability,
+      conditionTier,
+      key: entry.key,
+      label: entry.label,
+      isFunctional: !isBuilding && durability > 0,
+      isDarkened: !isBuilding && durability <= 0
+    };
+  }
+
+  function isStructureFunctional(st) {
+    if (!st || typeof st !== 'object') return false;
+    if (st.buildState !== 'built') return false;
+    return getStructureConditionState(st).isFunctional;
+  }
+
+  // Step 4-1：建築・クラフト道具／移動装備の半分リサイクル算出単一窓口（決定的・偏り抑制・旧セーブ互換）
+  function getRecycleYield(target, ratio = 0.5) {
+    const safeRatio = (ratio !== undefined && ratio !== null && ratio !== '' && Number.isFinite(Number(ratio)))
+      ? Math.max(0, Math.min(1, Number(ratio)))
+      : 0.5;
+    if (!target || typeof target !== 'object') {
+      return { totalInvested: 0, yieldCount: 0, ratio: safeRatio, materials: [], counts: {}, usedFallback: false };
+    }
+    const isStructure = Boolean(
+      target.structureType
+      || target.plannedType
+      || target.buildState
+      || Array.isArray(target.investedMaterials)
+    );
+    let sourceMats = [];
+    if (isStructure) {
+      const raw = (Array.isArray(target.investedMaterials) && target.investedMaterials.length > 0)
+        ? target.investedMaterials
+        : (Array.isArray(target.materials) ? target.materials : []);
+      sourceMats = raw.map(m => String(m || '').trim()).filter(m => Boolean(m && CRAFT_MATERIAL_PROPS[m]));
+    } else {
+      const raw = Array.isArray(target.materials) ? target.materials : [];
+      sourceMats = raw.map(m => String(m || '').trim()).filter(m => Boolean(m && (CRAFT_MATERIAL_PROPS[m] || CRAFT_FOOD_MATERIAL_PROPS[m])));
+    }
+
+    let usedFallback = false;
+    if (isStructure && sourceMats.length === 0 && target.buildState !== 'building') {
+      const rawTier = Number(target.durabilityTier);
+      const durTier = (Number.isFinite(rawTier) && rawTier >= 1 && rawTier <= 5) ? Math.floor(rawTier) : 1;
+      const fallbackTotal = Math.max(2, durTier * 2);
+      for (let i = 0; i < fallbackTotal; i++) {
+        sourceMats.push(RECYCLE_LEGACY_STRUCTURE_FALLBACK_MATS[i % RECYCLE_LEGACY_STRUCTURE_FALLBACK_MATS.length]);
+      }
+      usedFallback = true;
+    }
+
+    const totalInvested = sourceMats.length;
+    const yieldCount = Math.floor(totalInvested * safeRatio);
+    if (yieldCount <= 0) {
+      return { totalInvested, yieldCount: 0, ratio: safeRatio, materials: [], counts: {}, usedFallback };
+    }
+
+    const order = [];
+    const remMap = {};
+    for (let i = 0; i < sourceMats.length; i++) {
+      const mid = sourceMats[i];
+      if (!Object.prototype.hasOwnProperty.call(remMap, mid)) {
+        order.push(mid);
+        remMap[mid] = 0;
+      }
+      remMap[mid] += 1;
+    }
+
+    const picked = [];
+    const counts = {};
+    while (picked.length < yieldCount) {
+      let progressed = false;
+      for (let i = 0; i < order.length && picked.length < yieldCount; i++) {
+        const mid = order[i];
+        if (remMap[mid] > 0) {
+          remMap[mid] -= 1;
+          picked.push(mid);
+          counts[mid] = (counts[mid] || 0) + 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+
+    return {
+      totalInvested,
+      yieldCount: picked.length,
+      ratio: safeRatio,
+      materials: picked,
+      counts,
+      usedFallback
+    };
+  }
+
   // 視界距離の共通テーブル（カテゴリ別・XZ歩数基準）。
   // getRelativeSurroundings / findUnrecognizedVisibleTargets / describeVisibleDistantHint の3箇所で共通参照する
   const VISION_RANGE = Object.freeze({
@@ -473,6 +657,10 @@
       if (raw.design && typeof raw.design === 'object') out.design = Object.assign({}, raw.design);
       if (Number.isFinite(Number(raw.craftedDay))) out.craftedDay = Math.max(1, Math.floor(Number(raw.craftedDay)));
     }
+    const rawDur = raw.durability;
+    out.durability = (rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
+      ? Math.max(1, Math.min(ITEM_DURABILITY_MAX, Math.floor(Number(rawDur))))
+      : ITEM_DURABILITY_MAX;
     if (Number.isFinite(Number(raw.obtainedDay))) {
       out.obtainedDay = Math.max(1, Math.floor(Number(raw.obtainedDay)));
     }
@@ -840,6 +1028,10 @@
     const toolTags = Array.isArray(rawSlot.toolTags)
       ? Array.from(new Set(rawSlot.toolTags.map(t => String(t || '').trim()).filter(t => validTagSet.has(t))))
       : resolveCraftToolTags(materials, intent, shape);
+    const rawDur = rawSlot.durability;
+    const durability = (rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
+      ? Math.max(1, Math.min(ITEM_DURABILITY_MAX, Math.floor(Number(rawDur))))
+      : ITEM_DURABILITY_MAX;
     const out = {
       id,
       count: 1,
@@ -850,6 +1042,7 @@
       materials,
       toolTags,
       design: { shape, color },
+      durability,
       craftedDay
     };
     const rawEqSlot = (typeof rawSlot.equipSlot === 'string') ? rawSlot.equipSlot.trim().toLowerCase() : '';
@@ -2811,25 +3004,31 @@
       const firstToolUse = consumeFirstSuccessReaction('itemUse', fishRule.matchedToolId || 'fishing_rod');
       const firstFishRule = consumeFirstSuccessReaction('rule', 'sea_fishing');
       const firstJoy = firstToolUse || firstFishRule;
+      const wearRes = consumeCraftedToolDurability(fishRule.matchedToolId);
+      const wearNote = wearRes.note ? `（${wearRes.note}）` : '';
       saveState();
       return {
         ok: true,
         firstSuccessReaction: firstJoy,
         motionHint: firstJoy ? 'joy' : 'fishing',
+        toolWear: wearRes.consumed ? wearRes : null,
         importantMemo: `${rodName}を持って海辺で調べると魚が釣れることがある`,
         outcomeMemo: `成功：海辺で${fishLabel}を${catchQty}匹釣った`,
         actionLabel: `🎣 海辺で${fishLabel}を釣った！`,
-        physicalResult: `海辺で${rodName}を使って、${fishLabel}を${catchQty}匹釣った${dropNote}`
+        physicalResult: `海辺で${rodName}を使って、${fishLabel}を${catchQty}匹釣った${dropNote}${wearNote}`
       };
     }
 
+    const missWearRes = consumeCraftedToolDurability(fishRule.matchedToolId);
+    const missWearNote = missWearRes.note ? `（${missWearRes.note}）` : '';
     saveState();
     return {
       ok: true,
       firstSuccessReaction: false,
       motionHint: 'fishing',
+      toolWear: missWearRes.consumed ? missWearRes : null,
       actionLabel: '🎣 海辺で釣り糸を垂らしたが釣れなかった',
-      physicalResult: `海辺で${rodName}を垂らしてみたが、いまは魚がかからなかった`
+      physicalResult: `海辺で${rodName}を垂らしてみたが、いまは魚がかからなかった${missWearNote}`
     };
   }
 
@@ -2998,15 +3197,18 @@
           const firstToolUse = cutRule.matchedToolId ? consumeFirstSuccessReaction('itemUse', cutRule.matchedToolId) : false;
           const firstCutRule = consumeFirstSuccessReaction('rule', 'nature_tree_cut');
           const firstJoy = firstToolUse || firstCutRule;
+          const cutWearRes = consumeCraftedToolDurability(cutRule.matchedToolId);
+          const cutWearNote = cutWearRes.note ? `（${cutWearRes.note}）` : '';
           saveState();
           return {
             ok: true,
             firstSuccessReaction: firstJoy,
             motionHint: firstJoy ? 'joy' : 'interact',
+            toolWear: cutWearRes.consumed ? cutWearRes : null,
             importantMemo: `${toolName}を使って${cutLbl}から${itemShort}を切り出せる`,
             outcomeMemo: `成功：${cutLbl}から${itemLabel}を切り出した`,
             actionLabel: `🪵 ${cutLbl}から${itemLabel}を切り出した！`,
-            physicalResult: `${toolName}を使って${cutLbl}から${itemLabel}を${cutQty}個切り出した${dropNote}`
+            physicalResult: `${toolName}を使って${cutLbl}から${itemLabel}を${cutQty}個切り出した${dropNote}${cutWearNote}`
           };
         }
       }
@@ -3218,18 +3420,21 @@
       const firstToolUse = usedToolId ? consumeFirstSuccessReaction('itemUse', usedToolId) : false;
       const firstHarvestRule = consumeFirstSuccessReaction('rule', `nature_harvest:${chosenObj.typeId}`);
       const firstJoy = firstToolUse || firstHarvestRule;
+      const harvWearRes = usedToolId ? consumeCraftedToolDurability(usedToolId) : { consumed: false, note: '' };
+      const harvWearNote = harvWearRes.note ? `（${harvWearRes.note}）` : '';
       const craftInfo = tryAutoCraftFishingRod();
       saveState();
       return applyAutoCraftNoteToResult({
         ok: true,
         firstSuccessReaction: firstJoy,
         motionHint: firstJoy ? 'joy' : 'pickup',
+        toolWear: harvWearRes.consumed ? harvWearRes : null,
         importantMemo: usedToolName
           ? `${usedToolName}を持って${lbl}を調べると${itemShort}を採れる`
           : `${lbl}を調べると${itemShort}を収穫できる`,
         outcomeMemo: `成功：${lbl}から${itemLabel}を${harvestQty}個収穫した`,
         actionLabel: `${chosenObj.icon || '🍎'} ${lbl}から${itemLabel}を収穫した！${remNote}`,
-        physicalResult: `${toolNote}${lbl}から${itemLabel}を${harvestQty}個収穫した${remNote}${dropNote}`
+        physicalResult: `${toolNote}${lbl}から${itemLabel}を${harvestQty}個収穫した${remNote}${dropNote}${harvWearNote}`
       }, craftInfo);
     }
 
@@ -4040,7 +4245,7 @@
     if (belowBlk === B.STRUCTURE) {
       if (!isStepType) return false;
       const belowSt = (typeof VW.getStructureAt === 'function') ? VW.getStructureAt(ix, belowY, iz) : null;
-      if (!belowSt || belowSt.buildState !== 'built' || !belowSt.climbable) return false;
+      if (!isStructureFunctional(belowSt) || !belowSt.climbable) return false;
     }
     // 既存施設ON時は建物の入口正面1マスを塞がない
     if (isLegacyFacilitiesEnabled() && typeof VW.getActiveBuildings === 'function' && typeof VW.isAtBuildingEntrance === 'function') {
@@ -4334,6 +4539,144 @@
     };
   }
 
+  // Step 4-1：道具・移動装備の耐久消耗ヘルパー（TOOL_DURABILITY_ENABLED=false 時は不変・ネタバレゼロ事実ログ）
+  function buildItemWearFactNote(name, nextDurability) {
+    const safeName = String(name || '道具').trim() || '道具';
+    if (nextDurability <= 0) return `${safeName}が壊れてしまった`;
+    if (nextDurability === 1) return `${safeName}がいまにも壊れそうだ`;
+    if (nextDurability === 2) return `${safeName}の傷みが目立ってきた`;
+    if (nextDurability === 3) return `${safeName}が少し傷んだ`;
+    return '';
+  }
+
+  function consumeCraftedToolDurability(toolIdOrSlot, opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const enabled = Boolean(o.forceEnable || CONST.TOOL_DURABILITY_ENABLED);
+    if (!enabled) {
+      return { consumed: false, broken: false, durability: null, note: '' };
+    }
+    const amount = Number.isFinite(Number(o.amount)) ? Math.max(1, Math.floor(Number(o.amount))) : 1;
+    const bag = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    let idx = -1;
+    if (toolIdOrSlot && typeof toolIdOrSlot === 'object') {
+      idx = bag.indexOf(toolIdOrSlot);
+      if (idx < 0 && toolIdOrSlot.id) {
+        idx = bag.findIndex(s => s && s.isCrafted && s.craftKind !== 'food' && s.id === toolIdOrSlot.id);
+      }
+    } else {
+      const tid = String(toolIdOrSlot || '').trim();
+      if (tid) {
+        idx = bag.findIndex(s => s && s.isCrafted && s.craftKind !== 'food' && s.id === tid);
+      }
+    }
+    if (idx < 0) {
+      return { consumed: false, broken: false, durability: null, note: '' };
+    }
+    const slot = bag[idx];
+    const prevState = getItemDurabilityState(slot);
+    const nextDur = Math.max(0, prevState.durability - amount);
+    const itemName = String(slot.name || slot.id || '道具').trim();
+    const note = (nextDur < prevState.durability) ? buildItemWearFactNote(itemName, nextDur) : '';
+    if (nextDur <= 0) {
+      bag.splice(idx, 1);
+      if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+      return { consumed: true, broken: true, itemId: slot.id, itemName, prevDurability: prevState.durability, durability: 0, note };
+    }
+    slot.durability = nextDur;
+    if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    return { consumed: true, broken: false, itemId: slot.id, itemName, prevDurability: prevState.durability, durability: nextDur, note };
+  }
+
+  function consumeEquippedMobilityDurability(stepsMoved = 1, opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const enabled = Boolean(o.forceEnable || CONST.TOOL_DURABILITY_ENABLED);
+    if (!enabled) {
+      return { consumed: false, broken: false, durability: null, note: '' };
+    }
+    const steps = Number.isFinite(Number(stepsMoved)) ? Math.max(0, Math.floor(Number(stepsMoved))) : 0;
+    if (steps <= 0) {
+      return { consumed: false, broken: false, durability: null, note: '' };
+    }
+    const eq = ensureEquipmentState();
+    const mob = eq && eq.mobility;
+    if (!mob || typeof mob !== 'object') {
+      return { consumed: false, broken: false, durability: null, note: '' };
+    }
+    const amount = Number.isFinite(Number(o.amount)) ? Math.max(1, Math.floor(Number(o.amount))) : 1;
+    const prevState = getItemDurabilityState(mob);
+    const nextDur = Math.max(0, prevState.durability - amount);
+    const itemName = String(mob.name || mob.id || '移動装備').trim();
+    const note = (nextDur < prevState.durability) ? buildItemWearFactNote(itemName, nextDur) : '';
+    if (nextDur <= 0) {
+      eq.mobility = null;
+      if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+      return { consumed: true, broken: true, itemId: mob.id, itemName, prevDurability: prevState.durability, durability: 0, note };
+    }
+    mob.durability = nextDur;
+    return { consumed: true, broken: false, itemId: mob.id, itemName, prevDurability: prevState.durability, durability: nextDur, note };
+  }
+
+  // Step 4-1：日跨ぎ建築劣化処理（STRUCTURE_DECAY_ENABLED=false 時は不変・0で消滅させず機能停止）
+  function applyDailyStructureDecay(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const enabled = Boolean(o.forceDecay || CONST.STRUCTURE_DECAY_ENABLED);
+    if (!enabled) {
+      return { ran: false, decayedCount: 0, disabledCount: 0, decayNotes: [] };
+    }
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getStructures !== 'function' || typeof VW.updateStructure !== 'function') {
+      return { ran: false, decayedCount: 0, disabledCount: 0, decayNotes: [] };
+    }
+    const deltaDays = Number.isFinite(Number(o.deltaDays)) ? Math.max(1, Math.floor(Number(o.deltaDays))) : 1;
+    const weatherKey = (typeof o.weatherKey === 'string' && o.weatherKey.trim())
+      ? o.weatherKey.trim().toLowerCase()
+      : ((typeof window !== 'undefined' && typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny');
+    const dailyLoss = Number.isFinite(Number(o.dailyLoss))
+      ? Math.max(1, Math.floor(Number(o.dailyLoss)))
+      : (weatherKey === 'rain' ? 2 : 1);
+    const totalLoss = dailyLoss * deltaDays;
+
+    const list = VW.getStructures().slice();
+    let decayedCount = 0;
+    let disabledCount = 0;
+    const decayNotes = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const st = list[i];
+      if (!st || st.buildState !== 'built') continue;
+      const prevCond = getStructureConditionState(st);
+      if (prevCond.durability <= 0) continue;
+      const nextDur = Math.max(0, prevCond.durability - totalLoss);
+      if (nextDur === prevCond.durability) continue;
+      const updated = VW.updateStructure(st.id, { durability: nextDur });
+      if (!updated) continue;
+      decayedCount += 1;
+      const nextCond = getStructureConditionState(updated);
+      const lbl = (typeof VW.formatStructureLabel === 'function')
+        ? VW.formatStructureLabel(updated, true)
+        : `[${updated.code || 'S1'}]${updated.name || '建築物'}`;
+      if (nextCond.conditionTier === 0 && prevCond.conditionTier > 0) {
+        disabledCount += 1;
+        decayNotes.push(`${lbl}が傷んで使えなくなった`);
+      } else if (nextCond.conditionTier < prevCond.conditionTier) {
+        if (nextCond.conditionTier === 1) {
+          decayNotes.push(`${lbl}がいまにも崩れそうだ`);
+        } else if (nextCond.conditionTier === 2) {
+          decayNotes.push(`${lbl}の傷みが目立ってきた`);
+        } else if (nextCond.conditionTier === 3) {
+          decayNotes.push(weatherKey === 'rain' ? `${lbl}が雨風で少し傷んだ` : `${lbl}が少し傷んだ`);
+        }
+      }
+    }
+
+    return {
+      ran: true,
+      decayedCount,
+      disabledCount,
+      decayNotes
+    };
+  }
+
   function runDailyWorldUpdate(opts = null) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -4367,8 +4710,15 @@
       natureSynced = true;
     }
 
-    // 建築劣化（Step 4）・風化（Step 9）の予約差し込み口（Step 2 時点では STRUCTURE_DECAY_ENABLED=false のため実変更なし）
-    const decayRan = false;
+    // 建築劣化（Step 4-1 接続済み・STRUCTURE_DECAY_ENABLED=false の間は実変更なし）・風化（Step 9 予約）
+    const decayRes = applyDailyStructureDecay({
+      deltaDays,
+      weatherKey,
+      forceDecay: Boolean(o.forceDecay),
+      dailyLoss: o.dailyLoss
+    });
+    const decayRan = Boolean(decayRes && decayRes.ran);
+    const decayNotes = (decayRes && Array.isArray(decayRes.decayNotes)) ? decayRes.decayNotes : [];
     const weatheringRan = false;
 
     const hookCtx = {
@@ -4382,6 +4732,8 @@
       expiredNotes,
       natureSynced,
       decayRan,
+      decayRes,
+      decayNotes,
       weatheringRan
     };
     const hookResults = [];
@@ -4407,6 +4759,8 @@
       expiredNotes,
       natureSynced,
       decayRan,
+      decayRes,
+      decayNotes,
       weatheringRan,
       hookResults
     };
@@ -8367,9 +8721,9 @@
         visibleKeysSet.add(sKey);
         if (st.buildState === 'building') {
           reachable.push(`${relDir}:${lbl}`);
-        } else if (st.sleepTier >= 2) {
+        } else if (isStructureFunctional(st) && st.sleepTier >= 2) {
           reachable.push(`${relDir}:${lbl}(そばでsleep可)`);
-        } else if (st.climbable) {
+        } else if (isStructureFunctional(st) && st.climbable) {
           const climbNote = (!AE.state.carriedChest && !VW.isSolid(st.x, st.y + 1, st.z)) ? '(よじ登り可)' : '';
           reachable.push(`${relDir}:${lbl}${climbNote}`);
         } else {
@@ -8456,7 +8810,7 @@
         if (VW.isStructureBlock && VW.isStructureBlock(tx, pos.y, tz)) {
           const stObj = VW.getStructureAt ? VW.getStructureAt(tx, pos.y, tz) : null;
           const stLbl = stObj ? formatStructureDisplayLabel(stObj, true) : 'めじるし';
-          const climbTag = (stObj && stObj.buildState === 'built' && stObj.climbable && !AE.state.carriedChest && !VW.isSolid(tx, pos.y + 1, tz)) ? '(よじ登り可)' : '';
+          const climbTag = (isStructureFunctional(stObj) && stObj.climbable && !AE.state.carriedChest && !VW.isSolid(tx, pos.y + 1, tz)) ? '(よじ登り可)' : '';
           adjLabels.push(`${rel}:${stLbl}${climbTag}`);
           return;
         }
@@ -8897,7 +9251,7 @@
     if (VW.isStructureBlock && VW.isStructureBlock(nextX, curY, nextZ)) {
       const stObj = VW.getStructureAt ? VW.getStructureAt(nextX, curY, nextZ) : null;
       const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
-      if (!stObj || !stObj.climbable) {
+      if (!isStructureFunctional(stObj) || !stObj.climbable) {
         return { ok: false, reason: `目の前に${stLbl}があって進めなかった` };
       }
       if (carryingChest) {
@@ -8964,7 +9318,7 @@
     }
     if (openY > curY && VW.isStructureBlock && VW.isStructureBlock(nextX, openY - 1, nextZ)) {
       const stObj = VW.getStructureAt ? VW.getStructureAt(nextX, openY - 1, nextZ) : null;
-      if (!stObj || !stObj.climbable) {
+      if (!isStructureFunctional(stObj) || !stObj.climbable) {
         const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
         return { ok: false, reason: `目の前に${stLbl}があって登れなかった` };
       }
@@ -8995,7 +9349,7 @@
     }
     if (VW.isStructureBlock && VW.isStructureBlock(nextX, destY - 1, nextZ)) {
       const stObj = VW.getStructureAt ? VW.getStructureAt(nextX, destY - 1, nextZ) : null;
-      if (!stObj || !stObj.climbable) {
+      if (!isStructureFunctional(stObj) || !stObj.climbable) {
         const stLbl = stObj ? VW.formatStructureLabel(stObj, true) : 'めじるし';
         return { ok: false, reason: `${stLbl}の上には乗れなかった` };
       }
@@ -9080,7 +9434,7 @@
       if (VW.isNatureBlock && VW.isNatureBlock(tx, landY - 1, tz)) break;
       if (VW.isStructureBlock && VW.isStructureBlock(tx, landY - 1, tz)) {
         const stLand = VW.getStructureAt ? VW.getStructureAt(tx, landY - 1, tz) : null;
-        if (!stLand || !stLand.climbable) break;
+        if (!isStructureFunctional(stLand) || !stLand.climbable) break;
       }
       if (isNaturalSpringBlockAt(tx, landY - 1, tz)) break;
 
@@ -11809,7 +12163,7 @@
       const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
       for (let i = 0; i < adjStructs.length; i++) {
         const st = adjStructs[i];
-        if (!st || !Number.isFinite(Number(st.sleepTier)) || st.sleepTier < 2) continue;
+        if (!isStructureFunctional(st) || !Number.isFinite(Number(st.sleepTier)) || st.sleepTier < 2) continue;
         if (!nearbySleepStructure || st.sleepTier > nearbySleepStructure.sleepTier) {
           nearbySleepStructure = st;
         }
@@ -11859,7 +12213,7 @@
       for (let i = 0; i < adjStructs.length; i++) {
         const st = adjStructs[i];
         const stType = st ? (st.structureType || st.type) : '';
-        if (!st || st.buildState !== 'built') continue;
+        if (!isStructureFunctional(st)) continue;
         if (stType !== 'shelter' && stType !== 'hut') continue;
         const bestType = best ? (best.structureType || best.type) : '';
         if (!best || (stType === 'hut' && bestType !== 'hut')) {
@@ -11938,7 +12292,7 @@
       for (let i = 0; i < adjStructs.length; i++) {
         const st = adjStructs[i];
         const stType = st ? (st.structureType || st.type) : '';
-        if (!st || st.buildState !== 'built') continue;
+        if (!isStructureFunctional(st)) continue;
         if (stType !== 'shelter' && stType !== 'hut') continue;
         const bestType = best ? (best.structureType || best.type) : '';
         if (!best || (stType === 'hut' && bestType !== 'hut')) {
@@ -13579,10 +13933,18 @@
       const firstGemDig = (totalDigDamage <= 0 && totalGems > 0)
         ? consumeFirstSuccessReaction('rule', 'dig_gem')
         : false;
-      if (firstGemDig) saveState();
+      let digToolId = (digRule && digRule.matchedToolId) ? digRule.matchedToolId : '';
+      if (!digToolId && Array.isArray(AE.state && AE.state.bag)) {
+        const digSlot = AE.state.bag.find(s => s && s.isCrafted && s.craftKind !== 'food' && getItemToolTags(s).includes(TOOL_TAGS.DIG));
+        if (digSlot) digToolId = digSlot.id;
+      }
+      const digWearRes = (dugCount > 0 && digToolId) ? consumeCraftedToolDurability(digToolId) : { consumed: false, note: '' };
+      if (digWearRes.note) notes.push(digWearRes.note);
+      if (firstGemDig || digWearRes.consumed) saveState();
       return {
         ok: true, moved: digDropSub > 0, stepPath, fallDamage: totalDigDamage, fulfillmentGain: 0,
         firstSuccessReaction: firstGemDig,
+        toolWear: digWearRes.consumed ? digWearRes : null,
         motionHint: totalDigDamage > 0 ? 'struggle' : (firstGemDig ? 'joy' : 'dig'),
         actionLabel: `${totalGems > 0 ? '💎' : '✋'} ${modeLabel}を掘った`,
         physicalResult: `${modeLabel}を素手で掘った。${notes.join('、') || '少し削れた'}`
@@ -15393,6 +15755,19 @@
 
     const result = executeActionCore(cmd);
 
+    // Step 4-1：徒歩移動成功時の移動装備耐久消耗（TOOL_DURABILITY_ENABLED=false 時は不変）
+    if (normalizedAct === 'move' && result && result.ok && result.moved && !AE.state.inWater && AE.state.insideBuildingId !== 'balloon') {
+      const movedStepCount = Array.isArray(result.stepPath) && result.stepPath.length > 0 ? result.stepPath.length : 1;
+      const mobWear = consumeEquippedMobilityDurability(movedStepCount);
+      if (mobWear.consumed) {
+        result.equipmentWear = mobWear;
+        if (mobWear.note) {
+          const baseRes = String(result.physicalResult || '').trim();
+          result.physicalResult = baseRes ? `${baseRes}（${mobWear.note}）` : mobWear.note;
+        }
+      }
+    }
+
     const goalKeyAfter = normalizeGoalKey(AE.state.currentGoalTarget);
     if (!goalKeyAfter || !isConcreteGoalKey(goalKeyAfter)) {
       AE.state.goalFailStreak = 0;
@@ -16495,6 +16870,15 @@
   AE.BUILD_MAX_INVESTED_MATERIALS = BUILD_MAX_INVESTED_MATERIALS;
   AE.BUILD_ALLOWED_STYLES = BUILD_ALLOWED_STYLES;
   AE.STRUCTURE_DURABILITY_TABLE = STRUCTURE_DURABILITY_TABLE;
+  AE.ITEM_DURABILITY_TABLE = ITEM_DURABILITY_TABLE;
+  AE.STRUCTURE_CONDITION_TABLE = STRUCTURE_CONDITION_TABLE;
+  AE.getItemDurabilityState = getItemDurabilityState;
+  AE.getStructureConditionState = getStructureConditionState;
+  AE.isStructureFunctional = isStructureFunctional;
+  AE.getRecycleYield = getRecycleYield;
+  AE.consumeCraftedToolDurability = consumeCraftedToolDurability;
+  AE.consumeEquippedMobilityDurability = consumeEquippedMobilityDurability;
+  AE.applyDailyStructureDecay = applyDailyStructureDecay;
   AE.resolveBuildDurabilitySpec = resolveBuildDurabilitySpec;
   AE.canStartNewBuildNow = canStartNewBuildNow;
   AE.canUpgradeNearbyBuildNow = canUpgradeNearbyBuildNow;

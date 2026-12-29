@@ -540,6 +540,10 @@
       if (expiredNotes.length > 0) {
         expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
       }
+      const decayNotes = (dailyRes && Array.isArray(dailyRes.decayNotes)) ? dailyRes.decayNotes : [];
+      if (decayNotes.length > 0) {
+        decayNotes.forEach(note => DIARY_LOGS.push(`🏚️ ${note}`));
+      }
       if (!dailyRes && window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
         window.ActionEngine.syncAllNatureObjects();
       }

@@ -1452,6 +1452,12 @@ function cloneBagSlotForUI(entry) {
       }
     }
   }
+  if ((entry.isCrafted && out.craftKind !== 'food') || hasEqSlot) {
+    const rawDur = entry.durability;
+    out.durability = (rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
+      ? Math.max(1, Math.min(5, Math.floor(Number(rawDur))))
+      : 5;
+  }
   return out;
 }
 

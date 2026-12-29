@@ -295,7 +295,7 @@
 - **初期ゲージ**：体力 `100` / 水分 `100` / 空腹 `100` / 元気 `100` / 充実 `60`（ゲームオーバー復帰時も同じ値へ統一）。
 - **初期暦・季節・天気**：1年目 **3月1日（春）**・`TIME_STEP = 0`（朝）・0歳・**天気 `sunny`（晴れ）** スタート（2日目以降に日跨ぎ季節別抽選）。
 - **果実・魚の回復量**：`RECOVERY_TIER_TABLE` の **Tier 2 基準（0ターン・5ゲージ各+20回復・経験除く）**。
-- **釣り竿自動合成＆建築劣化**：`AUTO_CRAFT_FISHING_ROD_ENABLED = false`（自由クラフト・建築優先・コード温存）、`STRUCTURE_DECAY_ENABLED = false`（勝手に壊れない受け皿）。
+- **釣り竿自動合成＆道具耐久・建築劣化スイッチ（Step 4-1 土台完了）**：`AUTO_CRAFT_FISHING_ROD_ENABLED = false`（自由クラフト・建築優先・コード温存）。`STRUCTURE_DECAY_ENABLED = false`・`TOOL_DURABILITY_ENABLED = false`（5段階の器 `ITEM_DURABILITY_TABLE` / `STRUCTURE_CONDITION_TABLE`・`getItemDurabilityState` / `getStructureConditionState`〔`isFunctional` / `isDarkened`〕・`getRecycleYield`〔総投入数半分・決定的算出〕・日跨ぎ劣化接続・機能停止ガード・全経路メタ保持まで接続済み。Step 4-2 で修繕＆分解リサイクル導線と同時にON化予定）。
 - **記憶モード（PR #41）**：既定は `rolling`（回転式）。設定画面 `#setting-memory-mode`（`ai_memory_mode_v1`）から次ターン即切替で `long_term`（完全白紙メモ・最大5行×各45文字）へ変更可能。
 - **能力値の器＆表ゲージUI（PR #42・#44・#48）**：4項目（`forage`・`stamina`・`craft`・`recovery`）すべて物理接続済み。裏ゲージ自動蓄積（有効行動成功時 `+1`・上限100・プレイヤー非表示＆AI完全非露出）が稼働中。表ゲージ（`wish`）は既定 `0`、中央下「＋」扇メニュー3つ目の `🌟 願い` モーダル（`#modal-wish`）から合計上限 `100`・`5` 刻みでいつでも配分・0リセット可能。
 - **実ダメージ計算**：`DAMAGE_ENABLED = true`（2段以上落下・頭上/足元掘削・ゲージ0時の限界消耗ダメージが有効。事実ログと赤フラッシュに連動）。
@@ -390,7 +390,7 @@
 | **Step 1（済）** | Phase 1 土台 | 環境の基本（温度 1〜5・風 1〜5 の枠＋単一窓口 `getEnvironmentState(opts)` 作成、現行「夜の冷え」と「快適」を統合稼働・風1固定・`windDir: null`予約） |
 | **Step 2（済）** | Phase 1 土台 | 1日ごとの変化（日跨ぎワールド更新フック `runDailyWorldUpdate(opts)` の一本化・植物育成 1〜5 の枠 `PLANT_GROWTH_STAGE_TABLE`/`getPlantGrowthState`・劣化/風化の差し込み口） |
 | **Step 3（済）** | Phase 1 土台 | 装備と移動（Step 3-1 完了：装備スロット `AE.state.equipment`・`interact`＆単一API着脱・移動 5段階 `5/10/15/20/25`歩の器と `getMoveLimits()` 連動／Step 3-2 完了：`craft` からの移動装備入手〔非食料2〜3個＋`cord`必須＋移動/履物ねらいで Tier 2/3 生成・全経路メタ保持・`👟`表示・3色監査整合〕） |
-| **Step 4** | Phase 1 土台 | 道具の耐久・建築の劣化と修繕（耐久/傷み 1〜5・事実ログ・修繕導線） |
+| **Step 4（4-1済 / 4-2未着手）** | Phase 1 土台 | 道具の耐久・建築の劣化と修繕（Step 4-1 完了：5段階の器 `ITEM_DURABILITY_TABLE`/`STRUCTURE_CONDITION_TABLE`・`isFunctional`/`isDarkened`・劣化/消耗フック・機能停止ガード・半分リサイクル土台 `getRecycleYield`・日跨ぎ事実ログ・スイッチOFF／Step 4-2 未着手：修繕＆分解リサイクル導線・機能停止暗転・稼働ON） |
 | **Step 5** | Phase 1 土台 | 食料と基本消費の収支確定（`-1` 維持か `-2` 本番化かの最終決定） |
 | **Step 6** | Phase 1 土台 | 温存中の旧機能の仕分け（`LEGACY_FACILITIES_ENABLED`・スコア・体格固定の採否） |
 | **Step 7** | Phase 2 拡張 | 空・太陽の見た目進化と方位（表現 1〜5：顔つき太陽 → リアル空＋現実時刻・コンパス統一、`world.js` 旧25T境界回収込み） |
