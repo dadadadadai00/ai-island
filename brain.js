@@ -1910,6 +1910,81 @@ window.onMemoryModeChange = function(mode) {
   }
 };
 
+// ============================================================================
+// Step 10-A1：操作モード（'ai' / 'human'）単一窓口＆独立保存キー
+// ・島セーブ本体（WORLD_SAVE_KEY）やタイムマシンとは完全独立
+// ・切替時は進行中のAI通信・1.4秒思考待ち・自動ループを必ず安全中断する
+// ============================================================================
+const CONTROL_MODE_STORAGE_KEY = window.CONTROL_MODE_STORAGE_KEY = 'ai_control_mode_v1';
+const CONTROL_MODE_LABELS = Object.freeze({
+  ai:    '🤖 AI自律モード（通信で思考）',
+  human: '👤 人間操作モード（自分で操作）'
+});
+
+function normalizeControlMode(mode) {
+  return String(mode || '').trim().toLowerCase() === 'human' ? 'human' : 'ai';
+}
+window.normalizeControlMode = normalizeControlMode;
+
+function getControlMode() {
+  try {
+    const saved = safeStorage.getItem(CONTROL_MODE_STORAGE_KEY);
+    return normalizeControlMode(saved);
+  } catch (e) {
+    return 'ai';
+  }
+}
+window.getControlMode = getControlMode;
+
+function isHumanControlMode() {
+  return getControlMode() === 'human';
+}
+window.isHumanControlMode = isHumanControlMode;
+
+function syncControlModeSelectUI() {
+  const sel = (typeof document !== 'undefined' && document) ? document.getElementById('setting-control-mode') : null;
+  if (sel) sel.value = getControlMode();
+}
+window.syncControlModeSelectUI = syncControlModeSelectUI;
+
+function setControlMode(mode, opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const prev = getControlMode();
+  const next = normalizeControlMode(mode);
+  try {
+    safeStorage.setItem(CONTROL_MODE_STORAGE_KEY, next);
+  } catch (e) {}
+
+  if (!o.skipInterrupt) {
+    if (window.AICommCore && typeof window.AICommCore.cancelPendingTurnStages === 'function') {
+      window.AICommCore.cancelPendingTurnStages('操作モード切替');
+    }
+    if (window.AI_SYS && window.AI_SYS.ui && typeof window.AI_SYS.ui.stopAutoPlay === 'function') {
+      window.AI_SYS.ui.stopAutoPlay('操作モード切替');
+    }
+  }
+
+  syncControlModeSelectUI();
+  if (typeof window.syncHumanControlModeUI === 'function') {
+    window.syncHumanControlModeUI(next);
+  }
+  if (typeof window.syncDebugManualPadPosition === 'function') {
+    window.syncDebugManualPadPosition();
+  }
+  if (typeof window.syncRobotBagUI === 'function') {
+    window.syncRobotBagUI();
+  }
+  if (o.toast && prev !== next && typeof showToast === 'function') {
+    showToast(next === 'human' ? '👤 人間操作モードに切り替えました' : '🤖 AI自律モードに切り替えました');
+  }
+  return next;
+}
+window.setControlMode = setControlMode;
+
+window.onControlModeChange = function(mode) {
+  setControlMode(mode, { toast: true });
+};
+
 window.isResidentsVisible = function() { return false; };
 
 function getGaugeStatusInfo(val) {
@@ -3082,6 +3157,138 @@ function getBagSlotCapacity() {
   return 10;
 }
 
+let selectedHumanBagSlotIdx = -1;
+
+function canHumanEatBagItem(entry) {
+  if (!entry || !entry.id) return false;
+  if (entry.craftKind === 'food') return true;
+  if (window.ActionEngine && typeof window.ActionEngine.isFullGaugeFoodItem === 'function') {
+    if (window.ActionEngine.isFullGaugeFoodItem(entry)) return true;
+  }
+  return ['apple', 'coconut', 'fish', 'onigiri'].includes(entry.id);
+}
+
+function canHumanThrowBagItem(entry) {
+  if (!entry || !entry.id) return false;
+  if (entry.id === 'fishing_rod') return false;
+  if (entry.crafted || entry.craftKind === 'tool' || entry.craftKind === 'food' || entry.equipSlot) return false;
+  return true;
+}
+
+function canHumanDeconstructBagItem(entry) {
+  if (!entry || !entry.id) return false;
+  return Boolean(entry.crafted || entry.craftKind === 'tool' || entry.equipSlot);
+}
+
+function triggerHumanBagDecision(decision) {
+  const core = window.AICommCore;
+  if (!core || typeof core.executeTurnDecision !== 'function') return;
+  if (typeof closeModal === 'function') closeModal('modal-bag');
+  const resolvedDir = (typeof window.resolveHumanAutoDir === 'function' && (!decision.dir || decision.dir === 'auto'))
+    ? window.resolveHumanAutoDir(decision.action, decision.target)
+    : (decision.dir || 'なし');
+  core.executeTurnDecision(Object.assign({}, decision, { dir: resolvedDir }), {
+    source: 'human',
+    skipThoughtPause: true
+  });
+}
+
+function renderHumanBagActionSheet(slots, animActive) {
+  const box = (typeof document !== 'undefined' && document) ? document.getElementById('bag-human-actions') : null;
+  if (!box) return;
+  const humanOn = (typeof isHumanControlMode === 'function') ? isHumanControlMode() : false;
+  if (!humanOn || animActive) {
+    selectedHumanBagSlotIdx = -1;
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+
+  const AE = window.ActionEngine;
+  const eqState = (AE && typeof AE.getEquipmentState === 'function') ? AE.getEquipmentState() : null;
+  const equippedEntries = [];
+  if (eqState && typeof eqState === 'object') {
+    ['mobility', 'wear', 'tool'].forEach(slotKey => {
+      const eq = eqState[slotKey];
+      if (eq && eq.id) {
+        const info = resolveBagSlotDisplayInfo(eq);
+        equippedEntries.push({ slotKey, item: eq, label: info.label, icon: info.icon });
+      }
+    });
+  }
+
+  if (selectedHumanBagSlotIdx >= slots.length) selectedHumanBagSlotIdx = -1;
+  const entry = (selectedHumanBagSlotIdx >= 0 && slots[selectedHumanBagSlotIdx]) ? slots[selectedHumanBagSlotIdx] : null;
+  const isSleeping = Boolean(AE && AE.state && AE.state.sleepTurnsLeft > 0);
+  const isBusy = Boolean(window.AICommCore && typeof window.AICommCore.isTurnBusy === 'function' && window.AICommCore.isTurnBusy());
+  const locked = isSleeping || isBusy;
+
+  box.style.display = 'flex';
+  box.innerHTML = '';
+
+  if (equippedEntries.length > 0) {
+    const eqRow = document.createElement('div');
+    eqRow.className = 'bag-human-eq-row';
+    equippedEntries.forEach(eq => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bag-human-act-btn eq';
+      btn.disabled = locked;
+      btn.textContent = `${eq.icon} ${eq.label}を外す`;
+      btn.onclick = () => triggerHumanBagDecision({ action: 'interact', dir: 'なし', n: 1, target: eq.label });
+      eqRow.appendChild(btn);
+    });
+    box.appendChild(eqRow);
+  }
+
+  if (!entry) {
+    const hint = document.createElement('div');
+    hint.className = 'bag-human-hint';
+    hint.textContent = isSleeping
+      ? '💤 睡眠中は持ち物を使えません（起きたら使えます）'
+      : '👆 持ち物をタップすると、使う・置く・装備などのボタンが出ます';
+    box.appendChild(hint);
+    return;
+  }
+
+  const info = resolveBagSlotDisplayInfo(entry);
+  const title = document.createElement('div');
+  title.className = 'bag-human-selected-title';
+  title.textContent = `${info.icon} ${info.label}（×${entry.count}）`;
+  box.appendChild(title);
+
+  const btnRow = document.createElement('div');
+  btnRow.className = 'bag-human-btn-row';
+  const addBtn = (text, cls, decision) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `bag-human-act-btn ${cls}`;
+    b.disabled = locked;
+    b.textContent = text;
+    b.onclick = () => triggerHumanBagDecision(decision);
+    btnRow.appendChild(b);
+  };
+
+  if (canHumanEatBagItem(entry)) {
+    addBtn('🍎 食べる', 'primary', { action: 'eat', dir: 'なし', n: 1, target: info.label });
+  }
+  if (entry.id === 'water_bottle') {
+    addBtn('💧 飲む', 'primary', { action: 'drink', dir: 'なし', n: 1, target: info.label });
+  }
+  if (entry.equipSlot === 'mobility' || entry.equipSlot === 'wear') {
+    const eqIcon = entry.equipSlot === 'wear' ? '🧥' : '👟';
+    addBtn(`${eqIcon} 身につける`, 'eq', { action: 'interact', dir: 'なし', n: 1, target: info.label });
+  }
+  addBtn('📦 置く', 'sub', { action: 'place', dir: 'auto', n: 1, target: info.label });
+  if (canHumanThrowBagItem(entry)) {
+    addBtn('🎯 投げる', 'sub', { action: 'throw', dir: 'auto', n: 1, target: info.label });
+  }
+  if (canHumanDeconstructBagItem(entry)) {
+    addBtn('🔧 分解', 'danger', { action: 'interact', dir: 'なし', n: 1, target: `${info.label}を分解` });
+  }
+  box.appendChild(btnRow);
+}
+
 function renderBagGridInto(gridEl, audit = null, animOpt = null) {
   if (!gridEl) return;
   const slots = (animOpt && Array.isArray(animOpt.slotsOverride))
@@ -3090,6 +3297,7 @@ function renderBagGridInto(gridEl, audit = null, animOpt = null) {
   const deltaMap = (animOpt && animOpt.deltaMap && typeof animOpt.deltaMap === 'object')
     ? animOpt.deltaMap
     : null;
+  const interactiveHuman = Boolean(animOpt && animOpt.interactiveHuman);
   const cap = getBagSlotCapacity();
   const totalSlots = Math.max(10, Math.min(25, Math.max(cap, slots.length)));
   const badgedDeltaIds = Object.create(null);
@@ -3100,7 +3308,8 @@ function renderBagGridInto(gridEl, audit = null, animOpt = null) {
     const entry = slots[i];
     const info = entry ? resolveBagSlotDisplayInfo(entry) : null;
     const gainDelta = (entry && deltaMap && Number(deltaMap[entry.id]) > 0) ? Math.floor(Number(deltaMap[entry.id])) : 0;
-    slotEl.className = 'bag-slot' + (entry ? ' filled' : '') + (gainDelta > 0 ? ' flash-active' : '');
+    const isSel = Boolean(interactiveHuman && entry && i === selectedHumanBagSlotIdx);
+    slotEl.className = 'bag-slot' + (entry ? ' filled' : '') + (gainDelta > 0 ? ' flash-active' : '') + (isSel ? ' human-selected' : '');
     if (i >= cap && !entry) slotEl.style.opacity = '0.38';
     if (entry && info) {
       slotEl.innerHTML = `<span>${info.icon}</span><span class="slot-qty">${entry.count}</span>`;
@@ -3108,6 +3317,13 @@ function renderBagGridInto(gridEl, audit = null, animOpt = null) {
       if (info.accentColor) {
         slotEl.style.borderColor = info.accentColor;
         slotEl.style.boxShadow = `inset 0 -3px 0 ${info.accentColor}`;
+      }
+      if (interactiveHuman) {
+        slotEl.style.cursor = 'pointer';
+        slotEl.onclick = () => {
+          selectedHumanBagSlotIdx = (selectedHumanBagSlotIdx === i) ? -1 : i;
+          renderRobotBagModal();
+        };
       }
       if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'bag');
       if (gainDelta > 0 && !badgedDeltaIds[entry.id]) {
@@ -3142,11 +3358,15 @@ function renderRobotBagModal() {
       noteEl.innerText = '';
     }
   }
+  const interactiveHuman = Boolean(!animActive && typeof isHumanControlMode === 'function' && isHumanControlMode());
   renderBagGridInto(
     document.getElementById('bag-modal-grid'),
     animActive ? null : audit,
-    animActive ? { slotsOverride: slots, deltaMap: bagAcquireAnimState.deltaMap } : null
+    animActive
+      ? { slotsOverride: slots, deltaMap: bagAcquireAnimState.deltaMap }
+      : { interactiveHuman }
   );
+  renderHumanBagActionSheet(slots, animActive);
 }
 
 function formatShortExchangeLabel(name) {

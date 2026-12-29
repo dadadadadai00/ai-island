@@ -329,6 +329,10 @@
   - `brain.js` に日跨ぎ抽選 `rollDailyHazard()`（開始1〜5日目序盤保護不発・6日目以降抽選・同日冪等・収束後クールダウン3〜5日・`impactApplied`/`aftermathApplied` 多重発火防止フラグ）と設定トグル窓口 `toggleHazardEnabled`（OFF切替時は発生中災害も即解除）を実装し、`runDailyWorldUpdate` と `advanceTurnClock` へ接続。
   - `action_engine.js` で3災害の規模 1〜5 実影響（地震：建築耐久一撃全壊防止負荷＋規模4〜5保護外 `LOOSE_SOIL` 崩れ／津波：海際低地のみ対象・高台と島中央安全・収束時に流木/石1〜2個恵み／噴火：発生中のみ最低視界保証つき視界低下＋規模4〜5石1個ドロップ）を稼働。毎ターン負荷は Step 8-1 環境と合算上限（元気最大 `-2`・睡眠最低 `+1` 保証）・体力15安全フロア・`getHazardShelterContext`（完成済み `shelter`/`hut`・室内・`wear` 装備＆`recordEquippedWearUse` 連動）を徹底。
   - `index.html` 設定モーダル「🤖 キャラ・体格」タブに `#setting-hazard-enabled-toggle`（`ai_hazard_enabled_v1` 連動）、`world.js` 手動テストパッドに4列災害検証ボタン（`🪨地震`/`🌊津波`/`🌋噴火`/`✨解除`）および軽量3D演出（カメラ一時微小ゆれ・海面引き潮/高波・起動時1回生成の降灰72粒 `ashParticles`）を接続。
+- **人間操作モード・土台＆スマホ片手基本操作（Step 10-A1 完了・PR #75）**：
+  - `brain.js` に独立保存キー `ai_control_mode_v1`（`'ai'`/`'human'`・既定 `'ai'`・不正値 `'ai'` フォールバック・`WORLD_SAVE_KEY` とタイムマシン非干渉）と単一窓口（`getControlMode`/`setControlMode`/`isHumanControlMode`）を整備。モード切替時は `cancelPendingTurnStages`＋`stopAutoPlay` で進行中のAI通信・1.4秒思考待ちを即中断・盤面無汚染・ロック非固着で切り替え。
+  - `ai_core.js` の共通入口 `executeTurnDecision(decision, opts)` へ睡眠自動スキップ（`tryRunSleepAutoTurnLocked`）と `gameOverTimerId` 復帰待ちロック、人間操作UIボタンロック通知、空 `thought` 時の `physicalResult` 表示＆人間向け睡眠案内文を統合（通信OFF・APIキー未設定でも時計・6ゲージ・裏能力・記憶・タイムマシン・セーブを正式確定）。
+  - `index.html`・`ai_monitor_ui.js`・`brain.js`・`world.js` に設定モーダル＆下部バー右端ワンタップ切替、スマホ片手操作パネル（相対8方向＋`walkMaxStep` 連動歩数チップ＋状況連動ボタン＆方向自動補完＋睡眠専用バー `[1ターン進める]`/`[起きるまで自動]`）、既存 `#modal-bag` の人間モード専用アイテム行動シート（食べる／飲む／装備着脱／置く／投げる／分解）、および `#fan-menu-wrapper`・`#debug-manual-pad` 位置干渉回避を接続（`action_engine.js`・`ai_input.js` 無変更、ネタバレゼロ＆3色監査 🔴0・🟡0 維持）。
 
 #### 🧪 テスト用仮設定・一時ロック中の機能
 - **固定アイテム耐久とクラフト耐久の線引き（`getItemDurabilityPolicy`）**：`FISHING_ROD_DURABILITY: 0` を含む固定アイテム（既製品）は壊れず無限使用可、クラフト道具・装備は耐久 `5` で消耗＆修繕可能として単一窓口で明文化。
@@ -423,7 +427,7 @@
 | **Step 7（済・PR #69〜#70）** | Phase 2 拡張 | 空・太陽の見た目進化と方位（Step 7-1 完了：島の北単一窓口 `ISLAND_CARDINAL_AXES`/`getIslandNorthVector`〔北=`-Z`〕・見た目専用5段階の器 `SKY_VISUAL_TIER_TABLE`・独立キー `ai_sky_visual_tier_v1`・`getSkyVisualState(opts)`・Tier 1 顔つき太陽/月＆Tier 2 24時間軌道軽量3D描画／Step 7-2 完了：Tier 3 朝夕グラデ空＆太陽グロー・Tier 4 季節太陽高度差＆主要星座ライン〔北極星=`-Z`〕・Tier 5 将来枠→Tier 4安全フォールバック・独立トグル2種 `ai_compass_ring_enabled_v1`〔海の外周3Dコンパスリング〕＆`ai_clock_display_enabled_v1`〔上部時刻併記〕） |
 | **Step 8（済・PR #71〜#72）** | Phase 2 拡張 | 四季・温度・風・植物の中身追加（Step 8-1 完了：温度 1〜5・風 1〜5＆`windDir` 8方位契約・`wear` 装備汎用化・耐久ポリシー整理・軽量3D風表現・ネタバレゼロ体感描写／Step 8-2 完了：植物育成 1〜5 と既存果樹の単一窓口一本化 `syncPlantGrowthForDay`・雨加速・冪等性・`growthStage` 永続化＆旧セーブ補完・軽量3D連動） |
 | **Step 9（済・PR #73〜#74＝Phase 2 完了）** | Phase 2 拡張完了 | 災害・風化イベント（Step 9-1 完了：自然災害 `activeHazard`〔地震/津波/噴火・規模1〜5〕と日跨ぎ風化 `lastWeathering`〔規模1〜5〕の分離契約・独立キー `ai_hazard_enabled_v1`・保護領域ガード・風化実稼働＆同日冪等・体力15安全フロア＆軽減窓口・セーブ/タイムマシン/1手戻り/24T境界・ネタバレゼロ描写 ／ Step 9-2 完了：日跨ぎ抽選〔1〜5日目序盤保護・クールダウン3〜5日・`impactApplied`/`aftermathApplied` 多重発火防止〕・地震/津波/噴火の規模1〜5実稼働＆安全キャップ＆恵み・軽量3D演出〔カメラゆれ・引き潮/高波・降灰72粒〕・設定トグルUI＆手動検証ボタン） |
-| **Step 10（後ろ送り予約）** | Phase 3 仕上げ | 人間だけ操作モード → タイトル画面組み込み（UI・BGM・入口統合）、**日記帳への図鑑ページ統合**、**`🔍` 虫めがね詳細ウィンドウ（大きなプレビュー＋小学生向け短文＋単一窓口数値自動反映）** |
+| **Step 10（進行中：10-A1 済・PR #75）** | Phase 3 仕上げ | **Step 10-A1 完了（PR #75）**：人間操作モード土台（`ai_control_mode_v1`・切替時安全中断・`executeTurnDecision` 睡眠自動スキップ＆`gameOverTimerId` ロック統合・スマホ片手基本操作＆方向自動補完・持ち物行動シート・睡眠進行バー・デバッグパッド干渉回避） → 次回 **Step 10-A2**：工作・建築UI＋3Dタップ補助 → タイトル画面組み込み（UI・BGM・入口統合）、**日記帳への図鑑ページ統合**、**`🔍` 虫めがね詳細ウィンドウ（大きなプレビュー＋小学生向け短文＋単一窓口数値自動反映）** |
 
 ### 5-3. 各ステップの進め方
 - 1ステップ＝1〜2 PR に刻み、**「① 対象項目の 1〜5 定義と今回動かす範囲を決定 → ② 事前調査＆最小差分確認 → ③ 実装・自動検証・3色監査・PR作成 → ④ マージ」** の順で進める。
