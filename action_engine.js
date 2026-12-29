@@ -3840,6 +3840,185 @@
     return { expiredMap, expiredNotes };
   }
 
+  // 植物育成5段階テーブル（Step 2 土台：1=種・芽は将来の植樹用予約枠、2〜5は既存自然物からセーブ非変更で算出）
+  const PLANT_GROWTH_STAGE_TABLE = Object.freeze({
+    1: Object.freeze({ stage: 1, key: 'sprout',  label: '種・芽', active: false }),
+    2: Object.freeze({ stage: 2, key: 'leaf',    label: '若葉',   active: true }),
+    3: Object.freeze({ stage: 3, key: 'growing', label: '成長',   active: true }),
+    4: Object.freeze({ stage: 4, key: 'bearing', label: '実り',   active: true }),
+    5: Object.freeze({ stage: 5, key: 'ripe',    label: '完熟',   active: true })
+  });
+  const PLANT_NATURE_TYPE_IDS = Object.freeze([
+    'apple_tree', 'palm_tree', 'sakura_tree', 'cedar_tree', 'wildflower_patch'
+  ]);
+
+  function getPlantGrowthState(obj, opts = null) {
+    if (!obj || typeof obj !== 'object') return null;
+    const typeId = String(obj.typeId || '').trim().toLowerCase();
+    const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+
+    // 将来拡張（Step 8）：オブジェクト側に明示 growthStage (1〜5) があれば優先参照
+    if (hasNum(obj.growthStage)) {
+      const explicitStage = Math.max(1, Math.min(5, Math.floor(Number(obj.growthStage))));
+      const info = PLANT_GROWTH_STAGE_TABLE[explicitStage] || PLANT_GROWTH_STAGE_TABLE[3];
+      return {
+        stage: info.stage,
+        key: info.key,
+        label: info.label,
+        active: info.active,
+        typeId,
+        isExplicit: true
+      };
+    }
+
+    if (!PLANT_NATURE_TYPE_IDS.includes(typeId)) return null;
+
+    const o = (opts && typeof opts === 'object') ? opts : null;
+    const calNow = getCurrentCalendarSafe();
+    const today = hasNum(o && o.day) ? Math.max(1, Math.floor(Number(o.day))) : calNow.day;
+    let month = calNow.month;
+    if (hasNum(o && o.month)) {
+      month = Math.max(1, Math.min(12, Math.floor(Number(o.month))));
+    } else if (hasNum(o && o.day) && typeof getCalendarInfo === 'function') {
+      const c = getCalendarInfo(today, 0);
+      if (c && Number.isFinite(c.month)) month = c.month;
+    }
+
+    const VW = window.VoxelWorld;
+    const spec = (VW && typeof VW.getNatureSpec === 'function') ? VW.getNatureSpec(obj) : null;
+    let stage = 3;
+    if (spec && spec.harvest) {
+      const harv = spec.harvest;
+      const stock = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
+      const boostMonths = Array.isArray(harv.boostMonths) ? harv.boostMonths : [];
+      const inBoost = boostMonths.includes(month);
+      const normalQty = Math.max(1, Math.floor(Number(harv.normalQty) || 1));
+      const boostQty = Math.max(normalQty, Math.floor(Number(harv.boostQty) || normalQty));
+      const maxStock = inBoost ? boostQty : normalQty;
+      if (stock > 0) {
+        stage = (stock >= maxStock) ? 5 : 4;
+      } else {
+        const interval = Math.max(1, Math.floor(Number(harv.normalIntervalDays) || 5));
+        const refDay = Math.max(Number(obj.lastRestockDay) || 1, Number(obj.lastHarvestDay) || 0);
+        const elapsed = Math.max(0, today - refDay);
+        const ratio = elapsed / interval;
+        stage = (ratio >= 0.5) ? 3 : 2;
+      }
+    } else if (typeId === 'sakura_tree') {
+      stage = (month >= 3 && month <= 5) ? 5 : 3;
+    } else if (typeId === 'wildflower_patch') {
+      stage = (month >= 3 && month <= 11) ? 4 : 2;
+    } else if (typeId === 'cedar_tree') {
+      stage = 3;
+    }
+
+    const info = PLANT_GROWTH_STAGE_TABLE[stage] || PLANT_GROWTH_STAGE_TABLE[3];
+    return {
+      stage: info.stage,
+      key: info.key,
+      label: info.label,
+      active: info.active,
+      typeId,
+      isExplicit: false
+    };
+  }
+
+  // 日跨ぎワールド更新フックの単一窓口（Step 2：将来の建築劣化 Step 4・植物育成 Step 8・風化 Step 9 の差し込み口）
+  const dailyWorldUpdateHooks = [];
+
+  function registerDailyWorldUpdateHook(fn, name = '') {
+    if (typeof fn !== 'function') return null;
+    const existing = dailyWorldUpdateHooks.find(h => h && h.fn === fn);
+    if (!existing) {
+      dailyWorldUpdateHooks.push({
+        name: String(name || fn.name || `daily_hook_${dailyWorldUpdateHooks.length + 1}`),
+        fn
+      });
+    }
+    return function unregisterDailyWorldUpdateHook() {
+      const idx = dailyWorldUpdateHooks.findIndex(h => h && h.fn === fn);
+      if (idx >= 0) dailyWorldUpdateHooks.splice(idx, 1);
+    };
+  }
+
+  function runDailyWorldUpdate(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const day = hasNum(o.day) ? Math.max(1, Math.floor(Number(o.day))) : getCurrentGameDaySafe();
+    const deltaDays = hasNum(o.deltaDays) ? Math.max(1, Math.floor(Number(o.deltaDays))) : 1;
+    const prevDay = hasNum(o.prevDay) ? Math.max(1, Math.floor(Number(o.prevDay))) : Math.max(1, day - deltaDays);
+    const source = (typeof o.source === 'string' && o.source.trim()) ? o.source.trim() : 'turn';
+    const skipWeatherRoll = Boolean(o.skipWeatherRoll);
+    const skipExpCommit = Boolean(o.skipExpCommit);
+    const skipNatureSync = Boolean(o.skipNatureSync);
+
+    if (!skipWeatherRoll && typeof window !== 'undefined' && typeof window.rollWeatherForNewDay === 'function') {
+      window.rollWeatherForNewDay(day);
+    }
+    const weatherKey = (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function')
+      ? window.getWeatherKey()
+      : 'sunny';
+
+    let expCommitted = false;
+    if (!skipExpCommit && typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
+      life.commitTodayExpToConfirmed();
+      expCommitted = true;
+    }
+
+    const expired = expireTimedItemsOnNewDay(day);
+    const expiredNotes = (expired && Array.isArray(expired.expiredNotes)) ? expired.expiredNotes : [];
+
+    let natureSynced = false;
+    if (!skipNatureSync) {
+      syncAllNatureObjects();
+      natureSynced = true;
+    }
+
+    // 建築劣化（Step 4）・風化（Step 9）の予約差し込み口（Step 2 時点では STRUCTURE_DECAY_ENABLED=false のため実変更なし）
+    const decayRan = false;
+    const weatheringRan = false;
+
+    const hookCtx = {
+      day,
+      prevDay,
+      deltaDays,
+      source,
+      weatherKey,
+      expCommitted,
+      expired,
+      expiredNotes,
+      natureSynced,
+      decayRan,
+      weatheringRan
+    };
+    const hookResults = [];
+    for (let i = 0; i < dailyWorldUpdateHooks.length; i++) {
+      const entry = dailyWorldUpdateHooks[i];
+      if (!entry || typeof entry.fn !== 'function') continue;
+      try {
+        const res = entry.fn(hookCtx);
+        hookResults.push({ name: entry.name, ok: true, result: res });
+      } catch (err) {
+        hookResults.push({ name: entry.name, ok: false, error: String(err && err.message ? err.message : err) });
+      }
+    }
+
+    return {
+      day,
+      prevDay,
+      deltaDays,
+      source,
+      weatherKey,
+      expCommitted,
+      expired,
+      expiredNotes,
+      natureSynced,
+      decayRan,
+      weatheringRan,
+      hookResults
+    };
+  }
+
   function removeBagItem(itemId, qty = 1) {
     const want = Math.max(0, Math.floor(Number(qty) || 0));
     if (!itemId || want <= 0 || !Array.isArray(AE.state.bag)) return 0;
@@ -15793,6 +15972,11 @@
   AE.getBagSlotCap = getBagSlotCap;
   AE.getItemExpiryDays = getItemExpiryDays;
   AE.expireTimedItemsOnNewDay = expireTimedItemsOnNewDay;
+  AE.PLANT_GROWTH_STAGE_TABLE = PLANT_GROWTH_STAGE_TABLE;
+  AE.getPlantGrowthState = getPlantGrowthState;
+  AE.dailyWorldUpdateHooks = dailyWorldUpdateHooks;
+  AE.registerDailyWorldUpdateHook = registerDailyWorldUpdateHook;
+  AE.runDailyWorldUpdate = runDailyWorldUpdate;
   AE.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
   AE.syncAllNatureObjects = syncAllNatureObjects;
   AE.isFruitItem = isFruitItem;
