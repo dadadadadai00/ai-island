@@ -7410,11 +7410,28 @@ function ensureDebugManualPadUI() {
   updateDebugManualPadStatus();
 }
 
+function syncDebugManualPadPosition() {
+  const pad = document.getElementById('debug-manual-pad');
+  if (!pad) return;
+  const isHuman = (typeof window.isHumanControlMode === 'function') && window.isHumanControlMode();
+  if (!isHuman) {
+    pad.style.bottom = '96px';
+    return;
+  }
+  const bottomPanel = document.getElementById('bottom-panel');
+  const h = (bottomPanel && typeof bottomPanel.getBoundingClientRect === 'function')
+    ? Math.ceil(bottomPanel.getBoundingClientRect().height || 0)
+    : 0;
+  pad.style.bottom = `${Math.max(250, h + 10)}px`;
+}
+window.syncDebugManualPadPosition = syncDebugManualPadPosition;
+
 function syncDebugManualPadVisibility() {
   ensureDebugManualPadUI();
   const pad = document.getElementById('debug-manual-pad');
   if (!pad) return;
   pad.style.display = debugPadEnabled ? 'block' : 'none';
+  syncDebugManualPadPosition();
   if (debugPadEnabled) updateDebugManualPadStatus();
 }
 
@@ -7582,6 +7599,7 @@ if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 if (typeof window.syncSkyVisualTierSelectUI === 'function') window.syncSkyVisualTierSelectUI();
 if (typeof window.syncCompassRingToggleUI === 'function') window.syncCompassRingToggleUI();
 if (typeof window.syncClockDisplayToggleUI === 'function') window.syncClockDisplayToggleUI();
+if (typeof window.syncControlModeSelectUI === 'function') window.syncControlModeSelectUI();
 
 ensureCameraModeModalUI();
 ensureDebugSettingsUI();

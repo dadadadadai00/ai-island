@@ -151,6 +151,7 @@
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
     syncTimeMachineButtonsUI();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    if (typeof window.syncHumanControlModeUI === 'function') window.syncHumanControlModeUI();
     if (fromSettings) {
       if (res && res.ok && typeof closeModal === 'function') closeModal('modal-settings');
     } else {
@@ -165,6 +166,7 @@
     if (typeof showToast === 'function' && res && res.message) showToast(res.message);
     syncTimeMachineButtonsUI();
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    if (typeof window.syncHumanControlModeUI === 'function') window.syncHumanControlModeUI();
     if (fromSettings) {
       if (res && res.ok && typeof closeModal === 'function') closeModal('modal-settings');
     } else {
@@ -727,19 +729,502 @@
     row.appendChild(actionBtn);
     actionBtn.style.flex = '1';
     actionBtn.style.width = 'auto';
+    actionBtn.style.minWidth = '0';
 
     const autoBtn = document.createElement('button');
     autoBtn.type = 'button';
     autoBtn.id = 'btn-auto-play';
-    autoBtn.style.cssText = 'flex:0 0 88px;border-radius:12px;border:2px solid #334155;font-size:12px;font-weight:900;padding:0 6px;transition:background 0.15s ease;';
+    autoBtn.style.cssText = 'flex:0 0 74px;border-radius:12px;border:2px solid #334155;font-size:11.5px;font-weight:900;padding:0 5px;white-space:nowrap;transition:background 0.15s ease;';
     autoBtn.onclick = () => setAutoPlay(!autoPlayEnabled);
     row.appendChild(autoBtn);
+
+    const humanBtn = document.createElement('button');
+    humanBtn.type = 'button';
+    humanBtn.id = 'btn-switch-human-mode';
+    humanBtn.textContent = '👤 操作';
+    humanBtn.title = '人間操作モードへ切替（通信不要）';
+    humanBtn.style.cssText = 'flex:0 0 auto;border-radius:12px;border:2px solid #2563eb;background:#eff6ff;color:#1d4ed8;font-size:11.5px;font-weight:900;padding:0 9px;white-space:nowrap;cursor:pointer;';
+    humanBtn.onclick = () => {
+      if (typeof window.setControlMode === 'function') window.setControlMode('human', { toast: true });
+    };
+    row.appendChild(humanBtn);
+
     updateAutoPlayButtonUI();
   }
+
+  // ============================================================================
+  // Step 10-A1：人間操作モード（スマホ片手操作UI・方向自動補完・睡眠連続進行）
+  // ============================================================================
+  const HUMAN_REL_DIRS_PRIORITY = ['前', '左前', '右前', '左', '右', '左後', '右後', '後'];
+  let humanSelectedStepN = 1;
+  let humanExtraRowOpen = false;
+  let humanAutoSleepRunning = false;
+  let humanAutoSleepSeq = 0;
+  let humanAutoSleepTimerId = null;
+
+  function getHumanForwardUnit() {
+    const rotY = (typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI;
+    const fx = Math.round(Math.sin(rotY));
+    const fz = Math.round(Math.cos(rotY));
+    if (fx === 0 && fz === 0) return { fx: 0, fz: -1 };
+    return { fx, fz };
+  }
+
+  function relDirToOffsetXZ(relDir) {
+    const { fx, fz } = getHumanForwardUnit();
+    // 右手系（前=(fx,fz), 右=(-fz, fx) ※rotY=PIで前=(0,-1), 右=(+1,0)）
+    const rx = -fz;
+    const rz = fx;
+    switch (relDir) {
+      case '前':   return { dx: fx,      dz: fz };
+      case '後':   return { dx: -fx,     dz: -fz };
+      case '右':   return { dx: rx,      dz: rz };
+      case '左':   return { dx: -rx,     dz: -rz };
+      case '右前': return { dx: fx + rx, dz: fz + rz };
+      case '左前': return { dx: fx - rx, dz: fz - rz };
+      case '右後': return { dx: -fx + rx, dz: -fz + rz };
+      case '左後': return { dx: -fx - rx, dz: -fz - rz };
+      default:     return { dx: 0, dz: 0 };
+    }
+  }
+
+  function hasSpringAtCell(VW, x, y, z) {
+    if (!VW) return false;
+    const springs = (typeof VW.getSprings === 'function') ? VW.getSprings() : (Array.isArray(VW.springs) ? VW.springs : []);
+    return springs.some(sp => sp && Math.round(sp.x) === x && Math.round(sp.y) === y && Math.round(sp.z) === z);
+  }
+
+  function hasGroundItemAtCell(VW, x, y, z) {
+    if (!VW) return false;
+    const items = (typeof VW.getItems === 'function') ? VW.getItems() : (Array.isArray(VW.items) ? VW.items : []);
+    return items.some(it => it && Math.round(it.x) === x && Math.round(it.y) === y && Math.round(it.z) === z);
+  }
+
+  function isCellDiggableDirt(VW, x, y, z) {
+    if (!VW) return false;
+    if (typeof VW.isDiggable === 'function') return Boolean(VW.isDiggable(x, y, z));
+    if (typeof VW.getBlock !== 'function' || !VW.BLOCK) return false;
+    const blk = VW.getBlock(x, y, z);
+    return blk === VW.BLOCK.GRASS_TOP
+      || blk === VW.BLOCK.GRASS_MID
+      || blk === VW.BLOCK.SOIL
+      || blk === VW.BLOCK.LOOSE_SOIL;
+  }
+
+  function isCellAdjacentSea(VW, x, y, z) {
+    if (!VW) return false;
+    if (typeof VW.isSeaAt === 'function') return Boolean(VW.isSeaAt(x, y, z));
+    if (typeof VW.getBlock === 'function' && VW.BLOCK) {
+      const blk = VW.getBlock(x, y, z);
+      if (blk === VW.BLOCK.WATER) return true;
+    }
+    const maxR = (VW.CONST && Number.isFinite(VW.CONST.MAX_COORD)) ? VW.CONST.MAX_COORD : 12;
+    return (Math.abs(x) > maxR || Math.abs(z) > maxR) && y >= -2 && y <= 2;
+  }
+
+  function hasNearbySpringForHuman() {
+    const VW = window.VoxelWorld;
+    const AE = window.ActionEngine;
+    if (!VW || !AE) return false;
+    const pos = (typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+    const px = Math.round(pos.x), py = Math.round(pos.y), pz = Math.round(pos.z);
+    for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+      const d = relDirToOffsetXZ(HUMAN_REL_DIRS_PRIORITY[i]);
+      if (hasSpringAtCell(VW, px + d.dx, py, pz + d.dz)) return true;
+    }
+    return false;
+  }
+
+  // UI側の方向自動補完（物理ルール非改変・正面優先→周囲8マスの有効対象/空き地/土を探索）
+  function resolveHumanAutoDir(action, target = 'なし') {
+    const VW = window.VoxelWorld;
+    const AE = window.ActionEngine;
+    if (!VW || !AE) return '前';
+    const pos = (typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+    const px = Math.round(pos.x), py = Math.round(pos.y), pz = Math.round(pos.z);
+
+    if (action === 'pickup') {
+      if (hasGroundItemAtCell(VW, px, py, pz)) return 'なし';
+      for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+        const rel = HUMAN_REL_DIRS_PRIORITY[i];
+        const d = relDirToOffsetXZ(rel);
+        if (hasGroundItemAtCell(VW, px + d.dx, py, pz + d.dz)) return rel;
+      }
+      return '前';
+    }
+
+    if (action === 'drink') {
+      for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+        const rel = HUMAN_REL_DIRS_PRIORITY[i];
+        const d = relDirToOffsetXZ(rel);
+        if (hasSpringAtCell(VW, px + d.dx, py, pz + d.dz)) return rel;
+      }
+      return 'なし';
+    }
+
+    if (action === 'interact') {
+      for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+        const rel = HUMAN_REL_DIRS_PRIORITY[i];
+        const d = relDirToOffsetXZ(rel);
+        const tx = px + d.dx, tz = pz + d.dz;
+        if (typeof VW.getNatureObjectAt === 'function' && VW.getNatureObjectAt(tx, py, tz)) return rel;
+        if (typeof VW.getStructureAt === 'function' && VW.getStructureAt(tx, py, tz)) return rel;
+        if (hasSpringAtCell(VW, tx, py, tz)) return rel;
+        if (isCellAdjacentSea(VW, tx, py, tz)) return rel;
+      }
+      return '前';
+    }
+
+    if (action === 'dig') {
+      for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+        const rel = HUMAN_REL_DIRS_PRIORITY[i];
+        const d = relDirToOffsetXZ(rel);
+        const tx = px + d.dx, tz = pz + d.dz;
+        if (isCellDiggableDirt(VW, tx, py, tz)) return rel;
+      }
+      const downCandidates = [
+        ['前下', '前'],
+        ['左下', '左'],
+        ['右下', '右'],
+        ['後下', '後']
+      ];
+      for (let i = 0; i < downCandidates.length; i++) {
+        const [downRel, baseRel] = downCandidates[i];
+        const d = relDirToOffsetXZ(baseRel);
+        const tx = px + d.dx, tz = pz + d.dz;
+        const hasObj = (typeof VW.getNatureObjectAt === 'function' && Boolean(VW.getNatureObjectAt(tx, py, tz)))
+          || (typeof VW.getStructureAt === 'function' && Boolean(VW.getStructureAt(tx, py, tz)))
+          || hasSpringAtCell(VW, tx, py, tz);
+        if (!hasObj && isCellDiggableDirt(VW, tx, py - 1, tz)) return downRel;
+      }
+      return '前下';
+    }
+
+    if (action === 'place' || action === 'throw') {
+      for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+        const rel = HUMAN_REL_DIRS_PRIORITY[i];
+        const d = relDirToOffsetXZ(rel);
+        const tx = px + d.dx, tz = pz + d.dz;
+        const blk = (typeof VW.getBlock === 'function') ? VW.getBlock(tx, py, tz) : 0;
+        const hasNat = (typeof VW.getNatureObjectAt === 'function') && Boolean(VW.getNatureObjectAt(tx, py, tz));
+        const hasSt = (typeof VW.getStructureAt === 'function') && Boolean(VW.getStructureAt(tx, py, tz));
+        if (blk === 0 && !hasNat && !hasSt && !hasSpringAtCell(VW, tx, py, tz) && !isCellAdjacentSea(VW, tx, py, tz)) {
+          return rel;
+        }
+      }
+      return '前';
+    }
+
+    if (action === 'push') {
+      for (let i = 0; i < HUMAN_REL_DIRS_PRIORITY.length; i++) {
+        const rel = HUMAN_REL_DIRS_PRIORITY[i];
+        const d = relDirToOffsetXZ(rel);
+        const tx = px + d.dx, tz = pz + d.dz;
+        if (typeof VW.getBlock === 'function' && VW.getBlock(tx, py, tz) !== 0) return rel;
+      }
+      return '前';
+    }
+
+    return '前';
+  }
+  window.resolveHumanAutoDir = resolveHumanAutoDir;
+
+  function getHumanStepOptions() {
+    const AE = window.ActionEngine;
+    const maxStep = (AE && typeof AE.getMoveLimits === 'function')
+      ? Math.max(1, Number(AE.getMoveLimits().walkMaxStep) || 5)
+      : 5;
+    const opts = [1];
+    if (maxStep >= 3) opts.push(3);
+    if (maxStep >= 5) opts.push(5);
+    [10, 15, 20, 25].forEach(v => {
+      if (maxStep >= v) opts.push(v);
+    });
+    if (!opts.includes(maxStep)) opts.push(maxStep);
+    return opts;
+  }
+
+  function stopHumanAutoSleep(reason = '') {
+    humanAutoSleepSeq++;
+    humanAutoSleepRunning = false;
+    if (humanAutoSleepTimerId) {
+      clearTimeout(humanAutoSleepTimerId);
+      humanAutoSleepTimerId = null;
+    }
+    syncHumanSleepBarUI();
+    return Boolean(reason);
+  }
+  window.stopHumanAutoSleep = stopHumanAutoSleep;
+
+  async function startHumanAutoSleep() {
+    if (humanAutoSleepRunning) {
+      stopHumanAutoSleep('手動停止');
+      return;
+    }
+    const AE = window.ActionEngine;
+    if (!AE || !AE.state || !(AE.state.sleepTurnsLeft > 0)) return;
+    if (typeof window.isHumanControlMode === 'function' && !window.isHumanControlMode()) return;
+
+    const mySleepSeq = ++humanAutoSleepSeq;
+    humanAutoSleepRunning = true;
+    syncHumanSleepBarUI();
+
+    const stepLoop = async () => {
+      if (!humanAutoSleepRunning || mySleepSeq !== humanAutoSleepSeq) return;
+      if (typeof window.isHumanControlMode === 'function' && !window.isHumanControlMode()) {
+        stopHumanAutoSleep('モード切替');
+        return;
+      }
+      if (!AE || !AE.state || !(AE.state.sleepTurnsLeft > 0)) {
+        stopHumanAutoSleep('起床完了');
+        return;
+      }
+      if (CORE && typeof CORE.isActionLocked === 'function' && CORE.isActionLocked()) {
+        humanAutoSleepTimerId = setTimeout(stepLoop, 180);
+        return;
+      }
+      const res = await CORE.executeTurnDecision({ action: 'sleep', dir: 'なし', n: 1, target: 'なし' }, {
+        source: 'human',
+        skipThoughtPause: true
+      });
+      if (!humanAutoSleepRunning || mySleepSeq !== humanAutoSleepSeq) return;
+      if (!res || !res.ok || res.aborted || !AE.state || !(AE.state.sleepTurnsLeft > 0)) {
+        stopHumanAutoSleep('睡眠終了');
+        return;
+      }
+      humanAutoSleepTimerId = setTimeout(stepLoop, 280);
+    };
+
+    stepLoop();
+  }
+
+  function runHumanCommand(decision) {
+    if (!CORE || typeof CORE.executeTurnDecision !== 'function') return;
+    if (typeof CORE.isActionLocked === 'function' && CORE.isActionLocked()) return;
+    const dec = Object.assign({ dir: 'なし', n: 1, target: 'なし' }, decision || {});
+    if (dec.dir === 'auto') {
+      dec.dir = resolveHumanAutoDir(dec.action, dec.target);
+    }
+    CORE.executeTurnDecision(dec, { source: 'human', skipThoughtPause: true });
+  }
+
+  function syncHumanStepChipsUI() {
+    const wrap = document.getElementById('human-step-chips');
+    if (!wrap) return;
+    const opts = getHumanStepOptions();
+    if (!opts.includes(humanSelectedStepN)) {
+      humanSelectedStepN = opts[opts.length - 1] || 1;
+    }
+    wrap.innerHTML = '';
+    opts.forEach(stepVal => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'human-step-chip' + (stepVal === humanSelectedStepN ? ' active' : '');
+      b.textContent = `${stepVal}歩`;
+      b.onclick = () => {
+        humanSelectedStepN = stepVal;
+        syncHumanStepChipsUI();
+      };
+      wrap.appendChild(b);
+    });
+  }
+
+  function syncHumanSleepBarUI() {
+    const sleepBar = document.getElementById('human-sleep-bar');
+    const mainGrid = document.getElementById('human-main-grid');
+    const extraRow = document.getElementById('human-extra-row');
+    const titleEl = document.getElementById('human-sleep-title');
+    const autoBtn = document.getElementById('btn-human-sleep-auto');
+    if (!sleepBar || !mainGrid) return;
+
+    const AE = window.ActionEngine;
+    const left = (AE && AE.state && Number.isFinite(AE.state.sleepTurnsLeft)) ? Math.max(0, Math.floor(AE.state.sleepTurnsLeft)) : 0;
+    const isSleeping = left > 0;
+
+    sleepBar.classList.toggle('active', isSleeping);
+    mainGrid.style.display = isSleeping ? 'none' : 'grid';
+    if (extraRow) extraRow.classList.toggle('open', !isSleeping && humanExtraRowOpen);
+
+    if (titleEl) {
+      titleEl.textContent = humanAutoSleepRunning
+        ? `💤 すやすや自動進行中…（あと${left}ターン）`
+        : `💤 すやすや睡眠中（あと${left}ターン）`;
+    }
+    if (autoBtn) {
+      autoBtn.textContent = humanAutoSleepRunning ? '⏹ 停止' : '⏩ 起きるまで自動';
+      autoBtn.className = 'human-sleep-btn ' + (humanAutoSleepRunning ? 'stop' : 'auto');
+    }
+  }
+
+  function syncHumanContextButtonsUI() {
+    const drinkOrRestBtn = document.getElementById('btn-human-drink-rest');
+    if (drinkOrRestBtn) {
+      const nearSpring = hasNearbySpringForHuman();
+      drinkOrRestBtn.dataset.mode = nearSpring ? 'drink' : 'rest';
+      drinkOrRestBtn.textContent = nearSpring ? '💧 飲む' : '☕ 休む';
+    }
+    const postureBtn = document.getElementById('btn-human-extra-posture');
+    if (postureBtn) {
+      const isCrawl = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture === 'crawl');
+      postureBtn.textContent = isCrawl ? '🧍 立つ' : '🧎 しゃがむ';
+    }
+  }
+
+  function syncHumanControlButtonsLock(lockedOverride) {
+    const panel = document.getElementById('human-control-panel');
+    if (!panel) return;
+    const locked = (lockedOverride !== undefined)
+      ? Boolean(lockedOverride)
+      : Boolean(CORE && typeof CORE.isActionLocked === 'function' && CORE.isActionLocked());
+    const btns = panel.querySelectorAll('button[data-human-turn-btn="1"]');
+    btns.forEach(b => {
+      b.disabled = locked;
+    });
+  }
+  window.syncHumanControlButtonsLock = syncHumanControlButtonsLock;
+
+  function injectHumanControlUI() {
+    const bottomPanel = document.getElementById('bottom-panel');
+    if (!bottomPanel || document.getElementById('human-control-panel')) return;
+
+    const panel = document.createElement('div');
+    panel.id = 'human-control-panel';
+    panel.innerHTML = `
+      <div class="human-top-bar">
+        <div class="human-top-left">
+          <span class="human-mode-badge">👤 操作</span>
+          <div class="human-step-chips" id="human-step-chips"></div>
+        </div>
+        <button type="button" class="human-switch-ai-btn" id="btn-switch-ai-mode">🤖 AIへ</button>
+      </div>
+      <div class="human-sleep-bar" id="human-sleep-bar">
+        <div class="human-sleep-title" id="human-sleep-title">💤 すやすや睡眠中</div>
+        <div class="human-sleep-btn-row">
+          <button type="button" class="human-sleep-btn" id="btn-human-sleep-one" data-human-turn-btn="1">▶ 1ターン進める</button>
+          <button type="button" class="human-sleep-btn auto" id="btn-human-sleep-auto">⏩ 起きるまで自動</button>
+        </div>
+      </div>
+      <div class="human-main-grid" id="human-main-grid">
+        <div class="human-dpad" id="human-dpad"></div>
+        <div class="human-actions-grid" id="human-actions-grid">
+          <button type="button" class="human-act-btn primary" id="btn-human-interact" data-human-turn-btn="1">🔍 調べる</button>
+          <button type="button" class="human-act-btn" id="btn-human-dig" data-human-turn-btn="1">⛏️ 掘る</button>
+          <button type="button" class="human-act-btn warm" id="btn-human-pickup" data-human-turn-btn="1">🤲 拾う</button>
+          <button type="button" class="human-act-btn primary" id="btn-human-drink-rest" data-human-turn-btn="1">💧 飲む</button>
+          <button type="button" class="human-act-btn sleep" id="btn-human-sleep" data-human-turn-btn="1">💤 眠る</button>
+          <button type="button" class="human-act-btn" id="btn-human-more">⋯ その他</button>
+        </div>
+      </div>
+      <div class="human-extra-row" id="human-extra-row">
+        <button type="button" class="human-extra-btn" id="btn-human-extra-bag">🎒 持ち物</button>
+        <button type="button" class="human-extra-btn" id="btn-human-extra-point" data-human-turn-btn="1">✨ 確認</button>
+        <button type="button" class="human-extra-btn" id="btn-human-extra-posture" data-human-turn-btn="1">🧎 しゃがむ</button>
+        <button type="button" class="human-extra-btn" id="btn-human-extra-play" data-human-turn-btn="1">🎵 遊ぶ</button>
+        <button type="button" class="human-extra-btn" id="btn-human-extra-push" data-human-turn-btn="1">✋ 押す</button>
+      </div>
+    `;
+    bottomPanel.appendChild(panel);
+
+    const dpad = document.getElementById('human-dpad');
+    if (dpad) {
+      const cells = [
+        ['↖', '左前'], ['↑', '前'], ['↗', '右前'],
+        ['←', '左'],   ['👀', null], ['→', '右'],
+        ['↙', '左後'], ['↓', '後'], ['↘', '右後']
+      ];
+      cells.forEach(([label, rel]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'human-dir-btn' + (rel === null ? ' center' : '');
+        b.dataset.humanTurnBtn = '1';
+        b.textContent = label;
+        b.title = rel ? `${rel}へ移動` : 'まわりを見わたす';
+        b.onclick = () => {
+          if (rel === null) {
+            runHumanCommand({ action: 'posture', dir: 'なし', n: 1, target: '観察' });
+          } else {
+            runHumanCommand({ action: 'move', dir: rel, n: humanSelectedStepN, target: 'なし' });
+          }
+        };
+        dpad.appendChild(b);
+      });
+    }
+
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.onclick = fn;
+    };
+    bind('btn-switch-ai-mode', () => {
+      if (typeof window.setControlMode === 'function') window.setControlMode('ai', { toast: true });
+    });
+    bind('btn-human-sleep-one', () => runHumanCommand({ action: 'sleep', dir: 'なし', n: 1, target: 'なし' }));
+    bind('btn-human-sleep-auto', () => startHumanAutoSleep());
+    bind('btn-human-interact', () => runHumanCommand({ action: 'interact', dir: 'auto', n: 1, target: 'なし' }));
+    bind('btn-human-dig', () => runHumanCommand({ action: 'dig', dir: 'auto', n: 1, target: 'なし' }));
+    bind('btn-human-pickup', () => runHumanCommand({ action: 'pickup', dir: 'auto', n: 1, target: 'なし' }));
+    bind('btn-human-drink-rest', () => {
+      const nearSpring = hasNearbySpringForHuman();
+      if (nearSpring) {
+        runHumanCommand({ action: 'drink', dir: 'auto', n: 1, target: '湧き水' });
+      } else {
+        runHumanCommand({ action: 'rest', dir: 'なし', n: 1, target: 'なし' });
+      }
+    });
+    bind('btn-human-sleep', () => runHumanCommand({ action: 'sleep', dir: 'なし', n: 1, target: 'なし' }));
+    bind('btn-human-more', () => {
+      humanExtraRowOpen = !humanExtraRowOpen;
+      const extraRow = document.getElementById('human-extra-row');
+      if (extraRow) extraRow.classList.toggle('open', humanExtraRowOpen);
+      if (typeof window.syncDebugManualPadPosition === 'function') window.syncDebugManualPadPosition();
+    });
+    bind('btn-human-extra-bag', () => {
+      if (typeof window.openRobotBagModal === 'function') window.openRobotBagModal();
+    });
+    bind('btn-human-extra-point', () => runHumanCommand({ action: 'point', dir: '前', n: 1, target: 'なし' }));
+    bind('btn-human-extra-posture', () => {
+      const isCrawl = (typeof ROBOT !== 'undefined' && ROBOT && ROBOT.posture === 'crawl');
+      runHumanCommand({ action: 'posture', dir: 'なし', n: 1, target: isCrawl ? '立つ' : 'しゃがむ' });
+    });
+    bind('btn-human-extra-play', () => runHumanCommand({ action: 'play', dir: 'なし', n: 1, target: 'なし' }));
+    bind('btn-human-extra-push', () => runHumanCommand({ action: 'push', dir: 'auto', n: 1, target: 'なし' }));
+  }
+
+  function syncHumanControlModeUI(modeOverride) {
+    injectHumanControlUI();
+    const mode = modeOverride || ((typeof window.getControlMode === 'function') ? window.getControlMode() : 'ai');
+    const isHuman = (mode === 'human');
+
+    const bottomPanel = document.getElementById('bottom-panel');
+    const loopVis = document.getElementById('true-loop-visualizer');
+    const actionRow = document.getElementById('action-auto-row');
+    const humanPanel = document.getElementById('human-control-panel');
+    const fanWrap = document.getElementById('fan-menu-wrapper');
+
+    if (bottomPanel) bottomPanel.classList.toggle('human-mode', isHuman);
+    if (loopVis) loopVis.style.display = isHuman ? 'none' : 'flex';
+    if (actionRow) actionRow.style.display = isHuman ? 'none' : 'flex';
+    if (humanPanel) humanPanel.classList.toggle('active', isHuman);
+    if (fanWrap) fanWrap.classList.toggle('human-mode-offset', isHuman);
+
+    if (isHuman) {
+      syncHumanStepChipsUI();
+      syncHumanContextButtonsUI();
+      syncHumanSleepBarUI();
+      syncHumanControlButtonsLock();
+    } else if (humanAutoSleepRunning) {
+      stopHumanAutoSleep('AIモード復帰');
+    }
+
+    if (typeof window.syncControlModeSelectUI === 'function') window.syncControlModeSelectUI();
+    if (typeof window.syncDebugManualPadPosition === 'function') window.syncDebugManualPadPosition();
+  }
+  window.syncHumanControlModeUI = syncHumanControlModeUI;
 
   function injectVisionControlsUI() {
     injectTrueLoopVisualizer();
     injectAutoPlayButton();
+    injectHumanControlUI();
+    syncHumanControlModeUI();
     syncDiaryNotebookPanel();
 
     const settingsModal = document.getElementById('modal-settings');
@@ -876,7 +1361,9 @@
     openVisionMonitor, closeVisionMonitor,
     enablePinchZoomOnAllModals, resetAllModalZooms,
     buildTurnCopyText, setAutoPlay, stopAutoPlay, isAutoPlay: () => !AUTO_PLAY_LOCKED && autoPlayEnabled,
-    setTrueLoopState, syncTimeMachineButtonsUI, syncDiaryNotebookPanel
+    setTrueLoopState, syncTimeMachineButtonsUI, syncDiaryNotebookPanel,
+    syncHumanControlModeUI, syncHumanControlButtonsLock, resolveHumanAutoDir,
+    startHumanAutoSleep, stopHumanAutoSleep
   };
 
   injectVisionControlsUI();
@@ -884,6 +1371,7 @@
     enablePinchZoomOnAllModals();
     syncTimeMachineButtonsUI();
     syncDiaryNotebookPanel();
+    syncHumanControlModeUI();
   }, 500);
   CORE.setEnabled(ST.commEnabled);
   if (typeof cameraDirty !== 'undefined') cameraDirty = true;

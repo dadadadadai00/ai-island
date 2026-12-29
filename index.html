@@ -302,6 +302,52 @@
     .wish-footer-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
     .btn-wish-reset { background: #f8fafc; color: #334155; border: 1px solid #cbd5e1; padding: 9px 10px; border-radius: 10px; font-size: 11px; font-weight: 900; cursor: pointer; white-space: nowrap; }
     .btn-wish-reset:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* Step 10-A1：人間操作モード（スマホ片手操作UI＆持ち物行動シート） */
+    #fan-menu-wrapper.human-mode-offset { bottom: 274px; }
+    #bottom-panel.human-mode { padding: 8px 11px 10px; gap: 5px; }
+    #bottom-panel.human-mode #message-box { height: 42px; padding: 5px 9px; font-size: 12px; line-height: 1.38; }
+    #human-control-panel { display: none; flex-direction: column; gap: 6px; width: 100%; }
+    #human-control-panel.active { display: flex; }
+    .human-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 5px; background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 10px; padding: 4px 6px; }
+    .human-top-left { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
+    .human-mode-badge { font-size: 10px; font-weight: 900; color: #1d4ed8; white-space: nowrap; }
+    .human-step-chips { display: inline-flex; align-items: center; gap: 3px; }
+    .human-step-chip { border: 1px solid #93c5fd; background: #ffffff; color: #1e40af; border-radius: 7px; padding: 2px 6px; font-size: 10px; font-weight: 900; cursor: pointer; white-space: nowrap; }
+    .human-step-chip.active { background: #2563eb; color: #ffffff; border-color: #1d4ed8; }
+    .human-switch-ai-btn { flex-shrink: 0; border: 1.5px solid #7c3aed; background: #f5f3ff; color: #5b21b6; border-radius: 8px; padding: 3px 8px; font-size: 10.5px; font-weight: 900; cursor: pointer; white-space: nowrap; }
+    .human-main-grid { display: grid; grid-template-columns: 126px 1fr; gap: 7px; align-items: stretch; }
+    .human-dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .human-dir-btn { border: 1.5px solid #bfdbfe; background: #f8fafc; color: #1e293b; border-radius: 9px; min-height: 36px; font-size: 14px; font-weight: 900; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
+    .human-dir-btn:active { background: #dbeafe; transform: scale(0.96); }
+    .human-dir-btn.center { background: #eff6ff; border-color: #60a5fa; font-size: 13px; }
+    .human-dir-btn:disabled, .human-act-btn:disabled, .human-extra-btn:disabled, .human-sleep-btn:disabled { opacity: 0.45; pointer-events: none; }
+    .human-actions-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+    .human-act-btn { border: 1.5px solid #cbd5e1; background: #ffffff; color: #1e293b; border-radius: 9px; min-height: 36px; padding: 3px 5px; font-size: 11px; font-weight: 900; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; }
+    .human-act-btn:active { background: #f1f5f9; transform: scale(0.97); }
+    .human-act-btn.primary { background: #eff6ff; border-color: #60a5fa; color: #1e40af; }
+    .human-act-btn.warm { background: #fffbeb; border-color: #fbbf24; color: #92400e; }
+    .human-act-btn.sleep { background: #eef2ff; border-color: #818cf8; color: #3730a3; }
+    .human-extra-row { display: none; grid-template-columns: repeat(5, 1fr); gap: 4px; padding-top: 2px; }
+    .human-extra-row.open { display: grid; }
+    .human-extra-btn { border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; border-radius: 8px; padding: 6px 2px; font-size: 10px; font-weight: 900; cursor: pointer; white-space: nowrap; }
+    .human-sleep-bar { display: none; flex-direction: column; gap: 6px; background: #eef2ff; border: 1.5px solid #818cf8; border-radius: 11px; padding: 8px 9px; }
+    .human-sleep-bar.active { display: flex; }
+    .human-sleep-title { font-size: 11.5px; font-weight: 900; color: #3730a3; text-align: center; }
+    .human-sleep-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .human-sleep-btn { border: none; border-radius: 9px; padding: 9px 6px; font-size: 11.5px; font-weight: 900; cursor: pointer; color: #ffffff; background: #4f46e5; }
+    .human-sleep-btn.auto { background: #0284c7; }
+    .human-sleep-btn.stop { background: #dc2626; }
+    .bag-slot.human-selected { border: 2px solid #2563eb !important; background: #eff6ff !important; box-shadow: 0 0 0 2px rgba(37,99,235,0.28) !important; }
+    #bag-human-actions { display: none; flex-direction: column; gap: 6px; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 7px 8px; }
+    .bag-human-hint { font-size: 10.5px; font-weight: 800; color: #64748b; text-align: center; }
+    .bag-human-selected-title { font-size: 11px; font-weight: 900; color: #1e293b; }
+    .bag-human-eq-row, .bag-human-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .bag-human-act-btn { border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; border-radius: 8px; padding: 6px 9px; font-size: 11px; font-weight: 900; cursor: pointer; }
+    .bag-human-act-btn.primary { background: #2563eb; border-color: #1d4ed8; color: #ffffff; }
+    .bag-human-act-btn.eq { background: #ecfdf5; border-color: #34d399; color: #065f46; }
+    .bag-human-act-btn.danger { background: #fff1f2; border-color: #fda4af; color: #be123c; }
+    .bag-human-act-btn:disabled { opacity: 0.45; pointer-events: none; }
   </style>
 </head>
 <body>
@@ -378,6 +424,7 @@
     </div>
     <div class="bag-grid" id="bag-modal-grid"></div>
     <div class="chest-auto-note" id="bag-auto-note" style="display:none;"></div>
+    <div id="bag-human-actions" style="display:none;"></div>
     <div class="mini-modal-footer" id="bag-modal-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-bag')">閉じる</button>
     </div>
@@ -574,6 +621,14 @@
 
     <div id="settings-scroll-body" data-allow-inner-scroll="1">
       <div id="settings-tab-panel-chara" class="settings-tab-panel">
+        <div class="setting-group">
+          <label class="setting-label">🎮 操作モード（即切替・セーブと独立）</label>
+          <select id="setting-control-mode" class="setting-input" onchange="if(window.onControlModeChange){window.onControlModeChange(this.value);}">
+            <option value="ai">🤖 AI自律モード（通信で思考）</option>
+            <option value="human">👤 人間操作モード（自分で操作・通信不要）</option>
+          </select>
+        </div>
+
         <button type="button" class="btn-accent" onclick="openExpressionModalFromSettings()">🎭 キャラ基本表現（20種モーション・3D骨組み切替）</button>
 
         <div class="zone-toggle-card">

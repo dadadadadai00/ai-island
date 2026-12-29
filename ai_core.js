@@ -67,6 +67,17 @@
     });
   }
 
+  function isActionLocked() {
+    return Boolean(isTurnBusy || pendingReplayTimerId || stageClearTimerId || gameOverTimerId);
+  }
+
+  function notifyTurnBusyState(lockedOverride) {
+    const locked = (lockedOverride !== undefined) ? Boolean(lockedOverride) : isActionLocked();
+    if (typeof window.syncHumanControlButtonsLock === 'function') {
+      try { window.syncHumanControlButtonsLock(locked); } catch (e) {}
+    }
+  }
+
   function scheduleActionButtonUnlock(mySeq, delayMs = 220) {
     if (buttonUnlockTimerId) {
       clearTimeout(buttonUnlockTimerId);
@@ -76,7 +87,9 @@
     const unlock = () => {
       if (mySeq !== turnRunSeq) return;
       if (typeof applyRobotBulbColor === 'function') applyRobotBulbColor();
-      if (btn && !isTurnBusy && !pendingReplayTimerId && !stageClearTimerId) btn.disabled = false;
+      const locked = isActionLocked();
+      if (btn && !locked) btn.disabled = false;
+      notifyTurnBusyState(locked);
     };
     if (delayMs <= 0) {
       unlock();
@@ -232,8 +245,12 @@
     if (typeof window.hideRobotSpeechBubble === 'function') {
       window.hideRobotSpeechBubble();
     }
+    if (typeof window.stopHumanAutoSleep === 'function') {
+      try { window.stopHumanAutoSleep(reason); } catch (e) {}
+    }
     const btn = document.getElementById('btn-action');
     if (btn) btn.disabled = false;
+    notifyTurnBusyState(false);
   }
 
   function getMemoryLimits() {
@@ -886,11 +903,20 @@
     DIARY_LOGS.push(`💀 ${GAME_DAY}日目：${reasonLabel}`);
     if (typeof showToast === 'function') showToast(reasonLabel);
 
+    if (typeof window.stopHumanAutoSleep === 'function') {
+      try { window.stopHumanAutoSleep('ゲームオーバー'); } catch (e) {}
+    }
+
     const mySeq = turnRunSeq;
+    const btn = document.getElementById('btn-action');
+    if (btn) btn.disabled = true;
     if (gameOverTimerId) clearTimeout(gameOverTimerId);
     gameOverTimerId = setTimeout(() => {
       gameOverTimerId = null;
-      if (mySeq !== turnRunSeq) return;
+      if (mySeq !== turnRunSeq) {
+        notifyTurnBusyState();
+        return;
+      }
       if (AE && typeof AE.handleGameOverReset === 'function') AE.handleGameOverReset(ROBOT, life);
       resetRobotMotionOnStop();
       syncWorld({
@@ -902,7 +928,10 @@
         syncBag: true,
         save: true
       });
+      if (btn && !isActionLocked()) btn.disabled = false;
+      notifyTurnBusyState();
     }, 2000);
+    notifyTurnBusyState(true);
   }
 
   function showStopMessage(title, detail) {
@@ -929,7 +958,14 @@
     }
   }
 
-  function applySleepAutoTurn(beforeSnapshot, payload, isReplay = false) {
+  function applySleepAutoTurn(beforeSnapshot, payload, isReplayOrOpts = false) {
+    const sOpts = (typeof isReplayOrOpts === 'object' && isReplayOrOpts !== null)
+      ? isReplayOrOpts
+      : { isReplay: Boolean(isReplayOrOpts) };
+    const isReplay = Boolean(sOpts.isReplay);
+    const source = String(sOpts.source || ((typeof window.isHumanControlMode === 'function' && window.isHumanControlMode()) ? 'human' : 'ai'));
+    const isHumanSleep = (source === 'human' || source === 'manual');
+    const safePayload = (payload && typeof payload === 'object') ? payload : { fpvImageUrl: null };
     const AE = window.ActionEngine;
     const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
     const beforeGauges = snapshotLifeGauges();
@@ -967,7 +1003,9 @@
     const finalEmo = stillSleeping ? 'sleep' : 'normal';
     const keepEmotion = stillSleeping || Boolean(actionRes.gameOver);
     const thoughtText = stillSleeping
-      ? `💤 すやすや眠っている…（あと${AE.state.sleepTurnsLeft}ターン・通信お休み中）`
+      ? (isHumanSleep
+        ? `💤 すやすや眠っている…（あと${AE.state.sleepTurnsLeft}ターン）`
+        : `💤 すやすや眠っている…（あと${AE.state.sleepTurnsLeft}ターン・通信お休み中）`)
       : '☀️ よく眠れた！目が覚めた！';
 
     recordTurnMemoryReport('眠る', actionRes);
@@ -980,8 +1018,12 @@
       SYS.ui.setTrueLoopState(
         'sleep',
         stillSleeping
-          ? `💤 睡眠中（API通信スキップ・残り${AE.state.sleepTurnsLeft}ターン）`
-          : '☀️ 睡眠完了（次のターンからAPI通信を再開します）'
+          ? (isHumanSleep
+            ? `💤 睡眠中（残り${AE.state.sleepTurnsLeft}ターン）`
+            : `💤 睡眠中（API通信スキップ・残り${AE.state.sleepTurnsLeft}ターン）`)
+          : (isHumanSleep
+            ? '☀️ 睡眠完了（目が覚めました！）'
+            : '☀️ 睡眠完了（次のターンからAPI通信を再開します）')
       );
     }
 
@@ -1019,6 +1061,8 @@
       : null;
     const facingAfter = CAM.rotToShortDirName(ROBOT.rotY || 0);
     const auditNowTime = new Date().toLocaleTimeString('ja-JP');
+    const sleepModelLabel = isHumanSleep ? '睡眠中（人間操作）' : '睡眠中（API通信スキップ）';
+    const sleepPromptLabel = isHumanSleep ? '（人間操作モード：睡眠ターン進行）' : '（睡眠中のためAPI通信をスキップしました）';
 
     ST.lastTurnAudit = {
       hasData: true, turnNo: ST.turnSequenceNo, time: auditNowTime,
@@ -1026,10 +1070,10 @@
       weatherLabel: turnWeatherLabel,
       skippedSleep: true,
       isMovingBefore: false, isMovingAfter: false,
-      modelId: '睡眠中（API通信スキップ）',
+      modelId: sleepModelLabel,
       facingBefore, facingAfter,
-      beforeImageUrl: payload.fpvImageUrl || null, afterImageUrl,
-      systemText: '', promptText: '（睡眠中のためAPI通信をスキップしました）',
+      beforeImageUrl: safePayload.fpvImageUrl || null, afterImageUrl,
+      systemText: '', promptText: sleepPromptLabel,
       rawResponse: '-', parsedJson: null,
       actionId: 'sleep', dirName: 'なし', nVal: 1, targetVal: '-',
       emotionId: finalEmo, motionLabel: getMotionDisplayName(finalEmo),
@@ -1055,7 +1099,7 @@
         beforeSnapshot,
         afterSnapshot,
         decision: { action: 'sleep', dir: 'なし', n: 1, target: 'なし', emotion: 'normal', thought: thoughtText },
-        resMeta: { modelId: '睡眠中（API通信スキップ）', raw: '-', usageSummary: '' },
+        resMeta: { modelId: sleepModelLabel, raw: '-', usageSummary: '' },
         systemText: '',
         promptText: ST.lastTurnAudit.promptText,
         auditLite
@@ -1067,7 +1111,13 @@
     }
 
     handleGameOverIfNeeded(actionRes);
-    return { ok: true, turnNo: ST.turnSequenceNo, actionRes, recoveryPromise };
+    if (!stillSleeping && typeof window.stopHumanAutoSleep === 'function') {
+      try { window.stopHumanAutoSleep('起床完了'); } catch (e) {}
+    }
+    if (typeof window.syncHumanControlModeUI === 'function') {
+      try { window.syncHumanControlModeUI(); } catch (e) {}
+    }
+    return { ok: true, turnNo: ST.turnSequenceNo, actionRes, recoveryPromise, skippedSleep: true, stillSleeping };
   }
 
   function normalizeDecisionSafe(decInput) {
@@ -1168,7 +1218,11 @@
     const isSleepingNow = Boolean(actionRes.isSleepingTurn && AE && AE.state && AE.state.sleepTurnsLeft > 0);
     const keepEmotion = isSleepingNow || Boolean(actionRes.gameOver) || isStageClear;
     const stepPath = Array.isArray(actionRes.stepPath) ? actionRes.stepPath : [];
-    const thoughtText = dec.thought || '……';
+    const isHumanSource = (opts.source === 'human' || opts.source === 'manual');
+    const rawThought = String(dec.thought || '').trim();
+    const thoughtText = (isHumanSource && (!rawThought || rawThought === '……'))
+      ? String((actionRes && (actionRes.physicalResult || actionRes.actionLabel)) || '……')
+      : (rawThought || '……');
 
     const actJp = ACTION_JP_MAP[dec.action] || dec.action;
     const dirSuffix = (dec.dir && dec.dir !== 'なし' && ['move', 'dig', 'place', 'throw', 'push', 'build'].includes(dec.action))
@@ -1358,6 +1412,9 @@
     if (!handleStageClearIfNeeded(actionRes)) {
       handleGameOverIfNeeded(actionRes);
     }
+    if (typeof window.syncHumanControlModeUI === 'function') {
+      try { window.syncHumanControlModeUI(); } catch (e) {}
+    }
     return { ok: true, turnNo: ST.turnSequenceNo, actionRes, recoveryPromise };
   }
 
@@ -1515,6 +1572,50 @@
     };
   }
 
+  // 睡眠中（sleepTurnsLeft > 0）の自動スキップ共通処理（AIモード・人間操作モード共通）
+  async function tryRunSleepAutoTurnLocked(beforeSnapshot, opts = {}) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const source = String(o.source || 'ai');
+    const AE = window.ActionEngine;
+    const VW = window.VoxelWorld;
+    if (!AE || !AE.state || !(AE.state.sleepTurnsLeft > 0)) return null;
+
+    const canContinue = (typeof AE.canContinueSleeping === 'function')
+      ? AE.canContinueSleeping()
+      : (() => {
+          const curPos = (typeof AE.getRobotPos === 'function')
+            ? AE.getRobotPos()
+            : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+          const curBld = (!AE.state.inWater && VW && typeof VW.getBuildingAt === 'function')
+            ? VW.getBuildingAt(curPos.x, curPos.y, curPos.z)
+            : null;
+          return Boolean(!AE.state.inWater && curBld && curBld.canSleep);
+        })();
+
+    if (canContinue) {
+      const sleepPayload = (source === 'ai')
+        ? buildPerceptionPayload('text', false)
+        : ((o.payload && typeof o.payload === 'object') ? o.payload : { systemText: '', promptText: '', fpvImageUrl: null });
+      const sleepOut = applySleepAutoTurn(beforeSnapshot, sleepPayload, { isReplay: false, source });
+      if (sleepOut && sleepOut.ok) {
+        if (sleepOut.recoveryPromise) await sleepOut.recoveryPromise;
+        return sleepOut;
+      }
+    }
+
+    AE.state.sleepTurnsLeft = 0;
+    if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.sleepTurnsLeft = 0;
+    if (typeof AE.saveState === 'function') AE.saveState();
+    if (typeof saveWorldState === 'function') saveWorldState();
+    if (typeof window.stopHumanAutoSleep === 'function') {
+      try { window.stopHumanAutoSleep('睡眠継続不可'); } catch (e) {}
+    }
+    if (typeof window.syncHumanControlModeUI === 'function') {
+      try { window.syncHumanControlModeUI(); } catch (e) {}
+    }
+    return null;
+  }
+
   // 排他ロック獲得済みの内部ターン確定コア（AIターン・AI未使用ターン共通）
   async function commitTurnDecisionLocked(decInput, opts, mySeq) {
     const o = (opts && typeof opts === 'object') ? opts : {};
@@ -1526,8 +1627,19 @@
     const payload = (o.payload && typeof o.payload === 'object')
       ? o.payload
       : { systemText: '', promptText: '', fpvImageUrl: null };
+
+    if (!isReplay && !isAi && window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.sleepTurnsLeft > 0) {
+      const sleepHandled = await tryRunSleepAutoTurnLocked(beforeSnapshot, { source, payload });
+      if (sleepHandled) return sleepHandled;
+      if (mySeq !== turnRunSeq) {
+        return { ok: false, aborted: true, reason: '睡眠ターン確定中に中断されました' };
+      }
+    }
+
     const normalizedDec = normalizeDecisionSafe(decInput);
-    const defaultModelLabel = isAi ? '-' : (isReplay ? '再テスト' : '手動操作（AI未使用）');
+    const defaultModelLabel = isAi
+      ? '-'
+      : (isReplay ? '再テスト' : (source === 'human' ? '人間操作（AI未使用）' : '手動操作（AI未使用）'));
     const resMeta = (o.resMeta && typeof o.resMeta === 'object')
       ? Object.assign({ modelId: defaultModelLabel, raw: JSON.stringify(normalizedDec), usageSummary: '' }, o.resMeta)
       : { modelId: defaultModelLabel, raw: JSON.stringify(normalizedDec), usageSummary: '' };
@@ -1564,8 +1676,12 @@
 
   // ゲーム実行層の共通入口（通信OFF・APIキー未設定でも1ターンを正式確定できる）
   async function executeTurnDecision(decisionInput, opts = {}) {
-    if (isTurnBusy || stageClearTimerId) {
-      return { ok: false, busy: true, reason: '別ターン実行中' };
+    if (isTurnBusy || stageClearTimerId || gameOverTimerId) {
+      return {
+        ok: false,
+        busy: true,
+        reason: gameOverTimerId ? 'ゲームオーバー復帰待ち中' : '別ターン実行中'
+      };
     }
     if (typeof window.cancelBagAcquireModalAnimation === 'function') {
       window.cancelBagAcquireModalAnimation(true);
@@ -1577,6 +1693,7 @@
     isTurnBusy = true;
     const btn = document.getElementById('btn-action');
     if (btn) btn.disabled = true;
+    notifyTurnBusyState(true);
 
     try {
       return await commitTurnDecisionLocked(
@@ -1594,7 +1711,7 @@
   }
 
   async function runTurn() {
-    if (isTurnBusy || stageClearTimerId) return;
+    if (isTurnBusy || stageClearTimerId || gameOverTimerId) return;
     if (typeof window.cancelBagAcquireModalAnimation === 'function') {
       window.cancelBagAcquireModalAnimation(true);
     }
@@ -1613,38 +1730,17 @@
     isTurnBusy = true;
     const btn = document.getElementById('btn-action');
     if (btn) btn.disabled = true;
+    notifyTurnBusyState(true);
 
     try {
       const beforeSnapshot = captureWorldSnapshot();
       const isMovingBefore = Boolean(ST.lastTurnWasMoving);
       const facingBefore = CAM.rotToShortDirName(ROBOT.rotY || 0);
       const AE = window.ActionEngine;
-      const VW = window.VoxelWorld;
 
       if (AE && AE.state && (AE.state.sleepTurnsLeft > 0)) {
-        const canContinue = (typeof AE.canContinueSleeping === 'function')
-          ? AE.canContinueSleeping()
-          : (() => {
-              const curPos = (typeof AE.getRobotPos === 'function')
-                ? AE.getRobotPos()
-                : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
-              const curBld = (!AE.state.inWater && VW && typeof VW.getBuildingAt === 'function')
-                ? VW.getBuildingAt(curPos.x, curPos.y, curPos.z)
-                : null;
-              return Boolean(!AE.state.inWater && curBld && curBld.canSleep);
-            })();
-        if (canContinue) {
-          const sleepPayload = buildPerceptionPayload('text', false);
-          const sleepOut = applySleepAutoTurn(beforeSnapshot, sleepPayload, false);
-          if (sleepOut && sleepOut.ok) {
-            if (sleepOut.recoveryPromise) await sleepOut.recoveryPromise;
-            return;
-          }
-        }
-        AE.state.sleepTurnsLeft = 0;
-        if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.sleepTurnsLeft = 0;
-        if (typeof AE.saveState === 'function') AE.saveState();
-        if (typeof saveWorldState === 'function') saveWorldState();
+        const sleepHandled = await tryRunSleepAutoTurnLocked(beforeSnapshot, { source: 'ai' });
+        if (sleepHandled) return;
       }
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {
@@ -1732,9 +1828,10 @@
   window.toggleAiCommSwitch = setEnabled;
 
   const coreApi = Object.freeze({
-    version: '10.6-sync-separation-abort',
+    version: '10.7-human-mode-core',
     isEnabled, setEnabled, getVisionMode, setVisionMode, isMovingVision,
     isTurnBusy: () => isTurnBusy,
+    isActionLocked,
     executeTurnDecision,
     cancelPendingTurnStages,
     abortActiveRequest: (reason) => (API && typeof API.abortActiveRequest === 'function') ? API.abortActiveRequest(reason) : false,
@@ -1758,6 +1855,7 @@
     executeTurnDecision, cancelPendingTurnStages,
     abortActiveRequest: (reason) => (API && typeof API.abortActiveRequest === 'function') ? API.abortActiveRequest(reason) : false,
     isTurnBusy: () => isTurnBusy,
+    isActionLocked,
     resolveFinalMotion,
     getTimeMachineStatus, rewindOneTurn, forwardOneTurn, replayLastDecision, clearTimeMachine
   };

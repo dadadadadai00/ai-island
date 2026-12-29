@@ -2686,6 +2686,273 @@ test('Step 9-2 全3災害（予兆・発生中）での ai_input.js ネタバレ
 });
 
 // ----------------------------------------------------------------------------
+// [16] Step 10-A1: 人間操作モード（独立保存・基本行動・睡眠共通化・ロック＆中断・AI復帰）
+// ----------------------------------------------------------------------------
+console.log('\n[16] Step 10-A1: 人間操作モード（共通入口・睡眠連動・安全中断・非干渉）');
+
+test('ai_control_mode_v1 の保存・読込・不正値フォールバック・WORLD_SAVE_KEY＆タイムマシン非干渉', () => {
+  resetSandboxWorld(ctx);
+  const saveKey = 'ais_island_voxel_save_v4';
+  ctx.safeStorage.removeItem('ai_control_mode_v1');
+  assert.equal(ctx.getControlMode(), 'ai', '未設定時は既定 ai');
+  assert.equal(ctx.isHumanControlMode(), false);
+
+  // 不正値は ai へ安全フォールバック
+  ctx.safeStorage.setItem('ai_control_mode_v1', 'invalid_mode_xyz');
+  assert.equal(ctx.getControlMode(), 'ai', '不正値は ai にフォールバック');
+
+  // human 切替＆独立キー保存
+  assert.equal(ctx.setControlMode('human', { skipInterrupt: true }), 'human');
+  assert.equal(ctx.safeStorage.getItem('ai_control_mode_v1'), 'human');
+  assert.equal(ctx.isHumanControlMode(), true);
+
+  // WORLD_SAVE_KEY 保存本体へ操作モードが混入せず、ロード・タイムマシンでも上書きされないこと
+  assert.equal(ctx.saveWorldState(), true);
+  const savedRaw = JSON.parse(ctx.safeStorage.getItem(saveKey));
+  assert.equal('controlMode' in savedRaw, false, 'WORLD_SAVE_KEY へ controlMode 非混入');
+
+  ctx.setControlMode('ai', { skipInterrupt: true });
+  ctx.loadLocalWorldState();
+  assert.equal(ctx.getControlMode(), 'ai', 'ロードで操作モードが戻らない');
+
+  ctx.setControlMode('human', { skipInterrupt: true });
+  ctx.AICommCore.clearTimeMachine();
+  assert.equal(ctx.getControlMode(), 'human', 'タイムマシン消去でも操作モード非干渉');
+  ctx.setControlMode('ai', { skipInterrupt: true });
+});
+
+await asyncTest('人間操作モード（通信OFF・APIキー未設定）での全主要基本行動・装備着脱の正式確定', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  const saveKey = 'ais_island_voxel_save_v4';
+  ctx.AICommCore.setEnabled(false);
+  ctx.safeStorage.removeItem('api_groq');
+  ctx.setControlMode('human');
+
+  // 持ち物にリンゴ・石・移動装備を用意
+  AE.addBagItem('apple', 2);
+  AE.addBagItem('stone', 2);
+  AE.state.bag.push({
+    id: 'craft_mob_test',
+    name: '草のわらじ',
+    count: 1,
+    crafted: true,
+    craftKind: 'tool',
+    equipSlot: 'mobility',
+    moveTier: 2,
+    toolTags: [],
+    durability: 5,
+    maxDurability: 5,
+    sourceMaterials: ['fiber', 'grass']
+  });
+
+  // 1) move（時計進行・記憶記録・空thought時のphysicalResult表示）
+  const stepBefore = lex.TIME_STEP;
+  const rMove = await ctx.AICommCore.executeTurnDecision({ action: 'move', dir: '前', n: 2, target: 'なし' }, { source: 'human' });
+  assert.equal(rMove.ok, true);
+  assert.equal(rMove.actionRes.ok, true);
+  assert.equal(lex.TIME_STEP, stepBefore + 1, '移動で時計が1ターン進行');
+  assert.ok(lex.ROBOT.memoryReport.recent.length >= 1, '記憶レポートに記録される');
+  assert.equal(ctx.AICommCore.getLastTurnAudit().thoughtText, rMove.actionRes.physicalResult, '空thought時はphysicalResultが反映される');
+
+  // 2) posture / play / rest
+  const rPos = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'human' });
+  assert.equal(rPos.ok, true);
+  const rPlay = await ctx.AICommCore.executeTurnDecision({ action: 'play', dir: 'なし', n: 1, target: 'なし' }, { source: 'human' });
+  assert.equal(rPlay.ok, true);
+  const rRest = await ctx.AICommCore.executeTurnDecision({ action: 'rest', dir: 'なし', n: 1, target: 'なし' }, { source: 'human' });
+  assert.equal(rRest.ok, true);
+
+  // 3) eat（0ターン回復：5ゲージのどれかが100未満なら回復し時計非進行）
+  lex.life.hunger = 70;
+  const stepBeforeEat = lex.TIME_STEP;
+  const rEat = await ctx.AICommCore.executeTurnDecision({ action: 'eat', dir: 'なし', n: 1, target: 'リンゴ' }, { source: 'human' });
+  assert.equal(rEat.ok, true);
+  assert.equal(rEat.actionRes.ok, true);
+  assert.equal(lex.TIME_STEP, stepBeforeEat, '0ターン回復では時計が進まない');
+  assert.ok(lex.life.hunger > 70, 'リンゴで空腹回復');
+
+  // 4) place → pickup → throw
+  const placeDir = ctx.resolveHumanAutoDir('place', '石');
+  const rPlace = await ctx.AICommCore.executeTurnDecision({ action: 'place', dir: placeDir, n: 1, target: '石' }, { source: 'human' });
+  assert.equal(rPlace.ok, true);
+  assert.equal(rPlace.actionRes.ok, true);
+
+  const pickDir = ctx.resolveHumanAutoDir('pickup', 'なし');
+  const rPick = await ctx.AICommCore.executeTurnDecision({ action: 'pickup', dir: pickDir, n: 1, target: 'なし' }, { source: 'human' });
+  assert.equal(rPick.ok, true);
+  assert.equal(rPick.actionRes.ok, true);
+
+  const throwDir = ctx.resolveHumanAutoDir('throw', '石');
+  const rThrow = await ctx.AICommCore.executeTurnDecision({ action: 'throw', dir: throwDir, n: 1, target: '石' }, { source: 'human' });
+  assert.equal(rThrow.ok, true);
+  assert.equal(rThrow.actionRes.ok, true);
+
+  // 5) 装備着脱（interact）→ 歩数上限 5→10→5
+  assert.equal(AE.getMoveLimits().walkMaxStep, 5);
+  const rEquip = await ctx.AICommCore.executeTurnDecision({ action: 'interact', dir: 'なし', n: 1, target: '草のわらじ' }, { source: 'human' });
+  assert.equal(rEquip.ok, true);
+  assert.equal(rEquip.actionRes.ok, true);
+  assert.equal(AE.getMoveLimits().walkMaxStep, 10, '移動装備装着で最大歩数が10に拡張');
+
+  const rUnequip = await ctx.AICommCore.executeTurnDecision({ action: 'interact', dir: 'なし', n: 1, target: '草のわらじ' }, { source: 'human' });
+  assert.equal(rUnequip.ok, true);
+  assert.equal(rUnequip.actionRes.ok, true);
+  assert.equal(AE.getMoveLimits().walkMaxStep, 5, '装備解除で最大歩数が5へ復帰');
+
+  // 6) 湧き水そばへ移動して drink ＆ dig
+  lex.ROBOT.pos = { x: 5, y: 0, z: 0 };
+  lex.life.thirst = 50;
+  const drinkDir = ctx.resolveHumanAutoDir('drink', '湧き水');
+  const rDrink = await ctx.AICommCore.executeTurnDecision({ action: 'drink', dir: drinkDir, n: 1, target: '湧き水' }, { source: 'human' });
+  assert.equal(rDrink.ok, true);
+  assert.equal(rDrink.actionRes.ok, true);
+  assert.ok(lex.life.thirst > 50, '湧き水で水分回復');
+
+  const digDir = ctx.resolveHumanAutoDir('dig', 'なし');
+  const rDig = await ctx.AICommCore.executeTurnDecision({ action: 'dig', dir: digDir, n: 1, target: 'なし' }, { source: 'human' });
+  assert.equal(rDig.ok, true);
+  assert.equal(rDig.actionRes.ok, true);
+
+  // 裏能力蓄積＆セーブ整合
+  const saved = JSON.parse(ctx.safeStorage.getItem(saveKey));
+  assert.ok(saved && saved.saveVersion === 1, '人間操作後も WORLD_SAVE_KEY が正常保存されている');
+  assert.ok(lex.ROBOT.abilities.hidden.stamina >= 1 || lex.ROBOT.abilities.hidden.forage >= 1, '裏能力が自動蓄積されている');
+  ctx.setControlMode('ai');
+});
+
+await asyncTest('人間操作 sleep 開始→executeTurnDecision 経由の睡眠自動スキップ完了・起床復帰＆タイムマシン整合', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  ctx.AICommCore.setEnabled(false);
+  ctx.AICommCore.clearTimeMachine();
+  ctx.setControlMode('human');
+  lex.life.health = 60;
+  lex.life.energy = 50;
+  lex.life.fulfillment = 40;
+
+  // 1ターン目：sleep 開始（屋外 Tier 1：計5T、残り4Tになる）
+  const rStart = await ctx.AICommCore.executeTurnDecision({ action: 'sleep', dir: 'なし', n: 1, target: 'なし' }, { source: 'human' });
+  assert.equal(rStart.ok, true);
+  assert.equal(rStart.actionRes.ok, true);
+  assert.ok(AE.state.sleepTurnsLeft > 0, 'sleep開始で sleepTurnsLeft > 0');
+  const leftAfterStart = AE.state.sleepTurnsLeft;
+
+  // 残りターンを executeTurnDecision 経由で進めると自動で applySleepAutoTurn が走る
+  let guard = 0;
+  let lastSleepOut = null;
+  while (AE.state.sleepTurnsLeft > 0 && guard < 10) {
+    lastSleepOut = await ctx.AICommCore.executeTurnDecision({ action: 'sleep', dir: 'なし', n: 1, target: 'なし' }, { source: 'human' });
+    assert.equal(lastSleepOut.ok, true);
+    assert.equal(lastSleepOut.skippedSleep, true, '睡眠中は共通入口で applySleepAutoTurn へ流れる');
+    guard++;
+  }
+  assert.equal(guard, leftAfterStart, '残りターン分ちょうどで睡眠完了');
+  assert.equal(AE.state.sleepTurnsLeft, 0, '起床後は sleepTurnsLeft === 0');
+  assert.equal(lex.ROBOT.posture, 'stand', '起床後に立ち姿勢へ復帰');
+  assert.equal(ctx.AICommCore.getLastTurnAudit().modelId, '睡眠中（人間操作）', '人間操作向け睡眠ラベル');
+  assert.equal(ctx.AICommCore.getLastTurnAudit().thoughtText.includes('通信お休み中'), false, '人間モードでは通信お休み中文言を出さない');
+
+  // タイムマシン1手戻しで睡眠残り1ターン状態へ正しく巻き戻ること
+  const rew = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rew && rew.ok), true);
+  assert.equal(AE.state.sleepTurnsLeft, 1, 'タイムマシン巻き戻しで睡眠残り1ターンへ復元');
+  ctx.setControlMode('ai');
+});
+
+await asyncTest('gameOverTimerId 待機中の二重操作ブロック＆AI通信待ち/1.4秒待ち中の人間モード切替で即中断・無汚染', async () => {
+  resetSandboxWorld(ctx);
+  const lex = getLex(ctx);
+  ctx.setControlMode('human');
+
+  // A) ゲームオーバー発生→2秒復帰タイマー待機中は executeTurnDecision が busy ブロックされること
+  const origSetTimeout = ctx.setTimeout;
+  const origClearTimeout = ctx.clearTimeout;
+  const pendingTimers = new Map();
+  let nextTimerId = 100;
+  ctx.setTimeout = (cb, ms) => {
+    const id = nextTimerId++;
+    pendingTimers.set(id, { cb, ms });
+    return id;
+  };
+  ctx.clearTimeout = (id) => { pendingTimers.delete(id); };
+
+  try {
+    lex.life.health = 1;
+    lex.life.hunger = 0;
+    lex.life.thirst = 0;
+    const rGo = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'human' });
+    assert.equal(rGo.ok, true);
+    assert.equal(rGo.actionRes.gameOver, true, '体力0でゲームオーバー発火');
+    assert.equal(ctx.AICommCore.isActionLocked(), true, '2秒復帰待ち中は isActionLocked === true');
+
+    const rBlocked = await ctx.AICommCore.executeTurnDecision({ action: 'move', dir: '前', n: 1, target: 'なし' }, { source: 'human' });
+    assert.equal(rBlocked.ok, false);
+    assert.equal(rBlocked.busy, true, 'gameOverTimerId 待機中の二重操作を確実にブロック');
+
+    // キャンセルで後片付け
+    ctx.AICommCore.cancelPendingTurnStages('テスト後片付け');
+    assert.equal(ctx.AICommCore.isActionLocked(), false, 'キャンセル後はロック解放');
+  } finally {
+    ctx.setTimeout = origSetTimeout;
+    ctx.clearTimeout = origClearTimeout;
+  }
+
+  // B) AI通信待ち中に人間モードへ切り替えると即abort＆盤面無汚染＆ロック非固着
+  resetSandboxWorld(ctx);
+  ctx.setControlMode('ai', { skipInterrupt: true });
+  ctx.AICommCore.setEnabled(true);
+  const stepBeforeAi = lex.TIME_STEP;
+  let abortedFlag = false;
+  const origReq = ctx.AI_SYS.api.requestDecision;
+  const origAbort = ctx.AI_SYS.api.abortActiveRequest;
+  ctx.AI_SYS.api.abortActiveRequest = () => { abortedFlag = true; return true; };
+  ctx.AI_SYS.api.requestDecision = () => new Promise(resolve => {
+    setTimeout(() => resolve({ ok: true, aborted: abortedFlag, data: { action: 'move', dir: '前', n: 1, target: 'なし', thought: '歩くよ' }, modelId: 'mock' }), 40);
+  });
+
+  const aiPromise = ctx.AI_SYS.core.runTurn();
+  assert.equal(ctx.AICommCore.isTurnBusy(), true, 'AI通信待ち中は busy');
+  ctx.setControlMode('human');
+  await aiPromise;
+  assert.equal(abortedFlag, true, 'モード切替で進行中API通信が即abortされる');
+  assert.equal(lex.TIME_STEP, stepBeforeAi, '中断されたAIターンが盤面・時計を汚染しない');
+  assert.equal(ctx.AICommCore.isTurnBusy(), false, '切替後にロックが固着しない');
+
+  ctx.AI_SYS.api.requestDecision = origReq;
+  ctx.AI_SYS.api.abortActiveRequest = origAbort;
+  ctx.AICommCore.setEnabled(false);
+  ctx.setControlMode('ai');
+});
+
+await asyncTest('人間操作後にAIモード復帰しても ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 を維持', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  ctx.AICommCore.setEnabled(false);
+  ctx.setControlMode('human');
+
+  // 人間操作で数ターン進める
+  await ctx.AICommCore.executeTurnDecision({ action: 'move', dir: '前', n: 2, target: 'なし' }, { source: 'human' });
+  await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'human' });
+  await ctx.AICommCore.executeTurnDecision({ action: 'play', dir: 'なし', n: 1, target: 'なし' }, { source: 'human' });
+
+  // AIモードへ復帰
+  ctx.setControlMode('ai');
+  assert.equal(ctx.getControlMode(), 'ai');
+
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = ['ai_control_mode_v1', 'human', '人間操作', '操作モード', 'executeTurnDecision'];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" が露出しないこと`);
+  }
+  const audit = AE.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'AIモード復帰後の3色監査 🔴0');
+  assert.equal(audit.counts.yellow, 0, 'AIモード復帰後の3色監査 🟡0');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);
