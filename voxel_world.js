@@ -2032,6 +2032,10 @@
           }
         }
       }
+      const rawDur = src.durability;
+      targetObj.durability = (rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
+        ? Math.max(1, Math.min(5, Math.floor(Number(rawDur))))
+        : 5;
     }
     return targetObj;
   }
