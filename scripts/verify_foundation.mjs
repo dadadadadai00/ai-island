@@ -1398,17 +1398,19 @@ test('SKY_VISUAL_TIER_TABLE(1〜5)・ai_sky_visual_tier_v1 保存/フォール�
     assert.ok(table[t], `Tier ${t} が定義されていること`);
     assert.equal(table[t].tier, t);
     assert.ok(typeof table[t].key === 'string' && table[t].key.length > 0);
-    assert.ok(table[t].renderMode === 'toon' || table[t].renderMode === 'orbital');
+    assert.ok(['toon', 'orbital', 'gradient', 'realistic'].includes(table[t].renderMode));
   }
   assert.equal(table[1].renderMode, 'toon');
   assert.equal(table[1].active, true);
   assert.equal(table[2].renderMode, 'orbital');
   assert.equal(table[2].active, true);
-  for (const t of [3, 4, 5]) {
-    assert.equal(table[t].active, false);
-    assert.equal(table[t].fallbackTier, 2);
-    assert.equal(table[t].renderMode, 'orbital');
-  }
+  assert.equal(table[3].renderMode, 'gradient');
+  assert.equal(table[3].active, true);
+  assert.equal(table[4].renderMode, 'realistic');
+  assert.equal(table[4].active, true);
+  assert.equal(table[5].active, false);
+  assert.equal(table[5].fallbackTier, 4);
+  assert.equal(table[5].renderMode, 'realistic');
 
   // 既定値と独立保存キー ai_sky_visual_tier_v1
   ctx.safeStorage.removeItem('ai_sky_visual_tier_v1');
@@ -1498,20 +1500,184 @@ test('getSkyVisualState(opts): 24時間軌道（6:00東昇り・12:00南中・18
   assert.ok(s12.lighting.keyIntensity > sCloud.lighting.keyIntensity && sCloud.lighting.keyIntensity > sRain.lighting.keyIntensity,
     '天気に応じてキーライト強度が減衰すること');
 
-  // Tier 1〜5 切替整合（Tier 1=toon, Tier 2=orbital, Tier 3〜5=visualTier維持＋effectiveTier=2/orbital フォールバック）
+  // Tier 1〜5 切替整合（Tier 1=toon, Tier 2=orbital, Tier 3=gradient, Tier 4=realistic, Tier 5=Tier 4フォールバック）
   const t1 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 1 });
   assert.equal(t1.visualTier, 1);
   assert.equal(t1.effectiveTier, 1);
   assert.equal(t1.renderMode, 'toon');
   assert.notEqual(t1.skyHex, s12.skyHex, 'Tier 1 アニメ空と Tier 2 空色が区別されること');
 
-  for (const tier of [3, 4, 5]) {
-    const tk = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: tier });
-    assert.equal(tk.visualTier, tier, `Tier ${tier} の visualTier が保持されること`);
-    assert.equal(tk.effectiveTier, 2, `Tier ${tier} は Step 7-1 で Tier 2 相当へ安全フォールバックすること`);
-    assert.equal(tk.renderMode, 'orbital');
-    assert.equal(tk.skyHex, s12.skyHex);
+  const t3 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 3 });
+  assert.equal(t3.visualTier, 3);
+  assert.equal(t3.effectiveTier, 3);
+  assert.equal(t3.renderMode, 'gradient');
+
+  const t4 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 4 });
+  assert.equal(t4.visualTier, 4);
+  assert.equal(t4.effectiveTier, 4);
+  assert.equal(t4.renderMode, 'realistic');
+
+  const t5 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 5 });
+  assert.equal(t5.visualTier, 5);
+  assert.equal(t5.effectiveTier, 4);
+  assert.equal(t5.renderMode, 'realistic');
+  assert.equal(t5.isRealtimeFallback, true);
+});
+
+// ----------------------------------------------------------------------------
+// [11] Step 7-2: Tier 3朝夕グラデ・Tier 4季節高度差＆星座・Tier 5フォールバック・独立トグル
+// ----------------------------------------------------------------------------
+console.log('\n[11] Step 7-2: Tier 3〜5実稼働・季節高度差＆星座・独立コンパス＆時刻トグル');
+
+test('Tier 3 朝夕グラデ算出（朝夕ON・昼夜OFF/天気減衰）と Tier 4 季節太陽高度差（夏＞春秋＞冬）・夜間星座可視性', () => {
+  resetSandboxWorld(ctx);
+
+  // Tier 2 では朝夕グラデ OFF、Tier 3 では 6:00(朝焼け) / 18:00(夕焼け) ON、12:00(昼) / 0:00(深夜) OFF
+  const t2Dawn = ctx.getSkyVisualState({ step: 0, weatherKey: 'sunny', visualTier: 2 });
+  assert.equal(t2Dawn.horizonGradient.active, false);
+  assert.equal(t2Dawn.horizonGradient.intensity, 0);
+
+  const t3Dawn = ctx.getSkyVisualState({ step: 0, weatherKey: 'sunny', visualTier: 3 });
+  const t3Dusk = ctx.getSkyVisualState({ step: 12, weatherKey: 'sunny', visualTier: 3 });
+  const t3Noon = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 3 });
+  const t3Mid = ctx.getSkyVisualState({ step: 18, weatherKey: 'sunny', visualTier: 3 });
+  assert.equal(t3Dawn.horizonGradient.active, true);
+  assert.equal(t3Dawn.horizonGradient.kind, 'dawn');
+  assert.ok(t3Dawn.horizonGradient.intensity > 0.8);
+  assert.equal(t3Dusk.horizonGradient.active, true);
+  assert.equal(t3Dusk.horizonGradient.kind, 'dusk');
+  assert.ok(t3Dusk.horizonGradient.intensity > 0.8);
+  assert.equal(t3Noon.horizonGradient.active, false);
+  assert.equal(t3Mid.horizonGradient.active, false);
+
+  // 天気減衰（晴 > 曇 > 雨）
+  const t3DawnCloud = ctx.getSkyVisualState({ step: 0, weatherKey: 'cloudy', visualTier: 3 });
+  const t3DawnRain = ctx.getSkyVisualState({ step: 0, weatherKey: 'rain', visualTier: 3 });
+  assert.ok(
+    t3Dawn.horizonGradient.intensity > t3DawnCloud.horizonGradient.intensity
+    && t3DawnCloud.horizonGradient.intensity > t3DawnRain.horizonGradient.intensity
+    && t3DawnRain.horizonGradient.intensity > 0,
+    '朝夕グラデ強度が天気に応じて減衰すること'
+  );
+
+  // Tier 4 季節太陽高度差（12:00南中：夏 ＞ 春＝秋 ＞ 冬）
+  const summer12 = ctx.getSkyVisualState({ step: 6, seasonKey: 'summer', weatherKey: 'sunny', visualTier: 4 });
+  const spring12 = ctx.getSkyVisualState({ step: 6, seasonKey: 'spring', weatherKey: 'sunny', visualTier: 4 });
+  const autumn12 = ctx.getSkyVisualState({ step: 6, seasonKey: 'autumn', weatherKey: 'sunny', visualTier: 4 });
+  const winter12 = ctx.getSkyVisualState({ step: 6, seasonKey: 'winter', weatherKey: 'sunny', visualTier: 4 });
+  assert.equal(spring12.sun.elevationDeg, autumn12.sun.elevationDeg, '春と秋の南中高度が一致すること');
+  assert.ok(
+    summer12.sun.elevationDeg > spring12.sun.elevationDeg && spring12.sun.elevationDeg > winter12.sun.elevationDeg,
+    `季節で南中高度が変わること (夏=${summer12.sun.elevationDeg}, 春=${spring12.sun.elevationDeg}, 冬=${winter12.sun.elevationDeg})`
+  );
+  assert.ok(summer12.sun.pos.y > spring12.sun.pos.y && spring12.sun.pos.y > winter12.sun.pos.y);
+
+  // Tier 4 夜間星座ライン可視性（晴れ夜 > 曇り夜 > 雨夜 > 0、昼は0、北極星=-Z）
+  const nightSun = ctx.getSkyVisualState({ step: 18, weatherKey: 'sunny', visualTier: 4 });
+  const nightCloud = ctx.getSkyVisualState({ step: 18, weatherKey: 'cloudy', visualTier: 4 });
+  const nightRain = ctx.getSkyVisualState({ step: 18, weatherKey: 'rain', visualTier: 4 });
+  assert.equal(summer12.constellations.visible, false);
+  assert.equal(summer12.constellations.opacity, 0);
+  assert.equal(nightSun.constellations.visible, true);
+  assert.ok(
+    nightSun.constellations.opacity > nightCloud.constellations.opacity
+    && nightCloud.constellations.opacity > nightRain.constellations.opacity
+    && nightRain.constellations.opacity > 0,
+    '星座ラインの透明度が 晴れ夜 > 曇り夜 > 雨夜 > 0 であること'
+  );
+  assert.deepEqual(
+    { x: nightSun.constellations.northPoleDirection.x, z: nightSun.constellations.northPoleDirection.z },
+    { x: 0, z: -1 },
+    '北極星方向が北=-Zと一致すること'
+  );
+});
+
+test('Tier 5 の Tier 4 相当安全フォールバック＆ゲーム時計（GAME_DAY/TIME_STEP/hour）非改変', () => {
+  resetSandboxWorld(ctx);
+  const lex = getLex(ctx);
+  lex.GAME_DAY = 3;
+  lex.TIME_STEP = 18; // 0:00
+
+  ctx.setSkyVisualTier(5);
+  assert.equal(lex.GAME_DAY, 3, 'Tier 5 切替で GAME_DAY が変わらないこと');
+  assert.equal(lex.TIME_STEP, 18, 'Tier 5 切替で TIME_STEP が変わらないこと');
+
+  const t4 = ctx.getSkyVisualState({ step: 18, seasonKey: 'winter', weatherKey: 'sunny', visualTier: 4 });
+  const t5 = ctx.getSkyVisualState({ step: 18, seasonKey: 'winter', weatherKey: 'sunny', visualTier: 5 });
+  assert.equal(t5.visualTier, 5);
+  assert.equal(t5.effectiveTier, 4);
+  assert.equal(t5.isRealtimeFallback, true);
+  assert.equal(t4.isRealtimeFallback, false);
+  assert.equal(t5.hour, t4.hour);
+  assert.equal(t5.skyHex, t4.skyHex);
+  assert.equal(t5.seasonalTiltDeg, t4.seasonalTiltDeg);
+  assert.equal(t5.constellations.opacity, t4.constellations.opacity);
+
+  ctx.setSkyVisualTier(1);
+});
+
+test('コンパスリング・時刻併記の独立トグル保存/読込/不正値フォールバック・島セーブ非干渉・Tier 1〜5独立組み合わせ', () => {
+  resetSandboxWorld(ctx);
+
+  // 未保存時は既定 false
+  ctx.safeStorage.removeItem('ai_compass_ring_enabled_v1');
+  ctx.safeStorage.removeItem('ai_clock_display_enabled_v1');
+  assert.equal(ctx.getCompassRingEnabled(), false);
+  assert.equal(ctx.getClockDisplayEnabled(), false);
+
+  // 不正値は安全に false フォールバック
+  for (const bad of ['broken', 'yes', '2', '', null, undefined]) {
+    ctx.safeStorage.setItem('ai_compass_ring_enabled_v1', bad == null ? '' : String(bad));
+    ctx.safeStorage.setItem('ai_clock_display_enabled_v1', bad == null ? '' : String(bad));
+    assert.equal(ctx.getCompassRingEnabled(), false);
+    assert.equal(ctx.getClockDisplayEnabled(), false);
   }
+
+  // 正常 ON/OFF 保存＆読込
+  assert.equal(ctx.setCompassRingEnabled(true), true);
+  assert.equal(ctx.getCompassRingEnabled(), true);
+  assert.equal(ctx.safeStorage.getItem('ai_compass_ring_enabled_v1'), '1');
+
+  assert.equal(ctx.setClockDisplayEnabled(true), true);
+  assert.equal(ctx.getClockDisplayEnabled(), true);
+  assert.equal(ctx.safeStorage.getItem('ai_clock_display_enabled_v1'), '1');
+
+  // 島セーブ本体 WORLD_SAVE_KEY 非干渉
+  const worldSaveKey = vm.runInContext('WORLD_SAVE_KEY', ctx);
+  ctx.saveWorldState();
+  const saveBefore = ctx.safeStorage.getItem(worldSaveKey);
+  const parsed = JSON.parse(saveBefore);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'compassRingEnabled'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'clockDisplayEnabled'), false);
+
+  ctx.setCompassRingEnabled(false);
+  ctx.setClockDisplayEnabled(false);
+  assert.equal(ctx.safeStorage.getItem(worldSaveKey), saveBefore, '独立トグル変更で WORLD_SAVE_KEY が書き換わらないこと');
+
+  // 見た目 Tier 1〜5 と完全独立に任意組み合わせできること（例: Tier 1 + コンパスON + 時刻ON）
+  ctx.setSkyVisualTier(1);
+  ctx.setCompassRingEnabled(true);
+  ctx.setClockDisplayEnabled(true);
+  const combo1 = ctx.getSkyVisualState({ step: 0, weatherKey: 'sunny' });
+  assert.equal(combo1.visualTier, 1);
+  assert.equal(combo1.renderMode, 'toon');
+  assert.equal(combo1.compassRingEnabled, true);
+  assert.equal(combo1.clockDisplayEnabled, true);
+  assert.equal(combo1.clockText, '6:00');
+
+  ctx.setSkyVisualTier(4);
+  ctx.setCompassRingEnabled(false);
+  ctx.setClockDisplayEnabled(true);
+  const combo2 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny' });
+  assert.equal(combo2.visualTier, 4);
+  assert.equal(combo2.effectiveTier, 4);
+  assert.equal(combo2.compassRingEnabled, false);
+  assert.equal(combo2.clockDisplayEnabled, true);
+
+  // 後片付け
+  ctx.setSkyVisualTier(1);
+  ctx.setCompassRingEnabled(false);
+  ctx.setClockDisplayEnabled(false);
 });
 
 // ----------------------------------------------------------------------------
