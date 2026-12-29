@@ -604,9 +604,21 @@
       ? Number(getTimePeriodInfo(step).phaseIdx)
       : (step < 5 ? 0 : (step < 10 ? 1 : (step < 13 ? 2 : (step < 18 ? 3 : 4))));
     const table = phaseIdx >= 4 ? LATE_NIGHT_VISION_RANGE : (phaseIdx === 3 ? NIGHT_VISION_RANGE : VISION_RANGE);
-    if (Number.isFinite(table[kind])) return table[kind];
-    if (Number.isFinite(table.nature)) return table.nature;
-    return Number.isFinite(VISION_RANGE[kind]) ? VISION_RANGE[kind] : VISION_RANGE.nature;
+    let baseRange = VISION_RANGE.nature;
+    if (Number.isFinite(table[kind])) baseRange = table[kind];
+    else if (Number.isFinite(table.nature)) baseRange = table.nature;
+    else if (Number.isFinite(VISION_RANGE[kind])) baseRange = VISION_RANGE[kind];
+
+    // Step 9-2：噴火（eruption）発生中のみ視界を軽く狭める（最低視界は必ず保証し3色監査を維持）
+    const hz = (typeof window !== 'undefined' && typeof window.getHazardState === 'function')
+      ? window.getHazardState()
+      : null;
+    if (hz && hz.kind === 'eruption' && hz.phase === 'active') {
+      const ashPenalty = hz.scale >= 4 ? 4 : (hz.scale >= 3 ? 3 : 2);
+      const minSafe = (kind === 'item' || kind === 'sea') ? 4 : 5;
+      return Math.max(minSafe, baseRange - ashPenalty);
+    }
+    return baseRange;
   }
 
   function isLegacyFacilitiesEnabled() {
@@ -5704,6 +5716,239 @@
     };
   }
 
+  // ============================================================================
+  // Step 9-2：地震・津波・噴火（規模 1〜5）の1回衝撃・収束恵み（多重発火ゼロ・保護厳守）
+  // ============================================================================
+  function isTsunamiCoastalLowlandCell(x, y, z) {
+    const ix = Math.round(Number(x));
+    const iy = Math.round(Number(y));
+    const iz = Math.round(Number(z));
+    if (!Number.isFinite(ix) || !Number.isFinite(iy) || !Number.isFinite(iz)) return false;
+    // 高台（y >= 1）は安全
+    if (iy >= 1) return false;
+    const VW = window.VoxelWorld;
+    const minX = (VW && VW.CONST && Number.isFinite(VW.CONST.MIN_X)) ? VW.CONST.MIN_X : -10;
+    const maxX = (VW && VW.CONST && Number.isFinite(VW.CONST.MAX_X)) ? VW.CONST.MAX_X : 14;
+    const minZ = (VW && VW.CONST && Number.isFinite(VW.CONST.MIN_Z)) ? VW.CONST.MIN_Z : -10;
+    const maxZ = (VW && VW.CONST && Number.isFinite(VW.CONST.MAX_Z)) ? VW.CONST.MAX_Z : 14;
+    const distFromEdge = Math.min(ix - minX, maxX - ix, iz - minZ, maxZ - iz);
+    // 外周3マス幅（distFromEdge <= 2）のみ海際対象（島中央は安全）
+    return distFromEdge <= 2;
+  }
+
+  function findSafeHazardDropSpot(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const coastalOnly = Boolean(o.coastalOnly);
+    const excludeKeys = o.excludeKeys || new Set();
+    const VW = window.VoxelWorld;
+    if (!VW || !VW.CONST || !VW.CONST.BLOCK || typeof VW.get !== 'function') return null;
+    const B = VW.CONST.BLOCK;
+    const minX = Number.isFinite(VW.CONST.MIN_X) ? VW.CONST.MIN_X : -10;
+    const maxX = Number.isFinite(VW.CONST.MAX_X) ? VW.CONST.MAX_X : 14;
+    const minZ = Number.isFinite(VW.CONST.MIN_Z) ? VW.CONST.MIN_Z : -10;
+    const maxZ = Number.isFinite(VW.CONST.MAX_Z) ? VW.CONST.MAX_Z : 14;
+    const occupiedItem = new Set();
+    if (Array.isArray(VW.items)) {
+      for (let i = 0; i < VW.items.length; i++) {
+        const it = VW.items[i];
+        if (it) occupiedItem.add(`${Math.round(it.x)},${Math.round(it.y)},${Math.round(it.z)}`);
+      }
+    }
+    for (let x = minX; x <= maxX; x++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        const y = 0;
+        const key = `${x},${y},${z}`;
+        if (excludeKeys.has(key) || occupiedItem.has(key)) continue;
+        if (coastalOnly && !isTsunamiCoastalLowlandCell(x, y, z)) continue;
+        if (isProtectedHazardCell(x, y, z)) continue;
+        if (VW.get(x, y, z) !== B.AIR) continue;
+        const below = VW.get(x, y - 1, z);
+        if (below === B.AIR || below === B.SPRING) continue;
+        return { x, y, z };
+      }
+    }
+    return null;
+  }
+
+  function applySafeStructureHazardDamage(st, rawLoss) {
+    const VW = window.VoxelWorld;
+    if (!st || st.buildState !== 'built' || !VW || typeof VW.updateStructure !== 'function') return null;
+    const cond = getStructureConditionState(st);
+    if (cond.durability <= 0) return null;
+    const maxDur = Math.max(1, Number(cond.maxDurability) || 20);
+    // 一撃全壊しない上限キャップ（最大耐久の45%まで、最低1）
+    const singleHitCap = Math.max(1, Math.floor(maxDur * 0.45));
+    const loss = Math.max(1, Math.min(Math.floor(Number(rawLoss) || 1), singleHitCap));
+    const nextDur = Math.max(0, cond.durability - loss);
+    if (nextDur === cond.durability) return null;
+    const updated = VW.updateStructure(st.id, { durability: nextDur });
+    if (!updated) return null;
+    const nextCond = getStructureConditionState(updated);
+    const lbl = (typeof VW.formatStructureLabel === 'function')
+      ? VW.formatStructureLabel(updated, true)
+      : `[${updated.code || 'S1'}]${updated.name || '建築物'}`;
+    return {
+      structure: updated,
+      loss: cond.durability - nextDur,
+      becameDisabled: (nextCond.conditionTier === 0 && cond.conditionTier > 0),
+      label: lbl
+    };
+  }
+
+  function applyHazardImpactOnce(hazardOverride = null) {
+    const cur = (hazardOverride && typeof hazardOverride === 'object')
+      ? hazardOverride
+      : ((typeof window !== 'undefined' && typeof window.getHazardState === 'function') ? window.getHazardState() : null);
+    if (!cur || !cur.kind || cur.phase !== 'active' || cur.impactApplied) {
+      return { applied: false, kind: cur ? cur.kind : null, scale: cur ? cur.scale : 0, affectedStructures: 0, collapsedSoil: 0, droppedItems: [], notes: [] };
+    }
+
+    const VW = window.VoxelWorld;
+    const B = VW && VW.CONST && VW.CONST.BLOCK;
+    const scale = Math.max(1, Math.min(5, Math.floor(Number(cur.scale) || 1)));
+    let affectedStructures = 0;
+    let collapsedSoil = 0;
+    const droppedItems = [];
+    const notes = [];
+
+    if (cur.kind === 'quake') {
+      const loss = scale >= 4 ? (5 + scale) : (2 + scale);
+      const structs = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().slice() : [];
+      for (let i = 0; i < structs.length; i++) {
+        const res = applySafeStructureHazardDamage(structs[i], loss);
+        if (res) {
+          affectedStructures += 1;
+          if (res.becameDisabled) notes.push(`${res.label}が揺れで傷んで使えなくなった`);
+        }
+      }
+      // 規模4〜5のみ保護外表層の LOOSE_SOIL を最大数マス崩す
+      if (scale >= 4 && VW && B && typeof VW.get === 'function' && typeof VW.set === 'function') {
+        const maxCollapse = scale >= 5 ? 4 : 2;
+        const minX = Number.isFinite(VW.CONST.MIN_X) ? VW.CONST.MIN_X : -10;
+        const maxX = Number.isFinite(VW.CONST.MAX_X) ? VW.CONST.MAX_X : 14;
+        const minZ = Number.isFinite(VW.CONST.MIN_Z) ? VW.CONST.MIN_Z : -10;
+        const maxZ = Number.isFinite(VW.CONST.MAX_Z) ? VW.CONST.MAX_Z : 14;
+        const maxY = Number.isFinite(VW.CONST.MAX_Y) ? VW.CONST.MAX_Y : 24;
+        outerQuakeSoil:
+        for (let y = maxY; y >= 0; y--) {
+          for (let x = minX; x <= maxX; x++) {
+            for (let z = minZ; z <= maxZ; z++) {
+              if (collapsedSoil >= maxCollapse) break outerQuakeSoil;
+              if (VW.get(x, y, z) !== B.LOOSE_SOIL) continue;
+              if (y < maxY && VW.get(x, y + 1, z) !== B.AIR) continue;
+              if (isProtectedHazardCell(x, y, z)) continue;
+              VW.set(x, y, z, B.AIR);
+              collapsedSoil += 1;
+            }
+          }
+        }
+        if (collapsedSoil > 0 && typeof VW.settleGravityStructures === 'function') {
+          VW.settleGravityStructures();
+        }
+      }
+      notes.unshift(scale >= 4 ? '地面が大きく揺れた' : '地面が揺れた');
+    } else if (cur.kind === 'tsunami') {
+      const loss = scale >= 4 ? (6 + scale) : (3 + scale);
+      const structs = (VW && typeof VW.getStructures === 'function') ? VW.getStructures().slice() : [];
+      for (let i = 0; i < structs.length; i++) {
+        const st = structs[i];
+        if (!st || !isTsunamiCoastalLowlandCell(st.x, st.y, st.z)) continue;
+        const res = applySafeStructureHazardDamage(st, loss);
+        if (res) {
+          affectedStructures += 1;
+          if (res.becameDisabled) notes.push(`${res.label}が波で傷んで使えなくなった`);
+        }
+      }
+      notes.unshift('高い波が岸辺へ押し寄せた');
+    } else if (cur.kind === 'eruption') {
+      if (scale >= 4 && VW && Array.isArray(VW.items)) {
+        const spot = findSafeHazardDropSpot({ coastalOnly: false });
+        if (spot) {
+          VW.items.push({
+            id: 'stone',
+            name: '石',
+            x: spot.x,
+            y: spot.y,
+            z: spot.z,
+            count: 1,
+            obtainedDay: getCurrentGameDaySafe()
+          });
+          droppedItems.push({ id: 'stone', name: '石', x: spot.x, y: spot.y, z: spot.z });
+          notes.push('空から小さな石が地面へ落ちた');
+        }
+      }
+      notes.unshift('空から灰が降り始めた');
+    }
+
+    if (typeof window !== 'undefined' && typeof window.setHazardState === 'function') {
+      const latest = (typeof window.getHazardState === 'function') ? window.getHazardState() : cur;
+      if (latest && latest.kind === cur.kind && latest.phase === 'active') {
+        window.setHazardState(Object.assign({}, latest, { impactApplied: true }));
+      }
+    }
+
+    return {
+      applied: true,
+      kind: cur.kind,
+      scale,
+      affectedStructures,
+      collapsedSoil,
+      droppedItems,
+      notes
+    };
+  }
+
+  function applyHazardAftermathOnce(endedHazard = null) {
+    if (!endedHazard || typeof endedHazard !== 'object' || !endedHazard.kind || endedHazard.aftermathApplied) {
+      return { applied: false, kind: endedHazard ? endedHazard.kind : null, scale: endedHazard ? endedHazard.scale : 0, droppedItems: [], notes: [] };
+    }
+    const kind = endedHazard.kind;
+    const scale = Math.max(1, Math.min(5, Math.floor(Number(endedHazard.scale) || 1)));
+    const droppedItems = [];
+    const notes = [];
+    const VW = window.VoxelWorld;
+
+    if (kind === 'tsunami' && VW && Array.isArray(VW.items)) {
+      const dropCount = scale >= 3 ? 2 : 1;
+      const excludeKeys = new Set();
+      for (let i = 0; i < dropCount; i++) {
+        const spot = findSafeHazardDropSpot({ coastalOnly: true, excludeKeys });
+        if (!spot) break;
+        excludeKeys.add(`${spot.x},${spot.y},${spot.z}`);
+        const isDriftwood = (i === 0);
+        const itemDef = isDriftwood ? { id: 'driftwood', name: '流木' } : { id: 'stone', name: '石' };
+        VW.items.push({
+          id: itemDef.id,
+          name: itemDef.name,
+          x: spot.x,
+          y: spot.y,
+          z: spot.z,
+          count: 1,
+          obtainedDay: getCurrentGameDaySafe()
+        });
+        droppedItems.push({ id: itemDef.id, name: itemDef.name, x: spot.x, y: spot.y, z: spot.z });
+      }
+      if (droppedItems.length > 0) {
+        notes.push('波が引いたあとの岸辺に流れ着いたものがある');
+      } else {
+        notes.push('高い波が静まった');
+      }
+    } else if (kind === 'quake') {
+      notes.push('地面の揺れがおさまった');
+    } else if (kind === 'eruption') {
+      notes.push('空の灰が少しずつ晴れてきた');
+    }
+
+    endedHazard.aftermathApplied = true;
+    return {
+      applied: true,
+      kind,
+      scale,
+      droppedItems,
+      notes
+    };
+  }
+
   function runDailyWorldUpdate(opts = null) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -5715,6 +5960,7 @@
     const skipExpCommit = Boolean(o.skipExpCommit);
     const skipNatureSync = Boolean(o.skipNatureSync);
     const skipWeathering = Boolean(o.skipWeathering);
+    const skipHazardRoll = Boolean(o.skipHazardRoll);
 
     if (!skipWeatherRoll && typeof window !== 'undefined' && typeof window.rollWeatherForNewDay === 'function') {
       window.rollWeatherForNewDay(day);
@@ -5767,6 +6013,25 @@
     const weatheringRan = Boolean(weatheringRes && weatheringRes.ran);
     const weatheringNotes = (weatheringRes && Array.isArray(weatheringRes.weatheringNotes)) ? weatheringRes.weatheringNotes : [];
 
+    // Step 9-2：日跨ぎ自然災害抽選（6日目以降・クールダウン＆同日冪等・ON時のみ）
+    let hazardRollRes = null;
+    const hazardNotes = [];
+    if (!skipHazardRoll && typeof window !== 'undefined' && typeof window.rollDailyHazard === 'function') {
+      hazardRollRes = window.rollDailyHazard(day, {
+        randFn: o.hazardRandFn,
+        forceTrigger: Boolean(o.forceHazardTrigger),
+        forceKind: o.forceHazardKind,
+        forceScale: o.forceHazardScale,
+        ignoreCooldown: Boolean(o.ignoreHazardCooldown)
+      });
+      if (hazardRollRes && hazardRollRes.triggered && hazardRollRes.hazard) {
+        const hk = hazardRollRes.hazard.kind;
+        if (hk === 'quake') hazardNotes.push('足元がかすかに揺れた気がする');
+        else if (hk === 'tsunami') hazardNotes.push('海の潮がいつもより引いている');
+        else if (hk === 'eruption') hazardNotes.push('遠くの空に灰色の煙が見える');
+      }
+    }
+
     const hookCtx = {
       day,
       prevDay,
@@ -5784,7 +6049,9 @@
       decayNotes,
       weatheringRan,
       weatheringRes,
-      weatheringNotes
+      weatheringNotes,
+      hazardRollRes,
+      hazardNotes
     };
     const hookResults = [];
     for (let i = 0; i < dailyWorldUpdateHooks.length; i++) {
@@ -5816,6 +6083,8 @@
       weatheringRan,
       weatheringRes,
       weatheringNotes,
+      hazardRollRes,
+      hazardNotes,
       hookResults
     };
   }
@@ -17462,6 +17731,9 @@
     if (actionRes && typeof actionRes.turnWindDir === 'string' && actionRes.turnWindDir) {
       envOpts.windDir = actionRes.turnWindDir;
     }
+    if (actionRes && actionRes.turnHazard && typeof actionRes.turnHazard === 'object') {
+      envOpts.hazard = actionRes.turnHazard;
+    }
     const envState = (typeof window !== 'undefined' && typeof window.getEnvironmentState === 'function')
       ? window.getEnvironmentState(envOpts)
       : null;
@@ -17478,10 +17750,21 @@
     const isColdTurn = envState ? Boolean(envState.isCold) : isNightColdTurn(turnTimeStep, turnSeasonKey);
     const isHotTurn = envState ? Boolean(envState.isHot) : false;
     const isWindyTurn = envState ? Boolean(envState.isWindy) : false;
+    const turnHazardState = (envState && envState.hazard) ? envState.hazard : null;
+    const rPosNow = getRobotPos();
+    const isHazardActiveTurn = Boolean(turnHazardState && turnHazardState.kind && turnHazardState.phase === 'active');
+    const isHazardInZone = isHazardActiveTurn && (
+      turnHazardState.kind === 'tsunami'
+        ? (Boolean(AE.state && AE.state.inWater) || (rPosNow && isTsunamiCoastalLowlandCell(rPosNow.x, rPosNow.y, rPosNow.z)))
+        : true
+    );
     const rainShelterCtx = isRainTurn ? getRainShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const coldShelterCtx = isColdTurn ? getColdShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const heatShelterCtx = isHotTurn ? getHeatShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const windShelterCtx = isWindyTurn ? getWindShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
+    const hazardShelterCtx = isHazardInZone
+      ? getHazardShelterContext(turnHazardState.kind)
+      : { sheltered: false, shelterType: null, shelterName: '', mitigationLevel: 0 };
     const isInvalidTurn = Boolean(actionRes && actionRes.invalidAction);
     let rainExposed = false;
     let rainShelteredName = '';
@@ -17491,6 +17774,10 @@
     let heatShelteredName = '';
     let windExposed = false;
     let windShelteredName = '';
+    let hazardExposed = false;
+    let hazardExposedKind = null;
+    let hazardShelteredName = '';
+    let hazardHealthDamageApplied = 0;
     let usedWearProtection = false;
     let wearUseRes = null;
     let starveDamageApplied = 0;
@@ -17548,15 +17835,27 @@
         }
       }
 
+      if (isHazardInZone) {
+        if (hazardShelterCtx.sheltered) {
+          hazardShelteredName = hazardShelterCtx.shelterName || '';
+          if (hazardShelterCtx.shelterType === 'wear') usedWearProtection = true;
+        } else {
+          hazardExposed = true;
+          hazardExposedKind = turnHazardState.kind;
+        }
+      }
+
       if (actionRes.isSleepingTurn) {
-        const envSleepPenalty = Math.min(2, (rainExposed ? 1 : 0) + (coldExposed ? 1 : 0) + (windExposed ? 1 : 0));
+        // 環境（雨・寒・風）と災害を合算しても最大 -2 かつ最低 +1 回復を保証
+        const envSleepPenalty = Math.min(2, (rainExposed ? 1 : 0) + (coldExposed ? 1 : 0) + (windExposed ? 1 : 0) + (hazardExposed ? 1 : 0));
         if (envSleepPenalty > 0) {
           if (effEnergyGain > 0) effEnergyGain = Math.max(1, effEnergyGain - envSleepPenalty);
           if (effFulfillmentGain > 0) effFulfillmentGain = Math.max(1, effFulfillmentGain - envSleepPenalty);
         }
       }
 
-      const sleepHeatThirstDrain = (actionRes.isSleepingTurn && heatExposed) ? 1 : 0;
+      const sleepAshThirstDrain = (actionRes.isSleepingTurn && hazardExposed && hazardExposedKind === 'eruption') ? 1 : 0;
+      const sleepHeatThirstDrain = Math.min(1, ((actionRes.isSleepingTurn && heatExposed) ? 1 : 0) + sleepAshThirstDrain);
       if (usedWearProtection && !isInvalidTurn) {
         wearUseRes = recordEquippedWearUse();
       }
@@ -17581,10 +17880,16 @@
       const coldEnergyDrain = (isColdTurn && !coldShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
       const windEnergyDrain = (isWindyTurn && !windShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
       const heatThirstDrain = (isHotTurn && !heatShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
+      const hazardEnergyDrain = (isHazardInZone && !hazardShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
+      const hazardThirstDrain = (isHazardInZone && turnHazardState.kind === 'eruption' && !hazardShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
       if (rainEnergyDrain > 0) rainExposed = true;
       if (coldEnergyDrain > 0) coldExposed = true;
       if (windEnergyDrain > 0) windExposed = true;
       if (heatThirstDrain > 0) heatExposed = true;
+      if (hazardEnergyDrain > 0) {
+        hazardExposed = true;
+        hazardExposedKind = turnHazardState.kind;
+      }
       if (!isInvalidTurn) {
         if (isRainTurn && rainShelterCtx.sheltered && rainShelterCtx.shelterType === 'wear') {
           rainShelteredName = rainShelterCtx.shelterName;
@@ -17602,12 +17907,17 @@
           windShelteredName = windShelterCtx.shelterName;
           usedWearProtection = true;
         }
+        if (isHazardInZone && hazardShelterCtx.sheltered) {
+          hazardShelteredName = hazardShelterCtx.shelterName || '';
+          if (hazardShelterCtx.shelterType === 'wear') usedWearProtection = true;
+        }
         if (usedWearProtection) {
           wearUseRes = recordEquippedWearUse();
         }
       }
-      const envEnergyDrain = Math.min(2, rainEnergyDrain + coldEnergyDrain + windEnergyDrain);
-      const envThirstDrain = Math.min(1, heatThirstDrain);
+      // Step 8-1 環境（雨・寒・風）と災害を合算しても元気減少は最大 -2、水分追加減少は最大 -1
+      const envEnergyDrain = Math.min(2, rainEnergyDrain + coldEnergyDrain + windEnergyDrain + hazardEnergyDrain);
+      const envThirstDrain = Math.min(1, heatThirstDrain + hazardThirstDrain);
 
       // craft（手先・工作）能力の物理接続：craft / build 成功ターンのみ単一参照
       // 実能力50以上で元気の基本消費ぶんのみ1軽減（環境ペナルティは打ち消さずプラス反転もしない）、100以上で充実+1
@@ -17622,7 +17932,13 @@
         if (effCraft >= 100) craftFulfillmentBonus = 1;
       }
 
-      lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
+      const healthAfterBase = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
+      if (hazardExposed && turnHazardState && turnHazardState.scale >= 4) {
+        const rawHazardHealthDmg = turnHazardState.scale >= 5 ? 6 : 3;
+        hazardHealthDamageApplied = computeHazardSafeHealthDamage(healthAfterBase, rawHazardHealthDmg, turnHazardState.scale);
+      }
+
+      lifeObj.health      = Math.min(100, Math.max(0, healthAfterBase - hazardHealthDamageApplied));
       lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain - envThirstDrain + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - baseDrain + (actionRes.hungerGain || 0)));
       lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - (baseDrain - craftEnergyRelief) - walkFatigue - envEnergyDrain + (actionRes.energyGain || 0)));
@@ -17648,6 +17964,10 @@
       actionRes.heatShelteredBy = heatShelteredName;
       actionRes.windExposed = windExposed;
       actionRes.windShelteredBy = windShelteredName;
+      actionRes.hazardExposed = hazardExposed;
+      actionRes.hazardExposedKind = hazardExposedKind;
+      actionRes.hazardShelteredBy = hazardShelteredName;
+      if (hazardHealthDamageApplied > 0) actionRes.hazardHealthDamage = hazardHealthDamageApplied;
       if (wearUseRes && wearUseRes.recorded) actionRes.wearUseResult = wearUseRes;
       if (starveDamageApplied > 0) actionRes.starveDamage = starveDamageApplied;
       if (typeof actionRes.physicalResult === 'string' && actionRes.physicalResult && !isInvalidTurn) {
@@ -17665,6 +17985,11 @@
         }
         if (windExposed) {
           noteParts.push('強い風がこたえた');
+        }
+        if (hazardExposed) {
+          if (hazardExposedKind === 'quake') noteParts.push('地面の揺れがこたえた');
+          else if (hazardExposedKind === 'tsunami') noteParts.push('高い波にさらされた');
+          else if (hazardExposedKind === 'eruption') noteParts.push('降る灰がこたえた');
         }
         if (starveDamageApplied > 0) {
           noteParts.push('限界の消耗で体がこたえた');
@@ -18535,6 +18860,9 @@
   AE.isProtectedGroundItem = isProtectedGroundItem;
   AE.resolveWeatheringScale = resolveWeatheringScale;
   AE.applyDailyWeathering = applyDailyWeathering;
+  AE.isTsunamiCoastalLowlandCell = isTsunamiCoastalLowlandCell;
+  AE.applyHazardImpactOnce = applyHazardImpactOnce;
+  AE.applyHazardAftermathOnce = applyHazardAftermathOnce;
   AE.WEAR_PROTECTION_KEYS = WEAR_PROTECTION_KEYS;
   AE.WEAR_USES_PER_DURABILITY = WEAR_USES_PER_DURABILITY;
   AE.getEquipSlotIcon = getEquipSlotIcon;

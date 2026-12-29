@@ -1350,6 +1350,24 @@ rainLines.visible = false;
 rainLines.frustumCulled = false;
 scene.add(rainLines);
 
+// Step 9-2：軽量降灰パーティクル（起動時1回生成・72粒・新規ライトなし・clearGroupWithDispose 対象外）
+const ASH_PARTICLE_COUNT = 72;
+const ashPositions = new Float32Array(ASH_PARTICLE_COUNT * 3);
+const ashFallSpeeds = new Float32Array(ASH_PARTICLE_COUNT);
+for (let i = 0; i < ASH_PARTICLE_COUNT; i++) {
+  ashPositions[i * 3]     = (Math.random() - 0.5) * 24;
+  ashPositions[i * 3 + 1] = RAIN_Y_MIN + Math.random() * (RAIN_Y_MAX - RAIN_Y_MIN);
+  ashPositions[i * 3 + 2] = (Math.random() - 0.5) * 24;
+  ashFallSpeeds[i] = 1.6 + Math.random() * 1.4;
+}
+const ashGeo = new THREE.BufferGeometry();
+ashGeo.setAttribute('position', new THREE.BufferAttribute(ashPositions, 3));
+const ashMat = new THREE.PointsMaterial({ color: 0x9ca3af, size: 0.16, transparent: true, opacity: 0.72, depthWrite: false });
+const ashParticles = new THREE.Points(ashGeo, ashMat);
+ashParticles.visible = false;
+ashParticles.frustumCulled = false;
+scene.add(ashParticles);
+
 function blendSkyHexColor(baseHex, targetHex, ratio) {
   const t = Math.max(0, Math.min(1, Number(ratio) || 0));
   const br = (baseHex >> 16) & 0xff, bg = (baseHex >> 8) & 0xff, bb = baseHex & 0xff;
@@ -1373,6 +1391,34 @@ function syncRainVisibility() {
     || window.VoxelWorld.isLegacyFacilitiesEnabled();
   const isInsideBuilding = Boolean(legacyOn && typeof ROBOT !== 'undefined' && ROBOT && ROBOT.insideBuildingId);
   rainLines.visible = (wKey === 'rain' && !isUnderground && !isInsideBuilding);
+  const hz = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
+  ashParticles.visible = Boolean(hz && hz.kind === 'eruption' && hz.phase === 'active' && !isUnderground && !isInsideBuilding);
+}
+
+function updateAshParticlesVisual(dt) {
+  if (!ashParticles.visible || dt <= 0) return;
+  const stepDt = Math.min(0.05, dt);
+  const wSt = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, vec: { dx: 0, dz: 0 } };
+  const wTier = Number(wSt && wSt.tier) || 1;
+  const wVec = (wSt && wSt.vec) ? wSt.vec : { dx: 0, dz: 0 };
+  const drift = Math.max(0.25, (wTier - 1) * 0.65);
+  const posAttr = ashGeo.getAttribute('position');
+  const arr = posAttr.array;
+  for (let i = 0; i < ASH_PARTICLE_COUNT; i++) {
+    const b = i * 3;
+    let x = arr[b] + (wVec.dx * drift + 0.12) * stepDt;
+    let y = arr[b + 1] - ashFallSpeeds[i] * stepDt;
+    let z = arr[b + 2] + (wVec.dz * drift) * stepDt;
+    if (y < RAIN_Y_MIN) y = RAIN_Y_MAX;
+    if (x > 12) x -= 24;
+    else if (x < -12) x += 24;
+    if (z > 12) z -= 24;
+    else if (z < -12) z += 24;
+    arr[b] = x;
+    arr[b + 1] = y;
+    arr[b + 2] = z;
+  }
+  posAttr.needsUpdate = true;
 }
 
 function updateRainParticlesVisual(dt) {
@@ -7007,6 +7053,36 @@ function applyDebugQuickState(presetId) {
       : { label: '☀️ 朝', short: '朝' };
     msg = `${tpInf.label}（${nextStep + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 24}T）に切り替えました`;
     buildNatureObjects();
+  } else if (presetId === 'hazard_quake' || presetId === 'hazard_tsunami' || presetId === 'hazard_eruption') {
+    const kind = presetId.replace('hazard_', '');
+    if (typeof window.setHazardEnabled === 'function' && !window.getHazardEnabled()) {
+      window.setHazardEnabled(true);
+    }
+    const dur = (typeof window.resolveHazardDurations === 'function')
+      ? window.resolveHazardDurations(kind, 3)
+      : { activeTurns: 2 };
+    if (typeof window.setHazardState === 'function') {
+      window.setHazardState({
+        kind,
+        scale: 3,
+        phase: 'active',
+        remainingTurns: dur.activeTurns,
+        lastRollDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
+        impactApplied: false,
+        aftermathApplied: false
+      });
+    }
+    if (AE && typeof AE.applyHazardImpactOnce === 'function') {
+      const imp = AE.applyHazardImpactOnce();
+      if (imp && imp.applied && (imp.affectedStructures > 0 || imp.collapsedSoil > 0 || (imp.droppedItems && imp.droppedItems.length > 0))) {
+        needTerrainRebuild = true;
+      }
+    }
+    const lblMap = { quake: '🪨 地震', tsunami: '🌊 津波', eruption: '🌋 噴火' };
+    msg = `${lblMap[kind] || '🌋 災害'}（検証用・発生中）をセットしました`;
+  } else if (presetId === 'hazard_clear') {
+    if (typeof window.clearHazardState === 'function') window.clearHazardState();
+    msg = '✨ 災害状態を解除して平常へ戻しました';
   }
 
   if (typeof window.syncWorldAfterMutation === 'function') {
@@ -7291,6 +7367,15 @@ function ensureDebugManualPadUI() {
   envRow.appendChild(mkBtn(`${initWInf.icon}${initWInf.label}`, '#2563eb', () => applyDebugQuickState('cycle_weather'), 'debug-pad-weather-btn'));
   pad.appendChild(envRow);
 
+  // Step 9-2：災害検証ショートカット（地震 / 津波 / 噴火 / 解除 の4列配置・スマホ幅対応）
+  const hazardRow = document.createElement('div');
+  hazardRow.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:5px;';
+  hazardRow.appendChild(mkBtn('🪨地震', '#b45309', () => applyDebugQuickState('hazard_quake')));
+  hazardRow.appendChild(mkBtn('🌊津波', '#0369a1', () => applyDebugQuickState('hazard_tsunami')));
+  hazardRow.appendChild(mkBtn('🌋噴火', '#991b1b', () => applyDebugQuickState('hazard_eruption')));
+  hazardRow.appendChild(mkBtn('✨解除', '#475569', () => applyDebugQuickState('hazard_clear')));
+  pad.appendChild(hazardRow);
+
   const histRow = document.createElement('div');
   histRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.35);';
 
@@ -7528,6 +7613,7 @@ function animate() {
   updateProductionBlinkAnimation(t);
   updateTargetIndicators(t);
   updateRainParticlesVisual(dt);
+  updateAshParticlesVisual(dt);
   updateWindSwayVisual(t * 1000);
   updateCelestialVisualAnimation(t);
 
@@ -7536,9 +7622,26 @@ function animate() {
     cameraDirty = false;
   }
 
+  const hzNow = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
   wfTex.offset.y = (t * 0.17) % 1.0;
-  const seaPulse = 1 + Math.sin(t * 1.8) * 0.006; seaMesh.scale.set(seaPulse, 1, seaPulse);
-  const foamScale = 1 + Math.sin(t * 2.2) * 0.025; foamRingMesh.scale.set(foamScale, foamScale, 1);
+  let seaPulse = 1 + Math.sin(t * 1.8) * 0.006;
+  let foamScale = 1 + Math.sin(t * 2.2) * 0.025;
+  let seaY = WATER_SURFACE_Y;
+  if (hzNow && hzNow.kind === 'tsunami' && hzNow.phase === 'omen') {
+    // 引き潮
+    seaY = WATER_SURFACE_Y - (0.08 + hzNow.scale * 0.025);
+    seaPulse = 0.985 + Math.sin(t * 1.5) * 0.004;
+    foamScale = 0.94 + Math.sin(t * 2.0) * 0.02;
+  } else if (hzNow && hzNow.kind === 'tsunami' && hzNow.phase === 'active') {
+    // 高波
+    seaY = WATER_SURFACE_Y + (0.14 + hzNow.scale * 0.038) + Math.sin(t * 5.2) * 0.03;
+    seaPulse = 1.02 + Math.sin(t * 4.5) * 0.012;
+    foamScale = 1.06 + Math.sin(t * 4.8) * 0.04;
+  }
+  seaMesh.position.y = seaY;
+  seaMesh.scale.set(seaPulse, 1, seaPulse);
+  foamRingMesh.scale.set(foamScale, foamScale, 1);
+
   if (placedSpringRipples.length > 0) {
     for (let i = 0; i < placedSpringRipples.length; i++) {
       const rp = placedSpringRipples[i];
@@ -7556,7 +7659,23 @@ function animate() {
   turtleGroup.position.y = -10.4 + Math.sin(t * 0.7) * 0.18; turtleGroup.rotation.y = Math.sin(t * 0.25) * 0.06;
   skyGroup.rotation.y = t * 0.015;
 
+  // 地震発生中のみカメラ位置へ一時的な微小ゆれを加算し、描画直後に完全0復帰する
+  let shakeX = 0, shakeY = 0, shakeZ = 0;
+  if (hzNow && hzNow.kind === 'quake' && hzNow.phase === 'active' && activeCamera && activeCamera.position) {
+    const amp = 0.025 + hzNow.scale * 0.012;
+    shakeX = Math.sin(t * 43.0) * amp;
+    shakeY = Math.cos(t * 37.0) * amp * 0.7;
+    shakeZ = Math.sin(t * 51.0) * amp * 0.5;
+    activeCamera.position.x += shakeX;
+    activeCamera.position.y += shakeY;
+    activeCamera.position.z += shakeZ;
+  }
   renderer.render(scene, activeCamera);
+  if (shakeX !== 0 || shakeY !== 0 || shakeZ !== 0) {
+    activeCamera.position.x -= shakeX;
+    activeCamera.position.y -= shakeY;
+    activeCamera.position.z -= shakeZ;
+  }
 }
 requestAnimationFrame(animate);
 

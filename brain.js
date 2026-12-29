@@ -688,13 +688,69 @@ function getHazardEnabled() {
   }
 }
 
+const HAZARD_SAFE_START_DAYS = window.HAZARD_SAFE_START_DAYS = 5;
+const HAZARD_DAILY_TRIGGER_CHANCE = window.HAZARD_DAILY_TRIGGER_CHANCE = 0.22;
+const HAZARD_SCALE_WEIGHTS = Object.freeze({ 1: 0.25, 2: 0.30, 3: 0.25, 4: 0.14, 5: 0.06 });
+
+function resolveHazardDurations(kind, scale = 1) {
+  const k = normalizeHazardKind(kind) || 'quake';
+  const s = normalizeHazardScale(scale) || 1;
+  if (k === 'tsunami') {
+    return {
+      omenTurns: s >= 4 ? 3 : 2,
+      activeTurns: s >= 4 ? 2 : 1,
+      cooldownDays: s >= 4 ? 5 : (s >= 3 ? 4 : 3)
+    };
+  }
+  if (k === 'eruption') {
+    return {
+      omenTurns: 2,
+      activeTurns: s <= 2 ? 2 : (s <= 4 ? 3 : 4),
+      cooldownDays: s >= 4 ? 5 : (s >= 3 ? 4 : 3)
+    };
+  }
+  // quake
+  return {
+    omenTurns: 1,
+    activeTurns: s <= 1 ? 1 : (s <= 3 ? 2 : 3),
+    cooldownDays: s >= 4 ? 5 : (s >= 3 ? 4 : 3)
+  };
+}
+
+function syncHazardEnabledToggleUI() {
+  const enabled = getHazardEnabled();
+  const chk = (typeof document !== 'undefined' && document) ? document.getElementById('setting-hazard-enabled-toggle') : null;
+  if (chk) chk.checked = enabled;
+  const lbl = (typeof document !== 'undefined' && document) ? document.getElementById('hazard-enabled-toggle-label') : null;
+  if (lbl) lbl.innerText = enabled ? '🌋 自然災害 ON（6日目以降）' : '🌋 自然災害 OFF（平常維持）';
+}
+
 function setHazardEnabled(flag) {
   const safe = normalizeHazardEnabledFlag(flag);
   try {
     safeStorage.setItem(HAZARD_ENABLED_STORAGE_KEY, safe ? '1' : '0');
   } catch (e) {}
+  if (!safe) {
+    clearHazardState();
+  }
+  syncHazardEnabledToggleUI();
+  if (typeof updateEnvironmentAndUI === 'function') {
+    updateEnvironmentAndUI();
+  } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
+    window.updateEnvironmentAndUI();
+  }
   return safe;
 }
+
+window.toggleHazardEnabled = function(flag) {
+  const enabled = setHazardEnabled(flag);
+  if (!enabled && typeof saveWorldState === 'function') {
+    saveWorldState();
+  }
+  if (typeof showToast === 'function') {
+    showToast(enabled ? '🌋 自然災害 ON（6日目以降）' : '🌋 自然災害 OFF（発生中の災害も解除しました）');
+  }
+};
 
 function createDefaultHazardState() {
   return {
@@ -703,7 +759,9 @@ function createDefaultHazardState() {
     phase: 'none',
     remainingTurns: 0,
     cooldownUntilDay: 0,
-    lastRollDay: 0
+    lastRollDay: 0,
+    impactApplied: false,
+    aftermathApplied: false
   };
 }
 
@@ -737,7 +795,9 @@ function normalizeHazardState(raw) {
       phase: 'none',
       remainingTurns: 0,
       cooldownUntilDay,
-      lastRollDay
+      lastRollDay,
+      impactApplied: false,
+      aftermathApplied: false
     };
   }
   const scale = normalizeHazardScale(raw.scale) || 1;
@@ -753,7 +813,9 @@ function normalizeHazardState(raw) {
       phase: 'none',
       remainingTurns: 0,
       cooldownUntilDay,
-      lastRollDay
+      lastRollDay,
+      impactApplied: false,
+      aftermathApplied: false
     };
   }
   return {
@@ -762,7 +824,9 @@ function normalizeHazardState(raw) {
     phase,
     remainingTurns,
     cooldownUntilDay,
-    lastRollDay
+    lastRollDay,
+    impactApplied: Boolean(raw.impactApplied),
+    aftermathApplied: Boolean(raw.aftermathApplied)
   };
 }
 
@@ -788,9 +852,85 @@ function clearHazardState(opts = null) {
     phase: 'none',
     remainingTurns: 0,
     cooldownUntilDay: resetAll ? 0 : prev.cooldownUntilDay,
-    lastRollDay: resetAll ? 0 : prev.lastRollDay
+    lastRollDay: resetAll ? 0 : prev.lastRollDay,
+    impactApplied: false,
+    aftermathApplied: false
   };
   return getHazardState();
+}
+
+function rollDailyHazard(day = GAME_DAY, opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const curDay = Number.isFinite(Number(day))
+    ? Math.max(1, Math.floor(Number(day)))
+    : Math.max(1, Math.floor(Number(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1) || 1));
+  const cur = getHazardState();
+
+  if (!getHazardEnabled()) {
+    return { rolled: false, triggered: false, reason: 'disabled', hazard: cur };
+  }
+  const forceTrigger = Boolean(o.forceTrigger);
+  if (!forceTrigger && curDay <= HAZARD_SAFE_START_DAYS) {
+    return { rolled: false, triggered: false, reason: 'safe_start', hazard: cur };
+  }
+  if (cur.kind && cur.phase !== 'none') {
+    return { rolled: false, triggered: false, reason: 'already_active', hazard: cur };
+  }
+  if (!forceTrigger && cur.lastRollDay === curDay) {
+    return { rolled: false, triggered: false, reason: 'idempotent', hazard: cur };
+  }
+  if (!forceTrigger && !o.ignoreCooldown && curDay < (cur.cooldownUntilDay || 0)) {
+    return { rolled: false, triggered: false, reason: 'cooldown', hazard: cur };
+  }
+
+  const pickRand = () => {
+    const rRaw = (typeof o.randFn === 'function') ? Number(o.randFn()) : Math.random();
+    return Number.isFinite(rRaw) ? Math.max(0, Math.min(0.999999, rRaw)) : 0;
+  };
+  const chance = Number.isFinite(Number(o.chance))
+    ? Math.max(0, Math.min(1, Number(o.chance)))
+    : HAZARD_DAILY_TRIGGER_CHANCE;
+
+  const rTrig = forceTrigger ? 0 : pickRand();
+  if (!forceTrigger && rTrig >= chance) {
+    const stayed = setHazardState(Object.assign({}, cur, { lastRollDay: curDay }));
+    return { rolled: true, triggered: false, reason: 'miss', hazard: stayed };
+  }
+
+  let kind = normalizeHazardKind(o.forceKind);
+  if (!kind) {
+    const rKind = pickRand();
+    const kIdx = Math.min(HAZARD_KIND_KEYS.length - 1, Math.floor(rKind * HAZARD_KIND_KEYS.length));
+    kind = HAZARD_KIND_KEYS[kIdx] || 'quake';
+  }
+  let scale = normalizeHazardScale(o.forceScale);
+  if (!scale) {
+    const rScale = pickRand();
+    let acc = 0;
+    scale = 1;
+    for (let s = 1; s <= 5; s++) {
+      acc += Number(HAZARD_SCALE_WEIGHTS[s]) || 0;
+      if (rScale < acc) {
+        scale = s;
+        break;
+      }
+    }
+  }
+  const dur = resolveHazardDurations(kind, scale);
+  const omenTurns = Number.isFinite(Number(o.omenTurns))
+    ? Math.max(1, Math.floor(Number(o.omenTurns)))
+    : dur.omenTurns;
+  const started = setHazardState({
+    kind,
+    scale,
+    phase: 'omen',
+    remainingTurns: omenTurns,
+    cooldownUntilDay: cur.cooldownUntilDay || 0,
+    lastRollDay: curDay,
+    impactApplied: false,
+    aftermathApplied: false
+  });
+  return { rolled: true, triggered: true, reason: 'triggered', hazard: started };
 }
 
 function advanceHazardTurn(opts = null) {
@@ -804,14 +944,16 @@ function advanceHazardTurn(opts = null) {
     const updated = setHazardState(Object.assign({}, cur, { remainingTurns: nextRem }));
     return { changed: true, transition: 'tick', prev: cur, current: updated };
   }
+  const dur = resolveHazardDurations(cur.kind, cur.scale);
   if (cur.phase === 'omen') {
-    const spec = HAZARD_SCALE_TABLE[cur.scale] || HAZARD_SCALE_TABLE[1];
     const activeTurns = Number.isFinite(Number(o.activeTurns))
       ? Math.max(1, Math.floor(Number(o.activeTurns)))
-      : Math.max(1, Number(spec.activeTurns) || 2);
+      : dur.activeTurns;
     const updated = setHazardState(Object.assign({}, cur, {
       phase: 'active',
-      remainingTurns: activeTurns
+      remainingTurns: activeTurns,
+      impactApplied: false,
+      aftermathApplied: false
     }));
     return { changed: true, transition: 'omen_to_active', prev: cur, current: updated };
   }
@@ -820,14 +962,16 @@ function advanceHazardTurn(opts = null) {
     : Math.max(1, Math.floor(Number(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1) || 1));
   const cooldownDays = Number.isFinite(Number(o.cooldownDays))
     ? Math.max(0, Math.floor(Number(o.cooldownDays)))
-    : HAZARD_DEFAULT_COOLDOWN_DAYS;
+    : dur.cooldownDays;
   const updated = setHazardState({
     kind: null,
     scale: 0,
     phase: 'none',
     remainingTurns: 0,
     cooldownUntilDay: Math.max(cur.cooldownUntilDay || 0, curDay + cooldownDays),
-    lastRollDay: cur.lastRollDay || curDay
+    lastRollDay: cur.lastRollDay || curDay,
+    impactApplied: false,
+    aftermathApplied: false
   });
   return { changed: true, transition: 'ended', prev: cur, current: updated };
 }
@@ -874,6 +1018,8 @@ function clearLastWeatheringState() {
   return getLastWeatheringState();
 }
 
+window.resolveHazardDurations = resolveHazardDurations;
+window.syncHazardEnabledToggleUI = syncHazardEnabledToggleUI;
 window.getHazardEnabled = getHazardEnabled;
 window.setHazardEnabled = setHazardEnabled;
 window.normalizeHazardKind = normalizeHazardKind;
@@ -882,6 +1028,7 @@ window.normalizeHazardState = normalizeHazardState;
 window.getHazardState = getHazardState;
 window.setHazardState = setHazardState;
 window.clearHazardState = clearHazardState;
+window.rollDailyHazard = rollDailyHazard;
 window.advanceHazardTurn = advanceHazardTurn;
 window.normalizeWeatheringState = normalizeWeatheringState;
 window.getLastWeatheringState = getLastWeatheringState;
@@ -3268,6 +3415,7 @@ function openModal(id) {
     syncSkyVisualTierSelectUI();
     syncCompassRingToggleUI();
     syncClockDisplayToggleUI();
+    syncHazardEnabledToggleUI();
     syncZoneFeatureToggleUI();
     syncRangeOverlayToggleUI();
     syncTransferAuditToggleUI();
@@ -3434,6 +3582,10 @@ function saveSettings() {
   if (clockChk) {
     safeStorage.setItem(CLOCK_DISPLAY_STORAGE_KEY, clockChk.checked ? '1' : '0');
     syncClockDisplayToggleUI();
+  }
+  const hazardChk = document.getElementById('setting-hazard-enabled-toggle');
+  if (hazardChk) {
+    setHazardEnabled(hazardChk.checked);
   }
   const zoneChk = document.getElementById('setting-zone-toggle');
   if (zoneChk) {

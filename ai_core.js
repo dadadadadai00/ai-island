@@ -690,12 +690,38 @@
       if (weatheringNotes.length > 0) {
         weatheringNotes.forEach(note => DIARY_LOGS.push(`🍃 ${note}`));
       }
+      const hazardNotes = (dailyRes && Array.isArray(dailyRes.hazardNotes)) ? dailyRes.hazardNotes : [];
+      if (hazardNotes.length > 0) {
+        hazardNotes.forEach(note => DIARY_LOGS.push(`🌋 ${note}`));
+      }
       if (!dailyRes && window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
         window.ActionEngine.syncAllNatureObjects();
       }
     }
     if (typeof window.advanceHazardTurn === 'function') {
-      window.advanceHazardTurn({ day: GAME_DAY });
+      const hzStep = window.advanceHazardTurn({ day: GAME_DAY });
+      const AE = window.ActionEngine;
+      let hazardMutatedWorld = false;
+      if (hzStep && hzStep.transition === 'omen_to_active' && AE && typeof AE.applyHazardImpactOnce === 'function') {
+        const imp = AE.applyHazardImpactOnce(hzStep.current);
+        if (imp && imp.applied) {
+          if (Array.isArray(imp.notes)) imp.notes.forEach(note => DIARY_LOGS.push(`⚠️ ${note}`));
+          if (imp.affectedStructures > 0 || imp.collapsedSoil > 0 || (imp.droppedItems && imp.droppedItems.length > 0)) {
+            hazardMutatedWorld = true;
+          }
+        }
+      } else if (hzStep && hzStep.transition === 'ended' && AE && typeof AE.applyHazardAftermathOnce === 'function') {
+        const aft = AE.applyHazardAftermathOnce(hzStep.prev);
+        if (aft && aft.applied) {
+          if (Array.isArray(aft.notes)) aft.notes.forEach(note => DIARY_LOGS.push(`🌤️ ${note}`));
+          if (aft.droppedItems && aft.droppedItems.length > 0) {
+            hazardMutatedWorld = true;
+          }
+        }
+      }
+      if (hazardMutatedWorld && typeof rebuildTerrainAndItems === 'function') {
+        rebuildTerrainAndItems();
+      }
     }
   }
 

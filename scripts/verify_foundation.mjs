@@ -2456,6 +2456,236 @@ test('ai_input.js ネタバレゼロ（災害・風化状態）および3色監�
 });
 
 // ----------------------------------------------------------------------------
+// 15. Step 9-2: 地震・津波・噴火（規模1〜5）実稼働・軽減・恵み・設定トグル・多重発火ゼロ
+// ----------------------------------------------------------------------------
+console.log('\n[15] Step 9-2: 地震・津波・噴火の実稼働・安全キャップ・軽減・恵み・巻き戻し');
+
+test('序盤保護(1〜5日目不発)・6日目以降抽選・OFF不発＆即クリア・同日冪等・クールダウン・自動遷移', () => {
+  resetSandboxWorld(ctx);
+  ctx.setHazardEnabled(true);
+
+  // 1〜5日目は必ず不発（乱数0でも保護）
+  for (let d = 1; d <= 5; d++) {
+    const r = ctx.rollDailyHazard(d, { randFn: () => 0.0 });
+    assert.equal(r.triggered, false, `${d}日目は序盤保護で不発`);
+    assert.equal(r.reason, 'safe_start');
+  }
+
+  // 6日目は乱数0で当選 → omen 開始
+  const r6 = ctx.rollDailyHazard(6, { randFn: () => 0.0 });
+  assert.equal(r6.triggered, true, '6日目以降は抽選当選する');
+  assert.equal(r6.hazard.phase, 'omen');
+  assert.ok(['quake', 'tsunami', 'eruption'].includes(r6.hazard.kind));
+
+  // OFF切替で発生中/予兆中の災害が即クリアされ、再抽選も不発になる
+  ctx.setHazardEnabled(false);
+  assert.equal(ctx.getHazardState().kind, null, 'OFF切替で災害が即クリア');
+  const rOff = ctx.rollDailyHazard(7, { randFn: () => 0.0 });
+  assert.equal(rOff.triggered, false);
+  assert.equal(rOff.reason, 'disabled');
+  ctx.setHazardEnabled(true);
+
+  // 同日冪等（不発時に lastRollDay が記録され同日2回目はスキップ）
+  ctx.clearHazardState({ resetAll: true });
+  const miss1 = ctx.rollDailyHazard(8, { randFn: () => 0.99 });
+  assert.equal(miss1.triggered, false);
+  assert.equal(miss1.reason, 'miss');
+  const miss2 = ctx.rollDailyHazard(8, { randFn: () => 0.0 });
+  assert.equal(miss2.triggered, false);
+  assert.equal(miss2.reason, 'idempotent');
+
+  // omen -> active -> none 遷移とクールダウン（3〜5日）
+  const trig = ctx.rollDailyHazard(9, { forceTrigger: true, forceKind: 'quake', forceScale: 4 });
+  assert.equal(trig.triggered, true);
+  assert.equal(trig.hazard.phase, 'omen');
+  let step = ctx.advanceHazardTurn({ day: 9 });
+  assert.equal(step.transition, 'omen_to_active');
+  let guard = 0;
+  while (step.current.phase !== 'none' && guard < 10) {
+    step = ctx.advanceHazardTurn({ day: 9 });
+    guard++;
+  }
+  assert.equal(step.transition, 'ended');
+  const cdUntil = step.current.cooldownUntilDay;
+  assert.ok(cdUntil >= 12 && cdUntil <= 14, `クールダウン3〜5日（実測: ${cdUntil - 9}日）`);
+  const rCd = ctx.rollDailyHazard(10, { randFn: () => 0.0 });
+  assert.equal(rCd.triggered, false);
+  assert.equal(rCd.reason, 'cooldown');
+});
+
+test('地震・津波(高台/中央安全 vs 海際低地＋収束恵み)・噴火(視界低下＆最低保証＋石)と多重発火ゼロ', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+  const B = VW.CONST.BLOCK;
+  VW.resetToDefault();
+
+  // 1) 地震規模5：保護外 LOOSE_SOIL 崩れ＋建築耐久負荷＋impactApplied 多重発火ゼロ
+  VW.set(-9, 0, -9, B.LOOSE_SOIL);
+  VW.set(-9, 0, -8, B.LOOSE_SOIL);
+  VW.addStructure({ id: 'st_q1', code: 'S1', name: 'かこい', type: 'shelter', structureType: 'shelter', buildState: 'built', x: -7, y: 0, z: -7, durability: 40, maxDurability: 40 });
+  ctx.setHazardState({ kind: 'quake', scale: 5, phase: 'active', remainingTurns: 2, impactApplied: false });
+  const impQ1 = AE.applyHazardImpactOnce();
+  assert.equal(impQ1.applied, true);
+  assert.equal(impQ1.collapsedSoil, 2);
+  assert.equal(impQ1.affectedStructures, 1);
+  assert.equal(ctx.getHazardState().impactApplied, true);
+  // 2回目は多重発火しない
+  const durAfterQ1 = VW.getStructures().find(s => s.id === 'st_q1').durability;
+  const impQ2 = AE.applyHazardImpactOnce();
+  assert.equal(impQ2.applied, false, 'impactApplied=true により多重発火ゼロ');
+  assert.equal(VW.getStructures().find(s => s.id === 'st_q1').durability, durAfterQ1);
+
+  // 2) 津波：高台(y>=1)や島中央は安全、海際低地のみ建築ダメージ＋収束時に流木/石が1〜2個打ち上がる
+  resetSandboxWorld(ctx);
+  VW.resetToDefault();
+  assert.equal(AE.isTsunamiCoastalLowlandCell(2, 0, 2), false, '島中央は津波安全');
+  assert.equal(AE.isTsunamiCoastalLowlandCell(2, 4, -8), false, '高台は津波安全');
+  assert.equal(AE.isTsunamiCoastalLowlandCell(-9, 0, -9), true, '海際低地は津波対象');
+  VW.addStructure({ id: 'st_center', code: 'S1', name: '中央かこい', type: 'shelter', structureType: 'shelter', buildState: 'built', x: 0, y: 0, z: 0, durability: 40, maxDurability: 40 });
+  VW.addStructure({ id: 'st_coast', code: 'S2', name: '海際かこい', type: 'shelter', structureType: 'shelter', buildState: 'built', x: -9, y: 0, z: -9, durability: 40, maxDurability: 40 });
+  ctx.setHazardState({ kind: 'tsunami', scale: 4, phase: 'active', remainingTurns: 1, impactApplied: false });
+  const impT = AE.applyHazardImpactOnce();
+  assert.equal(impT.applied, true);
+  assert.equal(VW.getStructures().find(s => s.id === 'st_center').durability, 40, '島中央の建築は無傷');
+  assert.ok(VW.getStructures().find(s => s.id === 'st_coast').durability < 40, '海際低地の建築のみ耐久減少');
+  const endedHazard = ctx.getHazardState();
+  const aft1 = AE.applyHazardAftermathOnce(endedHazard);
+  assert.equal(aft1.applied, true);
+  assert.ok(aft1.droppedItems.length >= 1 && aft1.droppedItems.length <= 2, '津波収束で流木/石が1〜2個打ち上がる');
+  const aft2 = AE.applyHazardAftermathOnce(endedHazard);
+  assert.equal(aft2.applied, false, 'aftermathApplied=true により多重発火ゼロ');
+
+  // 3) 噴火規模4：視界低下＆最低視界保証＋石ドロップ
+  resetSandboxWorld(ctx);
+  VW.resetToDefault();
+  const normalRangeDay = AE.getEffectiveVisionRange('nature', 6);
+  ctx.setHazardState({ kind: 'eruption', scale: 4, phase: 'active', remainingTurns: 2, impactApplied: false });
+  const ashRangeDay = AE.getEffectiveVisionRange('nature', 6);
+  const ashRangeLateNight = AE.getEffectiveVisionRange('item', 20);
+  assert.ok(ashRangeDay < normalRangeDay, '噴火発生中は視界が少し狭まる');
+  assert.ok(ashRangeLateNight >= 4, '深夜でも最低視界4以上を保証');
+  const impE = AE.applyHazardImpactOnce();
+  assert.equal(impE.applied, true);
+  assert.equal(impE.droppedItems.length, 1, '噴火規模4で保護外に石が1個落ちる');
+  assert.equal(impE.droppedItems[0].id, 'stone');
+});
+
+test('建築一撃全壊防止・保護領域無傷・環境合算元気最大-2・睡眠最低+1・体力15フロア・wear/建物軽減連動', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+
+  // 建築一撃全壊防止（満タン耐久20のLv1建築でも規模5地震で1回で0にならない）
+  VW.addStructure({ id: 'st_lv1', code: 'S1', name: 'めじるし', type: 'marker', structureType: 'marker', buildState: 'built', x: -7, y: 0, z: -7, durability: 20, maxDurability: 20 });
+  ctx.setHazardState({ kind: 'quake', scale: 5, phase: 'active', remainingTurns: 2, impactApplied: false });
+  AE.applyHazardImpactOnce();
+  const stLv1 = VW.getStructures().find(s => s.id === 'st_lv1');
+  assert.ok(stLv1, '建築は消滅しない');
+  assert.ok(stLv1.durability >= 11, `一撃全壊せず残耐久がある（実測: ${stLv1.durability}）`);
+
+  // 環境（雨+深夜冷え+暴風）＋地震規模5の複合ターンでも元気環境減少は最大-2、体力は15安全フロア厳守
+  ctx.setWeatherKey('rain');
+  ctx.setWindState(5, 'N');
+  lex.TIME_STEP = 20;
+  lex.ROBOT.pos = { x: -4, y: 0, z: -4 }; // 周囲に建築なし（無防備）
+  lex.life.health = 18;
+  lex.life.energy = 80;
+  lex.life.thirst = 80;
+  lex.life.hunger = 80;
+  AE.updateSixGaugesAndExp(lex.life, { ok: true, physicalResult: '周囲を見わたした', moveSteps: 0 });
+  assert.equal(lex.life.energy, 80 - 1 - 2, '基本消費-1 + 環境/災害合算上限-2 = 計-3');
+  assert.equal(lex.life.health, 15, '体力18→基本消費-1(17)→災害ダメージはフロア15で止まる');
+
+  // 睡眠ターン：雨+冷え+暴風+地震でも最低+1回復保証
+  lex.life.energy = 50;
+  lex.life.fulfillment = 50;
+  AE.updateSixGaugesAndExp(lex.life, { ok: true, isSleepingTurn: true, energyGain: 2, fulfillmentGain: 2, physicalResult: '眠った' });
+  assert.ok(lex.life.energy >= 51, '睡眠元気回復は最低+1保証');
+  assert.ok(lex.life.fulfillment >= 51, '睡眠充実回復は最低+1保証');
+
+  // wear 装備による噴火軽減＆recordEquippedWearUse 連動
+  resetSandboxWorld(ctx);
+  VW.resetToDefault();
+  ctx.setHazardState({ kind: 'eruption', scale: 5, phase: 'active', remainingTurns: 2, impactApplied: true });
+  AE.addBagItem('large_leaf', 2, 1);
+  AE.addBagItem('fiber', 1, 1);
+  const wearCraft = AE.executeAction({
+    action: 'craft', dir: 'なし', n: 1, target: 'なし',
+    craft: { name: '葉のマント', intent: '風と雨をしのぐ服', materials: ['large_leaf', 'large_leaf', 'fiber'] },
+    lifeObj: lex.life
+  });
+  assert.equal(wearCraft.ok, true);
+  AE.equipItem(wearCraft.craftedItemId);
+  lex.life.health = 50;
+  lex.life.energy = 80;
+  const actWear = { ok: true, physicalResult: '様子を見た', moveSteps: 0 };
+  AE.updateSixGaugesAndExp(lex.life, actWear);
+  assert.equal(actWear.hazardExposed, false, 'wear装備で噴火負荷を軽減');
+  assert.equal(lex.life.health, 49, '基本消費-1のみで災害体力ダメージ0');
+  assert.ok(actWear.wearUseResult && actWear.wearUseResult.recorded, 'recordEquippedWearUse へ連動');
+});
+
+await asyncTest('タイムマシン巻き戻し・セーブ/復元での災害フェーズと impactApplied フラグ整合', async () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  VW.resetToDefault();
+  ctx.AICommCore.clearTimeMachine();
+
+  // 地震 omen(残り1T) → 1ターン実行で active 遷移＆impactApplied=true → rewindOneTurn で omen＆impactApplied=false へ完全復元
+  VW.addStructure({ id: 'st_tm', code: 'S1', name: 'かこい', type: 'shelter', structureType: 'shelter', buildState: 'built', x: -7, y: 0, z: -7, durability: 40, maxDurability: 40 });
+  ctx.setHazardState({ kind: 'quake', scale: 3, phase: 'omen', remainingTurns: 1, lastRollDay: 6, impactApplied: false, aftermathApplied: false });
+  const turnRes = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { recordTimeMachine: true });
+  assert.equal(turnRes.ok, true);
+  const afterHz = ctx.getHazardState();
+  assert.equal(afterHz.phase, 'active');
+  assert.equal(afterHz.impactApplied, true, 'active 突入で1回衝撃が適用されフラグが立つ');
+  assert.ok(VW.getStructures().find(s => s.id === 'st_tm').durability < 40);
+
+  // セーブ＆ロードで impactApplied=true が保持されること
+  assert.equal(ctx.saveWorldState(), true);
+  ctx.clearHazardState({ resetAll: true });
+  ctx.loadLocalWorldState();
+  assert.equal(ctx.getHazardState().impactApplied, true, 'セーブ復元後も impactApplied=true を維持');
+
+  // タイムマシン1手戻しで omen・impactApplied=false・建築耐久40 へ完全復元
+  const rew = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rew && rew.ok), true);
+  const rewHz = ctx.getHazardState();
+  assert.equal(rewHz.phase, 'omen');
+  assert.equal(rewHz.impactApplied, false);
+  assert.equal(VW.getStructures().find(s => s.id === 'st_tm').durability, 40);
+});
+
+test('Step 9-2 全3災害（予兆・発生中）での ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const cases = [
+    { kind: 'quake', phase: 'omen', scale: 2 },
+    { kind: 'quake', phase: 'active', scale: 5 },
+    { kind: 'tsunami', phase: 'omen', scale: 3 },
+    { kind: 'tsunami', phase: 'active', scale: 5 },
+    { kind: 'eruption', phase: 'omen', scale: 2 },
+    { kind: 'eruption', phase: 'active', scale: 5 }
+  ];
+  const forbidden = ['impactApplied', 'aftermathApplied', 'quake', 'tsunami', 'eruption', '規模', 'scale', 'cooldown', '確率', '高台へ', '避難しろ'];
+  for (const c of cases) {
+    resetSandboxWorld(ctx);
+    ctx.setHazardState({ kind: c.kind, scale: c.scale, phase: c.phase, remainingTurns: 2 });
+    const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+    assert.equal(prompt.includes('/ 様子:'), true, `[${c.kind}:${c.phase}] 自然な様子描写あり`);
+    for (const f of forbidden) {
+      assert.equal(prompt.includes(f), false, `[${c.kind}:${c.phase}] 禁止語 "${f}" 非露出`);
+    }
+    const audit = AE.getCommandAuditData();
+    assert.equal(audit.counts.red, 0, `[${c.kind}:${c.phase}] 🔴0`);
+    assert.equal(audit.counts.yellow, 0, `[${c.kind}:${c.phase}] 🟡0`);
+  }
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

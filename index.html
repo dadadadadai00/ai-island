@@ -631,6 +631,17 @@
           </label>
         </div>
 
+        <div class="range-toggle-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="hazard-enabled-toggle-label">🌋 自然災害 ON（6日目以降）</div>
+            <div class="comm-toggle-sub">OFFにすると地震・津波・噴火は発生せず、発生中の災害もすぐ解除されます</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-hazard-enabled-toggle" checked onchange="if(window.toggleHazardEnabled){window.toggleHazardEnabled(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
         <div class="setting-group">
           <label class="setting-label">📏 1号機の大きさ（1×1×1固定・将来拡張枠）</label>
           <select id="setting-size-level" class="setting-input locked-dark" disabled>
