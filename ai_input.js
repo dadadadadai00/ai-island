@@ -309,11 +309,11 @@
     }
 
     if (ctx.canCraftNow) {
-      list.push('craft(手持ちの素材を2〜3個組み合わせて道具や食べ物を作る)');
+      list.push('craft(手持ちの素材を組み合わせて道具や食べ物を作る・傷んだ道具を修繕する)');
     }
 
     if (ctx.canBuildNow) {
-      list.push('build(手持ちの素材で隣の空き地に建築を始める・隣の建築に素材を足す)');
+      list.push('build(手持ちの素材で隣の空き地に建築を始める・隣の建築に素材を足す/修繕する)');
     }
 
     return list;
@@ -584,6 +584,16 @@
     return `[覚えた設備] ${parts.join(' / ')}`;
   }
 
+  function formatItemWearSuffix(item) {
+    const AE = window.ActionEngine;
+    if (!item || typeof item !== 'object' || !item.isCrafted || item.craftKind === 'food') return '';
+    if (!AE || typeof AE.getItemDurabilityState !== 'function') return '';
+    const dState = AE.getItemDurabilityState(item);
+    if (dState.durability <= 1) return '(壊れかけ)';
+    if (dState.durability === 2) return '(傷みあり)';
+    return '';
+  }
+
   function getBagLine() {
     const rawBag = (window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag))
       ? window.ActionEngine.state.bag : [];
@@ -593,12 +603,12 @@
       if (!slot) return;
       if (typeof slot === 'object' && slot.isCrafted && slot.id && Number(slot.count) > 0) {
         const cName = String(slot.name || slot.id).trim();
-        craftedEntries.push(`${cName}×1`);
+        craftedEntries.push(`${cName}${formatItemWearSuffix(slot)}×1`);
         return;
       }
       if (typeof slot === 'object' && slot.equipSlot && slot.id && Number(slot.count) > 0) {
         const eName = String(slot.name || slot.id).trim();
-        craftedEntries.push(`${eName}×1`);
+        craftedEntries.push(`${eName}${formatItemWearSuffix(slot)}×1`);
         return;
       }
       if (typeof slot === 'string') {
@@ -624,7 +634,7 @@
     ['mobility', 'wear', 'tool'].forEach(slotKey => {
       const item = eq[slotKey];
       if (item && typeof item === 'object' && (item.name || item.id)) {
-        names.push(String(item.name || item.id).trim());
+        names.push(`${String(item.name || item.id).trim()}${formatItemWearSuffix(item)}`);
       }
     });
     if (!names.length) return '';

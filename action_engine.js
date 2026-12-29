@@ -38,8 +38,8 @@
     FISHING_DAILY_ATTEMPT_LIMIT: 4,  // 外れ続け防止の1日試行上限（4回）
     FISHING_ROD_DURABILITY: 0,       // 0=土台テスト中は壊れず何度でも使用可
     AUTO_CRAFT_FISHING_ROD_ENABLED: false, // 釣り竿自動合成フラグ（false=既定OFFで自由craft/build優先・trueで旧自動合成復帰可）
-    STRUCTURE_DECAY_ENABLED: false,        // 建築劣化スイッチ（Step 4-1時点ではfalse、Step 4-2で修繕・リサイクル導線と同時にON）
-    TOOL_DURABILITY_ENABLED: false,        // 道具・移動装備の耐久消耗スイッチ（Step 4-1時点ではfalse、Step 4-2で修繕導線と同時にON）
+    STRUCTURE_DECAY_ENABLED: true,         // 建築劣化スイッチ（Step 4-2で修繕・リサイクル導線・3D暗転と同時にON）
+    TOOL_DURABILITY_ENABLED: true,         // 道具・移動装備の耐久消耗スイッチ（Step 4-2で修繕導線と同時にON）
     SPRING_RECOVERY: 50,
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
@@ -4051,8 +4051,69 @@
     return true;
   }
 
+  function isRepairableCraftedItem(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (!item.isCrafted || item.craftKind === 'food') return false;
+    const st = getItemDurabilityState(item);
+    return st.durability < st.maxDurability;
+  }
+
+  function findAllCraftedToolOrEquipTargets() {
+    const out = [];
+    const eq = ensureEquipmentState();
+    for (let i = 0; i < EQUIPMENT_SLOT_KEYS.length; i++) {
+      const slotKey = EQUIPMENT_SLOT_KEYS[i];
+      const eqItem = eq && eq[slotKey];
+      if (eqItem && typeof eqItem === 'object' && eqItem.isCrafted && eqItem.craftKind !== 'food') {
+        out.push({ source: 'equipment', slotKey, bagIdx: -1, item: eqItem });
+      }
+    }
+    const slots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s || Number(s.count) <= 0 || !s.isCrafted || s.craftKind === 'food') continue;
+      out.push({ source: 'bag', slotKey: '', bagIdx: i, item: s });
+    }
+    return out;
+  }
+
+  function findRepairableCraftedTargets() {
+    return findAllCraftedToolOrEquipTargets().filter(entry => isRepairableCraftedItem(entry.item));
+  }
+
+  function findCraftedToolOrEquipByText(rawText, onlyRepairable = false) {
+    const q = String(rawText || '').trim();
+    if (!q) return null;
+    const qLow = q.toLowerCase();
+    const list = onlyRepairable ? findRepairableCraftedTargets() : findAllCraftedToolOrEquipTargets();
+    let best = null;
+    let bestScore = -1;
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      const it = entry.item;
+      const id = String(it.id || '').trim();
+      const name = String(it.name || '').trim();
+      const idLow = id.toLowerCase();
+      const nameLow = name.toLowerCase();
+      let score = -1;
+      if (idLow && qLow === idLow) score = 10000 + idLow.length;
+      else if (nameLow && qLow === nameLow) score = 9000 + nameLow.length;
+      else if (nameLow && (qLow.includes(nameLow) || nameLow.includes(qLow))) score = 5000 + Math.min(qLow.length, nameLow.length);
+      if (score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+    return best;
+  }
+
+  function hasRepairableCraftPairInBag() {
+    if (countBuildMaterialsInBag() < 1) return false;
+    return findRepairableCraftedTargets().length > 0;
+  }
+
   function canCraftNow() {
-    return canCraftInCurrentPlace() && hasValidCraftCombinationInBag();
+    return canCraftInCurrentPlace() && (hasValidCraftCombinationInBag() || hasRepairableCraftPairInBag());
   }
 
   function canFitCraftedItemAfterConsuming(materialIds) {
@@ -4302,15 +4363,32 @@
     return Number(st.durabilityTier || 1) < 5;
   }
 
+  function isStructureRepairable(st) {
+    if (!st || st.buildState !== 'built') return false;
+    const cond = getStructureConditionState(st);
+    return cond.durability < cond.maxDurability;
+  }
+
+  function isStructureActionableByBuild(st) {
+    return isStructureUpgradeable(st) || isStructureRepairable(st);
+  }
+
   function findAdjacentUpgradeableStructures(pos = getRobotPos()) {
     const VW = window.VoxelWorld;
     if (!VW || !pos || typeof VW.findAdjacentStructures8 !== 'function') return [];
+    const rankOf = (s) => {
+      if (isStructureRepairable(s)) {
+        const cond = getStructureConditionState(s);
+        return cond.conditionTier === 0 ? 0 : 1;
+      }
+      return s.buildState === 'building' ? 2 : 3;
+    };
     return VW.findAdjacentStructures8(pos.x, pos.y, pos.z)
-      .filter(isStructureUpgradeable)
+      .filter(isStructureActionableByBuild)
       .sort((a, b) => {
-        const ab = a.buildState === 'building' ? 0 : 1;
-        const bb = b.buildState === 'building' ? 0 : 1;
-        if (ab !== bb) return ab - bb;
+        const ra = rankOf(a);
+        const rb = rankOf(b);
+        if (ra !== rb) return ra - rb;
         return String(a.code || '').localeCompare(String(b.code || ''));
       });
   }
@@ -4321,7 +4399,291 @@
     const base = (VW && typeof VW.formatStructureLabel === 'function')
       ? VW.formatStructureLabel(st, withCode)
       : (withCode && st.code ? `[${st.code}]${st.name || 'めじるし'}` : (st.name || 'めじるし'));
-    return (st.buildState === 'building') ? `${base}(建設中)` : base;
+    if (st.buildState === 'building') return `${base}(建設中)`;
+    const cond = getStructureConditionState(st);
+    if (cond.conditionTier === 0) return `${base}(傷んで使えない)`;
+    if (cond.conditionTier === 1) return `${base}(崩れかけ)`;
+    if (cond.conditionTier === 2) return `${base}(傷みあり)`;
+    return base;
+  }
+
+  // Step 4-2：分解・半分リサイクル共通ヘルパー（建築5〜0・道具5〜1全段階対応・安全ガード・消失ゼロ）
+  function isDeconstructIntentText(rawText) {
+    const q = String(rawText || '').trim();
+    if (!q || q === 'なし') return false;
+    return /分解|解体|撤去|ばら|壊す|こわす|片付け|かたづけ|recycle|dismantle|deconstruct/i.test(q);
+  }
+
+  function stripDeconstructIntentText(rawText) {
+    return String(rawText || '')
+      .replace(/を?(?:分解|解体|撤去|ばらす|ばら|壊す|こわす|片付ける|片付け|かたづける|かたづけ)(?:する|してみる)?/gi, '')
+      .replace(/(?:recycle|dismantle|deconstruct)/gi, '')
+      .replace(/^[の・:\s　]+|[をのに・:\s　]+$/g, '')
+      .trim();
+  }
+
+  function canDeconstructStructureNow(st, pos = getRobotPos()) {
+    const VW = window.VoxelWorld;
+    if (!VW || !st || !pos) return { ok: false, reason: 'not_found' };
+    if (AE.state && (AE.state.inWater || AE.state.carriedChest || Number(AE.state.sleepTurnsLeft) > 0)) {
+      return { ok: false, reason: 'invalid_state' };
+    }
+    const sx = Math.round(Number(st.x) || 0);
+    const sy = Math.round(Number(st.y) || 0);
+    const sz = Math.round(Number(st.z) || 0);
+    const rx = Math.round(Number(pos.x) || 0);
+    const ry = Math.round(Number(pos.y) || 0);
+    const rz = Math.round(Number(pos.z) || 0);
+    if (rx === sx && rz === sz && ry === sy + 1) {
+      return { ok: false, reason: 'robot_on_top' };
+    }
+    const adjAll = (typeof VW.findAdjacentStructures8 === 'function')
+      ? VW.findAdjacentStructures8(rx, ry, rz)
+      : [];
+    if (!adjAll.some(s => s && s.id === st.id)) {
+      return { ok: false, reason: 'not_adjacent' };
+    }
+    const aboveStruct = (typeof VW.getStructureAt === 'function') ? VW.getStructureAt(sx, sy + 1, sz) : null;
+    if (aboveStruct && aboveStruct.id !== st.id) {
+      return { ok: false, reason: 'structure_above' };
+    }
+    return { ok: true, reason: 'ok' };
+  }
+
+  function findDeconstructableAdjacentStructures(pos = getRobotPos(), onlyDisabled = false) {
+    const VW = window.VoxelWorld;
+    if (!VW || !pos || typeof VW.findAdjacentStructures8 !== 'function') return [];
+    return VW.findAdjacentStructures8(pos.x, pos.y, pos.z)
+      .filter(st => {
+        if (!st) return false;
+        if (onlyDisabled && !getStructureConditionState(st).isDarkened) return false;
+        return canDeconstructStructureNow(st, pos).ok;
+      })
+      .sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+  }
+
+  function findDeconstructableBagTools(onlyCritical = false) {
+    const slots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+    const out = [];
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s || Number(s.count) <= 0 || !s.isCrafted || s.craftKind === 'food') continue;
+      const dState = getItemDurabilityState(s);
+      if (onlyCritical && dState.durability > 1) continue;
+      const yRes = getRecycleYield(s, 0.5);
+      if (yRes.yieldCount <= 0) continue;
+      out.push({ bagIdx: i, item: s, durabilityState: dState, yieldRes: yRes });
+    }
+    return out;
+  }
+
+  function deliverRecycleMaterials(yieldRes, pos = getRobotPos()) {
+    const VW = window.VoxelWorld;
+    const mats = (yieldRes && Array.isArray(yieldRes.materials)) ? yieldRes.materials : [];
+    const baggedCounts = {};
+    const droppedCounts = {};
+    let baggedTotal = 0;
+    let droppedTotal = 0;
+    const rx = pos ? Math.round(Number(pos.x) || 0) : 0;
+    const ry = pos ? Math.round(Number(pos.y) || 0) : 0;
+    const rz = pos ? Math.round(Number(pos.z) || 0) : 0;
+    for (let i = 0; i < mats.length; i++) {
+      const mid = mats[i];
+      if (!mid) continue;
+      const added = addBagItem(mid, 1);
+      if (added > 0) {
+        baggedCounts[mid] = (baggedCounts[mid] || 0) + added;
+        baggedTotal += added;
+      } else if (VW && typeof VW.addItem === 'function') {
+        VW.addItem(mid, rx, ry, rz, 1);
+        droppedCounts[mid] = (droppedCounts[mid] || 0) + 1;
+        droppedTotal += 1;
+      }
+    }
+    const formatCountsText = (map) => Object.keys(map)
+      .map(id => `${formatItemName(id, false)}×${map[id]}`)
+      .join('・');
+    return {
+      total: baggedTotal + droppedTotal,
+      baggedTotal,
+      droppedTotal,
+      baggedCounts,
+      droppedCounts,
+      baggedText: formatCountsText(baggedCounts),
+      droppedText: formatCountsText(droppedCounts)
+    };
+  }
+
+  function tryHandleDeconstructInteract(pos, targetRaw, dir) {
+    if (!isDeconstructIntentText(targetRaw)) return null;
+    if (AE.state && (AE.state.inWater || AE.state.carriedChest || Number(AE.state.sleepTurnsLeft) > 0)) {
+      saveState();
+      return {
+        ok: false, motionHint: 'idle',
+        actionLabel: '🔧 いまの状態では分解できなかった',
+        physicalResult: 'いまの状態では分解できなかった'
+      };
+    }
+    const VW = window.VoxelWorld;
+    const cleanTarget = stripDeconstructIntentText(targetRaw);
+
+    // 1. 建築物の分解（5〜0・建設中すべて対象、2段目・上乗りガードあり、1個仮置きは0個でも撤去可）
+    let targetSt = null;
+    if (VW && typeof VW.findStructureByTarget === 'function' && cleanTarget) {
+      targetSt = VW.findStructureByTarget(cleanTarget);
+    }
+    if (!targetSt && VW && dir && dir.rel && dir.rel !== 'なし' && (dir.dx || dir.dz) && typeof VW.getStructureAt === 'function') {
+      targetSt = VW.getStructureAt(Math.round(pos.x) + Math.sign(dir.dx || 0), Math.round(pos.y), Math.round(pos.z) + Math.sign(dir.dz || 0));
+    }
+    if (targetSt) {
+      const check = canDeconstructStructureNow(targetSt, pos);
+      if (!check.ok) {
+        saveState();
+        if (check.reason === 'robot_on_top') {
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🔧 上に乗っているため分解できなかった',
+            physicalResult: '建築物の上に乗っているため分解できなかった（降りてから分解する必要がある）'
+          };
+        }
+        if (check.reason === 'structure_above') {
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: '🔧 上に別の建築物があり分解できなかった',
+            physicalResult: '上に別の建築物が載っているため先に上から分解する必要がある'
+          };
+        }
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🔧 指定した建築物が近くになかった',
+          physicalResult: '指定した建築物が周囲にないため分解できなかった'
+        };
+      }
+      const stLbl = (typeof VW.formatStructureLabel === 'function')
+        ? VW.formatStructureLabel(targetSt, true)
+        : `[${targetSt.code || 'S1'}]${targetSt.name || '建築物'}`;
+      const yieldRes = getRecycleYield(targetSt, 0.5);
+      const removed = (typeof VW.removeStructure === 'function') ? VW.removeStructure(targetSt.id) : null;
+      if (!removed) {
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: '🔧 建築物を分解できなかった',
+          physicalResult: '建築物の分解に失敗した'
+        };
+      }
+      const dxSt = removed.x - Math.round(pos.x);
+      const dzSt = removed.z - Math.round(pos.z);
+      if (typeof ROBOT !== 'undefined' && ROBOT && (dxSt !== 0 || dzSt !== 0)) {
+        ROBOT.rotY = snapRotTo8Dir(Math.atan2(dxSt, dzSt));
+      }
+      removeSpatialPlace(`structure:${removed.id}`);
+      if (AE.state && AE.state.currentGoalTarget) {
+        const gKey = normalizeGoalKey(AE.state.currentGoalTarget);
+        if (gKey === `struct:${removed.id}` || gKey === `struct:${String(removed.code || '').toUpperCase()}`) {
+          clearCurrentGoal();
+        }
+      }
+      const delivered = deliverRecycleMaterials(yieldRes, pos);
+      let detailText = '';
+      if (delivered.total <= 0) {
+        detailText = `${stLbl}を分解して片付けた（戻せる素材はなかった）`;
+      } else if (delivered.baggedTotal > 0 && delivered.droppedTotal > 0) {
+        detailText = `${stLbl}を分解し、${delivered.baggedText}を回収した（持ち物がいっぱいのため${delivered.droppedText}を足元へ置いた）`;
+      } else if (delivered.baggedTotal > 0) {
+        detailText = `${stLbl}を分解し、${delivered.baggedText}を回収した`;
+      } else {
+        detailText = `${stLbl}を分解し、持ち物がいっぱいのため${delivered.droppedText}を足元へ置いた`;
+      }
+      saveState();
+      if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+      return {
+        ok: true,
+        motionHint: 'interact',
+        deconstructedStructureId: removed.id,
+        deconstructedStructureCode: removed.code || '',
+        recycleYield: yieldRes,
+        recycleDelivered: delivered,
+        actionLabel: `🔧 ${stLbl}を分解した`,
+        physicalResult: detailText,
+        outcomeMemo: `成功：${detailText}`
+      };
+    }
+
+    // 2. 道具・移動装備の分解（装着中ガードあり・持ち物内の5〜1すべて対象・返却1個以上）
+    if (cleanTarget) {
+      const equippedHit = findEquippedSlotByTarget(cleanTarget);
+      if (equippedHit) {
+        const eqName = (equippedHit.item && equippedHit.item.name) ? equippedHit.item.name : cleanTarget;
+        saveState();
+        return {
+          ok: false, motionHint: 'idle',
+          actionLabel: `🔧 ${eqName}は身につけていて分解できなかった`,
+          physicalResult: `${eqName}は身につけているためそのまま分解できなかった（先に外してから分解する必要がある）`
+        };
+      }
+      const bagSlots = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
+      const qLow = cleanTarget.toLowerCase();
+      let bestIdx = -1;
+      let bestScore = -1;
+      for (let i = 0; i < bagSlots.length; i++) {
+        const s = bagSlots[i];
+        if (!s || Number(s.count) <= 0 || !s.isCrafted || s.craftKind === 'food') continue;
+        const idLow = String(s.id || '').trim().toLowerCase();
+        const nameLow = String(s.name || '').trim().toLowerCase();
+        let score = -1;
+        if (idLow && qLow === idLow) score = 10000 + idLow.length;
+        else if (nameLow && qLow === nameLow) score = 9000 + nameLow.length;
+        else if (nameLow && (qLow.includes(nameLow) || nameLow.includes(qLow))) score = 5000 + Math.min(qLow.length, nameLow.length);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const slot = bagSlots[bestIdx];
+        const itemName = String(slot.name || slot.id || '道具').trim();
+        const yieldRes = getRecycleYield(slot, 0.5);
+        if (yieldRes.yieldCount <= 0) {
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: `🔧 ${itemName}からは素材を戻せなかった`,
+            physicalResult: `${itemName}は戻せる素材がないため分解しなかった`
+          };
+        }
+        bagSlots.splice(bestIdx, 1);
+        const delivered = deliverRecycleMaterials(yieldRes, pos);
+        let detailText = '';
+        if (delivered.baggedTotal > 0 && delivered.droppedTotal > 0) {
+          detailText = `${itemName}を分解し、${delivered.baggedText}を回収した（持ち物がいっぱいのため${delivered.droppedText}を足元へ置いた）`;
+        } else if (delivered.baggedTotal > 0) {
+          detailText = `${itemName}を分解し、${delivered.baggedText}を回収した`;
+        } else {
+          detailText = `${itemName}を分解し、持ち物がいっぱいのため${delivered.droppedText}を足元へ置いた`;
+        }
+        saveState();
+        if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+        return {
+          ok: true,
+          motionHint: 'interact',
+          deconstructedItemId: slot.id,
+          deconstructedItemName: itemName,
+          recycleYield: yieldRes,
+          recycleDelivered: delivered,
+          actionLabel: `🔧 ${itemName}を分解した`,
+          physicalResult: detailText,
+          outcomeMemo: `成功：${detailText}`
+        };
+      }
+    }
+
+    saveState();
+    return {
+      ok: false, motionHint: 'idle',
+      actionLabel: '🔧 分解できる対象が見つからなかった',
+      physicalResult: '指定した分解対象が手元や周囲に見つからなかった'
+    };
   }
 
   function canBuildInCurrentPlace() {
@@ -4594,7 +4956,8 @@
       return { consumed: false, broken: false, durability: null, note: '' };
     }
     const steps = Number.isFinite(Number(stepsMoved)) ? Math.max(0, Math.floor(Number(stepsMoved))) : 0;
-    if (steps <= 0) {
+    const baseWalkLimit = Number.isFinite(Number(CONST.WALK_MAX_STEP)) ? Math.max(1, Math.floor(Number(CONST.WALK_MAX_STEP))) : 5;
+    if (steps <= 0 || (!o.forceSteps && steps <= baseWalkLimit)) {
       return { consumed: false, broken: false, durability: null, note: '' };
     }
     const eq = ensureEquipmentState();
@@ -8086,10 +8449,17 @@
       }
     }
 
-    // 自由クラフト（craft）の提示：有効な素材組み合わせがあり制作可能な場所のときのみ、ネタバレゼロで1枠提示
+    // 自由クラフト（craft）の提示：有効な素材組み合わせまたは修繕可能な道具・装備があるときのみ、ネタバレゼロで1枠提示
     if (canCraftNow()) {
       const top2Craft = sets.slice(0, 2);
-      const craftTxt = '手持ちの素材を組み合わせて道具や食べ物を作ってみる(craft)';
+      const repTargets = hasRepairableCraftPairInBag() ? findRepairableCraftedTargets() : [];
+      const criticalRep = repTargets.find(e => e && getItemDurabilityState(e.item).durability <= 1) || null;
+      const useRepairTxt = Boolean(repTargets.length > 0 && (!hasValidCraftCombinationInBag() || criticalRep));
+      const repItem = criticalRep ? criticalRep.item : (repTargets[0] ? repTargets[0].item : null);
+      const repName = repItem ? String(repItem.name || repItem.id || '道具').trim() : '';
+      const craftTxt = (useRepairTxt && repName)
+        ? `${repName}に素材を足して修繕する(craft)`
+        : '手持ちの素材を組み合わせて道具や食べ物を作ってみる(craft)';
       const hasCraftOpt = top2Craft.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('(craft')));
       if (!hasCraftOpt && top2Craft.length > 0) {
         let craftPlaced = false;
@@ -8124,6 +8494,9 @@
             const upLbl = (VW && typeof VW.formatStructureLabel === 'function')
               ? VW.formatStructureLabel(topUp, true)
               : `[${topUp.code}]${topUp.name || 'めじるし'}`;
+            if (isStructureRepairable(topUp)) {
+              return `${upLbl}に素材を足して修繕する(build / target:${upLbl})`;
+            }
             return topUp.buildState === 'building'
               ? `${upLbl}に素材を足して建築を進める(build / target:${upLbl})`
               : `${upLbl}に素材を足して丈夫にする(build / target:${upLbl})`;
@@ -8151,6 +8524,49 @@
         tryPutBuild(o => o.includes('(play'));
         if (!buildPlaced) tryPutBuild(o => o.includes('ジャンプ') || o.includes('座って'));
         if (!buildPlaced) tryPutBuild(o => o.includes('(posture'));
+      }
+    }
+
+    // 分解の低優先提示：機能停止した隣接建築または壊れかけの持ち物道具があるときのみ1枠提示（ネタバレゼロ）
+    if (!AE.state.inWater && !AE.state.carriedChest && Number(AE.state.sleepTurnsLeft) <= 0) {
+      const disabledAdjStructs = findDeconstructableAdjacentStructures(pos, true);
+      const criticalBagTools = findDeconstructableBagTools(true);
+      let deconstructTxt = '';
+      if (disabledAdjStructs.length > 0) {
+        const st0 = disabledAdjStructs[0];
+        const stLbl = (VW && typeof VW.formatStructureLabel === 'function')
+          ? VW.formatStructureLabel(st0, true)
+          : `[${st0.code || 'S1'}]${st0.name || '建築物'}`;
+        deconstructTxt = `使えなくなった${stLbl}を分解する(interact / target:${stLbl}を分解)`;
+      } else if (criticalBagTools.length > 0) {
+        const itemName = String(criticalBagTools[0].item.name || criticalBagTools[0].item.id || '道具').trim();
+        deconstructTxt = `壊れかけの${itemName}を分解する(interact / target:${itemName}を分解)`;
+      }
+      if (deconstructTxt) {
+        const top2Dec = sets.slice(0, 2);
+        const hasDecOpt = top2Dec.some(st => st && Array.isArray(st.options) && st.options.some(o => String(o).includes('を分解')));
+        if (!hasDecOpt && top2Dec.length > 0) {
+          let decPlaced = false;
+          const tryPutDec = (matcher) => {
+            for (let si = top2Dec.length - 1; si >= 0 && !decPlaced; si--) {
+              const st = top2Dec[si];
+              if (!st || !Array.isArray(st.options)) continue;
+              if (String(st.subject || '').includes('緊急')) continue;
+              for (let oi = st.options.length - 1; oi >= 0; oi--) {
+                const o = String(st.options[oi]);
+                if (o.includes('(craft') || o.includes('(build') || o.includes('(sleep')) continue;
+                if (!matcher(o)) continue;
+                const mark = (o.match(/^[①-⑤]/) || [''])[0];
+                st.options[oi] = `${mark}${deconstructTxt}`;
+                decPlaced = true;
+                break;
+              }
+            }
+          };
+          tryPutDec(o => o.includes('(play'));
+          if (!decPlaced) tryPutDec(o => o.includes('ジャンプ') || o.includes('座って'));
+          if (!decPlaced) tryPutDec(o => o.includes('(posture'));
+        }
       }
     }
 
@@ -11882,6 +12298,9 @@
     const VW = window.VoxelWorld;
     const B = VW.CONST.BLOCK;
 
+    const deconstructRes = tryHandleDeconstructInteract(pos, targetRaw, dir);
+    if (deconstructRes) return deconstructRes;
+
     const equipInteractRes = tryHandleEquipInteract(targetRaw);
     if (equipInteractRes) return equipInteractRes;
 
@@ -15233,6 +15652,80 @@
         };
       }
 
+      // Step 4-2：道具・移動装備の修繕分岐（傷んだ非食料クラフト品1個＋非食料素材1個・通常クラフトを奪わない）
+      if (rawMats.length === 2) {
+        const findExactCrafted = (txt) => {
+          const qLow = String(txt || '').trim().toLowerCase();
+          if (!qLow) return null;
+          return findAllCraftedToolOrEquipTargets().find(e => {
+            if (!e || !e.item) return false;
+            const idLow = String(e.item.id || '').trim().toLowerCase();
+            const nameLow = String(e.item.name || '').trim().toLowerCase();
+            return (idLow && qLow === idLow) || (nameLow && qLow === nameLow);
+          }) || null;
+        };
+        const m0 = resolveItemAlias(rawMats[0]);
+        const m1 = resolveItemAlias(rawMats[1]);
+        const isMat0 = Boolean(m0 && isCraftMaterialItem(m0));
+        const isMat1 = Boolean(m1 && isCraftMaterialItem(m1));
+        const exact0 = findExactCrafted(rawMats[0]);
+        const exact1 = findExactCrafted(rawMats[1]);
+        let repairEntry = null;
+        let repairMatId = '';
+        if (exact0 && !exact1 && isMat1 && isBuildMaterialItem(m1)) {
+          repairEntry = exact0;
+          repairMatId = m1;
+        } else if (exact1 && !exact0 && isMat0 && isBuildMaterialItem(m0)) {
+          repairEntry = exact1;
+          repairMatId = m0;
+        } else if (!(isMat0 && isMat1)) {
+          if (isMat0 && isBuildMaterialItem(m0)) {
+            repairEntry = findCraftedToolOrEquipByText(rawMats[1], false);
+            repairMatId = m0;
+          } else if (isMat1 && isBuildMaterialItem(m1)) {
+            repairEntry = findCraftedToolOrEquipByText(rawMats[0], false);
+            repairMatId = m1;
+          }
+        }
+        if (repairEntry && repairMatId) {
+            const targetItem = repairEntry.item;
+            const itemName = String(targetItem.name || targetItem.id || '道具').trim();
+            if (!isRepairableCraftedItem(targetItem)) {
+              saveState();
+              return {
+                ok: false, motionHint: 'idle',
+                actionLabel: `🛠️ ${itemName}はまだ修繕の必要がなかった`,
+                physicalResult: `${itemName}は傷んでいないため修繕の必要がなかった`
+              };
+            }
+            if (countBagItem(repairMatId) < 1) {
+              saveState();
+              return {
+                ok: false, motionHint: 'idle',
+                actionLabel: '🛠️ 修繕に必要な素材が足りなかった',
+                physicalResult: '指定した素材が持ち物に足りず修繕できなかった'
+              };
+            }
+            removeBagItem(repairMatId, 1);
+            targetItem.durability = ITEM_DURABILITY_MAX;
+            const matName = formatItemName(repairMatId, false);
+            saveState();
+            if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+            const repairIcon = targetItem.equipSlot ? '👟' : '🛠️';
+            return {
+              ok: true,
+              motionHint: 'interact',
+              craftActionKind: 'repair',
+              repairedItemId: targetItem.id,
+              repairedItemName: itemName,
+              repairedSource: repairEntry.source,
+              actionLabel: `${repairIcon} ${itemName}を修繕した`,
+              physicalResult: `${matName}を使って「${itemName}」を修繕した`,
+              outcomeMemo: `成功：${matName}で「${itemName}」を修繕した`
+            };
+        }
+      }
+
       const resolvedMaterials = [];
       for (let i = 0; i < rawMats.length; i++) {
         const mid = resolveItemAlias(rawMats[i]);
@@ -15450,7 +15943,7 @@
             physicalResult: '指定した建築物が周囲にないため素材を足せなかった'
           };
         }
-        if (!isStructureUpgradeable(foundSt)) {
+        if (!isStructureActionableByBuild(foundSt)) {
           saveState();
           return {
             ok: false, motionHint: 'idle',
@@ -15465,7 +15958,7 @@
         const tz = Math.round(pos.z) + Math.sign(dir.dz || 0);
         const cellStruct = (VW && typeof VW.getStructureAt === 'function') ? VW.getStructureAt(tx, ty, tz) : null;
         if (cellStruct) {
-          if (!isStructureUpgradeable(cellStruct)) {
+          if (!isStructureActionableByBuild(cellStruct)) {
             saveState();
             return {
               ok: false, motionHint: 'idle',
@@ -15496,8 +15989,75 @@
 
       const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
 
-      // --- 既存建築物への素材追加投入（建築を進める／Lv1完成／Lv2〜5強化・自動昇格） ---
+      // --- 既存建築物への素材追加投入（傷んでいれば修繕優先／無傷なら建築を進める・Lv2〜5強化） ---
       if (upgradeTarget) {
+        if (isStructureRepairable(upgradeTarget)) {
+          const condBefore = getStructureConditionState(upgradeTarget);
+          const gainPerMat = Math.max(10, Math.ceil(condBefore.maxDurability * 0.5));
+          let curDur = condBefore.durability;
+          const usedMaterials = [];
+          for (let i = 0; i < resolvedMaterials.length; i++) {
+            if (curDur >= condBefore.maxDurability) break;
+            usedMaterials.push(resolvedMaterials[i]);
+            curDur = Math.min(condBefore.maxDurability, curDur + gainPerMat);
+          }
+          usedMaterials.forEach(mid => removeBagItem(mid, 1));
+          const repairedStruct = (VW && typeof VW.updateStructure === 'function')
+            ? VW.updateStructure(upgradeTarget.id, { durability: curDur })
+            : null;
+          if (!repairedStruct) {
+            usedMaterials.forEach(mid => addBagItem(mid, 1));
+            saveState();
+            return {
+              ok: false, motionHint: 'idle',
+              actionLabel: '🏗️ 修繕できなかった',
+              physicalResult: '建築の修繕ができず中止した'
+            };
+          }
+          const dxSt = repairedStruct.x - Math.round(pos.x);
+          const dzSt = repairedStruct.z - Math.round(pos.z);
+          if (typeof ROBOT !== 'undefined' && ROBOT && (dxSt !== 0 || dzSt !== 0)) {
+            ROBOT.rotY = snapRotTo8Dir(Math.atan2(dxSt, dzSt));
+          }
+          recordStructureSpatialMemory(repairedStruct, 'build');
+          const stLbl = (VW && typeof VW.formatStructureLabel === 'function')
+            ? VW.formatStructureLabel(repairedStruct, true)
+            : `[${repairedStruct.code}]${repairedStruct.name}`;
+          const usedMatNames = usedMaterials.map(mid => formatItemName(mid, false)).join('と');
+          const recoveredFromDisabled = (condBefore.durability <= 0 && curDur > 0);
+          const actionLabel = recoveredFromDisabled
+            ? `🛠️ ${stLbl}を修繕してまた使えるようにした`
+            : `🛠️ ${stLbl}を修繕した`;
+          const physicalResult = recoveredFromDisabled
+            ? `${usedMatNames}を使って${stLbl}を修繕し、また使えるようになった`
+            : `${usedMatNames}を使って${stLbl}を修繕した`;
+          const outcomeMemo = `成功：${usedMatNames}で${stLbl}を修繕した`;
+          saveState();
+          if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+          return {
+            ok: true,
+            motionHint: 'place',
+            buildActionKind: 'repair',
+            repairedStructureId: repairedStruct.id,
+            repairedStructureCode: repairedStruct.code,
+            repairedFromDisabled: recoveredFromDisabled,
+            repairedMaterialsUsed: usedMaterials.length,
+            repairedDurabilityBefore: condBefore.durability,
+            repairedDurabilityAfter: curDur,
+            builtStructureId: repairedStruct.id,
+            builtStructureCode: repairedStruct.code,
+            builtStructureName: repairedStruct.name,
+            builtStructureType: repairedStruct.structureType,
+            builtBuildState: repairedStruct.buildState,
+            builtSleepTier: repairedStruct.sleepTier,
+            builtClimbable: repairedStruct.climbable,
+            builtDurabilityTier: repairedStruct.durabilityTier,
+            actionLabel,
+            physicalResult,
+            outcomeMemo
+          };
+        }
+
         const prevBuildState = upgradeTarget.buildState || 'built';
         const prevType = upgradeTarget.structureType || 'marker';
         const prevInvested = Array.isArray(upgradeTarget.investedMaterials)
@@ -16318,9 +16878,15 @@
           : false;
         const eqNow = ensureEquipmentState();
         const hasEquippedAny = EQUIPMENT_SLOT_KEYS.some(k => Boolean(eqNow && eqNow[k]));
+        const hasDeconstructStruct = findDeconstructableAdjacentStructures(pos, false).length > 0;
+        const hasDeconstructTool = findDeconstructableBagTools(false).length > 0;
         if (hasEquipInBag || hasEquippedAny) {
           canInteract = true;
           interactDetail = hasEquipInBag ? '持ち物の装備を身につけられる' : '身につけている装備を外せる';
+          interactImp = false;
+        } else if (hasDeconstructStruct || hasDeconstructTool) {
+          canInteract = true;
+          interactDetail = hasDeconstructStruct ? '隣接建築の分解可' : '持ち物道具の分解可';
           interactImp = false;
         }
       }
@@ -16514,10 +17080,13 @@
     // 15. craft（単一関数 canCraftNow で露出・選択肢・監査・実行を一致させる）
     const craftReady = canCraftNow();
     const craftMatCount = countCraftMaterialsInBag();
+    const craftRepairReady = hasRepairableCraftPairInBag();
     res.craft = {
       canRun: craftReady,
       detail: craftReady
-        ? `素材${craftMatCount}個で工作可`
+        ? (hasValidCraftCombinationInBag()
+          ? `素材${craftMatCount}個で工作可`
+          : (craftRepairReady ? '傷んだ道具・装備の修繕可' : `素材${craftMatCount}個で工作可`))
         : (!canCraftInCurrentPlace() ? '現在の場所・状態では不可' : '有効な素材組み合わせなし'),
       important: false
     };
@@ -16533,17 +17102,17 @@
       canRun: buildReady,
       detail: buildReady
         ? (buildCanUpgrade && buildCanStart
-          ? `素材${buildMatCount}個で新規建築・追加投入可`
-          : (buildCanUpgrade ? `素材${buildMatCount}個で隣接建築へ追加投入可` : `素材${buildMatCount}個で新規建築可`))
+          ? `素材${buildMatCount}個で新規建築・修繕/追加投入可`
+          : (buildCanUpgrade ? `素材${buildMatCount}個で隣接建築の修繕/追加投入可` : `素材${buildMatCount}個で新規建築可`))
         : (!canBuildInCurrentPlace()
           ? '現在の場所・状態では不可'
           : (buildMatCount < 1
             ? '建築用素材なし(0/1個)'
             : (curStructCount >= BUILD_MAX_STRUCTURES
-              ? '総数上限到達・隣に強化対象なし'
+              ? '総数上限到達・隣に修繕/強化対象なし'
               : (inProgCount >= BUILD_MAX_IN_PROGRESS
-                ? '未完成上限到達・隣に強化対象なし'
-                : '隣に空き地や強化対象なし')))),
+                ? '未完成上限到達・隣に修繕/強化対象なし'
+                : '隣に空き地や修繕/強化対象なし')))),
       important: false
     };
 
@@ -16875,6 +17444,9 @@
   AE.getItemDurabilityState = getItemDurabilityState;
   AE.getStructureConditionState = getStructureConditionState;
   AE.isStructureFunctional = isStructureFunctional;
+  AE.isStructureRepairable = isStructureRepairable;
+  AE.canDeconstructStructureNow = canDeconstructStructureNow;
+  AE.formatStructureDisplayLabel = formatStructureDisplayLabel;
   AE.getRecycleYield = getRecycleYield;
   AE.consumeCraftedToolDurability = consumeCraftedToolDurability;
   AE.consumeEquippedMobilityDurability = consumeEquippedMobilityDurability;
