@@ -6385,12 +6385,12 @@ function applyDebugQuickState(presetId) {
     buildNatureObjects();
   } else if (presetId === 'cycle_time_period') {
     const curStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
-    const nextStep = curStep < 5 ? 5 : (curStep < 10 ? 10 : (curStep < 15 ? 15 : (curStep < 20 ? 20 : 0)));
+    const nextStep = curStep < 5 ? 5 : (curStep < 10 ? 10 : (curStep < 13 ? 13 : (curStep < 18 ? 18 : 0)));
     if (typeof TIME_STEP !== 'undefined') TIME_STEP = nextStep;
     const tpInf = (typeof getTimePeriodInfo === 'function')
       ? getTimePeriodInfo(nextStep)
       : { label: '☀️ 朝', short: '朝' };
-    msg = `${tpInf.label}（${nextStep + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 25}T）に切り替えました`;
+    msg = `${tpInf.label}（${nextStep + 1}/${typeof TURNS_PER_DAY !== 'undefined' ? TURNS_PER_DAY : 24}T）に切り替えました`;
     buildNatureObjects();
   }
 
