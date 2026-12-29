@@ -2021,6 +2021,17 @@
       } else if (Number.isFinite(Number(targetObj.craftedDay))) {
         targetObj.obtainedDay = targetObj.craftedDay;
       }
+    } else {
+      const rawEqSlot = (typeof src.equipSlot === 'string') ? src.equipSlot.trim().toLowerCase() : '';
+      if (rawEqSlot === 'mobility' || rawEqSlot === 'wear' || rawEqSlot === 'tool') {
+        targetObj.equipSlot = rawEqSlot;
+        if (src.moveTier !== undefined && src.moveTier !== null && src.moveTier !== '') {
+          const mt = Number(src.moveTier);
+          if (Number.isInteger(mt) && mt >= 1 && mt <= 5) {
+            targetObj.moveTier = mt;
+          }
+        }
+      }
     }
     return targetObj;
   }

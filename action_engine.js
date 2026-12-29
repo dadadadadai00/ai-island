@@ -322,6 +322,12 @@
     })
   ]);
 
+  // Step 3-2：移動装備クラフト判定用定数（非食料2〜3個・cord必須・既存道具非衝突）
+  const CRAFT_MOBILITY_EXCLUDE_SHAPES = Object.freeze(['rod', 'hammer', 'shovel', 'blade', 'scoop']);
+  const CRAFT_MOBILITY_EXCLUDE_TOOL_INTENT_REGEX = /釣|つり|魚|さかな|砕|くだく|くだい|割る|たた|叩|壊|こわす|つぶす|掘|ほる|穴|あな|切|削|けず|刈|かる|伐|すくう|すくい|汲|くむ|あみ|網|fish|rod|smash|crush|hammer|dig|shovel|cut|blade|slice|scoop|net/i;
+  const CRAFT_MOBILITY_INTENT_REGEX = /靴|くつ|わらじ|草鞋|サンダル|ブーツ|履|はき|足|あし|歩|ある|走|はし|速|はや|移動|いどう|駆|か|そり|ソリ|shoe|boot|sandal|walk|run|dash|move|speed|mobility/i;
+  const CRAFT_MOBILITY_REINFORCE_PROPS = Object.freeze(['cover', 'long', 'hard', 'mold']);
+
   const CRAFTED_TOOL_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '道具']);
   const CRAFTED_FOOD_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '食べられる']);
 
@@ -760,6 +766,36 @@
     return tags;
   }
 
+  function resolveCraftMobilitySpec(materialIds, intent = '', name = '', shape = 'tool') {
+    const rawMats = Array.isArray(materialIds) ? materialIds : [];
+    if (rawMats.length < 2 || rawMats.length > 3) return null;
+    if (rawMats.some(m => isCraftFoodMaterialItem(m))) return null;
+    const mats = rawMats.filter(m => Boolean(CRAFT_MATERIAL_PROPS[m]));
+    if (mats.length !== rawMats.length) return null;
+
+    const safeShape = sanitizeCraftShape(shape, 'tool');
+    if (CRAFT_MOBILITY_EXCLUDE_SHAPES.includes(safeShape)) return null;
+
+    const safeIntent = String(intent || '').trim();
+    const safeName = String(name || '').trim();
+    if (safeIntent && CRAFT_MOBILITY_EXCLUDE_TOOL_INTENT_REGEX.test(safeIntent)) return null;
+    if (safeName && CRAFT_MOBILITY_EXCLUDE_TOOL_INTENT_REGEX.test(safeName)) return null;
+
+    const combinedText = `${safeIntent} ${safeName}`.trim();
+    if (!combinedText || !CRAFT_MOBILITY_INTENT_REGEX.test(combinedText)) return null;
+
+    const propSet = new Set();
+    mats.forEach(m => {
+      (CRAFT_MATERIAL_PROPS[m] || []).forEach(p => propSet.add(p));
+    });
+    if (!propSet.has('cord')) return null;
+
+    const distinctCount = new Set(mats).size;
+    const hasReinforce = CRAFT_MOBILITY_REINFORCE_PROPS.some(p => propSet.has(p));
+    const moveTier = (mats.length >= 3 && distinctCount >= 2 && hasReinforce) ? 3 : 2;
+    return { equipSlot: 'mobility', moveTier };
+  }
+
   function sanitizeCraftedItemSlot(rawSlot) {
     if (!rawSlot || typeof rawSlot !== 'object' || !rawSlot.isCrafted) return null;
     const id = sanitizeCraftText(rawSlot.id, 32, '');
@@ -804,7 +840,7 @@
     const toolTags = Array.isArray(rawSlot.toolTags)
       ? Array.from(new Set(rawSlot.toolTags.map(t => String(t || '').trim()).filter(t => validTagSet.has(t))))
       : resolveCraftToolTags(materials, intent, shape);
-    return {
+    const out = {
       id,
       count: 1,
       isCrafted: true,
@@ -816,6 +852,17 @@
       design: { shape, color },
       craftedDay
     };
+    const rawEqSlot = (typeof rawSlot.equipSlot === 'string') ? rawSlot.equipSlot.trim().toLowerCase() : '';
+    if (EQUIPMENT_SLOT_KEYS.includes(rawEqSlot)) {
+      out.equipSlot = rawEqSlot;
+      if (rawSlot.moveTier !== undefined && rawSlot.moveTier !== null && rawSlot.moveTier !== '') {
+        const mt = Number(rawSlot.moveTier);
+        if (Number.isInteger(mt) && mt >= 1 && mt <= 5) {
+          out.moveTier = mt;
+        }
+      }
+    }
+    return out;
   }
 
   function findCraftedItemRecord(itemId) {
@@ -4905,6 +4952,11 @@
         const m = s && s.isCrafted && String(s.id || '').match(/^craft_(\d+)$/i);
         if (m) maxCraftSeq = Math.max(maxCraftSeq, Math.floor(Number(m[1])) + 1);
       });
+      EQUIPMENT_SLOT_KEYS.forEach(slotKey => {
+        const eqItem = AE.state.equipment && AE.state.equipment[slotKey];
+        const m = eqItem && eqItem.isCrafted && String(eqItem.id || '').match(/^craft_(\d+)$/i);
+        if (m) maxCraftSeq = Math.max(maxCraftSeq, Math.floor(Number(m[1])) + 1);
+      });
       const VWSeq = window.VoxelWorld;
       if (VWSeq && Array.isArray(VWSeq.items)) {
         VWSeq.items.forEach(it => {
@@ -7314,7 +7366,10 @@
     if (remainSlots > 0) {
       const bagMap = getBagCountsMap();
       const itemPriority = ['fishing_rod', 'fish', 'apple', 'coconut', 'branch', 'fiber', 'stone', 'empty_water_bottle', 'seed', 'spring_item', 'gem', 'soil', 'onigiri', 'water_bottle', 'flower', 'wood', 'oil', 'grass'];
-      const heldIds = itemPriority.filter(id => (bagMap[id] || 0) > 0);
+      const equipIds = (AE.state && Array.isArray(AE.state.bag))
+        ? AE.state.bag.filter(s => isEquipmentBagEntry(s) && Number(s.count) > 0 && s.id).map(s => String(s.id))
+        : [];
+      const heldIds = equipIds.concat(itemPriority.filter(id => (bagMap[id] || 0) > 0 && !equipIds.includes(id)));
       const exitsIn = insideBld ? getAvailableBuildingExitRels(pos, rotY) : null;
       const canExitInside = Boolean(exitsIn && exitsIn.allExits.length > 0);
       const exitRelIn = (canExitInside ? exitsIn.allExits[0] : '前');
@@ -7645,6 +7700,17 @@
                 'まわりを見わたす(posture / target:観察)',
                 knowStorage ? altStoreOrExplore : makeRestOrAlt(false, false, hasRestInSets()),
                 knowStorage ? makeRestOrAlt(false, false, hasRestInSets()) : 'その場に座ってくつろぐ(posture / target:座り)'
+              ])
+            });
+          } else if (findEquippableBagIndex(id) >= 0) {
+            sets.push({
+              subject: `持ち物の${lbl}`,
+              options: finalizeItemOptions5([
+                `${name}を身につけてみる(interact / target:${name})`,
+                moveOrFallback('持ったまま別の場所へ運ぶ(move)'),
+                groundPlaceLabel(name),
+                'まわりを見わたす(posture / target:観察)',
+                altStoreOrExplore
               ])
             });
           } else {
@@ -14852,7 +14918,8 @@
       const safeIntent = sanitizeCraftText(rawCraft.intent, 24, '');
       const safeShape = isFoodCraft ? 'food' : sanitizeCraftShape(rawCraft.shape ?? rawDesign.shape, 'tool');
       const safeColor = sanitizeCraftColor(rawCraft.color ?? rawDesign.color, resolvedMaterials);
-      const toolTags = isFoodCraft ? [] : resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
+      const mobilitySpec = isFoodCraft ? null : resolveCraftMobilitySpec(resolvedMaterials, safeIntent, safeName, safeShape);
+      const toolTags = (isFoodCraft || mobilitySpec) ? [] : resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
       const recoveryTier = isFoodCraft ? resolveCraftRecoveryTier(resolvedMaterials) : 0;
       const todayNow = getCurrentGameDaySafe();
 
@@ -14861,7 +14928,7 @@
       const seq = Math.max(1, Math.floor(Number(AE.state.nextCraftSeq) || 1));
       AE.state.nextCraftSeq = seq + 1;
       const craftedId = `craft_${seq}`;
-      const craftedSlot = sanitizeCraftedItemSlot(isFoodCraft
+      const craftedRaw = isFoodCraft
         ? {
             id: craftedId,
             count: 1,
@@ -14876,7 +14943,7 @@
             design: { shape: safeShape, color: safeColor },
             craftedDay: todayNow
           }
-        : {
+        : Object.assign({
             id: craftedId,
             count: 1,
             isCrafted: true,
@@ -14887,7 +14954,8 @@
             toolTags,
             design: { shape: safeShape, color: safeColor },
             craftedDay: todayNow
-          });
+          }, mobilitySpec ? { equipSlot: mobilitySpec.equipSlot, moveTier: mobilitySpec.moveTier } : {});
+      const craftedSlot = sanitizeCraftedItemSlot(craftedRaw);
 
       const added = addBagItem(craftedSlot, 1);
       if (added <= 0) {
@@ -14905,6 +14973,7 @@
       const firstCraft = consumeFirstSuccessReaction('rule', 'craft:free');
       const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
       saveState();
+      const craftIcon = mobilitySpec ? '👟' : (isFoodCraft ? '🍱' : '🛠️');
       return {
         ok: true,
         motionHint: firstCraft ? 'joy' : 'interact',
@@ -14914,12 +14983,14 @@
         craftedKind: craftKind,
         craftedRecoveryTier: isFoodCraft ? craftedSlot.recoveryTier : 0,
         craftedToolTags: toolTags.slice(),
+        craftedEquipSlot: mobilitySpec ? craftedSlot.equipSlot : '',
+        craftedMoveTier: mobilitySpec ? (craftedSlot.moveTier || 0) : 0,
         craftedRecord: Object.assign({}, craftedSlot, {
           materials: resolvedMaterials.slice(),
           toolTags: toolTags.slice(),
           design: Object.assign({}, craftedSlot.design || {})
         }),
-        actionLabel: `${isFoodCraft ? '🍱' : '🛠️'} ${craftedSlot.name}を作った`,
+        actionLabel: `${craftIcon} ${craftedSlot.name}を作った`,
         physicalResult: `${matNames}を組み合わせて「${craftedSlot.name}」を作った`,
         outcomeMemo: `成功：${matNames}から「${craftedSlot.name}」を作った`
       };
@@ -15866,6 +15937,17 @@
         canInteract = true;
         interactDetail = '足元の地面を調べられる';
         interactImp = false;
+      } else {
+        const hasEquipInBag = (AE.state && Array.isArray(AE.state.bag))
+          ? AE.state.bag.some(s => isEquipmentBagEntry(s) && Number(s.count) > 0)
+          : false;
+        const eqNow = ensureEquipmentState();
+        const hasEquippedAny = EQUIPMENT_SLOT_KEYS.some(k => Boolean(eqNow && eqNow[k]));
+        if (hasEquipInBag || hasEquippedAny) {
+          canInteract = true;
+          interactDetail = hasEquipInBag ? '持ち物の装備を身につけられる' : '身につけている装備を外せる';
+          interactImp = false;
+        }
       }
     }
     res.interact = { canRun: canInteract, detail: interactDetail, important: interactImp };
@@ -16404,6 +16486,7 @@
   AE.countCraftMaterialsInBag = countCraftMaterialsInBag;
   AE.canCraftNow = canCraftNow;
   AE.resolveCraftToolTags = resolveCraftToolTags;
+  AE.resolveCraftMobilitySpec = resolveCraftMobilitySpec;
   AE.resolveCraftRecoveryTier = resolveCraftRecoveryTier;
   AE.sanitizeCraftedItemSlot = sanitizeCraftedItemSlot;
   AE.BUILD_MAX_STRUCTURES = BUILD_MAX_STRUCTURES;
