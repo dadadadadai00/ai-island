@@ -603,10 +603,32 @@
           <select id="setting-sky-visual-tier" class="setting-input" onchange="if(window.onSkyVisualTierChange){window.onSkyVisualTierChange(this.value);}">
             <option value="1">Tier 1：顔つき太陽とお月さま（アニメ空）</option>
             <option value="2">Tier 2：シンプル太陽・月の24時間軌道</option>
-            <option value="3">Tier 3：グラデーション空（将来拡張／現在Tier 2相当）</option>
-            <option value="4">Tier 4：雲と光の空（将来拡張／現在Tier 2相当）</option>
-            <option value="5">Tier 5：リアル天体空（将来拡張／現在Tier 2相当）</option>
+            <option value="3">Tier 3：朝焼け・夕焼けグラデ空</option>
+            <option value="4">Tier 4：リアル空（季節高度差＆星座）</option>
+            <option value="5">Tier 5：現実時刻・センサー（将来枠／現在Tier 4相当）</option>
           </select>
+        </div>
+
+        <div class="range-toggle-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="compass-ring-toggle-label">🧭 3Dコンパス表示 OFF（デフォルト）</div>
+            <div class="comm-toggle-sub">ONで海の外周に東西南北リングを表示（空の表現とは独立）</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-compass-ring-toggle" onchange="if(window.toggleCompassRing){window.toggleCompassRing(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="range-toggle-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="clock-display-toggle-label">🕒 上部に時刻を表示 OFF（デフォルト）</div>
+            <div class="comm-toggle-sub">ONで上部ヘッダーに内部時刻（例：6:00）を併記（空の表現とは独立）</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-clock-display-toggle" onchange="if(window.toggleClockDisplay){window.toggleClockDisplay(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
         </div>
 
         <div class="setting-group">

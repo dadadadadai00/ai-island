@@ -1528,6 +1528,166 @@ const orbitalMoonMesh = new THREE.Mesh(orbitalMoonGeo, orbitalMoonMat);
 orbitalMoonMesh.visible = false;
 celestialGroup.add(orbitalMoonMesh);
 
+// Tier 3+：朝焼け・夕焼けグラデ空ドーム（起動時1回生成・頂点カラー使い回し・解放対象外）
+const GRADIENT_SKY_RADIUS = 48;
+const gradientSkyGeo = new THREE.SphereGeometry(GRADIENT_SKY_RADIUS, 20, 12);
+const gradPosAttr = gradientSkyGeo.getAttribute('position');
+const gradVertCount = gradPosAttr.count;
+const gradNormY = new Float32Array(gradVertCount);
+const gradColors = new Float32Array(gradVertCount * 3);
+for (let i = 0; i < gradVertCount; i++) {
+  gradNormY[i] = gradPosAttr.getY(i) / GRADIENT_SKY_RADIUS;
+  gradColors[i * 3] = 1;
+  gradColors[i * 3 + 1] = 1;
+  gradColors[i * 3 + 2] = 1;
+}
+gradientSkyGeo.setAttribute('color', new THREE.BufferAttribute(gradColors, 3));
+const gradientSkyMat = new THREE.MeshBasicMaterial({
+  vertexColors: true,
+  side: THREE.BackSide,
+  transparent: true,
+  opacity: 0,
+  depthWrite: false,
+  fog: false
+});
+const gradientSkyMesh = new THREE.Mesh(gradientSkyGeo, gradientSkyMat);
+gradientSkyMesh.visible = false;
+gradientSkyMesh.frustumCulled = false;
+scene.add(gradientSkyMesh);
+let lastGradientKey = '';
+
+// Tier 4+：主要星座ライン（北極星＝北-Z・北斗七星・カシオペヤ座・オリオン座・起動時1回生成・解放対象外）
+const constellationGroup = new THREE.Group();
+constellationGroup.visible = false;
+scene.add(constellationGroup);
+
+function skyAzAltToVec3(azDegFromNorth, altDeg, radius) {
+  // 座標規約：北=-Z, 東=+X, 南=+Z, 西=-X（ISLAND_CARDINAL_AXES と厳密一致）
+  const axes = window.ISLAND_CARDINAL_AXES || {
+    N: { dx: 0, dz: -1 },
+    E: { dx: 1, dz: 0 }
+  };
+  const az = (azDegFromNorth * Math.PI) / 180;
+  const alt = (altDeg * Math.PI) / 180;
+  const cosAlt = Math.cos(alt);
+  const sinAlt = Math.sin(alt);
+  const nComp = Math.cos(az) * cosAlt;
+  const eComp = Math.sin(az) * cosAlt;
+  return [
+    radius * (eComp * axes.E.dx + nComp * axes.N.dx),
+    radius * sinAlt,
+    radius * (eComp * axes.E.dz + nComp * axes.N.dz)
+  ];
+}
+
+const CONSTELLATION_RADIUS = 44;
+const CONSTELLATION_DEFS = [
+  // 北極星（真北 az=0°, alt=35°）＋こぐま座ミニ軸
+  { pts: [[0, 35], [-4, 38], [-8, 41]], edges: [[0, 1], [1, 2]] },
+  // 北斗七星（北西〜北の空）
+  { pts: [[-34, 42], [-27, 45], [-21, 43], [-15, 39], [-12, 33], [-4, 31], [-2, 37]], edges: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 3]] },
+  // カシオペヤ座（北東の空・W字）
+  { pts: [[18, 48], [24, 43], [30, 46], [36, 40], [42, 44]], edges: [[0, 1], [1, 2], [2, 3], [3, 4]] },
+  // オリオン座（南の空・az=180°付近）
+  { pts: [[168, 44], [190, 42], [176, 32], [180, 31], [184, 30], [170, 20], [192, 22]], edges: [[0, 2], [1, 4], [2, 3], [3, 4], [2, 5], [4, 6], [0, 1]] }
+];
+const constLineCoords = [];
+const constStarCoords = [];
+for (let c = 0; c < CONSTELLATION_DEFS.length; c++) {
+  const def = CONSTELLATION_DEFS[c];
+  const vecs = def.pts.map(([az, alt]) => skyAzAltToVec3(az, alt, CONSTELLATION_RADIUS));
+  for (let i = 0; i < vecs.length; i++) {
+    constStarCoords.push(vecs[i][0], vecs[i][1], vecs[i][2]);
+  }
+  for (let e = 0; e < def.edges.length; e++) {
+    const a = vecs[def.edges[e][0]];
+    const b = vecs[def.edges[e][1]];
+    constLineCoords.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+  }
+}
+const constellationLineGeo = new THREE.BufferGeometry();
+constellationLineGeo.setAttribute('position', new THREE.Float32BufferAttribute(constLineCoords, 3));
+const constellationLineMat = new THREE.LineBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0, depthWrite: false, fog: false });
+const constellationLines = new THREE.LineSegments(constellationLineGeo, constellationLineMat);
+constellationLines.frustumCulled = false;
+constellationGroup.add(constellationLines);
+
+const constellationStarGeo = new THREE.BufferGeometry();
+constellationStarGeo.setAttribute('position', new THREE.Float32BufferAttribute(constStarCoords, 3));
+const constellationStarMat = new THREE.PointsMaterial({ color: 0xe0f2fe, size: 0.72, transparent: true, opacity: 0, depthWrite: false, fog: false });
+const constellationStars = new THREE.Points(constellationStarGeo, constellationStarMat);
+constellationStars.frustumCulled = false;
+constellationGroup.add(constellationStars);
+
+// 軸②：軽量3Dコンパスリング（海の外周 seaMesh 半径5.1 のすぐ外側・起動時1回生成・解放対象外）
+function makeCompassLabelTexture(mainText, subText, accentColor) {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 64, 64);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(32, 32, 27, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = accentColor;
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(mainText, 32, 25);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText(subText, 32, 46);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const compassRingGroup = new THREE.Group();
+compassRingGroup.position.y = WATER_SURFACE_Y + 0.08;
+compassRingGroup.visible = false;
+scene.add(compassRingGroup);
+
+const compassBaseRingGeo = new THREE.RingGeometry(5.45, 5.62, 48);
+compassBaseRingGeo.rotateX(-Math.PI / 2);
+const compassBaseRingMat = new THREE.MeshBasicMaterial({
+  color: 0x38bdf8,
+  transparent: true,
+  opacity: 0.62,
+  side: THREE.DoubleSide,
+  depthWrite: false
+});
+compassRingGroup.add(new THREE.Mesh(compassBaseRingGeo, compassBaseRingMat));
+
+const compassAxesRef = window.ISLAND_CARDINAL_AXES || {
+  N: { key: 'N', name: '北', dx: 0, dz: -1 },
+  E: { key: 'E', name: '東', dx: 1, dz: 0 },
+  S: { key: 'S', name: '南', dx: 0, dz: 1 },
+  W: { key: 'W', name: '西', dx: -1, dz: 0 }
+};
+const compassTickGeo = new THREE.BoxGeometry(0.14, 0.06, 0.42);
+[
+  { axis: compassAxesRef.N, color: '#f87171', hex: 0xf87171 },
+  { axis: compassAxesRef.E, color: '#38bdf8', hex: 0x38bdf8 },
+  { axis: compassAxesRef.S, color: '#94a3b8', hex: 0x94a3b8 },
+  { axis: compassAxesRef.W, color: '#38bdf8', hex: 0x38bdf8 }
+].forEach(({ axis, color, hex }) => {
+  const tickMat = new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.9 });
+  const tickMesh = new THREE.Mesh(compassTickGeo, tickMat);
+  tickMesh.position.set(axis.dx * 5.75, 0.02, axis.dz * 5.75);
+  if (axis.dx !== 0) tickMesh.rotation.y = Math.PI / 2;
+  compassRingGroup.add(tickMesh);
+
+  const labelTex = makeCompassLabelTexture(axis.key, axis.name, color);
+  const labelMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, opacity: 0.94, depthWrite: false });
+  const labelSprite = new THREE.Sprite(labelMat);
+  labelSprite.position.set(axis.dx * 6.32, 0.36, axis.dz * 6.32);
+  labelSprite.scale.set(1.05, 1.05, 1);
+  compassRingGroup.add(labelSprite);
+});
+
 let latestSkyVisualState = null;
 
 function isCelestialHiddenByView() {
@@ -1538,10 +1698,43 @@ function isCelestialHiddenByView() {
   return isUnderground || isInsideBuilding;
 }
 
+function syncGradientSkyFromState(skyState, hiddenByView) {
+  const hg = skyState && skyState.horizonGradient;
+  const shouldShow = Boolean(!hiddenByView && skyState && skyState.effectiveTier >= 3 && hg && hg.active && hg.intensity > 0);
+  gradientSkyMesh.visible = shouldShow;
+  if (!shouldShow) return;
+
+  gradientSkyMat.opacity = hg.intensity;
+  const key = `${hg.zenithColorHex}:${hg.horizonColorHex}`;
+  if (key !== lastGradientKey) {
+    lastGradientKey = key;
+    const zr = ((hg.zenithColorHex >> 16) & 0xff) / 255;
+    const zg = ((hg.zenithColorHex >> 8) & 0xff) / 255;
+    const zb = (hg.zenithColorHex & 0xff) / 255;
+    const hr = ((hg.horizonColorHex >> 16) & 0xff) / 255;
+    const hgC = ((hg.horizonColorHex >> 8) & 0xff) / 255;
+    const hb = (hg.horizonColorHex & 0xff) / 255;
+    const colAttr = gradientSkyGeo.getAttribute('color');
+    const arr = colAttr.array;
+    for (let i = 0; i < gradVertCount; i++) {
+      // 水平線付近(ny<=0.12)を暖色、天頂(ny>=0.65)を空色へ滑らかに補間
+      const t = Math.max(0, Math.min(1, (gradNormY[i] - 0.08) / 0.57));
+      arr[i * 3]     = hr + (zr - hr) * t;
+      arr[i * 3 + 1] = hgC + (zg - hgC) * t;
+      arr[i * 3 + 2] = hb + (zb - hb) * t;
+    }
+    colAttr.needsUpdate = true;
+  }
+}
+
 function syncCelestialVisualFromState(skyState) {
   latestSkyVisualState = skyState || null;
-  if (!skyState || isCelestialHiddenByView()) {
+  const hiddenByView = isCelestialHiddenByView();
+  if (!skyState || hiddenByView) {
     celestialGroup.visible = false;
+    gradientSkyMesh.visible = false;
+    constellationGroup.visible = false;
+    compassRingGroup.visible = false;
     return;
   }
   celestialGroup.visible = true;
@@ -1565,7 +1758,11 @@ function syncCelestialVisualFromState(skyState) {
     orbitalSunMat.color.setHex(sun.colorHex || 0xffe066);
     orbitalSunMat.opacity = sun.opacity;
     orbitalSunGlowSprite.position.set(sun.pos.x, sun.pos.y, sun.pos.z);
-    orbitalSunGlowMat.opacity = Number((sun.opacity * 0.72).toFixed(3));
+    const gs = Number(sun.glowScale) || 8.8;
+    orbitalSunGlowSprite.scale.set(gs, gs, 1);
+    orbitalSunGlowMat.opacity = Number.isFinite(Number(sun.glowOpacity))
+      ? Number(sun.glowOpacity)
+      : Number((sun.opacity * 0.72).toFixed(3));
   }
 
   if (moon && moon.pos) {
@@ -1578,15 +1775,31 @@ function syncCelestialVisualFromState(skyState) {
     orbitalMoonMat.color.setHex(moon.colorHex || 0xe2e8f0);
     orbitalMoonMat.opacity = moon.opacity;
   }
+
+  syncGradientSkyFromState(skyState, hiddenByView);
+
+  const cState = skyState.constellations;
+  const showConst = Boolean(cState && cState.visible && cState.opacity > 0);
+  constellationGroup.visible = showConst;
+  if (showConst) {
+    constellationLineMat.opacity = cState.opacity;
+    constellationStarMat.opacity = Math.min(1, Number((cState.opacity * 1.45).toFixed(3)));
+  }
+
+  compassRingGroup.visible = Boolean(skyState.compassRingEnabled);
 }
 
 function updateCelestialVisualAnimation(t) {
   if (!latestSkyVisualState) return;
   if (isCelestialHiddenByView()) {
     celestialGroup.visible = false;
+    gradientSkyMesh.visible = false;
+    constellationGroup.visible = false;
+    compassRingGroup.visible = false;
     return;
   }
   celestialGroup.visible = true;
+  compassRingGroup.visible = Boolean(latestSkyVisualState.compassRingEnabled);
   if (toonSunSprite.visible) {
     const baseScale = (latestSkyVisualState.sun && Number(latestSkyVisualState.sun.scale)) || 7.6;
     const s = baseScale * (1 + Math.sin(t * 1.4) * 0.035);
@@ -1598,7 +1811,8 @@ function updateCelestialVisualAnimation(t) {
     toonMoonSprite.scale.set(s, s, 1);
   }
   if (orbitalSunGlowSprite.visible) {
-    const g = 8.8 * (1 + Math.sin(t * 1.2) * 0.04);
+    const baseGlow = (latestSkyVisualState.sun && Number(latestSkyVisualState.sun.glowScale)) || 8.8;
+    const g = baseGlow * (1 + Math.sin(t * 1.2) * 0.04);
     orbitalSunGlowSprite.scale.set(g, g, 1);
   }
 }
@@ -5966,7 +6180,13 @@ function updateEnvironmentAndUI() {
   syncRainVisibility();
 
   const timeEl = document.getElementById('ui-time');
-  if (timeEl) timeEl.innerText = `${wInf.icon}${wInf.short}｜${tp.short} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
+  if (timeEl) {
+    if (skyState && skyState.clockDisplayEnabled && skyState.clockText) {
+      timeEl.innerText = `${wInf.icon}${wInf.short}｜${tp.short} ${skyState.clockText} (${TIME_STEP + 1}/${TURNS_PER_DAY})`;
+    } else {
+      timeEl.innerText = `${wInf.icon}${wInf.short}｜${tp.short} ${TIME_STEP + 1}/${TURNS_PER_DAY}`;
+    }
+  }
   const timeBtn = document.getElementById('debug-pad-time-btn');
   if (timeBtn) timeBtn.textContent = tp.label;
   const weatherBtn = document.getElementById('debug-pad-weather-btn');
@@ -7178,6 +7398,8 @@ if (bodySelEl) { bodySelEl.value = initPhys ? initPhys.bodyType : 'slim1'; bodyS
 const groqKeyEl = document.getElementById('setting-groq-key');
 if (groqKeyEl) groqKeyEl.value = safeStorage.getItem('api_groq') || '';
 if (typeof window.syncSkyVisualTierSelectUI === 'function') window.syncSkyVisualTierSelectUI();
+if (typeof window.syncCompassRingToggleUI === 'function') window.syncCompassRingToggleUI();
+if (typeof window.syncClockDisplayToggleUI === 'function') window.syncClockDisplayToggleUI();
 
 ensureCameraModeModalUI();
 ensureDebugSettingsUI();

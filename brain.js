@@ -569,6 +569,9 @@ window.getIslandCardinalVector = getIslandCardinalVector;
 // 空・太陽の表現（5段階の器・見た目専用／コンパス・時刻表示とは軸分離）
 // ============================================================================
 const SKY_VISUAL_TIER_STORAGE_KEY = 'ai_sky_visual_tier_v1';
+const COMPASS_RING_STORAGE_KEY = 'ai_compass_ring_enabled_v1';
+const CLOCK_DISPLAY_STORAGE_KEY = 'ai_clock_display_enabled_v1';
+
 const SKY_VISUAL_TIER_TABLE = window.SKY_VISUAL_TIER_TABLE = Object.freeze({
   1: Object.freeze({
     tier: 1,
@@ -591,29 +594,30 @@ const SKY_VISUAL_TIER_TABLE = window.SKY_VISUAL_TIER_TABLE = Object.freeze({
   3: Object.freeze({
     tier: 3,
     key: 'atmospheric_horizon',
-    label: 'Tier 3：グラデーション空（将来拡張／現在Tier 2相当）',
-    shortLabel: 'グラデーション空（現在Tier 2相当）',
-    renderMode: 'orbital',
-    active: false,
-    fallbackTier: 2
+    label: 'Tier 3：朝焼け・夕焼けグラデ空',
+    shortLabel: '朝夕グラデ空',
+    renderMode: 'gradient',
+    active: true,
+    fallbackTier: 3
   }),
   4: Object.freeze({
     tier: 4,
-    key: 'dynamic_clouds',
-    label: 'Tier 4：雲と光の空（将来拡張／現在Tier 2相当）',
-    shortLabel: '雲と光の空（現在Tier 2相当）',
-    renderMode: 'orbital',
-    active: false,
-    fallbackTier: 2
+    key: 'realistic_constellation',
+    label: 'Tier 4：リアル空（季節高度差＆星座）',
+    shortLabel: 'リアル空＋星座',
+    renderMode: 'realistic',
+    active: true,
+    fallbackTier: 4
   }),
   5: Object.freeze({
     tier: 5,
-    key: 'realistic_sky',
-    label: 'Tier 5：リアル天体空（将来拡張／現在Tier 2相当）',
-    shortLabel: 'リアル天体空（現在Tier 2相当）',
-    renderMode: 'orbital',
+    key: 'realtime_sensor',
+    label: 'Tier 5：現実時刻・センサー（将来枠／現在Tier 4相当）',
+    shortLabel: '現実時刻枠（現在Tier 4相当）',
+    renderMode: 'realistic',
     active: false,
-    fallbackTier: 2
+    fallbackTier: 4,
+    isRealtimePlaceholder: true
   })
 });
 
@@ -659,6 +663,88 @@ window.onSkyVisualTierChange = function(tier) {
   }
 };
 
+// 軸②：方位コンパス・時刻併記の独立トグル（見た目 Tier 1〜5 と完全分離・既定 false）
+function normalizeBooleanToggleFlag(raw) {
+  if (raw === true || raw === 1) return true;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    return s === '1' || s === 'true';
+  }
+  return false;
+}
+
+function getCompassRingEnabled() {
+  const saved = (typeof safeStorage !== 'undefined' && safeStorage && typeof safeStorage.getItem === 'function')
+    ? safeStorage.getItem(COMPASS_RING_STORAGE_KEY)
+    : null;
+  return normalizeBooleanToggleFlag(saved);
+}
+
+function syncCompassRingToggleUI() {
+  const enabled = getCompassRingEnabled();
+  const chk = document.getElementById('setting-compass-ring-toggle');
+  if (chk) chk.checked = enabled;
+  const lbl = document.getElementById('compass-ring-toggle-label');
+  if (lbl) lbl.innerText = enabled ? '🧭 3Dコンパス表示 ON' : '🧭 3Dコンパス表示 OFF（デフォルト）';
+}
+
+function setCompassRingEnabled(flag) {
+  const enabled = normalizeBooleanToggleFlag(flag);
+  if (typeof safeStorage !== 'undefined' && safeStorage && typeof safeStorage.setItem === 'function') {
+    safeStorage.setItem(COMPASS_RING_STORAGE_KEY, enabled ? '1' : '0');
+  }
+  syncCompassRingToggleUI();
+  if (typeof updateEnvironmentAndUI === 'function') {
+    updateEnvironmentAndUI();
+  } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
+    window.updateEnvironmentAndUI();
+  }
+  return enabled;
+}
+
+window.toggleCompassRing = function(flag) {
+  const enabled = setCompassRingEnabled(flag);
+  if (typeof showToast === 'function') {
+    showToast(enabled ? '🧭 3Dコンパス表示 ON' : '🧭 3Dコンパス表示 OFF');
+  }
+};
+
+function getClockDisplayEnabled() {
+  const saved = (typeof safeStorage !== 'undefined' && safeStorage && typeof safeStorage.getItem === 'function')
+    ? safeStorage.getItem(CLOCK_DISPLAY_STORAGE_KEY)
+    : null;
+  return normalizeBooleanToggleFlag(saved);
+}
+
+function syncClockDisplayToggleUI() {
+  const enabled = getClockDisplayEnabled();
+  const chk = document.getElementById('setting-clock-display-toggle');
+  if (chk) chk.checked = enabled;
+  const lbl = document.getElementById('clock-display-toggle-label');
+  if (lbl) lbl.innerText = enabled ? '🕒 上部に時刻を表示 ON' : '🕒 上部に時刻を表示 OFF（デフォルト）';
+}
+
+function setClockDisplayEnabled(flag) {
+  const enabled = normalizeBooleanToggleFlag(flag);
+  if (typeof safeStorage !== 'undefined' && safeStorage && typeof safeStorage.setItem === 'function') {
+    safeStorage.setItem(CLOCK_DISPLAY_STORAGE_KEY, enabled ? '1' : '0');
+  }
+  syncClockDisplayToggleUI();
+  if (typeof updateEnvironmentAndUI === 'function') {
+    updateEnvironmentAndUI();
+  } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
+    window.updateEnvironmentAndUI();
+  }
+  return enabled;
+}
+
+window.toggleClockDisplay = function(flag) {
+  const enabled = setClockDisplayEnabled(flag);
+  if (typeof showToast === 'function') {
+    showToast(enabled ? '🕒 上部に時刻を表示 ON' : '🕒 上部に時刻を表示 OFF');
+  }
+};
+
 function blendHexColorLinear(baseHex, targetHex, ratio) {
   const t = Math.max(0, Math.min(1, Number(ratio) || 0));
   const br = (baseHex >> 16) & 0xff, bg = (baseHex >> 8) & 0xff, bb = baseHex & 0xff;
@@ -678,18 +764,72 @@ function computeSkyColorForState(renderMode, hour, phaseIdx, weatherKey) {
     else if (phaseIdx === 3) baseHex = 0x132245; // 夜：深い紺色の夜空
     else baseHex = 0x091126;                     // 深夜：静かな星空
   } else {
-    // Tier 2（および Tier 3〜5 の安全フォールバック）：24時間時刻に応じた空色
-    if (hour === 6) baseHex = 0x3d6fa3;
+    // Tier 2〜5（24時間時刻に応じた天頂ベース空色）
+    if (hour === 5) baseHex = 0x1a2744;
+    else if (hour === 6) baseHex = 0x3d6fa3;
     else if (hour >= 7 && hour <= 10) baseHex = 0x2a69b0;
     else if (hour >= 11 && hour <= 15) baseHex = 0x1d4e89;
-    else if (hour >= 16 && hour <= 17) baseHex = 0x8b5263;
+    else if (hour >= 16 && hour <= 17) baseHex = 0x7b4c64;
     else if (hour === 18) baseHex = 0x3b234a;
-    else if (hour >= 19 && hour <= 23) baseHex = 0x070d19;
+    else if (hour === 19) baseHex = 0x181c3a;
+    else if (hour >= 20 && hour <= 23) baseHex = 0x070d19;
     else baseHex = 0x030712;
   }
   if (weatherKey === 'cloudy') return blendHexColorLinear(baseHex, 0x475569, 0.38);
   if (weatherKey === 'rain') return blendHexColorLinear(baseHex, 0x1e293b, 0.58);
   return baseHex;
+}
+
+function getSeasonalSouthTiltDeg(seasonKey, effectiveTier) {
+  if (effectiveTier < 4) return 28;
+  if (seasonKey === 'summer') return 14;  // 夏：南中高度が最も高い（約76°）
+  if (seasonKey === 'winter') return 46;  // 冬：南中高度が最も低い（約44°）
+  return 28;                              // 春・秋：中間（約62°）
+}
+
+function computeHorizonGradientState(effectiveTier, hour, weatherKey, skyHex) {
+  if (effectiveTier < 3) {
+    return {
+      active: false,
+      kind: 'none',
+      intensity: 0,
+      zenithColorHex: skyHex,
+      horizonColorHex: skyHex
+    };
+  }
+  let kind = 'none';
+  let baseIntensity = 0;
+  let warmHex = skyHex;
+  if (hour === 5 || hour === 6 || hour === 7) {
+    kind = 'dawn';
+    baseIntensity = (hour === 6) ? 0.92 : 0.58;
+    warmHex = (hour === 6) ? 0xfdba74 : 0xfed7aa;
+  } else if (hour === 17 || hour === 18 || hour === 19) {
+    kind = 'dusk';
+    baseIntensity = (hour === 18) ? 0.95 : 0.60;
+    warmHex = (hour === 18) ? 0xfb7185 : 0xfb923c;
+  }
+  if (kind === 'none' || baseIntensity <= 0) {
+    return {
+      active: false,
+      kind: 'none',
+      intensity: 0,
+      zenithColorHex: skyHex,
+      horizonColorHex: skyHex
+    };
+  }
+  const weatherFactor = (weatherKey === 'rain') ? 0.22 : (weatherKey === 'cloudy' ? 0.45 : 1.0);
+  const intensity = Number((baseIntensity * weatherFactor).toFixed(3));
+  const horizonColorHex = (weatherKey === 'rain')
+    ? blendHexColorLinear(warmHex, 0x334155, 0.55)
+    : (weatherKey === 'cloudy' ? blendHexColorLinear(warmHex, 0x64748b, 0.35) : warmHex);
+  return {
+    active: intensity > 0,
+    kind,
+    intensity,
+    zenithColorHex: skyHex,
+    horizonColorHex
+  };
 }
 
 function getSkyVisualState(opts = null) {
@@ -698,8 +838,16 @@ function getSkyVisualState(opts = null) {
   const hasTierOverride = Boolean(o && o.visualTier !== undefined && o.visualTier !== null && o.visualTier !== '');
   const visualTier = hasTierOverride ? normalizeSkyVisualTier(o.visualTier) : getSkyVisualTier();
   const tierInfo = SKY_VISUAL_TIER_TABLE[visualTier] || SKY_VISUAL_TIER_TABLE[1];
-  const effectiveTier = tierInfo.active ? tierInfo.tier : (tierInfo.fallbackTier || 2);
+  const effectiveTier = tierInfo.active ? tierInfo.tier : (tierInfo.fallbackTier || 4);
   const renderMode = tierInfo.renderMode || (effectiveTier === 1 ? 'toon' : 'orbital');
+  const isRealtimeFallback = Boolean(tierInfo.isRealtimePlaceholder);
+
+  const compassRingEnabled = (o && o.compassRingEnabled !== undefined)
+    ? normalizeBooleanToggleFlag(o.compassRingEnabled)
+    : getCompassRingEnabled();
+  const clockDisplayEnabled = (o && o.clockDisplayEnabled !== undefined)
+    ? normalizeBooleanToggleFlag(o.clockDisplayEnabled)
+    : getClockDisplayEnabled();
 
   const hour = Number(env.hour);
   const phaseIdx = Number(env.phaseIdx);
@@ -711,7 +859,8 @@ function getSkyVisualState(opts = null) {
   const southAxis = ISLAND_CARDINAL_AXES.S;
   const orbitRadius = 36;
   const horizonBaseY = 3.2;
-  const southTiltRad = (28 * Math.PI) / 180; // 南中時の南(+Z)寄り傾き
+  const southTiltDeg = getSeasonalSouthTiltDeg(seasonKey, effectiveTier);
+  const southTiltRad = (southTiltDeg * Math.PI) / 180; // 南中時の南(+Z)寄り傾き
 
   // 太陽軌道：6:00=0(東昇り) → 12:00=π/2(南中) → 18:00=π(西沈み) → 0:00=3π/2(地平下)
   const sunAngleRad = ((hour - 6) / 24) * Math.PI * 2;
@@ -746,8 +895,9 @@ function getSkyVisualState(opts = null) {
   const sunOpacity = sunVisible ? weatherAttenuation : 0;
   const moonOpacity = moonVisible ? weatherAttenuation : 0;
 
-  // 空色・星の濃さ
+  // 空色・朝夕グラデ・星の濃さ・星座ライン
   const skyHex = computeSkyColorForState(renderMode, hour, phaseIdx, weatherKey);
+  const horizonGradient = computeHorizonGradientState(effectiveTier, hour, weatherKey, skyHex);
   const tp = getTimePeriodInfo(env.step);
   let starOpacity = (tp && Number.isFinite(Number(tp.starOpacity))) ? Number(tp.starOpacity) : 0.55;
   if (renderMode === 'toon' && sunVisible) {
@@ -759,6 +909,14 @@ function getSkyVisualState(opts = null) {
   else if (weatherKey === 'rain') starOpacity *= 0.12;
   starOpacity = Number(Math.max(0, Math.min(1, starOpacity)).toFixed(3));
 
+  // Tier 4+（Tier 5 フォールバック含む）夜間星座ライン可視性
+  const constellationActive = Boolean(effectiveTier >= 4 && !sunVisible);
+  const constellationWeatherFactor = (weatherKey === 'rain') ? 0.12 : (weatherKey === 'cloudy' ? 0.35 : 1.0);
+  const constellationBase = (phaseIdx >= 4) ? 0.58 : 0.44;
+  const constellationOpacity = constellationActive
+    ? Number((constellationBase * constellationWeatherFactor).toFixed(3))
+    : 0;
+
   // 既存3灯（WORLD_LIGHTING）向けの向き・色・強さ係数
   let ambientColor = 0xffffff;
   let ambientIntensity = 0.82;
@@ -768,7 +926,7 @@ function getSkyVisualState(opts = null) {
   let fillIntensity = 0.14;
   let keyPosition = { x: 8, y: 16, z: 10 };
 
-  if (renderMode === 'orbital') {
+  if (renderMode !== 'toon') {
     if (phaseIdx === 0) {
       ambientColor = 0xfff7ed; ambientIntensity = 0.78;
       keyColor = 0xffedd5; keyIntensity = 0.26;
@@ -784,6 +942,10 @@ function getSkyVisualState(opts = null) {
     } else {
       ambientColor = 0x94a3b8; ambientIntensity = 0.58;
       keyColor = 0x93c5fd; keyIntensity = 0.12;
+    }
+    if (effectiveTier >= 3 && horizonGradient.active) {
+      ambientColor = blendHexColorLinear(ambientColor, horizonGradient.horizonColorHex, 0.22);
+      keyColor = blendHexColorLinear(keyColor, horizonGradient.horizonColorHex, 0.35);
     }
     const activeBodyPos = sunVisible ? sunPos : moonPos;
     const scaleLight = 0.5;
@@ -806,14 +968,23 @@ function getSkyVisualState(opts = null) {
 
   const sunColorHex = (phaseIdx === 2 || hour === 6 || hour === 18) ? 0xffb347 : 0xffe066;
   const moonColorHex = (renderMode === 'toon') ? 0xfef08a : 0xe2e8f0;
+  const sunGlowScale = (effectiveTier >= 3)
+    ? (horizonGradient.active ? 11.4 : 9.8)
+    : 8.8;
+  const sunGlowOpacity = sunVisible
+    ? Number((sunOpacity * (effectiveTier >= 3 ? (horizonGradient.active ? 0.92 : 0.80) : 0.72)).toFixed(3))
+    : 0;
 
   return {
     visualTier,
     effectiveTier,
+    isRealtimeFallback,
     tierKey: tierInfo.key,
     tierLabel: tierInfo.label,
     tierShortLabel: tierInfo.shortLabel,
     renderMode,
+    compassRingEnabled,
+    clockDisplayEnabled,
     day: env.day,
     step: env.step,
     hour,
@@ -825,10 +996,17 @@ function getSkyVisualState(opts = null) {
     weatherLabel: env.weatherLabel,
     seasonKey,
     seasonLabel: env.seasonLabel,
+    seasonalTiltDeg: southTiltDeg,
     weatherAttenuation,
     cardinalNorth: getIslandNorthVector(),
     skyHex,
     starOpacity,
+    horizonGradient,
+    constellations: {
+      visible: constellationActive && constellationOpacity > 0,
+      opacity: constellationOpacity,
+      northPoleDirection: getIslandNorthVector()
+    },
     sun: {
       visible: sunVisible,
       opacity: sunOpacity,
@@ -836,7 +1014,9 @@ function getSkyVisualState(opts = null) {
       elevationDeg: sunElevationDeg,
       pos: sunPos,
       colorHex: sunColorHex,
-      scale: renderMode === 'toon' ? 7.6 : 1.0
+      scale: renderMode === 'toon' ? 7.6 : 1.0,
+      glowScale: sunGlowScale,
+      glowOpacity: sunGlowOpacity
     },
     moon: {
       visible: moonVisible,
@@ -860,10 +1040,18 @@ function getSkyVisualState(opts = null) {
 }
 
 window.SKY_VISUAL_TIER_STORAGE_KEY = SKY_VISUAL_TIER_STORAGE_KEY;
+window.COMPASS_RING_STORAGE_KEY = COMPASS_RING_STORAGE_KEY;
+window.CLOCK_DISPLAY_STORAGE_KEY = CLOCK_DISPLAY_STORAGE_KEY;
 window.normalizeSkyVisualTier = normalizeSkyVisualTier;
 window.getSkyVisualTier = getSkyVisualTier;
 window.setSkyVisualTier = setSkyVisualTier;
 window.syncSkyVisualTierSelectUI = syncSkyVisualTierSelectUI;
+window.getCompassRingEnabled = getCompassRingEnabled;
+window.setCompassRingEnabled = setCompassRingEnabled;
+window.syncCompassRingToggleUI = syncCompassRingToggleUI;
+window.getClockDisplayEnabled = getClockDisplayEnabled;
+window.setClockDisplayEnabled = setClockDisplayEnabled;
+window.syncClockDisplayToggleUI = syncClockDisplayToggleUI;
 window.getSkyVisualState = getSkyVisualState;
 
 function getExpressionSpec(key) {
@@ -2636,6 +2824,8 @@ function openModal(id) {
     syncGroqModelSelectUI();
     syncMemoryModeSelectUI();
     syncSkyVisualTierSelectUI();
+    syncCompassRingToggleUI();
+    syncClockDisplayToggleUI();
     syncZoneFeatureToggleUI();
     syncRangeOverlayToggleUI();
     syncTransferAuditToggleUI();
@@ -2792,6 +2982,16 @@ function saveSettings() {
   if (skyTierSel) {
     safeStorage.setItem(SKY_VISUAL_TIER_STORAGE_KEY, String(normalizeSkyVisualTier(skyTierSel.value)));
     syncSkyVisualTierSelectUI();
+  }
+  const compassChk = document.getElementById('setting-compass-ring-toggle');
+  if (compassChk) {
+    safeStorage.setItem(COMPASS_RING_STORAGE_KEY, compassChk.checked ? '1' : '0');
+    syncCompassRingToggleUI();
+  }
+  const clockChk = document.getElementById('setting-clock-display-toggle');
+  if (clockChk) {
+    safeStorage.setItem(CLOCK_DISPLAY_STORAGE_KEY, clockChk.checked ? '1' : '0');
+    syncClockDisplayToggleUI();
   }
   const zoneChk = document.getElementById('setting-zone-toggle');
   if (zoneChk) {
