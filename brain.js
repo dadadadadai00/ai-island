@@ -541,6 +541,331 @@ window.resolveTemperatureTier = resolveTemperatureTier;
 window.resolveWindTier = resolveWindTier;
 window.getEnvironmentState = getEnvironmentState;
 
+// ============================================================================
+// 島の「北＝-Z」単一窓口（ALL_DIRS と厳密一致：北=-Z / 東=+X / 南=+Z / 西=-X）
+// ============================================================================
+const ISLAND_CARDINAL_AXES = window.ISLAND_CARDINAL_AXES = Object.freeze({
+  N: Object.freeze({ key: 'N', name: '北', dx: 0,  dy: 0, dz: -1, rot: Math.PI }),
+  E: Object.freeze({ key: 'E', name: '東', dx: 1,  dy: 0, dz: 0,  rot: Math.PI / 2 }),
+  S: Object.freeze({ key: 'S', name: '南', dx: 0,  dy: 0, dz: 1,  rot: 0 }),
+  W: Object.freeze({ key: 'W', name: '西', dx: -1, dy: 0, dz: 0,  rot: -Math.PI / 2 })
+});
+
+function getIslandNorthVector() {
+  const n = ISLAND_CARDINAL_AXES.N;
+  return { x: n.dx, y: n.dy, z: n.dz, dx: n.dx, dz: n.dz, key: n.key, name: n.name };
+}
+
+function getIslandCardinalVector(key = 'N') {
+  const k = String(key || 'N').trim().toUpperCase();
+  const c = ISLAND_CARDINAL_AXES[k] || ISLAND_CARDINAL_AXES.N;
+  return { x: c.dx, y: c.dy, z: c.dz, dx: c.dx, dz: c.dz, key: c.key, name: c.name };
+}
+
+window.getIslandNorthVector = getIslandNorthVector;
+window.getIslandCardinalVector = getIslandCardinalVector;
+
+// ============================================================================
+// 空・太陽の表現（5段階の器・見た目専用／コンパス・時刻表示とは軸分離）
+// ============================================================================
+const SKY_VISUAL_TIER_STORAGE_KEY = 'ai_sky_visual_tier_v1';
+const SKY_VISUAL_TIER_TABLE = window.SKY_VISUAL_TIER_TABLE = Object.freeze({
+  1: Object.freeze({
+    tier: 1,
+    key: 'toon_face',
+    label: 'Tier 1：顔つき太陽とお月さま（アニメ空）',
+    shortLabel: '顔つき太陽（アニメ空）',
+    renderMode: 'toon',
+    active: true,
+    fallbackTier: 1
+  }),
+  2: Object.freeze({
+    tier: 2,
+    key: 'orbital_simple',
+    label: 'Tier 2：シンプル太陽・月の24時間軌道',
+    shortLabel: '24時間軌道（シンプル空）',
+    renderMode: 'orbital',
+    active: true,
+    fallbackTier: 2
+  }),
+  3: Object.freeze({
+    tier: 3,
+    key: 'atmospheric_horizon',
+    label: 'Tier 3：グラデーション空（将来拡張／現在Tier 2相当）',
+    shortLabel: 'グラデーション空（現在Tier 2相当）',
+    renderMode: 'orbital',
+    active: false,
+    fallbackTier: 2
+  }),
+  4: Object.freeze({
+    tier: 4,
+    key: 'dynamic_clouds',
+    label: 'Tier 4：雲と光の空（将来拡張／現在Tier 2相当）',
+    shortLabel: '雲と光の空（現在Tier 2相当）',
+    renderMode: 'orbital',
+    active: false,
+    fallbackTier: 2
+  }),
+  5: Object.freeze({
+    tier: 5,
+    key: 'realistic_sky',
+    label: 'Tier 5：リアル天体空（将来拡張／現在Tier 2相当）',
+    shortLabel: 'リアル天体空（現在Tier 2相当）',
+    renderMode: 'orbital',
+    active: false,
+    fallbackTier: 2
+  })
+});
+
+function normalizeSkyVisualTier(raw) {
+  if (raw === null || raw === undefined || raw === '') return 1;
+  const n = Number(typeof raw === 'string' ? raw.trim() : raw);
+  if (Number.isInteger(n) && n >= 1 && n <= 5) return n;
+  return 1;
+}
+
+function getSkyVisualTier() {
+  const saved = (typeof safeStorage !== 'undefined' && safeStorage && typeof safeStorage.getItem === 'function')
+    ? safeStorage.getItem(SKY_VISUAL_TIER_STORAGE_KEY)
+    : null;
+  return normalizeSkyVisualTier(saved);
+}
+
+function syncSkyVisualTierSelectUI() {
+  const sel = document.getElementById('setting-sky-visual-tier');
+  if (!sel) return;
+  sel.value = String(getSkyVisualTier());
+}
+
+function setSkyVisualTier(tier) {
+  const chosen = normalizeSkyVisualTier(tier);
+  if (typeof safeStorage !== 'undefined' && safeStorage && typeof safeStorage.setItem === 'function') {
+    safeStorage.setItem(SKY_VISUAL_TIER_STORAGE_KEY, String(chosen));
+  }
+  syncSkyVisualTierSelectUI();
+  if (typeof updateEnvironmentAndUI === 'function') {
+    updateEnvironmentAndUI();
+  } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
+    window.updateEnvironmentAndUI();
+  }
+  return chosen;
+}
+
+window.onSkyVisualTierChange = function(tier) {
+  const chosen = setSkyVisualTier(tier);
+  const info = SKY_VISUAL_TIER_TABLE[chosen] || SKY_VISUAL_TIER_TABLE[1];
+  if (typeof showToast === 'function') {
+    showToast(`☀️ 空・太陽の表現：Tier ${chosen}（${info.shortLabel}）`);
+  }
+};
+
+function blendHexColorLinear(baseHex, targetHex, ratio) {
+  const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+  const br = (baseHex >> 16) & 0xff, bg = (baseHex >> 8) & 0xff, bb = baseHex & 0xff;
+  const tr = (targetHex >> 16) & 0xff, tg = (targetHex >> 8) & 0xff, tb = targetHex & 0xff;
+  const r = Math.round(br + (tr - br) * t);
+  const g = Math.round(bg + (tg - bg) * t);
+  const b = Math.round(bb + (tb - bb) * t);
+  return (r << 16) | (g << 8) | b;
+}
+
+function computeSkyColorForState(renderMode, hour, phaseIdx, weatherKey) {
+  let baseHex = 0x152c52;
+  if (renderMode === 'toon') {
+    if (phaseIdx === 0) baseHex = 0x5fb8ff;      // 朝：親しみやすい明るい青空
+    else if (phaseIdx === 1) baseHex = 0x3b9eff; // 昼：くっきり青空
+    else if (phaseIdx === 2) baseHex = 0xe88d5a; // 夕方：あたたかい夕焼け
+    else if (phaseIdx === 3) baseHex = 0x132245; // 夜：深い紺色の夜空
+    else baseHex = 0x091126;                     // 深夜：静かな星空
+  } else {
+    // Tier 2（および Tier 3〜5 の安全フォールバック）：24時間時刻に応じた空色
+    if (hour === 6) baseHex = 0x3d6fa3;
+    else if (hour >= 7 && hour <= 10) baseHex = 0x2a69b0;
+    else if (hour >= 11 && hour <= 15) baseHex = 0x1d4e89;
+    else if (hour >= 16 && hour <= 17) baseHex = 0x8b5263;
+    else if (hour === 18) baseHex = 0x3b234a;
+    else if (hour >= 19 && hour <= 23) baseHex = 0x070d19;
+    else baseHex = 0x030712;
+  }
+  if (weatherKey === 'cloudy') return blendHexColorLinear(baseHex, 0x475569, 0.38);
+  if (weatherKey === 'rain') return blendHexColorLinear(baseHex, 0x1e293b, 0.58);
+  return baseHex;
+}
+
+function getSkyVisualState(opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : null;
+  const env = getEnvironmentState(o);
+  const hasTierOverride = Boolean(o && o.visualTier !== undefined && o.visualTier !== null && o.visualTier !== '');
+  const visualTier = hasTierOverride ? normalizeSkyVisualTier(o.visualTier) : getSkyVisualTier();
+  const tierInfo = SKY_VISUAL_TIER_TABLE[visualTier] || SKY_VISUAL_TIER_TABLE[1];
+  const effectiveTier = tierInfo.active ? tierInfo.tier : (tierInfo.fallbackTier || 2);
+  const renderMode = tierInfo.renderMode || (effectiveTier === 1 ? 'toon' : 'orbital');
+
+  const hour = Number(env.hour);
+  const phaseIdx = Number(env.phaseIdx);
+  const weatherKey = env.weatherKey || 'sunny';
+  const seasonKey = env.seasonKey || 'spring';
+
+  // 座標規約：北=-Z, 東=+X, 南=+Z, 西=-X（ISLAND_CARDINAL_AXES と厳密一致）
+  const eastAxis = ISLAND_CARDINAL_AXES.E;
+  const southAxis = ISLAND_CARDINAL_AXES.S;
+  const orbitRadius = 36;
+  const horizonBaseY = 3.2;
+  const southTiltRad = (28 * Math.PI) / 180; // 南中時の南(+Z)寄り傾き
+
+  // 太陽軌道：6:00=0(東昇り) → 12:00=π/2(南中) → 18:00=π(西沈み) → 0:00=3π/2(地平下)
+  const sunAngleRad = ((hour - 6) / 24) * Math.PI * 2;
+  const sunSin = Math.sin(sunAngleRad);
+  const sunCos = Math.cos(sunAngleRad);
+  const sunPos = {
+    x: Number((orbitRadius * sunCos * eastAxis.dx).toFixed(3)),
+    y: Number((horizonBaseY + orbitRadius * sunSin * Math.cos(southTiltRad)).toFixed(3)),
+    z: Number((orbitRadius * sunSin * Math.sin(southTiltRad) * southAxis.dz).toFixed(3))
+  };
+  const sunElevationDeg = Number(
+    (Math.asin(Math.max(-1, Math.min(1, sunSin * Math.cos(southTiltRad)))) * (180 / Math.PI)).toFixed(1)
+  );
+  const sunVisible = (hour >= 6 && hour <= 18);
+
+  // 月軌道：太陽と180度対向（18:00東昇り → 0:00南中 → 6:00西沈み、夜間 phaseIdx>=3 で表示）
+  const moonAngleRad = ((hour - 18) / 24) * Math.PI * 2;
+  const moonSin = Math.sin(moonAngleRad);
+  const moonCos = Math.cos(moonAngleRad);
+  const moonPos = {
+    x: Number((orbitRadius * moonCos * eastAxis.dx).toFixed(3)),
+    y: Number((horizonBaseY + orbitRadius * moonSin * Math.cos(southTiltRad)).toFixed(3)),
+    z: Number((orbitRadius * moonSin * Math.sin(southTiltRad) * southAxis.dz).toFixed(3))
+  };
+  const moonElevationDeg = Number(
+    (Math.asin(Math.max(-1, Math.min(1, moonSin * Math.cos(southTiltRad)))) * (180 / Math.PI)).toFixed(1)
+  );
+  const moonVisible = !sunVisible;
+
+  // 天気による減衰係数（晴れ1.0 / くもり0.42 / 雨0.18）
+  const weatherAttenuation = (weatherKey === 'rain') ? 0.18 : (weatherKey === 'cloudy' ? 0.42 : 1.0);
+  const sunOpacity = sunVisible ? weatherAttenuation : 0;
+  const moonOpacity = moonVisible ? weatherAttenuation : 0;
+
+  // 空色・星の濃さ
+  const skyHex = computeSkyColorForState(renderMode, hour, phaseIdx, weatherKey);
+  const tp = getTimePeriodInfo(env.step);
+  let starOpacity = (tp && Number.isFinite(Number(tp.starOpacity))) ? Number(tp.starOpacity) : 0.55;
+  if (renderMode === 'toon' && sunVisible) {
+    starOpacity = Math.max(0, starOpacity - 0.35);
+  }
+  const starBoost = (o && Number.isFinite(Number(o.starBoost))) ? Number(o.starBoost) : 0;
+  if (starBoost > 0) starOpacity = Math.min(1.0, starOpacity + starBoost);
+  if (weatherKey === 'cloudy') starOpacity *= 0.35;
+  else if (weatherKey === 'rain') starOpacity *= 0.12;
+  starOpacity = Number(Math.max(0, Math.min(1, starOpacity)).toFixed(3));
+
+  // 既存3灯（WORLD_LIGHTING）向けの向き・色・強さ係数
+  let ambientColor = 0xffffff;
+  let ambientIntensity = 0.82;
+  let keyColor = 0xffffff;
+  let keyIntensity = 0.24;
+  let fillColor = 0xffffff;
+  let fillIntensity = 0.14;
+  let keyPosition = { x: 8, y: 16, z: 10 };
+
+  if (renderMode === 'orbital') {
+    if (phaseIdx === 0) {
+      ambientColor = 0xfff7ed; ambientIntensity = 0.78;
+      keyColor = 0xffedd5; keyIntensity = 0.26;
+    } else if (phaseIdx === 1) {
+      ambientColor = 0xffffff; ambientIntensity = 0.84;
+      keyColor = 0xfffbeb; keyIntensity = 0.30;
+    } else if (phaseIdx === 2) {
+      ambientColor = 0xfed7aa; ambientIntensity = 0.72;
+      keyColor = 0xfdba74; keyIntensity = 0.24;
+    } else if (phaseIdx === 3) {
+      ambientColor = 0xcbd5e1; ambientIntensity = 0.64;
+      keyColor = 0x93c5fd; keyIntensity = 0.14;
+    } else {
+      ambientColor = 0x94a3b8; ambientIntensity = 0.58;
+      keyColor = 0x93c5fd; keyIntensity = 0.12;
+    }
+    const activeBodyPos = sunVisible ? sunPos : moonPos;
+    const scaleLight = 0.5;
+    keyPosition = {
+      x: Number((activeBodyPos.x * scaleLight).toFixed(2)),
+      y: Number(Math.max(5.0, activeBodyPos.y * scaleLight).toFixed(2)),
+      z: Number((activeBodyPos.z * scaleLight).toFixed(2))
+    };
+  }
+
+  if (weatherKey === 'cloudy') {
+    ambientColor = blendHexColorLinear(ambientColor, 0xe2e8f0, 0.6);
+    ambientIntensity = Number((ambientIntensity * 0.90).toFixed(3));
+    keyIntensity = Number((keyIntensity * 0.50).toFixed(3));
+  } else if (weatherKey === 'rain') {
+    ambientColor = blendHexColorLinear(ambientColor, 0xcbd5e1, 0.75);
+    ambientIntensity = Number((ambientIntensity * 0.80).toFixed(3));
+    keyIntensity = Number((keyIntensity * 0.34).toFixed(3));
+  }
+
+  const sunColorHex = (phaseIdx === 2 || hour === 6 || hour === 18) ? 0xffb347 : 0xffe066;
+  const moonColorHex = (renderMode === 'toon') ? 0xfef08a : 0xe2e8f0;
+
+  return {
+    visualTier,
+    effectiveTier,
+    tierKey: tierInfo.key,
+    tierLabel: tierInfo.label,
+    tierShortLabel: tierInfo.shortLabel,
+    renderMode,
+    day: env.day,
+    step: env.step,
+    hour,
+    clockText: env.clockText,
+    phaseIdx,
+    timeShort: env.timeShort,
+    timeLabel: env.timeLabel,
+    weatherKey,
+    weatherLabel: env.weatherLabel,
+    seasonKey,
+    seasonLabel: env.seasonLabel,
+    weatherAttenuation,
+    cardinalNorth: getIslandNorthVector(),
+    skyHex,
+    starOpacity,
+    sun: {
+      visible: sunVisible,
+      opacity: sunOpacity,
+      angleRad: Number(sunAngleRad.toFixed(4)),
+      elevationDeg: sunElevationDeg,
+      pos: sunPos,
+      colorHex: sunColorHex,
+      scale: renderMode === 'toon' ? 7.6 : 1.0
+    },
+    moon: {
+      visible: moonVisible,
+      opacity: moonOpacity,
+      angleRad: Number(moonAngleRad.toFixed(4)),
+      elevationDeg: moonElevationDeg,
+      pos: moonPos,
+      colorHex: moonColorHex,
+      scale: renderMode === 'toon' ? 6.2 : 1.0
+    },
+    lighting: {
+      ambientColor,
+      ambientIntensity,
+      keyColor,
+      keyIntensity,
+      keyPosition,
+      fillColor,
+      fillIntensity
+    }
+  };
+}
+
+window.SKY_VISUAL_TIER_STORAGE_KEY = SKY_VISUAL_TIER_STORAGE_KEY;
+window.normalizeSkyVisualTier = normalizeSkyVisualTier;
+window.getSkyVisualTier = getSkyVisualTier;
+window.setSkyVisualTier = setSkyVisualTier;
+window.syncSkyVisualTierSelectUI = syncSkyVisualTierSelectUI;
+window.getSkyVisualState = getSkyVisualState;
+
 function getExpressionSpec(key) {
   return DEFAULT_EXPRESSIONS.find(e => e.key === key) || DEFAULT_EXPRESSIONS[0];
 }
@@ -2310,6 +2635,7 @@ function openModal(id) {
     if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('chara');
     syncGroqModelSelectUI();
     syncMemoryModeSelectUI();
+    syncSkyVisualTierSelectUI();
     syncZoneFeatureToggleUI();
     syncRangeOverlayToggleUI();
     syncTransferAuditToggleUI();
@@ -2461,6 +2787,11 @@ function saveSettings() {
   if (memModeSel) {
     safeStorage.setItem(MEMORY_MODE_STORAGE_KEY, normalizeAiMemoryMode(memModeSel.value));
     syncMemoryModeSelectUI();
+  }
+  const skyTierSel = document.getElementById('setting-sky-visual-tier');
+  if (skyTierSel) {
+    safeStorage.setItem(SKY_VISUAL_TIER_STORAGE_KEY, String(normalizeSkyVisualTier(skyTierSel.value)));
+    syncSkyVisualTierSelectUI();
   }
   const zoneChk = document.getElementById('setting-zone-toggle');
   if (zoneChk) {

@@ -1359,6 +1359,162 @@ await asyncTest('排他制御と世代ガード: 多重起動抑止＆中断直�
 });
 
 // ----------------------------------------------------------------------------
+// [10] Step 7-1: 島の北単一窓口・空/太陽の表現5段階の器・24時間軌道＆天気減衰
+// ----------------------------------------------------------------------------
+console.log('\n[10] Step 7-1: 島の北単一窓口・空・太陽の表現 5段階の器＆24時間軌道');
+
+test('ISLAND_CARDINAL_AXES / getIslandNorthVector() と ALL_DIRS の厳密一致（北=-Z/東=+X/南=+Z/西=-X）', () => {
+  const axes = ctx.ISLAND_CARDINAL_AXES;
+  assert.ok(axes && axes.N && axes.E && axes.S && axes.W, 'ISLAND_CARDINAL_AXES に N/E/S/W が定義されていること');
+
+  const north = ctx.getIslandNorthVector();
+  assert.deepEqual({ x: north.x, y: north.y, z: north.z, dx: north.dx, dz: north.dz }, { x: 0, y: 0, z: -1, dx: 0, dz: -1 });
+  assert.equal(north.key, 'N');
+  assert.equal(north.name, '北');
+
+  const allDirs = vm.runInContext('ALL_DIRS', ctx);
+  const byEn = Object.fromEntries(allDirs.map(d => [d.en, d]));
+  const expected = [
+    ['N', '北', 0, -1],
+    ['E', '東', 1, 0],
+    ['S', '南', 0, 1],
+    ['W', '西', -1, 0]
+  ];
+  for (const [k, name, dx, dz] of expected) {
+    assert.equal(axes[k].name, name);
+    assert.equal(axes[k].dx, dx);
+    assert.equal(axes[k].dz, dz);
+    assert.equal(byEn[k].dx, axes[k].dx, `ALL_DIRS[${k}].dx が ISLAND_CARDINAL_AXES と一致すること`);
+    assert.equal(byEn[k].dz, axes[k].dz, `ALL_DIRS[${k}].dz が ISLAND_CARDINAL_AXES と一致すること`);
+    assert.equal(byEn[k].rot, axes[k].rot, `ALL_DIRS[${k}].rot が ISLAND_CARDINAL_AXES と一致すること`);
+  }
+});
+
+test('SKY_VISUAL_TIER_TABLE(1〜5)・ai_sky_visual_tier_v1 保存/フォールバック・島セーブ＆タイムマシン非干渉', () => {
+  resetSandboxWorld(ctx);
+  const table = ctx.SKY_VISUAL_TIER_TABLE;
+  assert.ok(table, 'SKY_VISUAL_TIER_TABLE が公開されていること');
+  for (let t = 1; t <= 5; t++) {
+    assert.ok(table[t], `Tier ${t} が定義されていること`);
+    assert.equal(table[t].tier, t);
+    assert.ok(typeof table[t].key === 'string' && table[t].key.length > 0);
+    assert.ok(table[t].renderMode === 'toon' || table[t].renderMode === 'orbital');
+  }
+  assert.equal(table[1].renderMode, 'toon');
+  assert.equal(table[1].active, true);
+  assert.equal(table[2].renderMode, 'orbital');
+  assert.equal(table[2].active, true);
+  for (const t of [3, 4, 5]) {
+    assert.equal(table[t].active, false);
+    assert.equal(table[t].fallbackTier, 2);
+    assert.equal(table[t].renderMode, 'orbital');
+  }
+
+  // 既定値と独立保存キー ai_sky_visual_tier_v1
+  ctx.safeStorage.removeItem('ai_sky_visual_tier_v1');
+  assert.equal(ctx.getSkyVisualTier(), 1, '未保存時は Tier 1 が既定値であること');
+
+  // 正常保存・読込（1〜5）
+  for (let t = 1; t <= 5; t++) {
+    const res = ctx.setSkyVisualTier(t);
+    assert.equal(res, t);
+    assert.equal(ctx.safeStorage.getItem('ai_sky_visual_tier_v1'), String(t));
+    assert.equal(ctx.getSkyVisualTier(), t);
+  }
+
+  // 不正値・範囲外の安全フォールバック（Tier 1）
+  for (const bad of [0, -1, 6, 99, 1.5, 'abc', '', null, undefined, NaN]) {
+    assert.equal(ctx.normalizeSkyVisualTier(bad), 1, `不正値 ${String(bad)} は Tier 1 へフォールバックすること`);
+  }
+  ctx.safeStorage.setItem('ai_sky_visual_tier_v1', '999');
+  assert.equal(ctx.getSkyVisualTier(), 1, 'ストレージに範囲外値が入っていても Tier 1 へフォールバックすること');
+  ctx.safeStorage.setItem('ai_sky_visual_tier_v1', 'broken');
+  assert.equal(ctx.getSkyVisualTier(), 1, 'ストレージに不正文字列が入っていても Tier 1 へフォールバックすること');
+
+  // 島セーブ本体 WORLD_SAVE_KEY とタイムマシンに非干渉であること
+  const worldSaveKey = vm.runInContext('WORLD_SAVE_KEY', ctx);
+  ctx.setSkyVisualTier(2);
+  ctx.saveWorldState();
+  const worldSaveBefore = ctx.safeStorage.getItem(worldSaveKey);
+  assert.ok(worldSaveBefore, 'WORLD_SAVE_KEY にセーブが存在すること');
+  const parsedSave = JSON.parse(worldSaveBefore);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsedSave, 'skyVisualTier'), false, 'WORLD_SAVE_KEY に skyVisualTier を混ぜないこと');
+
+  ctx.AICommCore.clearTimeMachine();
+  ctx.setSkyVisualTier(4);
+  assert.equal(ctx.safeStorage.getItem(worldSaveKey), worldSaveBefore, 'setSkyVisualTier が WORLD_SAVE_KEY を書き換えないこと');
+  assert.equal(ctx.getSkyVisualTier(), 4);
+
+  // 後片付け
+  ctx.setSkyVisualTier(1);
+});
+
+test('getSkyVisualState(opts): 24時間軌道（6:00東昇り・12:00南中・18:00西沈み・夜間月）・天気減衰・Tier 1〜5切替整合', () => {
+  resetSandboxWorld(ctx);
+
+  // 6:00 (step=0): 東(+X)から昇る
+  const s6 = ctx.getSkyVisualState({ step: 0, weatherKey: 'sunny', visualTier: 2 });
+  assert.equal(s6.hour, 6);
+  assert.equal(s6.visualTier, 2);
+  assert.equal(s6.renderMode, 'orbital');
+  assert.equal(s6.sun.visible, true);
+  assert.equal(s6.moon.visible, false);
+  assert.ok(s6.sun.pos.x > 30, `6:00 は東(+X)に太陽があること (x=${s6.sun.pos.x})`);
+  assert.ok(Math.abs(s6.sun.pos.z) < 0.01, `6:00 の Z はほぼ 0 であること (z=${s6.sun.pos.z})`);
+  assert.equal(s6.sun.elevationDeg, 0);
+
+  // 12:00 (step=6): 南中（X≈0, Y最大, Z>0 南寄り）
+  const s12 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 2 });
+  assert.equal(s12.hour, 12);
+  assert.equal(s12.sun.visible, true);
+  assert.equal(s12.moon.visible, false);
+  assert.ok(Math.abs(s12.sun.pos.x) < 0.01, `12:00 の X はほぼ 0 であること (x=${s12.sun.pos.x})`);
+  assert.ok(s12.sun.pos.y > s6.sun.pos.y + 20, `12:00 は太陽が高く昇ること (y=${s12.sun.pos.y})`);
+  assert.ok(s12.sun.pos.z > 10, `12:00 は南(+Z)へ傾いて南中すること (z=${s12.sun.pos.z})`);
+  assert.ok(s12.sun.elevationDeg > 50);
+
+  // 18:00 (step=12): 西(-X)へ沈む
+  const s18 = ctx.getSkyVisualState({ step: 12, weatherKey: 'sunny', visualTier: 2 });
+  assert.equal(s18.hour, 18);
+  assert.equal(s18.sun.visible, true);
+  assert.equal(s18.moon.visible, false);
+  assert.ok(s18.sun.pos.x < -30, `18:00 は西(-X)に太陽があること (x=${s18.sun.pos.x})`);
+  assert.ok(Math.abs(s18.sun.pos.z) < 0.01);
+
+  // 夜間 0:00 (step=18): 太陽非表示・月表示（南中）
+  const s0 = ctx.getSkyVisualState({ step: 18, weatherKey: 'sunny', visualTier: 2 });
+  assert.equal(s0.hour, 0);
+  assert.equal(s0.sun.visible, false);
+  assert.equal(s0.sun.opacity, 0);
+  assert.equal(s0.moon.visible, true);
+  assert.equal(s0.moon.opacity, 1);
+  assert.ok(s0.moon.pos.y > 20 && s0.moon.pos.z > 10, '0:00 の月は南空高くに表示されること');
+
+  // 天気減衰（晴 > 曇 > 雨）
+  const sCloud = ctx.getSkyVisualState({ step: 6, weatherKey: 'cloudy', visualTier: 2 });
+  const sRain = ctx.getSkyVisualState({ step: 6, weatherKey: 'rain', visualTier: 2 });
+  assert.ok(s12.sun.opacity > sCloud.sun.opacity && sCloud.sun.opacity > sRain.sun.opacity && sRain.sun.opacity > 0,
+    `天気に応じて太陽透明度が減衰すること (sun=${s12.sun.opacity}, cloud=${sCloud.sun.opacity}, rain=${sRain.sun.opacity})`);
+  assert.ok(s12.lighting.keyIntensity > sCloud.lighting.keyIntensity && sCloud.lighting.keyIntensity > sRain.lighting.keyIntensity,
+    '天気に応じてキーライト強度が減衰すること');
+
+  // Tier 1〜5 切替整合（Tier 1=toon, Tier 2=orbital, Tier 3〜5=visualTier維持＋effectiveTier=2/orbital フォールバック）
+  const t1 = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 1 });
+  assert.equal(t1.visualTier, 1);
+  assert.equal(t1.effectiveTier, 1);
+  assert.equal(t1.renderMode, 'toon');
+  assert.notEqual(t1.skyHex, s12.skyHex, 'Tier 1 アニメ空と Tier 2 空色が区別されること');
+
+  for (const tier of [3, 4, 5]) {
+    const tk = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: tier });
+    assert.equal(tk.visualTier, tier, `Tier ${tier} の visualTier が保持されること`);
+    assert.equal(tk.effectiveTier, 2, `Tier ${tier} は Step 7-1 で Tier 2 相当へ安全フォールバックすること`);
+    assert.equal(tk.renderMode, 'orbital');
+    assert.equal(tk.skyHex, s12.skyHex);
+  }
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

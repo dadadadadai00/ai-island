@@ -599,6 +599,17 @@
         </div>
 
         <div class="setting-group">
+          <label class="setting-label">☀️ 空・太陽の表現（1〜5段階・即反映）</label>
+          <select id="setting-sky-visual-tier" class="setting-input" onchange="if(window.onSkyVisualTierChange){window.onSkyVisualTierChange(this.value);}">
+            <option value="1">Tier 1：顔つき太陽とお月さま（アニメ空）</option>
+            <option value="2">Tier 2：シンプル太陽・月の24時間軌道</option>
+            <option value="3">Tier 3：グラデーション空（将来拡張／現在Tier 2相当）</option>
+            <option value="4">Tier 4：雲と光の空（将来拡張／現在Tier 2相当）</option>
+            <option value="5">Tier 5：リアル天体空（将来拡張／現在Tier 2相当）</option>
+          </select>
+        </div>
+
+        <div class="setting-group">
           <label class="setting-label">📏 1号機の大きさ（1×1×1固定・将来拡張枠）</label>
           <select id="setting-size-level" class="setting-input locked-dark" disabled>
             <option value="tiny" selected>🔒 極小（1×1×1固定・将来拡張枠）</option>
