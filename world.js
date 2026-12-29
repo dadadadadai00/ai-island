@@ -2250,9 +2250,35 @@ function buildNatureObjects() {
 const aiStructuresGroup = new THREE.Group();
 scene.add(aiStructuresGroup);
 
+function resolveStructureDisplayColor(colorInput, isDarkened = false) {
+  let num = 0x8b5a2b;
+  if (typeof colorInput === 'number' && Number.isFinite(colorInput)) {
+    num = (colorInput >>> 0) & 0xffffff;
+  } else if (typeof colorInput === 'string') {
+    const cleaned = colorInput.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(cleaned)) {
+      num = parseInt(cleaned, 16);
+    }
+  }
+  if (!isDarkened) {
+    return '#' + num.toString(16).padStart(6, '0');
+  }
+  const r = (num >> 16) & 0xff;
+  const g = (num >> 8) & 0xff;
+  const b = num & 0xff;
+  const luma = Math.round(r * 0.299 + g * 0.587 + b * 0.114);
+  const darken = (ch) => Math.max(12, Math.min(255, Math.round((ch * 0.55 + luma * 0.45) * 0.38)));
+  const dr = darken(r);
+  const dg = darken(g);
+  const db = darken(b);
+  return '#' + ((dr << 16) | (dg << 8) | db).toString(16).padStart(6, '0');
+}
+window.resolveStructureDisplayColor = resolveStructureDisplayColor;
+
 function buildAiStructures() {
   clearGroupWithDispose(aiStructuresGroup);
   const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
   if (!VW || typeof VW.getStructures !== 'function') return;
   const list = VW.getStructures();
   if (!Array.isArray(list) || list.length === 0) return;
@@ -2316,6 +2342,9 @@ function buildAiStructures() {
       ? st.investedMaterials
       : (Array.isArray(st.materials) ? st.materials : []);
     const lv = Math.max(1, Math.min(5, Math.floor(Number(st.durabilityTier) || 1)));
+    const isDarkened = (AE && typeof AE.getStructureConditionState === 'function')
+      ? Boolean(AE.getStructureConditionState(st).isDarkened)
+      : (buildState !== 'building' && Number.isFinite(Number(st.durability)) && Number(st.durability) <= 0);
 
     const rawColor = (st.design && st.design.color) || '#8b5a2b';
     const mainColor = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#8b5a2b';
@@ -2331,12 +2360,13 @@ function buildAiStructures() {
 
     const g = new THREE.Group();
     g.position.set(wx, wy, wz);
-    const mainMat = new THREE.MeshLambertMaterial({ color: mainColor });
-    const primaryMat = new THREE.MeshLambertMaterial({ color: matColor1 });
-    const secondaryMat = new THREE.MeshLambertMaterial({ color: matColor2 });
-    const frameMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
-    const stoneMat = new THREE.MeshLambertMaterial({ color: baseStoneColor });
-    const roofMat = new THREE.MeshLambertMaterial({ color: roofColor });
+    const tint = (c) => resolveStructureDisplayColor(c, isDarkened);
+    const mainMat = new THREE.MeshLambertMaterial({ color: tint(mainColor) });
+    const primaryMat = new THREE.MeshLambertMaterial({ color: tint(matColor1) });
+    const secondaryMat = new THREE.MeshLambertMaterial({ color: tint(matColor2) });
+    const frameMat = new THREE.MeshLambertMaterial({ color: tint(0x78350f) });
+    const stoneMat = new THREE.MeshLambertMaterial({ color: tint(baseStoneColor) });
+    const roofMat = new THREE.MeshLambertMaterial({ color: tint(roofColor) });
 
     // --- 未完成（建設中）：杭とロープ枠＋旗＋素材カラーの段階組み上げ ---
     if (buildState === 'building') {
@@ -2384,7 +2414,7 @@ function buildAiStructures() {
       base.position.y = baseY + 0.018;
       const matMesh = new THREE.Mesh(new THREE.BoxGeometry(0.155, lv >= 2 ? 0.042 : 0.030, 0.135), mainMat);
       matMesh.position.y = baseY + (lv >= 2 ? 0.055 : 0.049);
-      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.028, 0.038), new THREE.MeshLambertMaterial({ color: 0xf8fafc }));
+      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.028, 0.038), new THREE.MeshLambertMaterial({ color: tint(0xf8fafc) }));
       pillow.position.set(0, baseY + 0.082, -0.042);
       g.add(base, matMesh, pillow);
       if (lv >= 2) {
@@ -6272,6 +6302,7 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
   TIME_STEP = 0;
 
   let expiredNotes = [];
+  let decayNotes = [];
   if (AE && typeof AE.runDailyWorldUpdate === 'function') {
     const dailyRes = AE.runDailyWorldUpdate({
       day: GAME_DAY,
@@ -6281,6 +6312,7 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
       skipExpCommit: true
     });
     if (dailyRes && Array.isArray(dailyRes.expiredNotes)) expiredNotes = dailyRes.expiredNotes;
+    if (dailyRes && Array.isArray(dailyRes.decayNotes)) decayNotes = dailyRes.decayNotes;
   } else {
     if (typeof window.rollWeatherForNewDay === 'function') {
       window.rollWeatherForNewDay(GAME_DAY);
@@ -6293,6 +6325,9 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
 
   if (expiredNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
     expiredNotes.forEach(note => DIARY_LOGS.push(`⏳ ${note}`));
+  }
+  if (decayNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
+    decayNotes.forEach(note => DIARY_LOGS.push(`🏚️ ${note}`));
   }
   const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
   const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;

@@ -960,6 +960,25 @@
     return safe;
   }
 
+  function removeStructure(idOrCode) {
+    if (!Array.isArray(VW.structures)) return null;
+    const key = String(idOrCode || '').trim();
+    if (!key) return null;
+    const upper = key.toUpperCase();
+    const idx = VW.structures.findIndex(s => s && (s.id === key || String(s.code || '').toUpperCase() === upper));
+    if (idx < 0) return null;
+    const removed = VW.structures.splice(idx, 1)[0];
+    if (removed) {
+      const sx = Math.round(Number(removed.x) || 0);
+      const sy = Math.round(Number(removed.y) || 0);
+      const sz = Math.round(Number(removed.z) || 0);
+      if (inBounds(sx, sy, sz) && get(sx, sy, sz) === B.STRUCTURE) {
+        set(sx, sy, sz, B.AIR);
+      }
+    }
+    return removed || null;
+  }
+
   function isNaturalSpringAt(x, y, z) {
     const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
     const list = Array.isArray(VW.naturalSprings) ? VW.naturalSprings : [];
@@ -2526,6 +2545,7 @@
   VW.findAdjacentStructures8 = findAdjacentStructures8;
   VW.addStructure = addStructure;
   VW.updateStructure = updateStructure;
+  VW.removeStructure = removeStructure;
   VW.isStructureBlock = isStructureBlock;
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;

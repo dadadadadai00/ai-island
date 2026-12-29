@@ -766,7 +766,9 @@
     actionRes.turnTimeStep = turnTimeStep;
     actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
 
+    const dayBeforeSleepStep = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
     advanceTurnClock();
+    const dayChangedDuringSleep = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) && (GAME_DAY !== dayBeforeSleepStep);
     if (AE) AE.updateSixGaugesAndExp(life, actionRes);
     const afterGauges = snapshotLifeGauges();
     const shouldAnimateRecovery = hasAnyGaugeRise(beforeGauges, afterGauges) && typeof window.animateGaugeRecovery === 'function';
@@ -797,6 +799,9 @@
       window.setGaugeVisualOverride(beforeGauges);
     }
 
+    if (dayChangedDuringSleep && typeof rebuildTerrainAndItems === 'function') {
+      rebuildTerrainAndItems();
+    }
     if (typeof window.playRobotTurnMotion === 'function') {
       window.playRobotTurnMotion({ stepPath: [], finalEmotion: finalEmo, holdMs: 5000, keepEmotion });
     } else {
@@ -894,7 +899,10 @@
       ? window.captureNormalizedBagSlots()
       : null;
 
-    if (!isReplay && actionRes && actionRes.ok
+    const isRepairTurn = Boolean(
+      actionRes && (actionRes.buildActionKind === 'repair' || actionRes.craftActionKind === 'repair')
+    );
+    if (!isReplay && !isRepairTurn && actionRes && actionRes.ok
         && (dec.action === 'craft' || dec.action === 'build')
         && typeof window.recordInventionToDex === 'function') {
       try {
