@@ -19,6 +19,17 @@
     5: Object.freeze({ tier: 5, key: 'tier5', amount: 50 })
   });
 
+  // Step 5：1ターン基本消費5段階共通表（Tier 1〜5：合計 -1 / -2 / -3 / -4 / -5）
+  // 現行の本番正式仕様は Tier 1（合計 -1）。将来の体格差・難易度調整時は BASE_DRAIN_TIER で段階切替可能
+  const BASE_DRAIN_TIER_TABLE = Object.freeze({
+    1: Object.freeze({ tier: 1, key: 'minimal',  label: '省エネ',   turnDrain: 1, actionDrain: 0, totalDrain: 1 }),
+    2: Object.freeze({ tier: 2, key: 'standard', label: '標準',     turnDrain: 1, actionDrain: 1, totalDrain: 2 }),
+    3: Object.freeze({ tier: 3, key: 'heavy',    label: 'やや重め', turnDrain: 2, actionDrain: 1, totalDrain: 3 }),
+    4: Object.freeze({ tier: 4, key: 'intense',  label: '重め',     turnDrain: 2, actionDrain: 2, totalDrain: 4 }),
+    5: Object.freeze({ tier: 5, key: 'extreme',  label: '極限',     turnDrain: 3, actionDrain: 2, totalDrain: 5 })
+  });
+  const DEFAULT_BASE_DRAIN_TIER = 1;
+
   const CONST = AE.CONST = {
     STORAGE_KEY: 'ais_island_action_state_v7',
     WALK_MAX_STEP: 5,       // 素の徒歩1ターン最大歩数（将来装備で 5/10/15/20/25 へ段階拡張予定）
@@ -44,9 +55,10 @@
     PLAY_FULFILLMENT_RECOVERY: 1,
     REST_RECOVERY: 1,
     SLEEP_TURN_RECOVERY: 10, // #6 5ターン×10=+50 / 10ターン×10=+100
-    // テスト用仮設定：1ターン基本消費を -2 → -1 へ一時緩和（本番へ戻す時は BASE_ACTION_DRAIN を 1 に変更）
-    BASE_TURN_DRAIN: 1,
-    BASE_ACTION_DRAIN: 0,
+    // Step 5 確定：1ターン基本消費は Tier 1（合計 -1）を正式仕様とし、BASE_DRAIN_TIER_TABLE（1〜5）から単一参照
+    BASE_DRAIN_TIER: DEFAULT_BASE_DRAIN_TIER,
+    BASE_TURN_DRAIN: BASE_DRAIN_TIER_TABLE[DEFAULT_BASE_DRAIN_TIER].turnDrain,
+    BASE_ACTION_DRAIN: BASE_DRAIN_TIER_TABLE[DEFAULT_BASE_DRAIN_TIER].actionDrain,
     // アイテム消滅ルール（裏側定義・温存）：おにぎり＝1日、魚＝1日、水ボトル＝1年（60日）
     ITEM_EXPIRY_DAYS: {
       onigiri: 1,
@@ -5760,12 +5772,44 @@
     saveState();
   }
 
-  function computeMetabolismBySizeAvg() {
-    const baseTurnDrain = Number.isFinite(Number(CONST.BASE_TURN_DRAIN)) ? Math.max(0, Math.floor(Number(CONST.BASE_TURN_DRAIN))) : 1;
-    const baseActionDrain = Number.isFinite(Number(CONST.BASE_ACTION_DRAIN)) ? Math.max(0, Math.floor(Number(CONST.BASE_ACTION_DRAIN))) : 0;
+  // Step 5：1ターン基本消費の単一窓口（範囲外・null・undefined・非数値は既定Tierへ安全フォールバック）
+  function getBaseDrainSpec(tierOverride) {
+    const parseValidTier = (v) => {
+      if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+      const n = Number(v);
+      if (!Number.isFinite(n)) return null;
+      const t = Math.floor(n);
+      if (t !== n || t < 1 || t > 5) return null;
+      return BASE_DRAIN_TIER_TABLE[t] ? t : null;
+    };
+    const defaultTier = parseValidTier(CONST.BASE_DRAIN_TIER) || DEFAULT_BASE_DRAIN_TIER;
+    const resolvedTier = (tierOverride !== undefined)
+      ? (parseValidTier(tierOverride) || defaultTier)
+      : defaultTier;
+    const entry = BASE_DRAIN_TIER_TABLE[resolvedTier] || BASE_DRAIN_TIER_TABLE[DEFAULT_BASE_DRAIN_TIER];
     return {
+      tier: entry.tier,
+      key: entry.key,
+      label: entry.label,
+      turnDrain: entry.turnDrain,
+      actionDrain: entry.actionDrain,
+      totalDrain: entry.totalDrain
+    };
+  }
+
+  function getBaseTurnDrainAmount(tierOverride) {
+    return getBaseDrainSpec(tierOverride).totalDrain;
+  }
+
+  function computeMetabolismBySizeAvg() {
+    const drainSpec = getBaseDrainSpec();
+    const baseTurnDrain = drainSpec.turnDrain;
+    const baseActionDrain = drainSpec.actionDrain;
+    return {
+      baseDrainTier: drainSpec.tier,
       baseTurnDrain,
       baseActionDrain,
+      baseTotalDrain: drainSpec.totalDrain,
       walkStepDrain: 0,
       baseHealthDrain: baseTurnDrain,
       baseThirstDrain: baseTurnDrain,
@@ -17400,6 +17444,9 @@
   AE.getFootprintRect = (x, z, w) => window.VoxelWorld.getFootprintRect(x, z, w);
   AE.stepSleepTurn = stepSleepTurn;
   AE.RECOVERY_TIER_TABLE = RECOVERY_TIER_TABLE;
+  AE.BASE_DRAIN_TIER_TABLE = BASE_DRAIN_TIER_TABLE;
+  AE.getBaseDrainSpec = getBaseDrainSpec;
+  AE.getBaseTurnDrainAmount = getBaseTurnDrainAmount;
   AE.resolveFoodRecoverySpec = resolveFoodRecoverySpec;
   AE.SLEEP_TIER_TABLE = SLEEP_TIER_TABLE;
   AE.resolveSleepTier = resolveSleepTier;
