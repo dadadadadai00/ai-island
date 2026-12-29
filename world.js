@@ -5792,6 +5792,7 @@ function applyCameraModeSelection(nextMode, variant = 'play') {
 }
 
 function tryOpenFacilityByTap(clientX, clientY) {
+  if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return false;
   if (!activeCamera || !renderer) return false;
   const rect = renderer.domElement.getBoundingClientRect();
   if (!rect || rect.width <= 0 || rect.height <= 0) return false;
@@ -5844,8 +5845,9 @@ function tryOpenFacilityByTap(clientX, clientY) {
   return false;
 }
 
-// Step 10-A2：人間操作モード専用 3Dタップ移動・調査補助（AIモード・モーダル表示中・睡眠中・ロック中は完全無効）
+// Step 10-A2：人間操作モード専用 3Dタップ移動・調査補助（AIモード・モーダル表示中・睡眠中・ロック中・タイトル表示中は完全無効）
 function tryHumanTapWorldAction(clientX, clientY) {
+  if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return false;
   if (typeof window.isHumanControlMode !== 'function' || !window.isHumanControlMode()) return false;
   if (typeof window.resolveHumanTapDecision !== 'function') return false;
   const core = window.AICommCore;
@@ -7591,6 +7593,7 @@ document.getElementById('cam-fpv-btn').onclick = () => {
 const domElem = renderer.domElement;
 
 domElem.addEventListener('pointerdown', e => {
+  if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return;
   if (e.isPrimary && activePointers.size > 0) { activePointers.clear(); prevPinchDist = null; }
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { domElem.setPointerCapture(e.pointerId); } catch (err) {}
@@ -7616,6 +7619,7 @@ domElem.addEventListener('pointerdown', e => {
 }, { passive: true });
 
 window.addEventListener('pointermove', e => {
+  if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return;
   if (!activePointers.has(e.pointerId)) { if (!isDragging) return; }
   else activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -7693,6 +7697,7 @@ window.addEventListener('pointercancel', onPointerUpOrCancel, { passive: true })
 window.addEventListener('blur', () => { activePointers.clear(); isDragging = false; prevPinchDist = null; tapCandidate = null; }, { passive: true });
 
 domElem.addEventListener('wheel', e => {
+  if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return;
   if (manualCameraMode === 'robot') {
     const zb = getFpvZoomBoundsSafe();
     fpvZoomFactor = Math.max(zb.min, Math.min(zb.max, fpvZoomFactor + e.deltaY * 0.0008));
@@ -7701,6 +7706,41 @@ domElem.addEventListener('wheel', e => {
   }
   cameraDirty = true;
 }, { passive: true });
+
+// Step 10-B1：タイトル画面表示中の3D背景緩やか旋回と、閉じた瞬間の通常カメラ復帰
+let titleCameraSavedState = null;
+let titleCameraAngle = camTheta;
+
+window.onTitleScreenStateChange = function(isOpen) {
+  activePointers.clear();
+  isDragging = false;
+  prevPinchDist = null;
+  tapCandidate = null;
+  if (isOpen) {
+    if (!titleCameraSavedState) {
+      titleCameraSavedState = {
+        manualCameraMode,
+        cameraViewVariant,
+        camTheta,
+        camPhi,
+        camRadius
+      };
+    }
+    titleCameraAngle = camTheta;
+    cameraDirty = true;
+  } else {
+    if (titleCameraSavedState) {
+      manualCameraMode = titleCameraSavedState.manualCameraMode;
+      cameraViewVariant = titleCameraSavedState.cameraViewVariant;
+      camTheta = titleCameraSavedState.camTheta;
+      camPhi = titleCameraSavedState.camPhi;
+      camRadius = titleCameraSavedState.camRadius;
+      titleCameraSavedState = null;
+    }
+    updateAllCamerasTransform();
+    cameraDirty = false;
+  }
+};
 
 const fanWrapper = document.getElementById('fan-menu-wrapper');
 document.getElementById('plus-main-btn').onclick = () => { fanWrapper.classList.toggle('open'); };
@@ -7735,7 +7775,12 @@ rebuildTerrainAndItems();
 syncRobot3DPosition(true);
 updateAllCamerasTransform();
 updateEnvironmentAndUI();
-if (typeof window.flushPendingSaveWarningToast === 'function') {
+if (typeof window.syncTitleScreenUI === 'function') {
+  window.syncTitleScreenUI();
+}
+if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) {
+  window.onTitleScreenStateChange(true);
+} else if (typeof window.flushPendingSaveWarningToast === 'function') {
   window.flushPendingSaveWarningToast();
 }
 
@@ -7757,7 +7802,24 @@ function animate() {
   updateWindSwayVisual(t * 1000);
   updateCelestialVisualAnimation(t);
 
-  if (cameraDirty) {
+  const titleOpenNow = (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen());
+  if (titleOpenNow) {
+    titleCameraAngle += dt * 0.14;
+    const titleDist = 15.2;
+    const titlePhi = 0.92;
+    const centerTargetY = 0.8;
+    syncInteriorRoomVisual(false, null);
+    syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
+    outerGroundCam.position.set(
+      titleDist * Math.sin(titlePhi) * Math.sin(titleCameraAngle),
+      centerTargetY + titleDist * Math.cos(titlePhi),
+      titleDist * Math.sin(titlePhi) * Math.cos(titleCameraAngle)
+    );
+    outerGroundCam.lookAt(0, centerTargetY, 0);
+    activeCamera = outerGroundCam;
+    updateTransparencyAndOcclusion('ground_fixed', outerGroundCam.position, 0, centerTargetY, 0);
+    cameraDirty = false;
+  } else if (cameraDirty) {
     updateAllCamerasTransform();
     cameraDirty = false;
   }
@@ -7801,7 +7863,7 @@ function animate() {
 
   // 地震発生中のみカメラ位置へ一時的な微小ゆれを加算し、描画直後に完全0復帰する
   let shakeX = 0, shakeY = 0, shakeZ = 0;
-  if (hzNow && hzNow.kind === 'quake' && hzNow.phase === 'active' && activeCamera && activeCamera.position) {
+  if (!titleOpenNow && hzNow && hzNow.kind === 'quake' && hzNow.phase === 'active' && activeCamera && activeCamera.position) {
     const amp = 0.025 + hzNow.scale * 0.012;
     shakeX = Math.sin(t * 43.0) * amp;
     shakeY = Math.cos(t * 37.0) * amp * 0.7;
