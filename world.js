@@ -1378,18 +1378,60 @@ function syncRainVisibility() {
 function updateRainParticlesVisual(dt) {
   if (!rainLines.visible || dt <= 0) return;
   const stepDt = Math.min(0.05, dt);
+  const wSt = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, vec: { dx: 0, dz: 0 } };
+  const wTier = Number(wSt && wSt.tier) || 1;
+  const wVec = (wSt && wSt.vec) ? wSt.vec : { dx: 0, dz: 0 };
+  const windStrength = Math.max(0, wTier - 1);
+  const driftSpeed = windStrength * 2.1;
+  const slantScale = windStrength * 0.12;
   const posAttr = rainGeo.getAttribute('position');
   const arr = posAttr.array;
   for (let i = 0; i < RAIN_DROP_COUNT; i++) {
     const b = i * 6;
+    let x = arr[b] + wVec.dx * driftSpeed * stepDt;
     let y = arr[b + 1] - rainDropSpeeds[i] * stepDt;
+    let z = arr[b + 2] + wVec.dz * driftSpeed * stepDt;
     if (y < RAIN_Y_MIN) {
       y = RAIN_Y_MAX;
     }
+    if (x > 13) x -= 26;
+    else if (x < -13) x += 26;
+    if (z > 13) z -= 26;
+    else if (z < -13) z += 26;
+    arr[b] = x;
     arr[b + 1] = y;
+    arr[b + 2] = z;
+    // 雨粒の上端は風上側へわずかに傾け、風下へ流される見た目にする
+    arr[b + 3] = x + (windStrength > 0 ? -wVec.dx * slantScale : 0.06);
     arr[b + 4] = y + RAIN_DROP_LEN;
+    arr[b + 5] = z + (windStrength > 0 ? -wVec.dz * slantScale : 0);
   }
   posAttr.needsUpdate = true;
+}
+
+function updateWindSwayVisual(nowMs) {
+  if (!natureObjectsGroup || !natureObjectsGroup.children || !natureObjectsGroup.children.length) return;
+  const wSt = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, vec: { dx: 0, dz: 0 } };
+  const wTier = Number(wSt && wSt.tier) || 1;
+  const wVec = (wSt && wSt.vec) ? wSt.vec : { dx: 0, dz: 0 };
+  const t = (Number(nowMs) || 0) * 0.001;
+  const windAmp = wTier <= 1 ? 0 : (0.015 + (wTier - 1) * 0.018);
+  const windFreq = 1.4 + (wTier - 1) * 0.65;
+  for (let i = 0; i < natureObjectsGroup.children.length; i++) {
+    const child = natureObjectsGroup.children[i];
+    if (!child || !child.userData || !child.userData.windSway) continue;
+    if (windAmp <= 0) {
+      child.rotation.x = 0;
+      child.rotation.z = 0;
+      continue;
+    }
+    const phase = Number(child.userData.windPhase) || 0;
+    const wave = 0.65 + 0.35 * Math.sin(t * windFreq + phase);
+    const lean = windAmp * wave;
+    // 風下（+dx は -Z回転、+dz は +X回転）へ軽くしなる
+    child.rotation.z = -wVec.dx * lean;
+    child.rotation.x = wVec.dz * lean;
+  }
 }
 
 // ============================================================================
@@ -2675,6 +2717,10 @@ function buildNatureObjects() {
       g.add(fallbackMesh);
     }
 
+    if (obj.typeId === 'apple_tree' || obj.typeId === 'palm_tree' || obj.typeId === 'sakura_tree' || obj.typeId === 'cedar_tree' || obj.typeId === 'wildflower_patch') {
+      g.userData.windSway = true;
+      g.userData.windPhase = objIdx * 1.17;
+    }
     natureObjectsGroup.add(g);
   });
 }
@@ -6639,10 +6685,13 @@ let debugPadCheckpoint = null;
 function captureDebugSnapshot() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
+  const curWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
   const snap = {
     gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
     timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
     weather: (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny',
+    windTier: curWind.tier,
+    windDir: curWind.dir,
     voxelState: (VW && typeof VW.exportState === 'function') ? VW.exportState() : null,
     actionState: (AE && typeof AE.exportState === 'function') ? AE.exportState() : null,
     robot: null,
@@ -6699,6 +6748,7 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = Math.max(1, Math.floor(snap.gameDay));
   if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = Math.max(0, Math.floor(snap.timeStep));
   if (typeof window.setWeatherKey === 'function') window.setWeatherKey(snap.weather);
+  if (typeof window.setWindState === 'function') window.setWindState(snap.windTier, snap.windDir);
 
   if (snap.voxelState && VW && typeof VW.importState === 'function') {
     VW.importState(snap.voxelState);
@@ -7431,6 +7481,7 @@ function animate() {
   updateProductionBlinkAnimation(t);
   updateTargetIndicators(t);
   updateRainParticlesVisual(dt);
+  updateWindSwayVisual(t * 1000);
   updateCelestialVisualAnimation(t);
 
   if (cameraDirty) {

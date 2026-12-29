@@ -341,6 +341,15 @@
   const CRAFT_MOBILITY_INTENT_REGEX = /靴|くつ|わらじ|草鞋|サンダル|ブーツ|履|はき|足|あし|歩|ある|走|はし|速|はや|移動|いどう|駆|か|そり|ソリ|shoe|boot|sandal|walk|run|dash|move|speed|mobility/i;
   const CRAFT_MOBILITY_REINFORCE_PROPS = Object.freeze(['cover', 'long', 'hard', 'mold']);
 
+  // Step 8-1：防具・衣服（wear）装備クラフト判定用定数（非食料2〜3個・cover/cord必須・既存道具非衝突）
+  const WEAR_PROTECTION_KEYS = Object.freeze(['rain', 'cold', 'heat', 'wind']);
+  const WEAR_USES_PER_DURABILITY = 5;
+  const CRAFT_WEAR_INTENT_REGEX = /服|ふく|マント|ケープ|コート|外套|上着|羽織|まとい|衣|ころも|みの|蓑|合羽|かっぱ|カッパ|傘|かさ|帽|ぼうし|頭巾|ずきん|防寒|暖|あったか|雨よけ|雨具|あまぐ|日よけ|日除け|日差し|風よけ|防風|防具|wear|coat|cloak|cape|hat|hood|umbrella|raincoat|poncho|jacket|scarf|muffler/i;
+  const CRAFT_WEAR_RAIN_REGEX = /雨|あめ|傘|かさ|合羽|かっぱ|カッパ|みの|蓑|濡|ぬれ|rain|umbrella|poncho|waterproof/i;
+  const CRAFT_WEAR_COLD_REGEX = /寒|さむ|冷|ひえ|防寒|暖|あたた|あったか|冬|ふゆ|コート|マント|外套|マフラー|cold|warm|winter|coat|cloak|scarf/i;
+  const CRAFT_WEAR_HEAT_REGEX = /暑|あつ|日よけ|日除け|日差し|夏|なつ|涼|すず|帽|ぼうし|傘|かさ|heat|sun|shade|hat|summer/i;
+  const CRAFT_WEAR_WIND_REGEX = /風|かぜ|防風|マント|ケープ|コート|外套|wind|cloak|cape|coat/i;
+
   const CRAFTED_TOOL_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '道具']);
   const CRAFTED_FOOD_BASE_TAGS = Object.freeze(['持てる', '置ける', '保管できる', '食べられる']);
 
@@ -628,13 +637,115 @@
     4: Object.freeze({ tier: 4, maxStep: 20, key: 'tier4', label: '移動装備4' }),
     5: Object.freeze({ tier: 5, maxStep: 25, key: 'tier5', label: '移動装備5' })
   });
-  // 装備スロット定義（mobility を Step 3-1 で稼働、wear / tool は将来予約枠）
+  // 装備スロット定義（mobility=Step 3-1稼働、wear=Step 8-1稼働、tool=将来予約枠）
   const EQUIPMENT_SLOTS = Object.freeze({
-    mobility: Object.freeze({ key: 'mobility', label: '移動',       active: true }),
-    wear:     Object.freeze({ key: 'wear',     label: '防具・衣服', active: false }),
-    tool:     Object.freeze({ key: 'tool',     label: '道具',       active: false })
+    mobility: Object.freeze({ key: 'mobility', label: '移動',       icon: '👟', active: true }),
+    wear:     Object.freeze({ key: 'wear',     label: '防具・衣服', icon: '🧥', active: true }),
+    tool:     Object.freeze({ key: 'tool',     label: '道具',       icon: '🛠️', active: false })
   });
   const EQUIPMENT_SLOT_KEYS = Object.freeze(['mobility', 'wear', 'tool']);
+
+  function getEquipSlotIcon(slotKey) {
+    const k = (typeof slotKey === 'string') ? slotKey.trim().toLowerCase() : '';
+    return (EQUIPMENT_SLOTS[k] && EQUIPMENT_SLOTS[k].icon) ? EQUIPMENT_SLOTS[k].icon : '🛠️';
+  }
+
+  function normalizeWearProtections(raw) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    raw.forEach(p => {
+      const k = (typeof p === 'string') ? p.trim().toLowerCase() : '';
+      if (WEAR_PROTECTION_KEYS.includes(k) && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    });
+    return WEAR_PROTECTION_KEYS.filter(k => out.includes(k));
+  }
+
+  function ensureWearUseCountsMap() {
+    if (!AE.state || typeof AE.state !== 'object') return {};
+    if (!AE.state.wearUseCounts || typeof AE.state.wearUseCounts !== 'object' || Array.isArray(AE.state.wearUseCounts)) {
+      AE.state.wearUseCounts = {};
+    }
+    return AE.state.wearUseCounts;
+  }
+
+  function getRecordedWearUseCount(itemId, rawCount = undefined) {
+    if (rawCount !== undefined && rawCount !== null && rawCount !== '' && Number.isFinite(Number(rawCount))) {
+      return Math.max(0, Math.min(WEAR_USES_PER_DURABILITY - 1, Math.floor(Number(rawCount))));
+    }
+    const id = String(itemId || '').trim();
+    if (!id) return 0;
+    const map = ensureWearUseCountsMap();
+    const saved = map[id];
+    if (saved !== undefined && saved !== null && Number.isFinite(Number(saved))) {
+      return Math.max(0, Math.min(WEAR_USES_PER_DURABILITY - 1, Math.floor(Number(saved))));
+    }
+    return 0;
+  }
+
+  function setRecordedWearUseCount(itemId, count) {
+    const id = String(itemId || '').trim();
+    if (!id) return 0;
+    const map = ensureWearUseCountsMap();
+    const safe = Math.max(0, Math.min(WEAR_USES_PER_DURABILITY - 1, Math.floor(Number(count) || 0)));
+    if (safe <= 0) {
+      delete map[id];
+    } else {
+      map[id] = safe;
+    }
+    return safe;
+  }
+
+  function getItemDurabilityPolicy(itemOrId) {
+    if (itemOrId && typeof itemOrId === 'object') {
+      const hasEqSlot = isEquipmentBagEntry(itemOrId);
+      const isCraftedTool = Boolean(itemOrId.isCrafted && itemOrId.craftKind !== 'food');
+      if (isCraftedTool || hasEqSlot) {
+        return {
+          hasDurability: true,
+          maxDurability: ITEM_DURABILITY_MAX,
+          infinite: false,
+          source: 'crafted_or_equip'
+        };
+      }
+      if (String(itemOrId.id || '').trim() === 'fishing_rod') {
+        const rodDur = Number.isFinite(Number(CONST.FISHING_ROD_DURABILITY)) ? Math.max(0, Math.floor(Number(CONST.FISHING_ROD_DURABILITY))) : 0;
+        return {
+          hasDurability: rodDur > 0,
+          maxDurability: rodDur,
+          infinite: rodDur <= 0,
+          source: 'fixed_item_const'
+        };
+      }
+      return { hasDurability: false, maxDurability: 0, infinite: true, source: 'fixed_item' };
+    }
+    const id = String(itemOrId || '').trim();
+    if (id === 'fishing_rod') {
+      const rodDur = Number.isFinite(Number(CONST.FISHING_ROD_DURABILITY)) ? Math.max(0, Math.floor(Number(CONST.FISHING_ROD_DURABILITY))) : 0;
+      return {
+        hasDurability: rodDur > 0,
+        maxDurability: rodDur,
+        infinite: rodDur <= 0,
+        source: 'fixed_item_const'
+      };
+    }
+    if (id && /^craft_\d+$/i.test(id)) {
+      const rec = findCraftedItemRecord(id);
+      if (rec && rec.craftKind === 'food') {
+        return { hasDurability: false, maxDurability: 0, infinite: true, source: 'crafted_food' };
+      }
+      return {
+        hasDurability: true,
+        maxDurability: ITEM_DURABILITY_MAX,
+        infinite: false,
+        source: 'crafted_or_equip'
+      };
+    }
+    return { hasDurability: false, maxDurability: 0, infinite: true, source: 'fixed_item' };
+  }
 
   function isEquipmentBagEntry(entry) {
     if (!entry || typeof entry !== 'object') return false;
@@ -674,6 +785,22 @@
       if (raw.design && typeof raw.design === 'object') out.design = Object.assign({}, raw.design);
       if (Number.isFinite(Number(raw.craftedDay))) out.craftedDay = Math.max(1, Math.floor(Number(raw.craftedDay)));
     }
+    if (equipSlot === 'wear') {
+      let wt = (raw.wearTier !== undefined && raw.wearTier !== null && raw.wearTier !== '' && Number.isInteger(Number(raw.wearTier)))
+        ? Math.max(1, Math.min(5, Math.floor(Number(raw.wearTier))))
+        : 0;
+      let wp = normalizeWearProtections(raw.wearProtections);
+      if ((!wt || !wp.length) && out.isCrafted && Array.isArray(out.materials) && out.materials.length >= 2) {
+        const inferred = resolveCraftWearSpec(out.materials, out.intent || '', out.name || '', (out.design && out.design.shape) || 'tool');
+        if (inferred) {
+          if (!wt) wt = inferred.wearTier;
+          if (!wp.length) wp = inferred.wearProtections.slice();
+        }
+      }
+      out.wearTier = wt || 2;
+      out.wearProtections = wp.length ? wp : ['cold', 'rain'];
+      out.wearUseCount = getRecordedWearUseCount(id, raw.wearUseCount);
+    }
     const rawDur = raw.durability;
     out.durability = (rawDur !== undefined && rawDur !== null && rawDur !== '' && Number.isFinite(Number(rawDur)))
       ? Math.max(1, Math.min(ITEM_DURABILITY_MAX, Math.floor(Number(rawDur))))
@@ -697,6 +824,29 @@
       }
     });
     return out;
+  }
+
+  function getEquippedWearProtection(kind = null) {
+    const eq = (AE.state && AE.state.equipment && typeof AE.state.equipment === 'object')
+      ? AE.state.equipment
+      : null;
+    const wear = eq && eq.wear;
+    if (!wear || typeof wear !== 'object') {
+      return { protected: false, item: null, name: '', wearTier: 0, protections: [] };
+    }
+    const protections = normalizeWearProtections(wear.wearProtections);
+    const wearTier = (Number.isInteger(Number(wear.wearTier)) && Number(wear.wearTier) >= 1 && Number(wear.wearTier) <= 5)
+      ? Number(wear.wearTier)
+      : 2;
+    const req = (typeof kind === 'string' && kind.trim()) ? kind.trim().toLowerCase() : '';
+    const isProtected = req ? protections.includes(req) : protections.length > 0;
+    return {
+      protected: isProtected,
+      item: wear,
+      name: String(wear.name || wear.id || '衣服').trim(),
+      wearTier,
+      protections
+    };
   }
 
   function resolveCurrentMoveTier() {
@@ -1001,6 +1151,56 @@
     return { equipSlot: 'mobility', moveTier };
   }
 
+  function resolveCraftWearSpec(materialIds, intent = '', name = '', shape = 'tool') {
+    const rawMats = Array.isArray(materialIds) ? materialIds : [];
+    if (rawMats.length < 2 || rawMats.length > 3) return null;
+    if (rawMats.some(m => isCraftFoodMaterialItem(m))) return null;
+    const mats = rawMats.filter(m => Boolean(CRAFT_MATERIAL_PROPS[m]));
+    if (mats.length !== rawMats.length) return null;
+
+    const safeShape = sanitizeCraftShape(shape, 'tool');
+    if (CRAFT_MOBILITY_EXCLUDE_SHAPES.includes(safeShape)) return null;
+
+    const safeIntent = String(intent || '').trim();
+    const safeName = String(name || '').trim();
+    if (safeIntent && CRAFT_MOBILITY_EXCLUDE_TOOL_INTENT_REGEX.test(safeIntent)) return null;
+    if (safeName && CRAFT_MOBILITY_EXCLUDE_TOOL_INTENT_REGEX.test(safeName)) return null;
+
+    const combinedText = `${safeIntent} ${safeName}`.trim();
+    if (!combinedText || !CRAFT_WEAR_INTENT_REGEX.test(combinedText)) return null;
+
+    const propSet = new Set();
+    mats.forEach(m => {
+      (CRAFT_MATERIAL_PROPS[m] || []).forEach(p => propSet.add(p));
+    });
+    const hasCover = propSet.has('cover');
+    const hasCord = propSet.has('cord');
+    if (!hasCover && !hasCord) return null;
+
+    const protSet = new Set();
+    if (hasCover) {
+      protSet.add('rain');
+      protSet.add('heat');
+    }
+    if (hasCord) {
+      protSet.add('cold');
+      protSet.add('wind');
+    }
+    if (CRAFT_WEAR_RAIN_REGEX.test(combinedText)) protSet.add('rain');
+    if (CRAFT_WEAR_COLD_REGEX.test(combinedText)) protSet.add('cold');
+    if (CRAFT_WEAR_HEAT_REGEX.test(combinedText)) protSet.add('heat');
+    if (CRAFT_WEAR_WIND_REGEX.test(combinedText)) protSet.add('wind');
+
+    const wearProtections = WEAR_PROTECTION_KEYS.filter(k => protSet.has(k));
+    const distinctCount = new Set(mats).size;
+    const wearTier = (mats.length >= 3 && distinctCount >= 2 && hasCover && hasCord) ? 3 : 2;
+    return {
+      equipSlot: 'wear',
+      wearTier,
+      wearProtections: wearProtections.length ? wearProtections : ['cold', 'rain']
+    };
+  }
+
   function sanitizeCraftedItemSlot(rawSlot) {
     if (!rawSlot || typeof rawSlot !== 'object' || !rawSlot.isCrafted) return null;
     const id = sanitizeCraftText(rawSlot.id, 32, '');
@@ -1070,6 +1270,22 @@
         if (Number.isInteger(mt) && mt >= 1 && mt <= 5) {
           out.moveTier = mt;
         }
+      }
+      if (rawEqSlot === 'wear') {
+        let wt = (rawSlot.wearTier !== undefined && rawSlot.wearTier !== null && rawSlot.wearTier !== '' && Number.isInteger(Number(rawSlot.wearTier)))
+          ? Math.max(1, Math.min(5, Math.floor(Number(rawSlot.wearTier))))
+          : 0;
+        let wp = normalizeWearProtections(rawSlot.wearProtections);
+        if ((!wt || !wp.length) && materials.length >= 2) {
+          const inferred = resolveCraftWearSpec(materials, intent, name, shape);
+          if (inferred) {
+            if (!wt) wt = inferred.wearTier;
+            if (!wp.length) wp = inferred.wearProtections.slice();
+          }
+        }
+        out.wearTier = wt || 2;
+        out.wearProtections = wp.length ? wp : ['cold', 'rain'];
+        out.wearUseCount = getRecordedWearUseCount(id, rawSlot.wearUseCount);
       }
     }
     return out;
@@ -3977,10 +4193,11 @@
         const name = eqRes.equipped.name || eqRes.equipped.id;
         const prevName = (eqRes.previous && eqRes.previous.name) ? eqRes.previous.name : '';
         const text = prevName ? `${prevName}を外して${name}を身につけた` : `${name}を身につけた`;
+        const eqIcon = getEquipSlotIcon(eqRes.slot);
         return {
           ok: true,
           motionHint: 'interact',
-          actionLabel: `👟 ${text}`,
+          actionLabel: `${eqIcon} ${text}`,
           physicalResult: text
         };
       }
@@ -3996,11 +4213,12 @@
     if (equippedHit) {
       const unRes = unequipSlot(equippedHit.slotKey);
       const name = (equippedHit.item && equippedHit.item.name) ? equippedHit.item.name : q;
+      const eqIcon = getEquipSlotIcon(equippedHit.slotKey);
       if (unRes.ok) {
         return {
           ok: true,
           motionHint: 'interact',
-          actionLabel: `👟 ${name}を外した`,
+          actionLabel: `${eqIcon} ${name}を外した`,
           physicalResult: `${name}を外した`
         };
       }
@@ -4934,6 +5152,10 @@
     if (!enabled) {
       return { consumed: false, broken: false, durability: null, note: '' };
     }
+    const policy = getItemDurabilityPolicy(toolIdOrSlot);
+    if (!policy || !policy.hasDurability) {
+      return { consumed: false, broken: false, durability: null, note: '' };
+    }
     const amount = Number.isFinite(Number(o.amount)) ? Math.max(1, Math.floor(Number(o.amount))) : 1;
     const bag = (AE.state && Array.isArray(AE.state.bag)) ? AE.state.bag : [];
     let idx = -1;
@@ -4958,12 +5180,97 @@
     const note = (nextDur < prevState.durability) ? buildItemWearFactNote(itemName, nextDur) : '';
     if (nextDur <= 0) {
       bag.splice(idx, 1);
+      setRecordedWearUseCount(slot.id, 0);
       if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
       return { consumed: true, broken: true, itemId: slot.id, itemName, prevDurability: prevState.durability, durability: 0, note };
     }
     slot.durability = nextDur;
     if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     return { consumed: true, broken: false, itemId: slot.id, itemName, prevDurability: prevState.durability, durability: nextDur, note };
+  }
+
+  function consumeEquippedSlotDurability(slotKey, opts = null) {
+    const key = (typeof slotKey === 'string') ? slotKey.trim().toLowerCase() : '';
+    if (!EQUIPMENT_SLOT_KEYS.includes(key)) {
+      return { consumed: false, broken: false, slot: key, durability: null, note: '' };
+    }
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const enabled = Boolean(o.forceEnable || CONST.TOOL_DURABILITY_ENABLED);
+    if (!enabled) {
+      return { consumed: false, broken: false, slot: key, durability: null, note: '' };
+    }
+    const eq = ensureEquipmentState();
+    const item = eq && eq[key];
+    if (!item || typeof item !== 'object') {
+      return { consumed: false, broken: false, slot: key, durability: null, note: '' };
+    }
+    const policy = getItemDurabilityPolicy(item);
+    if (!policy || !policy.hasDurability) {
+      return { consumed: false, broken: false, slot: key, durability: null, note: '' };
+    }
+    const amount = Number.isFinite(Number(o.amount)) ? Math.max(1, Math.floor(Number(o.amount))) : 1;
+    const prevState = getItemDurabilityState(item);
+    const nextDur = Math.max(0, prevState.durability - amount);
+    const fallbackLabel = (EQUIPMENT_SLOTS[key] && EQUIPMENT_SLOTS[key].label) ? EQUIPMENT_SLOTS[key].label : '装備';
+    const itemName = String(item.name || item.id || fallbackLabel).trim();
+    const note = (nextDur < prevState.durability) ? buildItemWearFactNote(itemName, nextDur) : '';
+    if (nextDur <= 0) {
+      eq[key] = null;
+      if (key === 'wear') setRecordedWearUseCount(item.id, 0);
+      if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+      return { consumed: true, broken: true, slot: key, itemId: item.id, itemName, prevDurability: prevState.durability, durability: 0, note };
+    }
+    item.durability = nextDur;
+    if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    return { consumed: true, broken: false, slot: key, itemId: item.id, itemName, prevDurability: prevState.durability, durability: nextDur, note };
+  }
+
+  function recordEquippedWearUse(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const enabled = Boolean(o.forceEnable || CONST.TOOL_DURABILITY_ENABLED);
+    const eq = ensureEquipmentState();
+    const wear = eq && eq.wear;
+    if (!wear || typeof wear !== 'object') {
+      return { recorded: false, consumed: false, broken: false, useCount: 0, durability: null, note: '' };
+    }
+    if (!enabled) {
+      return {
+        recorded: false,
+        consumed: false,
+        broken: false,
+        useCount: getRecordedWearUseCount(wear.id, wear.wearUseCount),
+        durability: getItemDurabilityState(wear).durability,
+        note: ''
+      };
+    }
+    const uses = Number.isFinite(Number(o.uses)) ? Math.max(1, Math.floor(Number(o.uses))) : 1;
+    const prevCount = getRecordedWearUseCount(wear.id, wear.wearUseCount);
+    const total = prevCount + uses;
+    const durDrops = Math.floor(total / WEAR_USES_PER_DURABILITY);
+    const remCount = total % WEAR_USES_PER_DURABILITY;
+    if (durDrops <= 0) {
+      wear.wearUseCount = setRecordedWearUseCount(wear.id, remCount);
+      return {
+        recorded: true,
+        consumed: false,
+        broken: false,
+        itemId: wear.id,
+        itemName: String(wear.name || wear.id || '衣服').trim(),
+        useCount: wear.wearUseCount,
+        durability: getItemDurabilityState(wear).durability,
+        note: ''
+      };
+    }
+    const res = consumeEquippedSlotDurability('wear', { amount: durDrops, forceEnable: Boolean(o.forceEnable) });
+    if (!res.broken && eq.wear && eq.wear.id === wear.id) {
+      eq.wear.wearUseCount = setRecordedWearUseCount(wear.id, remCount);
+    } else {
+      setRecordedWearUseCount(wear.id, 0);
+    }
+    return Object.assign({}, res, {
+      recorded: true,
+      useCount: res.broken ? 0 : remCount
+    });
   }
 
   function consumeEquippedMobilityDurability(stepsMoved = 1, opts = null) {
@@ -4977,23 +5284,7 @@
     if (steps <= 0 || (!o.forceSteps && steps <= baseWalkLimit)) {
       return { consumed: false, broken: false, durability: null, note: '' };
     }
-    const eq = ensureEquipmentState();
-    const mob = eq && eq.mobility;
-    if (!mob || typeof mob !== 'object') {
-      return { consumed: false, broken: false, durability: null, note: '' };
-    }
-    const amount = Number.isFinite(Number(o.amount)) ? Math.max(1, Math.floor(Number(o.amount))) : 1;
-    const prevState = getItemDurabilityState(mob);
-    const nextDur = Math.max(0, prevState.durability - amount);
-    const itemName = String(mob.name || mob.id || '移動装備').trim();
-    const note = (nextDur < prevState.durability) ? buildItemWearFactNote(itemName, nextDur) : '';
-    if (nextDur <= 0) {
-      eq.mobility = null;
-      if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
-      return { consumed: true, broken: true, itemId: mob.id, itemName, prevDurability: prevState.durability, durability: 0, note };
-    }
-    mob.durability = nextDur;
-    return { consumed: true, broken: false, itemId: mob.id, itemName, prevDurability: prevState.durability, durability: nextDur, note };
+    return consumeEquippedSlotDurability('mobility', o);
   }
 
   // Step 4-1：日跨ぎ建築劣化処理（STRUCTURE_DECAY_ENABLED=false 時は不変・0で消滅させず機能停止）
@@ -5074,6 +5365,12 @@
     const weatherKey = (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function')
       ? window.getWeatherKey()
       : 'sunny';
+    if (!skipWeatherRoll && typeof window !== 'undefined' && typeof window.rollWindForNewDay === 'function') {
+      window.rollWindForNewDay(day, weatherKey);
+    }
+    const windNow = (typeof window !== 'undefined' && typeof window.getWindState === 'function')
+      ? window.getWindState()
+      : { tier: 1, dir: null };
 
     let expCommitted = false;
     if (!skipExpCommit && typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
@@ -5107,6 +5404,8 @@
       deltaDays,
       source,
       weatherKey,
+      windTier: windNow.tier,
+      windDir: windNow.dir,
       expCommitted,
       expired,
       expiredNotes,
@@ -5134,6 +5433,8 @@
       deltaDays,
       source,
       weatherKey,
+      windTier: windNow.tier,
+      windDir: windNow.dir,
       expCommitted,
       expired,
       expiredNotes,
@@ -5513,7 +5814,8 @@
       nextCraftSeq: 1,
       nextBuildSeq: 1,
       dailyGatherCounts: {},
-      equipment: createEmptyEquipmentState()
+      equipment: createEmptyEquipmentState(),
+      wearUseCounts: {}
     };
   }
 
@@ -5677,6 +5979,17 @@
       AE.state.sakuraBloomRecoverDays = normalizeSakuraBloomRecoverDays(saved.sakuraBloomRecoverDays);
       AE.state.hotSpringUseDays = normalizeHotSpringUseDays(saved.hotSpringUseDays);
       AE.state.natureReachFailed = normalizeNatureReachFailed(saved.natureReachFailed);
+      const nextWearCounts = {};
+      if (saved.wearUseCounts && typeof saved.wearUseCounts === 'object' && !Array.isArray(saved.wearUseCounts)) {
+        Object.keys(saved.wearUseCounts).forEach(k => {
+          const idKey = String(k || '').trim();
+          const v = Number(saved.wearUseCounts[k]);
+          if (idKey && Number.isFinite(v) && v > 0) {
+            nextWearCounts[idKey] = Math.max(0, Math.min(WEAR_USES_PER_DURABILITY - 1, Math.floor(v)));
+          }
+        });
+      }
+      AE.state.wearUseCounts = nextWearCounts;
       AE.state.equipment = normalizeEquipmentState(saved.equipment);
       AE.state.goalFailStreak = AE.state.currentGoalTarget
         ? Math.max(0, Math.floor(Number(saved.goalFailStreak) || 0))
@@ -12713,6 +13026,19 @@
         };
       }
     }
+    if (!inWater) {
+      const wearProt = getEquippedWearProtection('rain');
+      if (wearProt.protected && wearProt.item) {
+        return {
+          sheltered: true,
+          shelterType: 'wear',
+          shelterName: wearProt.name,
+          structure: null,
+          wearItem: wearProt.item,
+          building: null
+        };
+      }
+    }
     return {
       sheltered: false,
       shelterType: null,
@@ -12809,12 +13135,154 @@
         }
       }
     }
+    if (!inWater) {
+      const wearProt = getEquippedWearProtection('cold');
+      if (wearProt.protected && wearProt.item) {
+        return {
+          sheltered: true,
+          shelterType: 'wear',
+          shelterName: wearProt.name,
+          structure: null,
+          nature: null,
+          wearItem: wearProt.item,
+          building: null
+        };
+      }
+    }
     return {
       sheltered: false,
       shelterType: null,
       shelterName: '',
       structure: null,
       nature: null,
+      building: null
+    };
+  }
+
+  // 防暑（日よけ）判定専用関数：施設ON時の室内、同高度周囲8マスの完成済み shelter/hut、または heat 防御付き wear 装備
+  function getHeatShelterContext(posOverride = null) {
+    const VW = window.VoxelWorld;
+    const pos = posOverride || getRobotPos();
+    const inWater = Boolean(AE.state.inWater);
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
+      ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
+      : null;
+    if (building) {
+      return {
+        sheltered: true,
+        shelterType: 'building',
+        shelterName: building.name ? String(building.name) : '建物',
+        structure: null,
+        building
+      };
+    }
+    if (!inWater && VW && typeof VW.findAdjacentStructures8 === 'function') {
+      const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
+      let best = null;
+      for (let i = 0; i < adjStructs.length; i++) {
+        const st = adjStructs[i];
+        const stType = st ? (st.structureType || st.type) : '';
+        if (!isStructureFunctional(st)) continue;
+        if (stType !== 'shelter' && stType !== 'hut') continue;
+        const bestType = best ? (best.structureType || best.type) : '';
+        if (!best || (stType === 'hut' && bestType !== 'hut')) {
+          best = st;
+        }
+      }
+      if (best) {
+        const bestType = best.structureType || best.type;
+        return {
+          sheltered: true,
+          shelterType: bestType,
+          shelterName: best.name ? String(best.name) : (bestType === 'hut' ? 'こや' : 'かこい'),
+          structure: best,
+          building: null
+        };
+      }
+    }
+    if (!inWater) {
+      const wearProt = getEquippedWearProtection('heat');
+      if (wearProt.protected && wearProt.item) {
+        return {
+          sheltered: true,
+          shelterType: 'wear',
+          shelterName: wearProt.name,
+          structure: null,
+          wearItem: wearProt.item,
+          building: null
+        };
+      }
+    }
+    return {
+      sheltered: false,
+      shelterType: null,
+      shelterName: '',
+      structure: null,
+      building: null
+    };
+  }
+
+  // 防風（風よけ）判定専用関数：施設ON時の室内、同高度周囲8マスの完成済み shelter/hut、または wind 防御付き wear 装備
+  function getWindShelterContext(posOverride = null) {
+    const VW = window.VoxelWorld;
+    const pos = posOverride || getRobotPos();
+    const inWater = Boolean(AE.state.inWater);
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
+      ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
+      : null;
+    if (building) {
+      return {
+        sheltered: true,
+        shelterType: 'building',
+        shelterName: building.name ? String(building.name) : '建物',
+        structure: null,
+        building
+      };
+    }
+    if (!inWater && VW && typeof VW.findAdjacentStructures8 === 'function') {
+      const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
+      let best = null;
+      for (let i = 0; i < adjStructs.length; i++) {
+        const st = adjStructs[i];
+        const stType = st ? (st.structureType || st.type) : '';
+        if (!isStructureFunctional(st)) continue;
+        if (stType !== 'shelter' && stType !== 'hut') continue;
+        const bestType = best ? (best.structureType || best.type) : '';
+        if (!best || (stType === 'hut' && bestType !== 'hut')) {
+          best = st;
+        }
+      }
+      if (best) {
+        const bestType = best.structureType || best.type;
+        return {
+          sheltered: true,
+          shelterType: bestType,
+          shelterName: best.name ? String(best.name) : (bestType === 'hut' ? 'こや' : 'かこい'),
+          structure: best,
+          building: null
+        };
+      }
+    }
+    if (!inWater) {
+      const wearProt = getEquippedWearProtection('wind');
+      if (wearProt.protected && wearProt.item) {
+        return {
+          sheltered: true,
+          shelterType: 'wear',
+          shelterName: wearProt.name,
+          structure: null,
+          wearItem: wearProt.item,
+          building: null
+        };
+      }
+    }
+    return {
+      sheltered: false,
+      shelterType: null,
+      shelterName: '',
+      structure: null,
       building: null
     };
   }
@@ -14843,6 +15311,16 @@
         ? placedCraftedSlot
         : (placedObtainedDay !== null ? { obtainedDay: placedObtainedDay } : null);
       VW.addItem(itemId, tx, floorY, tz, 1, placeMeta);
+      if (placedCraftedSlot && placedCraftedSlot.equipSlot === 'wear' && Array.isArray(VW.items) && VW.items.length > 0) {
+        const lastItem = VW.items[VW.items.length - 1];
+        if (lastItem && lastItem.id === itemId && lastItem.isCrafted) {
+          lastItem.wearTier = placedCraftedSlot.wearTier || 2;
+          lastItem.wearProtections = Array.isArray(placedCraftedSlot.wearProtections)
+            ? placedCraftedSlot.wearProtections.slice()
+            : ['cold', 'rain'];
+          lastItem.wearUseCount = setRecordedWearUseCount(itemId, placedCraftedSlot.wearUseCount);
+        }
+      }
       markKindRecognized(`item:${itemId}`);
       recordSpatialPlace({
         key: `item:${itemId}:${tx},${floorY},${tz}`,
@@ -15771,10 +16249,14 @@
             }
             removeBagItem(repairMatId, 1);
             targetItem.durability = ITEM_DURABILITY_MAX;
+            if (targetItem.equipSlot === 'wear') {
+              targetItem.wearUseCount = 0;
+              setRecordedWearUseCount(targetItem.id, 0);
+            }
             const matName = formatItemName(repairMatId, false);
             saveState();
             if (typeof window !== 'undefined' && typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
-            const repairIcon = targetItem.equipSlot ? '👟' : '🛠️';
+            const repairIcon = targetItem.equipSlot ? getEquipSlotIcon(targetItem.equipSlot) : '🛠️';
             return {
               ok: true,
               motionHint: 'interact',
@@ -15837,7 +16319,9 @@
       const safeShape = isFoodCraft ? 'food' : sanitizeCraftShape(rawCraft.shape ?? rawDesign.shape, 'tool');
       const safeColor = sanitizeCraftColor(rawCraft.color ?? rawDesign.color, resolvedMaterials);
       const mobilitySpec = isFoodCraft ? null : resolveCraftMobilitySpec(resolvedMaterials, safeIntent, safeName, safeShape);
-      const toolTags = (isFoodCraft || mobilitySpec) ? [] : resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
+      const wearSpec = (isFoodCraft || mobilitySpec) ? null : resolveCraftWearSpec(resolvedMaterials, safeIntent, safeName, safeShape);
+      const equipSpec = mobilitySpec || wearSpec || null;
+      const toolTags = (isFoodCraft || equipSpec) ? [] : resolveCraftToolTags(resolvedMaterials, safeIntent, safeShape);
       const recoveryTier = isFoodCraft ? resolveCraftRecoveryTier(resolvedMaterials) : 0;
       const todayNow = getCurrentGameDaySafe();
 
@@ -15872,7 +16356,16 @@
             toolTags,
             design: { shape: safeShape, color: safeColor },
             craftedDay: todayNow
-          }, mobilitySpec ? { equipSlot: mobilitySpec.equipSlot, moveTier: mobilitySpec.moveTier } : {});
+          }, mobilitySpec
+            ? { equipSlot: mobilitySpec.equipSlot, moveTier: mobilitySpec.moveTier }
+            : (wearSpec
+              ? {
+                  equipSlot: wearSpec.equipSlot,
+                  wearTier: wearSpec.wearTier,
+                  wearProtections: wearSpec.wearProtections.slice(),
+                  wearUseCount: 0
+                }
+              : {}));
       const craftedSlot = sanitizeCraftedItemSlot(craftedRaw);
 
       const added = addBagItem(craftedSlot, 1);
@@ -15891,7 +16384,7 @@
       const firstCraft = consumeFirstSuccessReaction('rule', 'craft:free');
       const matNames = resolvedMaterials.map(mid => formatItemName(mid, false)).join('と');
       saveState();
-      const craftIcon = mobilitySpec ? '👟' : (isFoodCraft ? '🍱' : '🛠️');
+      const craftIcon = equipSpec ? getEquipSlotIcon(equipSpec.equipSlot) : (isFoodCraft ? '🍱' : '🛠️');
       return {
         ok: true,
         motionHint: firstCraft ? 'joy' : 'interact',
@@ -15901,8 +16394,10 @@
         craftedKind: craftKind,
         craftedRecoveryTier: isFoodCraft ? craftedSlot.recoveryTier : 0,
         craftedToolTags: toolTags.slice(),
-        craftedEquipSlot: mobilitySpec ? craftedSlot.equipSlot : '',
+        craftedEquipSlot: equipSpec ? craftedSlot.equipSlot : '',
         craftedMoveTier: mobilitySpec ? (craftedSlot.moveTier || 0) : 0,
+        craftedWearTier: wearSpec ? (craftedSlot.wearTier || 0) : 0,
+        craftedWearProtections: wearSpec && Array.isArray(craftedSlot.wearProtections) ? craftedSlot.wearProtections.slice() : [],
         craftedRecord: Object.assign({}, craftedSlot, {
           materials: resolvedMaterials.slice(),
           toolTags: toolTags.slice(),
@@ -16497,6 +16992,12 @@
     if (actionRes && typeof actionRes.turnSeasonKey === 'string' && actionRes.turnSeasonKey) {
       envOpts.seasonKey = actionRes.turnSeasonKey;
     }
+    if (actionRes && Number.isFinite(actionRes.turnWindTier)) {
+      envOpts.windTier = Math.max(1, Math.min(5, Math.floor(actionRes.turnWindTier)));
+    }
+    if (actionRes && typeof actionRes.turnWindDir === 'string' && actionRes.turnWindDir) {
+      envOpts.windDir = actionRes.turnWindDir;
+    }
     const envState = (typeof window !== 'undefined' && typeof window.getEnvironmentState === 'function')
       ? window.getEnvironmentState(envOpts)
       : null;
@@ -16511,13 +17012,23 @@
       : (envOpts.seasonKey || getCurrentCalendarSafe().seasonKey);
     const isRainTurn = envState ? Boolean(envState.isRain) : (turnWeatherKey === 'rain');
     const isColdTurn = envState ? Boolean(envState.isCold) : isNightColdTurn(turnTimeStep, turnSeasonKey);
+    const isHotTurn = envState ? Boolean(envState.isHot) : false;
+    const isWindyTurn = envState ? Boolean(envState.isWindy) : false;
     const rainShelterCtx = isRainTurn ? getRainShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const coldShelterCtx = isColdTurn ? getColdShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
+    const heatShelterCtx = isHotTurn ? getHeatShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
+    const windShelterCtx = isWindyTurn ? getWindShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const isInvalidTurn = Boolean(actionRes && actionRes.invalidAction);
     let rainExposed = false;
     let rainShelteredName = '';
     let coldExposed = false;
     let coldShelteredName = '';
+    let heatExposed = false;
+    let heatShelteredName = '';
+    let windExposed = false;
+    let windShelteredName = '';
+    let usedWearProtection = false;
+    let wearUseRes = null;
     let starveDamageApplied = 0;
 
     if (actionRes && (actionRes.isSleepingTurn || actionRes.isRestingTurn)) {
@@ -16531,9 +17042,10 @@
 
       if (isRainTurn) {
         if (rainShelterCtx.sheltered) {
-          if (rainShelterCtx.shelterType === 'shelter' || rainShelterCtx.shelterType === 'hut') {
+          if (rainShelterCtx.shelterType === 'shelter' || rainShelterCtx.shelterType === 'hut' || rainShelterCtx.shelterType === 'wear') {
             rainShelteredName = rainShelterCtx.shelterName;
           }
+          if (rainShelterCtx.shelterType === 'wear') usedWearProtection = true;
         } else {
           rainExposed = true;
         }
@@ -16541,24 +17053,52 @@
 
       if (isColdTurn) {
         if (coldShelterCtx.sheltered) {
-          if (coldShelterCtx.shelterType === 'shelter' || coldShelterCtx.shelterType === 'hut' || coldShelterCtx.shelterType === 'hot_spring') {
+          if (coldShelterCtx.shelterType === 'shelter' || coldShelterCtx.shelterType === 'hut' || coldShelterCtx.shelterType === 'hot_spring' || coldShelterCtx.shelterType === 'wear') {
             coldShelteredName = coldShelterCtx.shelterName;
           }
+          if (coldShelterCtx.shelterType === 'wear') usedWearProtection = true;
         } else {
           coldExposed = true;
         }
       }
 
+      if (isHotTurn) {
+        if (heatShelterCtx.sheltered) {
+          if (heatShelterCtx.shelterType === 'shelter' || heatShelterCtx.shelterType === 'hut' || heatShelterCtx.shelterType === 'wear') {
+            heatShelteredName = heatShelterCtx.shelterName;
+          }
+          if (heatShelterCtx.shelterType === 'wear') usedWearProtection = true;
+        } else {
+          heatExposed = true;
+        }
+      }
+
+      if (isWindyTurn) {
+        if (windShelterCtx.sheltered) {
+          if (windShelterCtx.shelterType === 'shelter' || windShelterCtx.shelterType === 'hut' || windShelterCtx.shelterType === 'wear') {
+            windShelteredName = windShelterCtx.shelterName;
+          }
+          if (windShelterCtx.shelterType === 'wear') usedWearProtection = true;
+        } else {
+          windExposed = true;
+        }
+      }
+
       if (actionRes.isSleepingTurn) {
-        const envSleepPenalty = Math.min(2, (rainExposed ? 1 : 0) + (coldExposed ? 1 : 0));
+        const envSleepPenalty = Math.min(2, (rainExposed ? 1 : 0) + (coldExposed ? 1 : 0) + (windExposed ? 1 : 0));
         if (envSleepPenalty > 0) {
           if (effEnergyGain > 0) effEnergyGain = Math.max(1, effEnergyGain - envSleepPenalty);
           if (effFulfillmentGain > 0) effFulfillmentGain = Math.max(1, effFulfillmentGain - envSleepPenalty);
         }
       }
 
+      const sleepHeatThirstDrain = (actionRes.isSleepingTurn && heatExposed) ? 1 : 0;
+      if (usedWearProtection && !isInvalidTurn) {
+        wearUseRes = recordEquippedWearUse();
+      }
+
       lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health + (actionRes.healthGain || 0) + sleepRecoveryBonus));
-      lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst + (actionRes.thirstGain || 0)));
+      lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - sleepHeatThirstDrain + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger + (actionRes.hungerGain || 0)));
       lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy + effEnergyGain));
       lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment + effFulfillmentGain));
@@ -16575,9 +17115,35 @@
 
       const rainEnergyDrain = (isRainTurn && !rainShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
       const coldEnergyDrain = (isColdTurn && !coldShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
+      const windEnergyDrain = (isWindyTurn && !windShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
+      const heatThirstDrain = (isHotTurn && !heatShelterCtx.sheltered && !isInvalidTurn) ? 1 : 0;
       if (rainEnergyDrain > 0) rainExposed = true;
       if (coldEnergyDrain > 0) coldExposed = true;
-      const envEnergyDrain = Math.min(2, rainEnergyDrain + coldEnergyDrain);
+      if (windEnergyDrain > 0) windExposed = true;
+      if (heatThirstDrain > 0) heatExposed = true;
+      if (!isInvalidTurn) {
+        if (isRainTurn && rainShelterCtx.sheltered && rainShelterCtx.shelterType === 'wear') {
+          rainShelteredName = rainShelterCtx.shelterName;
+          usedWearProtection = true;
+        }
+        if (isColdTurn && coldShelterCtx.sheltered && coldShelterCtx.shelterType === 'wear') {
+          coldShelteredName = coldShelterCtx.shelterName;
+          usedWearProtection = true;
+        }
+        if (isHotTurn && heatShelterCtx.sheltered && heatShelterCtx.shelterType === 'wear') {
+          heatShelteredName = heatShelterCtx.shelterName;
+          usedWearProtection = true;
+        }
+        if (isWindyTurn && windShelterCtx.sheltered && windShelterCtx.shelterType === 'wear') {
+          windShelteredName = windShelterCtx.shelterName;
+          usedWearProtection = true;
+        }
+        if (usedWearProtection) {
+          wearUseRes = recordEquippedWearUse();
+        }
+      }
+      const envEnergyDrain = Math.min(2, rainEnergyDrain + coldEnergyDrain + windEnergyDrain);
+      const envThirstDrain = Math.min(1, heatThirstDrain);
 
       // craft（手先・工作）能力の物理接続：craft / build 成功ターンのみ単一参照
       // 実能力50以上で元気の基本消費ぶんのみ1軽減（環境ペナルティは打ち消さずプラス反転もしない）、100以上で充実+1
@@ -16593,7 +17159,7 @@
       }
 
       lifeObj.health      = Math.min(100, Math.max(0, lifeObj.health - baseDrain - walkFatigue - (actionRes.fallDamage || 0) + (actionRes.healthGain || 0)));
-      lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain + (actionRes.thirstGain || 0)));
+      lifeObj.thirst      = Math.min(100, Math.max(0, lifeObj.thirst - baseDrain - envThirstDrain + (actionRes.thirstGain || 0)));
       lifeObj.hunger      = Math.min(100, Math.max(0, lifeObj.hunger - baseDrain + (actionRes.hungerGain || 0)));
       lifeObj.energy      = Math.min(100, Math.max(0, lifeObj.energy - (baseDrain - craftEnergyRelief) - walkFatigue - envEnergyDrain + (actionRes.energyGain || 0)));
       lifeObj.fulfillment = Math.min(100, Math.max(0, lifeObj.fulfillment - baseDrain + (actionRes.fulfillmentGain || 0) + craftFulfillmentBonus));
@@ -16614,6 +17180,11 @@
       actionRes.rainShelteredBy = rainShelteredName;
       actionRes.coldExposed = coldExposed;
       actionRes.coldShelteredBy = coldShelteredName;
+      actionRes.heatExposed = heatExposed;
+      actionRes.heatShelteredBy = heatShelteredName;
+      actionRes.windExposed = windExposed;
+      actionRes.windShelteredBy = windShelteredName;
+      if (wearUseRes && wearUseRes.recorded) actionRes.wearUseResult = wearUseRes;
       if (starveDamageApplied > 0) actionRes.starveDamage = starveDamageApplied;
       if (typeof actionRes.physicalResult === 'string' && actionRes.physicalResult && !isInvalidTurn) {
         const isRestOrSleep = Boolean(actionRes.isSleepingTurn || actionRes.isRestingTurn);
@@ -16624,6 +17195,12 @@
           noteParts.push('雨に濡れた');
         } else if (coldExposed) {
           noteParts.push('夜の冷えがこたえた');
+        }
+        if (heatExposed) {
+          noteParts.push('暑さで喉が渇いた');
+        }
+        if (windExposed) {
+          noteParts.push('強い風がこたえた');
         }
         if (starveDamageApplied > 0) {
           noteParts.push('限界の消耗で体がこたえた');
@@ -16640,6 +17217,15 @@
           } else if (coldShelteredName) {
             noteParts.push(`${coldShelteredName}で冷えをしのいだ`);
           }
+          if (heatShelteredName && heatShelteredName !== rainShelteredName && heatShelteredName !== coldShelteredName) {
+            noteParts.push(`${heatShelteredName}で暑さをしのいだ`);
+          }
+          if (windShelteredName && windShelteredName !== rainShelteredName && windShelteredName !== coldShelteredName && windShelteredName !== heatShelteredName) {
+            noteParts.push(`${windShelteredName}で風をしのいだ`);
+          }
+        }
+        if (wearUseRes && wearUseRes.note) {
+          noteParts.push(wearUseRes.note);
         }
         if (noteParts.length > 0) {
           const note = `（${noteParts.join('・')}）`;
@@ -17474,6 +18060,16 @@
   AE.getRainShelterContext = getRainShelterContext;
   AE.isNightColdTurn = isNightColdTurn;
   AE.getColdShelterContext = getColdShelterContext;
+  AE.getHeatShelterContext = getHeatShelterContext;
+  AE.getWindShelterContext = getWindShelterContext;
+  AE.WEAR_PROTECTION_KEYS = WEAR_PROTECTION_KEYS;
+  AE.WEAR_USES_PER_DURABILITY = WEAR_USES_PER_DURABILITY;
+  AE.getEquipSlotIcon = getEquipSlotIcon;
+  AE.getItemDurabilityPolicy = getItemDurabilityPolicy;
+  AE.getEquippedWearProtection = getEquippedWearProtection;
+  AE.consumeEquippedSlotDurability = consumeEquippedSlotDurability;
+  AE.recordEquippedWearUse = recordEquippedWearUse;
+  AE.resolveCraftWearSpec = resolveCraftWearSpec;
   AE.canContinueSleeping = canContinueSleeping;
   AE.sleepWakeHooks = sleepWakeHooks;
   AE.TOOL_TAGS = TOOL_TAGS;

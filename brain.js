@@ -444,103 +444,6 @@ window.setWeatherKey = setWeatherKey;
 window.cycleWeatherKey = cycleWeatherKey;
 window.rollWeatherForNewDay = rollWeatherForNewDay;
 
-// 環境の基本（5段階統一の器：温度 1〜5・風 1〜5）＆単一窓口 getEnvironmentState(opts)
-// Step 1 稼働範囲：温度は 2（寒い＝既存の夜の冷え）と 3（快適）のみ稼働、1/4/5 は予約枠。風は 1（無風）固定・windDir: null 予約枠。
-const TEMPERATURE_TIER_TABLE = window.TEMPERATURE_TIER_TABLE = Object.freeze({
-  1: Object.freeze({ tier: 1, key: 'freezing',    label: '極寒', active: false }),
-  2: Object.freeze({ tier: 2, key: 'cold',        label: '寒い', active: true }),
-  3: Object.freeze({ tier: 3, key: 'comfortable', label: '快適', active: true }),
-  4: Object.freeze({ tier: 4, key: 'hot',         label: '暑い', active: false }),
-  5: Object.freeze({ tier: 5, key: 'scorching',   label: '猛暑', active: false })
-});
-const WIND_TIER_TABLE = window.WIND_TIER_TABLE = Object.freeze({
-  1: Object.freeze({ tier: 1, key: 'calm',   label: '無風',     active: true }),
-  2: Object.freeze({ tier: 2, key: 'breeze', label: 'そよ風',   active: false }),
-  3: Object.freeze({ tier: 3, key: 'windy',  label: 'やや強風', active: false }),
-  4: Object.freeze({ tier: 4, key: 'strong', label: '強風',     active: false }),
-  5: Object.freeze({ tier: 5, key: 'gale',   label: '暴風',     active: false })
-});
-const ENV_SEASON_LABELS = Object.freeze({
-  spring: '春',
-  summer: '夏',
-  autumn: '秋',
-  winter: '冬'
-});
-
-function normalizeEnvSeasonKey(raw) {
-  const k = (typeof raw === 'string') ? raw.trim().toLowerCase() : '';
-  return Object.prototype.hasOwnProperty.call(ENV_SEASON_LABELS, k) ? k : '';
-}
-
-function resolveTemperatureTier(step = TIME_STEP, seasonKey = null, _weatherKey = null) {
-  const safeStep = (step !== null && step !== undefined && step !== '' && Number.isFinite(Number(step)))
-    ? Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step))))
-    : Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(TIME_STEP) || 0)));
-  const tp = getTimePeriodInfo(safeStep);
-  const phaseIdx = tp ? Number(tp.phaseIdx) : 0;
-  if (phaseIdx >= 4) return 2;
-  if (phaseIdx === 3) {
-    const sk = normalizeEnvSeasonKey(seasonKey) || getCalendarInfo(GAME_DAY, safeStep).seasonKey;
-    if (sk === 'winter') return 2;
-  }
-  return 3;
-}
-
-function resolveWindTier(_step = TIME_STEP, _seasonKey = null, _weatherKey = null) {
-  return 1;
-}
-
-function getEnvironmentState(opts = null) {
-  const o = (opts && typeof opts === 'object') ? opts : null;
-  const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
-  const day = hasNum(o && o.day)
-    ? Math.max(1, Math.floor(Number(o.day)))
-    : Math.max(1, Math.floor(Number(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1) || 1));
-  const step = hasNum(o && o.step)
-    ? Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(o.step))))
-    : Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(typeof TIME_STEP !== 'undefined' ? TIME_STEP : 0) || 0)));
-  const tp = getTimePeriodInfo(step);
-  const cal = getCalendarInfo(day, step);
-  const optSeasonKey = (o && typeof o.seasonKey === 'string') ? normalizeEnvSeasonKey(o.seasonKey) : '';
-  const seasonKey = optSeasonKey || (cal && cal.seasonKey) || 'spring';
-  const seasonLabel = ENV_SEASON_LABELS[seasonKey] || (cal && cal.seasonLabel) || '春';
-  const weatherKey = (o && typeof o.weatherKey === 'string' && o.weatherKey.trim())
-    ? normalizeWeatherKey(o.weatherKey)
-    : getWeatherKey();
-  const wInf = getWeatherInfo(weatherKey);
-  const temperatureTier = resolveTemperatureTier(step, seasonKey, wInf.key);
-  const tempInfo = TEMPERATURE_TIER_TABLE[temperatureTier] || TEMPERATURE_TIER_TABLE[3];
-  const windTier = resolveWindTier(step, seasonKey, wInf.key);
-  const windInfo = WIND_TIER_TABLE[windTier] || WIND_TIER_TABLE[1];
-  return {
-    day,
-    step,
-    hour: tp.hour,
-    clockText: tp.clockText,
-    phaseIdx: tp.phaseIdx,
-    timeShort: tp.short,
-    timeLabel: tp.label,
-    seasonKey,
-    seasonLabel,
-    weatherKey: wInf.key,
-    weatherLabel: wInf.label,
-    isRain: wInf.key === 'rain',
-    temperatureTier: tempInfo.tier,
-    temperatureKey: tempInfo.key,
-    temperatureLabel: tempInfo.label,
-    isCold: tempInfo.tier <= 2,
-    isHot: tempInfo.tier >= 4,
-    windTier: windInfo.tier,
-    windKey: windInfo.key,
-    windLabel: windInfo.label,
-    windDir: null
-  };
-}
-
-window.resolveTemperatureTier = resolveTemperatureTier;
-window.resolveWindTier = resolveWindTier;
-window.getEnvironmentState = getEnvironmentState;
-
 // ============================================================================
 // 島の「北＝-Z」単一窓口（ALL_DIRS と厳密一致：北=-Z / 東=+X / 南=+Z / 西=-X）
 // ============================================================================
@@ -564,6 +467,248 @@ function getIslandCardinalVector(key = 'N') {
 
 window.getIslandNorthVector = getIslandNorthVector;
 window.getIslandCardinalVector = getIslandCardinalVector;
+
+// 環境の基本（5段階統一：温度 1〜5・風 1〜5・風向き8方位）＆単一窓口 getEnvironmentState(opts)
+// Step 8-1：温度 1〜5・風 1〜5 全段階実稼働、WIND_DIR_TABLE は ISLAND_CARDINAL_AXES（北=0°/東=90°/南=180°/西=270°）と厳密一致
+// 符号規約：windDir＝風が吹いてくる方角（風上）、windVec＝雨や木が流される方向（風下＝風上の反転）
+const TEMPERATURE_TIER_TABLE = window.TEMPERATURE_TIER_TABLE = Object.freeze({
+  1: Object.freeze({ tier: 1, key: 'freezing',    label: '極寒', active: true }),
+  2: Object.freeze({ tier: 2, key: 'cold',        label: '寒い', active: true }),
+  3: Object.freeze({ tier: 3, key: 'comfortable', label: '快適', active: true }),
+  4: Object.freeze({ tier: 4, key: 'hot',         label: '暑い', active: true }),
+  5: Object.freeze({ tier: 5, key: 'scorching',   label: '猛暑', active: true })
+});
+const WIND_TIER_TABLE = window.WIND_TIER_TABLE = Object.freeze({
+  1: Object.freeze({ tier: 1, key: 'calm',   label: '無風',     active: true }),
+  2: Object.freeze({ tier: 2, key: 'breeze', label: 'そよ風',   active: true }),
+  3: Object.freeze({ tier: 3, key: 'windy',  label: 'やや強風', active: true }),
+  4: Object.freeze({ tier: 4, key: 'strong', label: '強風',     active: true }),
+  5: Object.freeze({ tier: 5, key: 'gale',   label: '暴風',     active: true })
+});
+const WIND_DIR_KEYS = window.WIND_DIR_KEYS = Object.freeze(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']);
+const WIND_DIAG_UNIT = Math.SQRT1_2;
+const WIND_DIR_TABLE = window.WIND_DIR_TABLE = Object.freeze({
+  N:  Object.freeze({ key: 'N',  name: '北',   deg: 0,   fromDx: 0,              fromDz: -1,             vec: Object.freeze({ dx: 0,              dz: 1 }) }),
+  NE: Object.freeze({ key: 'NE', name: '北東', deg: 45,  fromDx: WIND_DIAG_UNIT, fromDz: -WIND_DIAG_UNIT, vec: Object.freeze({ dx: -WIND_DIAG_UNIT, dz: WIND_DIAG_UNIT }) }),
+  E:  Object.freeze({ key: 'E',  name: '東',   deg: 90,  fromDx: 1,              fromDz: 0,              vec: Object.freeze({ dx: -1,             dz: 0 }) }),
+  SE: Object.freeze({ key: 'SE', name: '南東', deg: 135, fromDx: WIND_DIAG_UNIT, fromDz: WIND_DIAG_UNIT,  vec: Object.freeze({ dx: -WIND_DIAG_UNIT, dz: -WIND_DIAG_UNIT }) }),
+  S:  Object.freeze({ key: 'S',  name: '南',   deg: 180, fromDx: 0,              fromDz: 1,              vec: Object.freeze({ dx: 0,              dz: -1 }) }),
+  SW: Object.freeze({ key: 'SW', name: '南西', deg: 225, fromDx: -WIND_DIAG_UNIT, fromDz: WIND_DIAG_UNIT, vec: Object.freeze({ dx: WIND_DIAG_UNIT,  dz: -WIND_DIAG_UNIT }) }),
+  W:  Object.freeze({ key: 'W',  name: '西',   deg: 270, fromDx: -1,             fromDz: 0,              vec: Object.freeze({ dx: 1,              dz: 0 }) }),
+  NW: Object.freeze({ key: 'NW', name: '北西', deg: 315, fromDx: -WIND_DIAG_UNIT, fromDz: -WIND_DIAG_UNIT, vec: Object.freeze({ dx: WIND_DIAG_UNIT, dz: WIND_DIAG_UNIT }) })
+});
+const WIND_WEATHER_WEIGHTS = Object.freeze({
+  sunny:  Object.freeze({ 1: 0.35, 2: 0.35, 3: 0.20, 4: 0.08, 5: 0.02 }),
+  cloudy: Object.freeze({ 1: 0.25, 2: 0.35, 3: 0.25, 4: 0.12, 5: 0.03 }),
+  rain:   Object.freeze({ 1: 0.05, 2: 0.20, 3: 0.35, 4: 0.30, 5: 0.10 })
+});
+
+let WORLD_WIND_TIER = 1;
+let WORLD_WIND_DIR = null;
+
+function normalizeWindTier(raw) {
+  if (raw === null || raw === undefined || raw === '') return 1;
+  const n = Math.floor(Number(raw));
+  return (Number.isFinite(n) && n >= 1 && n <= 5) ? n : 1;
+}
+
+function normalizeWindDir(raw) {
+  if (typeof raw !== 'string') return null;
+  const k = raw.trim().toUpperCase();
+  return Object.prototype.hasOwnProperty.call(WIND_DIR_TABLE, k) ? k : null;
+}
+
+function getWindState() {
+  WORLD_WIND_TIER = normalizeWindTier(WORLD_WIND_TIER);
+  const info = WIND_TIER_TABLE[WORLD_WIND_TIER] || WIND_TIER_TABLE[1];
+  if (info.tier <= 1) {
+    WORLD_WIND_DIR = null;
+    return {
+      tier: 1,
+      key: info.key,
+      label: info.label,
+      dir: null,
+      deg: null,
+      vec: { dx: 0, dz: 0 }
+    };
+  }
+  const safeDir = normalizeWindDir(WORLD_WIND_DIR) || 'N';
+  WORLD_WIND_DIR = safeDir;
+  const dirInfo = WIND_DIR_TABLE[safeDir];
+  return {
+    tier: info.tier,
+    key: info.key,
+    label: info.label,
+    dir: dirInfo.key,
+    deg: dirInfo.deg,
+    vec: { dx: dirInfo.vec.dx, dz: dirInfo.vec.dz }
+  };
+}
+
+function setWindState(tier, dir = null) {
+  const safeTier = normalizeWindTier(tier);
+  WORLD_WIND_TIER = safeTier;
+  if (safeTier <= 1) {
+    WORLD_WIND_DIR = null;
+  } else {
+    WORLD_WIND_DIR = normalizeWindDir(dir) || 'N';
+  }
+  return getWindState();
+}
+
+function rollWindForNewDay(day = GAME_DAY, weatherKey = null, randFn = Math.random) {
+  const d = Math.max(1, Math.floor(Number(day) || 1));
+  if (d <= 1) return setWindState(1, null);
+  const wKey = (typeof weatherKey === 'string' && weatherKey.trim())
+    ? normalizeWeatherKey(weatherKey)
+    : getWeatherKey();
+  const weights = WIND_WEATHER_WEIGHTS[wKey] || WIND_WEATHER_WEIGHTS.sunny;
+  const pickRand = () => {
+    const rRaw = (typeof randFn === 'function') ? Number(randFn()) : Math.random();
+    return Number.isFinite(rRaw) ? Math.max(0, Math.min(0.999999, rRaw)) : 0;
+  };
+  const rTier = pickRand();
+  let acc = 0;
+  let pickedTier = 1;
+  for (let t = 1; t <= 5; t++) {
+    acc += Number(weights[t]) || 0;
+    if (rTier < acc) {
+      pickedTier = t;
+      break;
+    }
+  }
+  if (pickedTier <= 1) return setWindState(1, null);
+  const rDir = pickRand();
+  const dirIdx = Math.min(WIND_DIR_KEYS.length - 1, Math.floor(rDir * WIND_DIR_KEYS.length));
+  return setWindState(pickedTier, WIND_DIR_KEYS[dirIdx] || 'N');
+}
+
+window.normalizeWindTier = normalizeWindTier;
+window.normalizeWindDir = normalizeWindDir;
+window.getWindState = getWindState;
+window.setWindState = setWindState;
+window.rollWindForNewDay = rollWindForNewDay;
+
+const ENV_SEASON_LABELS = Object.freeze({
+  spring: '春',
+  summer: '夏',
+  autumn: '秋',
+  winter: '冬'
+});
+
+function normalizeEnvSeasonKey(raw) {
+  const k = (typeof raw === 'string') ? raw.trim().toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(ENV_SEASON_LABELS, k) ? k : '';
+}
+
+function resolveTemperatureTier(step = TIME_STEP, seasonKey = null, weatherKey = null, windTierOverride = null) {
+  const safeStep = (step !== null && step !== undefined && step !== '' && Number.isFinite(Number(step)))
+    ? Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step))))
+    : Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(TIME_STEP) || 0)));
+  const tp = getTimePeriodInfo(safeStep);
+  const phaseIdx = tp ? Number(tp.phaseIdx) : 0;
+  const sk = normalizeEnvSeasonKey(seasonKey) || getCalendarInfo(GAME_DAY, safeStep).seasonKey || 'spring';
+  const wk = (typeof weatherKey === 'string' && weatherKey.trim()) ? normalizeWeatherKey(weatherKey) : getWeatherKey();
+  const wt = (windTierOverride !== null && windTierOverride !== undefined && windTierOverride !== '' && Number.isFinite(Number(windTierOverride)))
+    ? normalizeWindTier(windTierOverride)
+    : getWindState().tier;
+
+  if (sk === 'winter') {
+    if (phaseIdx >= 4) return 1; // 冬の深夜＝極寒
+    if (phaseIdx === 1 && wk === 'sunny' && wt <= 2) return 3; // 冬の穏やかな晴れの昼＝快適
+    return 2; // 冬の朝・夕方・夜・くもり/雨/強風の日中＝寒い
+  }
+  if (sk === 'summer') {
+    if (phaseIdx >= 4) return 2; // 深夜は年中冷える
+    if (phaseIdx === 1) {
+      if (wk === 'rain') return 3;
+      if (wk === 'sunny' && wt <= 2) return 5; // 夏の晴れの昼（弱風）＝猛暑
+      return 4; // 夏の昼（くもり・強風）＝暑い
+    }
+    if ((phaseIdx === 0 || phaseIdx === 2) && wk === 'sunny') return 4; // 夏の晴れ朝夕＝暑い
+    return 3;
+  }
+  // 春・秋
+  if (phaseIdx >= 4) return 2;
+  return 3;
+}
+
+function resolveWindTier(_step = TIME_STEP, _seasonKey = null, _weatherKey = null, windTierOverride = null) {
+  if (windTierOverride !== null && windTierOverride !== undefined && windTierOverride !== '' && Number.isFinite(Number(windTierOverride))) {
+    return normalizeWindTier(windTierOverride);
+  }
+  return getWindState().tier;
+}
+
+function getEnvironmentState(opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : null;
+  const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  const day = hasNum(o && o.day)
+    ? Math.max(1, Math.floor(Number(o.day)))
+    : Math.max(1, Math.floor(Number(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1) || 1));
+  const step = hasNum(o && o.step)
+    ? Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(o.step))))
+    : Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(typeof TIME_STEP !== 'undefined' ? TIME_STEP : 0) || 0)));
+  const tp = getTimePeriodInfo(step);
+  const cal = getCalendarInfo(day, step);
+  const optSeasonKey = (o && typeof o.seasonKey === 'string') ? normalizeEnvSeasonKey(o.seasonKey) : '';
+  const seasonKey = optSeasonKey || (cal && cal.seasonKey) || 'spring';
+  const seasonLabel = ENV_SEASON_LABELS[seasonKey] || (cal && cal.seasonLabel) || '春';
+  const weatherKey = (o && typeof o.weatherKey === 'string' && o.weatherKey.trim())
+    ? normalizeWeatherKey(o.weatherKey)
+    : getWeatherKey();
+  const wInf = getWeatherInfo(weatherKey);
+
+  const curWind = getWindState();
+  const hasOptWindTier = hasNum(o && o.windTier);
+  const windTier = resolveWindTier(step, seasonKey, wInf.key, hasOptWindTier ? o.windTier : null);
+  const windInfo = WIND_TIER_TABLE[windTier] || WIND_TIER_TABLE[1];
+  let windDir = null;
+  let windDeg = null;
+  let windVec = { dx: 0, dz: 0 };
+  if (windInfo.tier >= 2) {
+    const optDir = (o && typeof o.windDir === 'string') ? normalizeWindDir(o.windDir) : null;
+    const resolvedDir = optDir || curWind.dir || 'N';
+    const dirInfo = WIND_DIR_TABLE[resolvedDir] || WIND_DIR_TABLE.N;
+    windDir = dirInfo.key;
+    windDeg = dirInfo.deg;
+    windVec = { dx: dirInfo.vec.dx, dz: dirInfo.vec.dz };
+  }
+
+  const temperatureTier = resolveTemperatureTier(step, seasonKey, wInf.key, windInfo.tier);
+  const tempInfo = TEMPERATURE_TIER_TABLE[temperatureTier] || TEMPERATURE_TIER_TABLE[3];
+
+  return {
+    day,
+    step,
+    hour: tp.hour,
+    clockText: tp.clockText,
+    phaseIdx: tp.phaseIdx,
+    timeShort: tp.short,
+    timeLabel: tp.label,
+    seasonKey,
+    seasonLabel,
+    weatherKey: wInf.key,
+    weatherLabel: wInf.label,
+    isRain: wInf.key === 'rain',
+    temperatureTier: tempInfo.tier,
+    temperatureKey: tempInfo.key,
+    temperatureLabel: tempInfo.label,
+    isCold: tempInfo.tier <= 2,
+    isHot: tempInfo.tier >= 4,
+    windTier: windInfo.tier,
+    windKey: windInfo.key,
+    windLabel: windInfo.label,
+    isWindy: windInfo.tier >= 4,
+    windDir,
+    windDeg,
+    windVec
+  };
+}
+
+window.resolveTemperatureTier = resolveTemperatureTier;
+window.resolveWindTier = resolveWindTier;
+window.getEnvironmentState = getEnvironmentState;
 
 // ============================================================================
 // 空・太陽の表現（5段階の器・見た目専用／コンパス・時刻表示とは軸分離）
@@ -1661,6 +1806,7 @@ function applyLoadedWorldData(d) {
   GAME_DAY = Math.max(1, Number(migrated.day) || 1);
   TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(migrated.time) || 0));
   setWeatherKey(migrated.weather);
+  setWindState(migrated.windTier, migrated.windDir);
 
   if (migrated.actionState && window.ActionEngine && typeof window.ActionEngine.importState === 'function') {
     window.ActionEngine.importState(migrated.actionState);
@@ -1763,6 +1909,8 @@ function saveWorldState() {
     day: GAME_DAY,
     time: TIME_STEP,
     weather: getWeatherKey(),
+    windTier: getWindState().tier,
+    windDir: getWindState().dir,
     lastMessage: msgEl ? msgEl.innerText : '',
     actionState
   };
@@ -2248,6 +2396,16 @@ const CRAFT_SHAPE_ICON_MAP = {
   food: '🍱'
 };
 
+function resolveEquipSlotIcon(slotKey) {
+  const k = (typeof slotKey === 'string') ? slotKey.trim().toLowerCase() : '';
+  const slots = (window.ActionEngine && window.ActionEngine.EQUIPMENT_SLOTS) ? window.ActionEngine.EQUIPMENT_SLOTS : null;
+  if (slots && slots[k] && slots[k].icon) return slots[k].icon;
+  if (k === 'mobility') return '👟';
+  if (k === 'wear') return '🧥';
+  if (k === 'tool') return '🛠️';
+  return '';
+}
+
 function resolveBagSlotDisplayInfo(entry) {
   if (!entry || !entry.id) return null;
   if (entry.isCrafted) {
@@ -2256,9 +2414,10 @@ function resolveBagSlotDisplayInfo(entry) {
     const rawColor = (entry.design && entry.design.color) ? String(entry.design.color) : '';
     const accentColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#8b5a2b';
     const eqSlot = (typeof entry.equipSlot === 'string') ? entry.equipSlot.trim().toLowerCase() : '';
+    const eqIcon = eqSlot ? resolveEquipSlotIcon(eqSlot) : '';
     const icon = craftKind === 'food'
       ? '🍱'
-      : (eqSlot === 'mobility' ? '👟' : (CRAFT_SHAPE_ICON_MAP[shape] || '🛠️'));
+      : (eqIcon || CRAFT_SHAPE_ICON_MAP[shape] || '🛠️');
     return {
       icon,
       label: String(entry.name || (craftKind === 'food' ? '手作り料理' : '手作り道具')),
@@ -2266,9 +2425,10 @@ function resolveBagSlotDisplayInfo(entry) {
     };
   }
   const rawEq = (typeof entry.equipSlot === 'string') ? entry.equipSlot.trim().toLowerCase() : '';
-  if (rawEq === 'mobility') {
+  const eqIcon = rawEq ? resolveEquipSlotIcon(rawEq) : '';
+  if (eqIcon) {
     return {
-      icon: '👟',
+      icon: eqIcon,
       label: String(entry.name || entry.id)
     };
   }
@@ -2316,6 +2476,18 @@ function cloneBagSlotForUI(entry) {
       if (Number.isInteger(mt) && mt >= 1 && mt <= 5) {
         out.moveTier = mt;
       }
+    }
+    if (entry.wearTier !== undefined && entry.wearTier !== null && entry.wearTier !== '') {
+      const wt = Number(entry.wearTier);
+      if (Number.isInteger(wt) && wt >= 1 && wt <= 5) {
+        out.wearTier = wt;
+      }
+    }
+    if (Array.isArray(entry.wearProtections)) {
+      out.wearProtections = entry.wearProtections.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().toLowerCase());
+    }
+    if (Number.isFinite(Number(entry.wearUseCount))) {
+      out.wearUseCount = Math.max(0, Math.floor(Number(entry.wearUseCount)));
     }
   }
   if ((entry.isCrafted && out.craftKind !== 'food') || hasEqSlot) {

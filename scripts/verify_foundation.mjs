@@ -1681,6 +1681,344 @@ test('コンパスリング・時刻併記の独立トグル保存/読込/不正
 });
 
 // ----------------------------------------------------------------------------
+// 12. Step 8-1（四季・温度1〜5・風1〜5＆windDir・wear装備汎用化・耐久ポリシー）
+// ----------------------------------------------------------------------------
+console.log('\n[12] Step 8-1: 温度1〜5・風1〜5＆windDir・wear装備汎用化・耐久ポリシー');
+
+test('TEMPERATURE/WIND 全5段階稼働・WIND_DIR_TABLE 8方位角度＆風下反転・1日目無風・旧セーブフォールバック', () => {
+  resetSandboxWorld(ctx);
+  for (let t = 1; t <= 5; t++) {
+    assert.equal(ctx.TEMPERATURE_TIER_TABLE[t].active, true, `温度 Tier ${t} が active`);
+    assert.equal(ctx.WIND_TIER_TABLE[t].active, true, `風 Tier ${t} が active`);
+  }
+
+  // 温度 1〜5 全段階到達確認
+  assert.equal(ctx.getEnvironmentState({ day: 1, step: 19, seasonKey: 'winter', weatherKey: 'sunny', windTier: 1 }).temperatureTier, 1, '冬深夜＝極寒(1)');
+  assert.equal(ctx.getEnvironmentState({ day: 1, step: 15, seasonKey: 'winter', weatherKey: 'sunny', windTier: 1 }).temperatureTier, 2, '冬夜＝寒い(2)');
+  assert.equal(ctx.getEnvironmentState({ day: 1, step: 6, seasonKey: 'spring', weatherKey: 'sunny', windTier: 1 }).temperatureTier, 3, '春昼＝快適(3)');
+  assert.equal(ctx.getEnvironmentState({ day: 1, step: 6, seasonKey: 'summer', weatherKey: 'cloudy', windTier: 2 }).temperatureTier, 4, '夏昼くもり＝暑い(4)');
+  assert.equal(ctx.getEnvironmentState({ day: 1, step: 6, seasonKey: 'summer', weatherKey: 'sunny', windTier: 1 }).temperatureTier, 5, '夏昼晴れ無風＝猛暑(5)');
+
+  // WIND_DIR_TABLE の8方位角度＆風下ベクトル反転一致（北=0°→風下+Z、東=90°→風下-X、南=180°→風下-Z、西=270°→風下+X）
+  const expectedDirs = [
+    ['N',  0,   0,  1],
+    ['NE', 45,  -Math.SQRT1_2, Math.SQRT1_2],
+    ['E',  90,  -1, 0],
+    ['SE', 135, -Math.SQRT1_2, -Math.SQRT1_2],
+    ['S',  180, 0,  -1],
+    ['SW', 225, Math.SQRT1_2, -Math.SQRT1_2],
+    ['W',  270, 1,  0],
+    ['NW', 315, Math.SQRT1_2, Math.SQRT1_2]
+  ];
+  for (const [k, deg, dx, dz] of expectedDirs) {
+    const entry = ctx.WIND_DIR_TABLE[k];
+    assert.ok(entry, `WIND_DIR_TABLE.${k} が存在する`);
+    assert.equal(entry.deg, deg, `${k} の角度が ${deg}°`);
+    assert.ok(Math.abs(entry.vec.dx - dx) < 1e-6, `${k} 風下 dx 一致`);
+    assert.ok(Math.abs(entry.vec.dz - dz) < 1e-6, `${k} 風下 dz 一致`);
+    const env = ctx.getEnvironmentState({ day: 2, step: 6, seasonKey: 'spring', weatherKey: 'sunny', windTier: 3, windDir: k });
+    assert.equal(env.windDir, k);
+    assert.equal(env.windDeg, deg);
+    assert.ok(Math.abs(env.windVec.dx - dx) < 1e-6);
+    assert.ok(Math.abs(env.windVec.dz - dz) < 1e-6);
+  }
+
+  // 無風時は null & ゼロベクトル
+  const calmEnv = ctx.getEnvironmentState({ day: 1, step: 6, seasonKey: 'spring', weatherKey: 'sunny', windTier: 1, windDir: 'E' });
+  assert.equal(calmEnv.windTier, 1);
+  assert.equal(calmEnv.windDir, null);
+  assert.equal(calmEnv.windDeg, null);
+  assert.equal(calmEnv.windVec.dx, 0);
+  assert.equal(calmEnv.windVec.dz, 0);
+
+  // 1日目は必ず無風、2日目以降は抽選で風が出る
+  const day1 = ctx.rollWindForNewDay(1, 'rain', () => 0.95);
+  assert.equal(day1.tier, 1);
+  assert.equal(day1.dir, null);
+  let seqIdx = 0;
+  const seq = [0.85, 0.26]; // rain: tier=4 (強風), dir=E (index 2)
+  const day2 = ctx.rollWindForNewDay(2, 'rain', () => seq[seqIdx++]);
+  assert.equal(day2.tier, 4);
+  assert.equal(day2.dir, 'E');
+  assert.equal(day2.deg, 90);
+  assert.equal(day2.vec.dx, -1);
+  assert.equal(day2.vec.dz, 0);
+
+  // WORLD_SAVE_KEY 永続化と旧セーブ欠損時フォールバック
+  const worldSaveKey = vm.runInContext('WORLD_SAVE_KEY', ctx);
+  ctx.setWindState(4, 'SW');
+  ctx.saveWorldState();
+  const saved = JSON.parse(ctx.safeStorage.getItem(worldSaveKey));
+  assert.equal(saved.windTier, 4);
+  assert.equal(saved.windDir, 'SW');
+
+  // 旧セーブ（windTier / windDir 欠損）読込時は無風へフォールバック
+  delete saved.windTier;
+  delete saved.windDir;
+  ctx.safeStorage.setItem(worldSaveKey, JSON.stringify(saved));
+  ctx.loadLocalWorldState();
+  const afterLegacy = ctx.getWindState();
+  assert.equal(afterLegacy.tier, 1);
+  assert.equal(afterLegacy.dir, null);
+});
+
+test('寒・暑・風・雨の複合ペナルティ上限（元気最大-2・暑さ水分-1・睡眠最低+1・体力直接ダメージなし）と24T境界整合', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  // 1) 雨＋極寒＋暴風（3重）でも通常行動の元気環境ペナルティは最大-2、体力直接ダメージなし
+  const life1 = { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 100, isZone: false };
+  const res1 = {
+    ok: true,
+    physicalResult: '周囲を見渡した',
+    turnWeather: 'rain',
+    turnTimeStep: 19,
+    turnSeasonKey: 'winter',
+    turnWindTier: 5,
+    turnWindDir: 'N'
+  };
+  AE.updateSixGaugesAndExp(life1, res1);
+  assert.equal(life1.health, 99, '基本消費-1のみで体力直接ダメージなし');
+  assert.equal(life1.energy, 97, '基本消費-1 + 環境上限-2 = 97');
+  assert.equal(res1.rainExposed, true);
+  assert.equal(res1.coldExposed, true);
+  assert.equal(res1.windExposed, true);
+
+  // 2) 猛暑（夏昼晴れ無風）で暑さによる水分-1（基本-1 + 暑さ-1 = 98）、体力直接ダメージなし
+  const life2 = { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 100, isZone: false };
+  const res2 = {
+    ok: true,
+    physicalResult: '周囲を見渡した',
+    turnWeather: 'sunny',
+    turnTimeStep: 6,
+    turnSeasonKey: 'summer',
+    turnWindTier: 1,
+    turnWindDir: null
+  };
+  AE.updateSixGaugesAndExp(life2, res2);
+  assert.equal(life2.health, 99, '暑さで体力直接ダメージなし');
+  assert.equal(life2.thirst, 98, '基本消費-1 + 暑さ水分-1 = 98');
+  assert.equal(res2.heatExposed, true);
+
+  // 3) 睡眠ターン：雨＋極寒＋暴風の3重でも元気・充実の回復は最低+1保証
+  const life3 = { health: 50, thirst: 80, hunger: 80, energy: 50, fulfillment: 50, isZone: false };
+  const res3 = {
+    ok: true,
+    isSleepingTurn: true,
+    healthGain: 5,
+    energyGain: 2,
+    fulfillmentGain: 2,
+    physicalResult: '眠って休んだ',
+    turnWeather: 'rain',
+    turnTimeStep: 19,
+    turnSeasonKey: 'winter',
+    turnWindTier: 5,
+    turnWindDir: 'E'
+  };
+  AE.updateSixGaugesAndExp(life3, res3);
+  assert.equal(life3.energy, 51, '睡眠元気回復は最低+1保証');
+  assert.equal(life3.fulfillment, 51, '睡眠充実回復は最低+1保証');
+
+  // 4) 24T目境界スナップショット：現在値が無風でも actionRes.turnWindTier=4 が優先されること
+  ctx.setWindState(1, null);
+  const life4 = { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 100, isZone: false };
+  const res4 = {
+    ok: true,
+    physicalResult: '歩いた',
+    turnWeather: 'sunny',
+    turnTimeStep: 6,
+    turnSeasonKey: 'spring',
+    turnWindTier: 4,
+    turnWindDir: 'W'
+  };
+  AE.updateSixGaugesAndExp(life4, res4);
+  assert.equal(res4.windExposed, true, 'ターン開始時の強風スナップショットが適用される');
+  assert.equal(life4.energy, 98, '基本消費-1 + 強風-1 = 98');
+});
+
+test('wear装備の craft→place→pickup→equip→防御＆5回ごと耐久-1→repair→装着中分解ガード→unequip→deconstruct→export/import 全経路', () => {
+  resetSandboxWorld(ctx);
+  const lex = getLex(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+
+  assert.equal(AE.EQUIPMENT_SLOTS.wear.active, true);
+  assert.equal(AE.EQUIPMENT_SLOTS.wear.icon, '🧥');
+  assert.equal(AE.EQUIPMENT_SLOTS.tool.active, false);
+
+  // 素材（大きな葉×2 + 繊維×1）で防寒・雨よけマントをクラフト
+  AE.addBagItem('large_leaf', 2);
+  AE.addBagItem('fiber', 2);
+  const craftRes = AE.executeAction({
+    action: 'craft',
+    dir: 'なし',
+    n: 1,
+    target: 'なし',
+    craft: {
+      name: '葉っぱマント',
+      intent: '雨よけと防寒と防風のためのマント',
+      materials: ['large_leaf', 'large_leaf', 'fiber'],
+      shape: 'tool',
+      color: '#22c55e'
+    },
+    lifeObj: lex.life
+  });
+  assert.equal(craftRes.ok, true);
+  assert.equal(craftRes.craftedEquipSlot, 'wear');
+  assert.equal(craftRes.craftedWearTier, 3);
+  assert.ok(craftRes.craftedWearProtections.includes('rain'));
+  assert.ok(craftRes.craftedWearProtections.includes('cold'));
+  assert.ok(craftRes.craftedWearProtections.includes('wind'));
+
+  // place → VW export/import → pickup でも全メタ保持
+  const placeRes = AE.executeAction({ action: 'place', dir: '前', n: 1, target: '葉っぱマント', lifeObj: lex.life });
+  assert.equal(placeRes.ok, true);
+  const groundWear = VW.items.find(it => it && it.id === craftRes.craftedItemId);
+  assert.ok(groundWear && groundWear.equipSlot === 'wear' && groundWear.wearTier === 3);
+
+  const vwSaved = VW.exportState();
+  VW.importState(vwSaved);
+  const pickRes = AE.executeAction({ action: 'pickup', dir: '前', n: 1, target: '葉っぱマント', lifeObj: lex.life });
+  assert.equal(pickRes.ok, true);
+  const pickedSlot = AE.state.bag.find(s => s && s.id === craftRes.craftedItemId);
+  assert.ok(pickedSlot && pickedSlot.equipSlot === 'wear' && pickedSlot.wearTier === 3);
+  assert.ok(Array.isArray(pickedSlot.wearProtections) && pickedSlot.wearProtections.includes('cold'));
+
+  // equip
+  const eqRes = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: '葉っぱマント', lifeObj: lex.life });
+  assert.equal(eqRes.ok, true);
+  assert.ok(AE.state.equipment.wear && AE.state.equipment.wear.id === craftRes.craftedItemId);
+
+  // 環境防御（雨＋極寒＋暴風を防御）＆ 5回防ぐごとに耐久-1
+  for (let i = 1; i <= 4; i++) {
+    const l = { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 100, isZone: false };
+    const r = {
+      ok: true,
+      physicalResult: '様子を見た',
+      turnWeather: 'rain',
+      turnTimeStep: 19,
+      turnSeasonKey: 'winter',
+      turnWindTier: 5,
+      turnWindDir: 'N'
+    };
+    AE.updateSixGaugesAndExp(l, r);
+    assert.equal(r.rainExposed, false, `${i}回目: wearで雨を防御`);
+    assert.equal(r.coldExposed, false, `${i}回目: wearで寒さを防御`);
+    assert.equal(r.windExposed, false, `${i}回目: wearで風を防御`);
+    assert.equal(l.energy, 99, `${i}回目: 基本消費-1のみ`);
+    assert.equal(AE.state.equipment.wear.durability, 5, `${i}回目はまだ耐久5のまま`);
+    assert.equal(AE.state.equipment.wear.wearUseCount, i, `${i}回目の使用回数記録`);
+  }
+  // 5回目で耐久 5 → 4、wearUseCount → 0
+  const l5 = { health: 100, thirst: 100, hunger: 100, energy: 100, fulfillment: 100, isZone: false };
+  const r5 = {
+    ok: true,
+    physicalResult: '様子を見た',
+    turnWeather: 'rain',
+    turnTimeStep: 19,
+    turnSeasonKey: 'winter',
+    turnWindTier: 5,
+    turnWindDir: 'N'
+  };
+  AE.updateSixGaugesAndExp(l5, r5);
+  assert.equal(AE.state.equipment.wear.durability, 4, '5回防ぐと耐久が4へ減少');
+  assert.equal(AE.state.equipment.wear.wearUseCount, 0, '減少後に端数カウント0へリセット');
+
+  // export / import で装着中 wear の全メタ保持
+  const aeSnap = AE.exportState();
+  AE.importState(aeSnap);
+  assert.equal(AE.state.equipment.wear.durability, 4);
+  assert.equal(AE.state.equipment.wear.wearTier, 3);
+  assert.ok(AE.state.equipment.wear.wearProtections.includes('rain'));
+
+  // 装着中のまま修繕可能＆耐久5・wearUseCount=0へ復帰
+  const repRes = AE.executeAction({
+    action: 'craft',
+    dir: 'なし',
+    n: 1,
+    target: 'なし',
+    craft: { materials: ['葉っぱマント', 'fiber'] },
+    lifeObj: lex.life
+  });
+  assert.equal(repRes.ok, true);
+  assert.equal(repRes.craftActionKind, 'repair');
+  assert.equal(AE.state.equipment.wear.durability, 5);
+  assert.equal(AE.state.equipment.wear.wearUseCount, 0);
+
+  // 装着中は分解ガード
+  const blockDecon = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: '葉っぱマントを分解', lifeObj: lex.life });
+  assert.equal(blockDecon.ok, false);
+  assert.ok(AE.state.equipment.wear && AE.state.equipment.wear.id === craftRes.craftedItemId);
+
+  // 外してから分解（半分リサイクル）
+  const unEq = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: '葉っぱマント', lifeObj: lex.life });
+  assert.equal(unEq.ok, true);
+  assert.equal(AE.state.equipment.wear, null);
+  const deconOk = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: '葉っぱマントを分解', lifeObj: lex.life });
+  assert.equal(deconOk.ok, true);
+  assert.ok(deconOk.recycleYield && deconOk.recycleYield.yieldCount >= 1);
+});
+
+test('getItemDurabilityPolicy(): 固定[I17]釣り竿は非消耗・クラフト道具は耐久5で消耗', () => {
+  resetSandboxWorld(ctx);
+  const lex = getLex(ctx);
+  const AE = ctx.ActionEngine;
+
+  const fixedRodPolicy = AE.getItemDurabilityPolicy('fishing_rod');
+  assert.equal(fixedRodPolicy.hasDurability, false);
+  assert.equal(fixedRodPolicy.infinite, true);
+  assert.equal(fixedRodPolicy.source, 'fixed_item_const');
+
+  AE.addBagItem('fishing_rod', 1);
+  const fixedWearRes = AE.consumeCraftedToolDurability('fishing_rod', { forceEnable: true });
+  assert.equal(fixedWearRes.consumed, false, '固定釣り竿は耐久消費しない');
+
+  AE.addBagItem('branch', 1);
+  AE.addBagItem('fiber', 1);
+  const rodCraft = AE.executeAction({
+    action: 'craft',
+    dir: 'なし',
+    n: 1,
+    target: 'なし',
+    craft: { name: '手作り竿', intent: '魚を釣る', materials: ['branch', 'fiber'], shape: 'rod' },
+    lifeObj: lex.life
+  });
+  assert.equal(rodCraft.ok, true);
+  const craftedPolicy = AE.getItemDurabilityPolicy(rodCraft.craftedItemId);
+  assert.equal(craftedPolicy.hasDurability, true);
+  assert.equal(craftedPolicy.maxDurability, 5);
+
+  const craftedWearRes = AE.consumeCraftedToolDurability(rodCraft.craftedItemId, { forceEnable: true });
+  assert.equal(craftedWearRes.consumed, true);
+  assert.equal(craftedWearRes.durability, 4);
+});
+
+test('ai_input.js ネタバレゼロ検証（Step 8-1 温度・風の体感描写に内部値・方位・英語キー非露出）', () => {
+  resetSandboxWorld(ctx);
+  // 冬の深夜＋強風（北東風）
+  vm.runInContext('GAME_DAY = 46; TIME_STEP = 19;', ctx);
+  ctx.setWeatherKey('rain');
+  ctx.setWindState(4, 'NE');
+  const payloadColdWind = ctx.AI_SYS.input.buildPayload({ isMoving: false, capturePreview: false, useLogicalPos: true });
+  const promptColdWind = `${payloadColdWind.systemText || ''}\n${payloadColdWind.promptText || ''}`;
+  assert.ok(promptColdWind.includes('体感:とても寒い'), '極寒時の自然な体感語が含まれる');
+  assert.ok(promptColdWind.includes('風:強い風'), '強風時の自然な風の表現が含まれる');
+  for (const forbidden of ['temperatureTier', 'windTier', 'windDir', 'windDeg', 'wearProtections', 'Tier 1', 'Tier 4', '北東', 'NE', '45°', '防寒', '雨よけ']) {
+    assert.equal(promptColdWind.includes(forbidden), false, `禁止語 "${forbidden}" がプロンプトに含まれないこと`);
+  }
+
+  // 快適＆無風時は余計な体感語を出さない
+  resetSandboxWorld(ctx);
+  vm.runInContext('GAME_DAY = 1; TIME_STEP = 6;', ctx);
+  ctx.setWeatherKey('sunny');
+  ctx.setWindState(1, null);
+  const payloadCalm = ctx.AI_SYS.input.buildPayload({ isMoving: false, capturePreview: false, useLogicalPos: true });
+  const promptCalm = `${payloadCalm.systemText || ''}\n${payloadCalm.promptText || ''}`;
+  assert.equal(promptCalm.includes('体感:'), false, '快適時は体感語を出さない');
+  assert.equal(promptCalm.includes('風:'), false, '無風時は風表記を出さない');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

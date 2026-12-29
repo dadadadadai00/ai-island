@@ -272,7 +272,7 @@
   - `world.js` の `updateEnvironmentAndUI()` と `animate()` は、`brain.js` の単一窓口 `getSkyVisualState(opts)`（内部で `getEnvironmentState(opts)` を単一参照）の返り値のみを参照して、空色・朝夕グラデ・星透明度・主要星座ライン・`WORLD_LIGHTING`（既存3灯のみ・新規ライト追加なし）・太陽/月の表示・3Dコンパスリング表示・上部 `#ui-time` 時刻併記を即時更新する。
   - **軸①：空・太陽の表現（`SKY_VISUAL_TIER_TABLE` 1〜5・見た目専用）**：Tier 1＝顔つき太陽（朝〜夕）＋お月さま（夜〜深夜）の親しみやすいアニメ空／Tier 2＝シンプル太陽・月の24時間軌道（`ISLAND_CARDINAL_AXES` 準拠：6:00東昇り→12:00南中→18:00西沈み・夜間月表示＋曇り/雨減衰）／Tier 3＝朝焼け（5〜7時）・夕焼け（17〜19時）の軽量グラデ空ドーム（頂点カラー使い回し）＋柔らかな太陽グロー／Tier 4＝季節4つによる太陽・月軌道高度差（夏＞春秋＞冬）＋夜間の主要星座ライン（北極星＝北 `-Z`・北斗七星・カシオペヤ座・オリオン座）／Tier 5＝現実時刻・実センサー将来枠（権限要求なし・ゲーム時計/物理非改変で Tier 4 相当へ安全フォールバック・`isRealtimeFallback: true`）。
   - **軸②：方位コンパス・時刻併記の独立トグル**：見た目 Tier 1〜5 と完全分離し、海の外周（`seaMesh` 半径5.1の外側）の軽量3Dコンパスリング（`compassRingGroup`・`ISLAND_CARDINAL_AXES` 厳密一致）と上部 `#ui-time` 時刻併記（`☀️晴｜朝 6:00 (1/24)` 形式）を任意の Tier と自由に組み合わせ可能。
-  - 太陽・月グループ（`celestialGroup`）、朝夕グラデ空ドーム（`gradientSkyMesh`）、主要星座ライン（`constellationGroup`）、3Dコンパスリング（`compassRingGroup`）、各種 `CanvasTexture`（顔つき太陽/月128px・光輪64px・コンパス文字64px）、雨粒演出（`THREE.LineSegments` 140本）はいずれも **起動時に1回だけ生成して使い回し**、既存の10グループ解放（`clearGroupWithDispose`）の対象外として保護する（地下カメラ・室内では `visible = false`）。
+  - 太陽・月グループ（`celestialGroup`）、朝夕グラデ空ドーム（`gradientSkyMesh`）、主要星座ライン（`constellationGroup`）、3Dコンパスリング（`compassRingGroup`）、各種 `CanvasTexture`（顔つき太陽/月128px・光輪64px・コンパス文字64px）、雨粒演出（`THREE.LineSegments` 140本）はいずれも **起動時に1回だけ生成して使い回し**、既存の10グループ解放（`clearGroupWithDispose`）の対象外として保護する（地下カメラ・室内では `visible = false`）。**Step 8-1** では新規メッシュ・新規ライトを増やさず、既存の `rainGeo` へ風下ベクトル（`windVec`）による斜め落下、および `natureObjectsGroup` 内の既存の木・野花へ風段階に応じた軽量ゆらぎアニメーション（`updateWindSwayVisual`）を連動している。
 - **AI図面・発明図鑑ウィンドウ＆他セーブ持ち越し（Step C-2・PR #39・#44 更新）**：
   - 中央下の「＋」扇メニュー（`#fan-menu-wrapper`）を **`🎒 持ち物`・`📘 図鑑`・`🌟 願い` の3つ並びアーチ配置** とし、図鑑モーダル `#modal-dex`（4タブ：すべて／建築図面／道具／回復・累計素材集約表示・軽量SVGミニ図示・漢字表記統一・`data-allow-inner-scroll="1"` による共通ピンチズーム＆縦スクロール連動）および表ゲージ配分モーダル `#modal-wish` を提供。
   - **独立保存基盤**：島ローカルセーブとは別の専用キー **`ai_island_invention_dex_v1`**（`brain.js` の `safeStorage` 経由・最大100件・破損JSON復旧・`textContent` HTML無害化・`#rrggbb` 色検証）で保存し、**島の初期化・セーブ読込・タイムマシン・1手戻りを実行しても図鑑データは消えない**（削除は図鑑内の確認付き「🗑️ 図鑑を空にする」ボタンのみ・0件時無効化）。
@@ -315,9 +315,13 @@
 - **島の北単一窓口＆空・太陽の表現 5段階＋独立コンパス・時刻トグル（Step 7 完了・PR #69〜#70）**：
   - `brain.js` に島の公式方位単一窓口 `ISLAND_CARDINAL_AXES` / `getIslandNorthVector()`（既存 `ALL_DIRS` と厳密一致：北=`-Z`・東=`+X`・南=`+Z`・西=`-X`）、見た目専用の5段階テーブル `SKY_VISUAL_TIER_TABLE`（Tier 1〜4 実稼働・Tier 5 は権限要求/ゲーム時計改変なしで Tier 4 相当へ安全フォールバック）、独立保存キー3種（`ai_sky_visual_tier_v1`〔既定 `1`〕・`ai_compass_ring_enabled_v1`〔既定 `false`〕・`ai_clock_display_enabled_v1`〔既定 `false`〕、いずれも `WORLD_SAVE_KEY` とタイムマシン非干渉・不正値フォールバック付き）、単一窓口 `getSkyVisualState(opts)` を整備。
   - 設定モーダル「🤖 キャラ・体格」タブ（`#setting-sky-visual-tier`・`#setting-compass-ring-toggle`・`#setting-clock-display-toggle`）から再読み込みなしで即切替でき、空の表現 Tier 1〜5 とコンパスリング／時刻併記を自由に独立組み合わせ可能。
+- **四季・温度（1〜5）・風（1〜5＆`windDir` 8方位）・`wear` 装備スロット汎用化・耐久ポリシー整理（Step 8-1 完了・PR #71）**：
+  - `brain.js` の `TEMPERATURE_TIER_TABLE`（1〜5：極寒〜猛暑）・`WIND_TIER_TABLE`（1〜5：無風〜暴風）を全段階実稼働し、`ISLAND_CARDINAL_AXES` と厳密一致する8方位テーブル `WIND_DIR_TABLE`（`windDir`＝風上・北=0°/東=90°/南=180°/西=270°、`windVec`＝風下反転、無風時 `null`）と単一窓口（`getWindState`/`setWindState`/`rollWindForNewDay`）を整備。1日目は無風スタート、2日目以降は日跨ぎ抽選・天気補正し、`WORLD_SAVE_KEY`・タイムマシン・1手戻り・`ai_core.js` 24T目境界スナップショット（`turnWindTier`/`turnWindDir`）へ永続化（旧セーブ欠損時は無風へ安全フォールバック）。
+  - `action_engine.js` で寒/極寒＝元気 `-1`・暑/猛暑＝水分 `-1`・強風/暴風＝元気 `-1`（合算しても元気最大 `-2`・睡眠最低 `+1` 保証・体力直接ダメージなし）を統合。`EQUIPMENT_SLOTS.wear.active = true`（`🧥`）と汎用消耗窓口 `consumeEquippedSlotDurability(slotKey, opts)`・`recordEquippedWearUse`（環境防御5回ごとに耐久 `-1`）・`resolveCraftWearSpec`・`getEquippedWearProtection`・`getHeatShelterContext`・`getWindShelterContext` を整備し、`craft → place → pickup → equip/unequip → repair → deconstruct → export/import` 全経路でメタ保持。
+  - `ai_input.js`（`getTimeAndPostureLine`）は快適・無風以外のときのみ自然な日本語体感語を添え、Tier番号・東西南北・角度・英語キー・対策ヒントを一切露出しない（ネタバレゼロ・3色監査 🔴0・🟡0 維持）。
 
 #### 🧪 テスト用仮設定・一時ロック中の機能
-- **釣り竿の耐久**：`FISHING_ROD_DURABILITY: 0`（テスト中は壊れず無限使用可）。
+- **固定アイテム耐久とクラフト耐久の線引き（`getItemDurabilityPolicy`）**：`FISHING_ROD_DURABILITY: 0` を含む固定アイテム（既製品）は壊れず無限使用可、クラフト道具・装備は耐久 `5` で消耗＆修繕可能として単一窓口で明文化。
 - **自動思考ループ**：`AUTO_PLAY_LOCKED = true`（一時停止中）。
 - **他の住人表示**：常にOFF固定（`isResidentsVisible() === false`）。
 - **画像（Vision）送信**：現在はテキスト送信のみ（5方向パノラマ撮影はプレビュー土台として稼働）。
@@ -407,7 +411,7 @@
 | **Step 6（済・Phase 1 完了）** | Phase 1 土台 | 温存中の旧機能の仕分け（`LEGACY_FACILITIES_ENABLED = false` 温存確定、`EXP_AND_SCORE_ENABLED = false` 温存確定＆単一窓口 `AE.isExpAndScoreEnabled()`、体格5段階テーブル `BODY_HEIGHT_TIER_TABLE`/`BODY_WIDTH_TIER_TABLE`〔`SIZE_SPECS`/`BODY_SPECS` と単一情報源共有〕＆単一窓口 `getBodyPhysiqueState()`・Phase 1 Tier 1×1 固定確定・セーブ形式非変更） |
 | **Phase 1.5（済・PR #66〜#68）** | 強化土台完了 | 優先度1：常設回帰テスト基盤 `scripts/verify_foundation.mjs`（構文・Step 1〜6・旧セーブ・ネタバレゼロ・3色監査90パターン🔴0/🟡0）／優先度2：`saveVersion: 1`・`migrateWorldSaveData`・二重保存解消・破損復旧・`QuotaExceededError` 安全弁／優先度3：共通同期出口 `syncWorldAfterMutation`・AI未使用ターン確定入口 `executeTurnDecision`・外部 `abortActiveRequest`＆世代ガード（全33件 PASS） |
 | **Step 7（済・PR #69〜#70）** | Phase 2 拡張 | 空・太陽の見た目進化と方位（Step 7-1 完了：島の北単一窓口 `ISLAND_CARDINAL_AXES`/`getIslandNorthVector`〔北=`-Z`〕・見た目専用5段階の器 `SKY_VISUAL_TIER_TABLE`・独立キー `ai_sky_visual_tier_v1`・`getSkyVisualState(opts)`・Tier 1 顔つき太陽/月＆Tier 2 24時間軌道軽量3D描画／Step 7-2 完了：Tier 3 朝夕グラデ空＆太陽グロー・Tier 4 季節太陽高度差＆主要星座ライン〔北極星=`-Z`〕・Tier 5 将来枠→Tier 4安全フォールバック・独立トグル2種 `ai_compass_ring_enabled_v1`〔海の外周3Dコンパスリング〕＆`ai_clock_display_enabled_v1`〔上部時刻併記〕） |
-| **Step 8** | Phase 2 拡張 | 四季・温度・風・植物の中身追加（Step 1・2 の残り段階を順次肉付け） |
+| **Step 8（進行中：8-1済・PR #71）** | Phase 2 拡張 | 四季・温度・風・植物の中身追加（Step 8-1 完了：温度 1〜5・風 1〜5＆`windDir` 8方位契約・`wear` 装備汎用化・耐久ポリシー整理・軽量3D風表現・ネタバレゼロ体感描写／Step 8-2 次回：植物育成 1〜5 と既存果樹の一本化） |
 | **Step 9** | Phase 2 拡張 | 災害・風化イベント（規模 1〜5：地震・津波・噴火・風化） |
 | **Step 10（後ろ送り予約）** | Phase 3 仕上げ | 人間だけ操作モード → タイトル画面組み込み（UI・BGM・入口統合）、**日記帳への図鑑ページ統合**、**`🔍` 虫めがね詳細ウィンドウ（大きなプレビュー＋小学生向け短文＋単一窓口数値自動反映）** |
 
