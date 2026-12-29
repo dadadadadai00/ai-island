@@ -2019,6 +2019,179 @@ test('ai_input.js ネタバレゼロ検証（Step 8-1 温度・風の体感描�
 });
 
 // ----------------------------------------------------------------------------
+// 13. Step 8-2（植物育成 1〜5 と既存果樹の一本化・雨加速・冪等性・旧セーブ互換）
+// ----------------------------------------------------------------------------
+console.log('\n[13] Step 8-2: 植物育成 1〜5 と既存果樹の一本化');
+
+test('PLANT_GROWTH_STAGE_TABLE(1〜5) 全段階稼働・果樹収穫(4/2)→日跨ぎ(3→5実復活)・秋ブースト10個整合', () => {
+  resetSandboxWorld(ctx);
+  const lex = getLex(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+
+  for (let s = 1; s <= 5; s++) {
+    assert.equal(AE.PLANT_GROWTH_STAGE_TABLE[s].active, true, `植物段階 ${s} が active`);
+  }
+
+  // 初期りんごの木は完熟(5)・実1
+  const apple = VW.natureObjects.find(n => n.typeId === 'apple_tree');
+  assert.equal(apple.stockCount, 1);
+  assert.equal(apple.growthStage, 5);
+
+  // りんごの木の隣へ移動して収穫 → 実0・段階2(若葉)へ即遷移
+  lex.ROBOT.pos.x = apple.x - 1;
+  lex.ROBOT.pos.y = apple.y;
+  lex.ROBOT.pos.z = apple.z;
+  const harvRes = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: 'りんごの木', lifeObj: lex.life });
+  assert.equal(harvRes.ok, true);
+  assert.equal(apple.stockCount, 0);
+  assert.equal(apple.growthStage, 2, '全収穫で実0→段階2(若葉)へ遷移');
+
+  // 晴れの日跨ぎ：2日目(経過1日)→段階2、4日目(経過3日=60%)→段階3(成長)、6日目(経過5日)→段階5＆実復活
+  AE.syncPlantGrowthForDay(apple, { day: 2, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(apple.growthStage, 2);
+  assert.equal(apple.stockCount, 0);
+  AE.syncPlantGrowthForDay(apple, { day: 4, deltaDays: 2, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(apple.growthStage, 3, '経過3日で段階3(成長)');
+  assert.equal(apple.stockCount, 0);
+  AE.syncPlantGrowthForDay(apple, { day: 6, deltaDays: 2, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(apple.growthStage, 5, '経過5日で段階5(完熟)へ復帰');
+  assert.equal(apple.stockCount, 1, '実1個復活');
+
+  // 秋ブースト月（8月：month=8, day=26）でりんご10個・完熟(5)になり、1個収穫で残9個・段階4(実り)になること
+  vm.runInContext('GAME_DAY = 26; TIME_STEP = 6;', ctx);
+  AE.syncPlantGrowthForDay(apple, { day: 26, month: 8, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(apple.stockCount, 10, '8月ブーストでりんご10個');
+  assert.equal(apple.growthStage, 5, '満タン時は段階5(完熟)');
+
+  const harvBoost = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: 'りんごの木', lifeObj: lex.life });
+  assert.equal(harvBoost.ok, true);
+  assert.equal(apple.stockCount, 9, '1個収穫で残り9個');
+  assert.equal(apple.growthStage, 4, '残実ありの間は段階4(実り)');
+});
+
+test('雨の日の成長加速（+1日・プラス方向のみ）と同日複数回呼び出しの冪等性（二重発火ゼロ）', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+
+  const apple = VW.natureObjects.find(n => n.typeId === 'apple_tree');
+  apple.stockCount = 0;
+  apple.growthStage = 2;
+  apple.growthProgressDays = 0;
+  apple.lastHarvestDay = 1;
+  apple.lastRestockDay = 1;
+  apple.lastGrowthSyncDay = 1;
+
+  // 2日目が雨 → deltaDays(1) + 雨ボーナス(1) = 2日ぶん進む
+  AE.syncPlantGrowthForDay(apple, { day: 2, deltaDays: 1, weatherKey: 'rain', isDailyUpdate: true });
+  assert.equal(apple.growthProgressDays, 2, '雨の日跨ぎで+1日加速');
+  assert.equal(apple.growthStage, 2);
+
+  // 同日（day=2）に複数回呼んでも二重発火しない（冪等性）
+  AE.syncPlantGrowthForDay(apple, { day: 2, deltaDays: 1, weatherKey: 'rain', isDailyUpdate: true });
+  AE.syncPlantGrowthForDay(apple, { day: 2, deltaDays: 1, weatherKey: 'rain', isDailyUpdate: true });
+  assert.equal(apple.growthProgressDays, 2, '同日2回目以降は成長・雨ボーナス非加算');
+
+  // 3日目も雨 → +2日（累計4日）で段階3(成長)へ
+  AE.syncPlantGrowthForDay(apple, { day: 3, deltaDays: 1, weatherKey: 'rain', isDailyUpdate: true });
+  assert.equal(apple.growthProgressDays, 4);
+  assert.equal(apple.growthStage, 3);
+
+  // 4日目が晴れ → +1日（累計5日）で通常5日周期より1日早く段階5＆実復活
+  AE.syncPlantGrowthForDay(apple, { day: 4, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(apple.growthStage, 5);
+  assert.equal(apple.stockCount, 1);
+  assert.equal(apple.growthProgressDays, 0);
+});
+
+test('段階1（種・芽）オブジェクトの日跨ぎ統一レール（1 → 2 → 3 → 4 → 5）進行整合', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  const sprout = {
+    id: 'test_sprout_1',
+    code: 'N99',
+    typeId: 'apple_tree',
+    stockCount: 0,
+    growthStage: 1,
+    growthProgressDays: 0,
+    lastGrowthSyncDay: 1
+  };
+  assert.equal(AE.getPlantGrowthState(sprout).stage, 1);
+
+  AE.syncPlantGrowthForDay(sprout, { day: 2, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(sprout.growthStage, 2, '1 → 2 (若葉)');
+  assert.equal(sprout.stockCount, 0);
+
+  AE.syncPlantGrowthForDay(sprout, { day: 3, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(sprout.growthStage, 3, '2 → 3 (成長)');
+  assert.equal(sprout.stockCount, 0);
+
+  AE.syncPlantGrowthForDay(sprout, { day: 4, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(sprout.growthStage, 4, '3 → 4 (実り)');
+  assert.equal(sprout.stockCount, 1);
+
+  AE.syncPlantGrowthForDay(sprout, { day: 5, deltaDays: 1, weatherKey: 'sunny', isDailyUpdate: true });
+  assert.equal(sprout.growthStage, 5, '4 → 5 (完熟)');
+  assert.equal(sprout.stockCount, 1);
+});
+
+await asyncTest('exportState/importState の growthStage 永続化・旧セーブ（欠損・不正値）補完・タイムマシン巻き戻し整合', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+
+  const apple = VW.natureObjects.find(n => n.typeId === 'apple_tree');
+  apple.stockCount = 0;
+  apple.growthStage = 3;
+  apple.growthProgressDays = 3;
+  apple.lastGrowthSyncDay = 4;
+
+  // exportState → importState で完全保持
+  const snap = VW.exportState();
+  apple.growthStage = 5;
+  apple.stockCount = 1;
+  VW.importState(snap);
+  const restored = VW.natureObjects.find(n => n.typeId === 'apple_tree');
+  assert.equal(restored.growthStage, 3);
+  assert.equal(restored.growthProgressDays, 3);
+  assert.equal(restored.lastGrowthSyncDay, 4);
+  assert.equal(restored.stockCount, 0);
+
+  // 旧セーブ（growthStage 欠損・不正値 NaN/99）読込時の安全補完
+  const legacySnap = VW.exportState();
+  const legacyApple = legacySnap.natureObjects.find(n => n.typeId === 'apple_tree');
+  const legacyPalm = legacySnap.natureObjects.find(n => n.typeId === 'palm_tree');
+  delete legacyApple.growthStage;
+  legacyApple.stockCount = 1;
+  legacyPalm.growthStage = 99;
+  legacyPalm.stockCount = 0;
+  legacyPalm.lastHarvestDay = 1;
+  legacyPalm.lastRestockDay = 1;
+  VW.importState(legacySnap);
+  const fixedApple = VW.natureObjects.find(n => n.typeId === 'apple_tree');
+  const fixedPalm = VW.natureObjects.find(n => n.typeId === 'palm_tree');
+  assert.equal(fixedApple.growthStage, 5, '実あり旧セーブ欠損は5へ補完');
+  assert.equal(fixedPalm.growthStage, 2, '実なし不正値99は2へ安全補完');
+
+  // タイムマシン巻き戻し整合（収穫ターン実行 → 5→2 遷移 → rewindOneTurn で 5・実1 へ完全復元）
+  const lex = getLex(ctx);
+  ctx.AICommCore.clearTimeMachine();
+  lex.ROBOT.pos.x = fixedApple.x - 1;
+  lex.ROBOT.pos.y = fixedApple.y;
+  lex.ROBOT.pos.z = fixedApple.z;
+  const turnRes = await ctx.AICommCore.executeTurnDecision({ action: 'interact', dir: 'なし', n: 1, target: 'りんごの木' }, { recordTimeMachine: true });
+  assert.equal(turnRes.ok, true);
+  assert.equal(VW.natureObjects.find(n => n.typeId === 'apple_tree').growthStage, 2, '収穫ターン後は段階2');
+  const rewound = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rewound && rewound.ok), true, 'タイムマシン1手戻し成功');
+  const tmRestoredApple = VW.natureObjects.find(n => n.typeId === 'apple_tree');
+  assert.equal(tmRestoredApple.growthStage, 5, 'タイムマシン巻き戻しで growthStage が5へ復元される');
+  assert.equal(tmRestoredApple.stockCount, 1);
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

@@ -2779,50 +2779,160 @@
     return false;
   }
 
-  function syncNatureObjectStock(obj) {
+  function syncPlantGrowthForDay(obj, ctx = null) {
     const VW = window.VoxelWorld;
-    if (!VW || !obj) return obj;
+    if (!VW || !obj || typeof obj !== 'object') return obj;
+    const typeId = String(obj.typeId || '').trim().toLowerCase();
     const spec = (typeof VW.getNatureSpec === 'function') ? VW.getNatureSpec(obj) : null;
-    if (!spec || !spec.harvest) return obj;
-    const harv = spec.harvest;
-    const cal = getCurrentCalendarSafe();
-    const today = cal.day;
-    const boostMonths = Array.isArray(harv.boostMonths) ? harv.boostMonths : [];
-    const inBoost = boostMonths.includes(cal.month);
-    const normalQty = Math.max(1, Math.floor(Number(harv.normalQty) || 1));
-    const boostQty = Math.max(normalQty, Math.floor(Number(harv.boostQty) || normalQty));
-    const interval = Math.max(1, Math.floor(Number(harv.normalIntervalDays) || 5));
+    const hasExplicitStage = (obj.growthStage !== undefined && obj.growthStage !== null && obj.growthStage !== '' && Number.isFinite(Number(obj.growthStage)));
+    const isPlant = PLANT_NATURE_TYPE_IDS.includes(typeId) || Boolean(spec && spec.harvest) || hasExplicitStage;
+    if (!isPlant) return obj;
 
-    if (inBoost) {
-      const monthKey = `${cal.year}-${cal.month}`;
-      if (obj.lastBoostMonthKey !== monthKey) {
-        obj.stockCount = boostQty;
-        obj.lastBoostMonthKey = monthKey;
-        obj.lastRestockDay = today;
+    const o = (ctx && typeof ctx === 'object') ? ctx : {};
+    const calNow = getCurrentCalendarSafe();
+    const today = (o.day !== undefined && o.day !== null && Number.isFinite(Number(o.day)))
+      ? Math.max(1, Math.floor(Number(o.day)))
+      : calNow.day;
+    let month = calNow.month;
+    let year = calNow.year;
+    if (o.month !== undefined && o.month !== null && Number.isFinite(Number(o.month))) {
+      month = Math.max(1, Math.min(12, Math.floor(Number(o.month))));
+    } else if (o.day !== undefined && o.day !== null && Number.isFinite(Number(o.day)) && typeof getCalendarInfo === 'function') {
+      const c = getCalendarInfo(today, 0);
+      if (c && Number.isFinite(c.month)) month = c.month;
+      if (c && Number.isFinite(c.year)) year = c.year;
+    }
+    const deltaDays = (o.deltaDays !== undefined && o.deltaDays !== null && Number.isFinite(Number(o.deltaDays)))
+      ? Math.max(1, Math.floor(Number(o.deltaDays)))
+      : 1;
+    const isDailyUpdate = Boolean(o.isDailyUpdate);
+    const weatherKey = (typeof o.weatherKey === 'string' && o.weatherKey.trim())
+      ? o.weatherKey.trim().toLowerCase()
+      : ((typeof window !== 'undefined' && typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny');
+
+    // 冪等性ガード：同日に複数回の日跨ぎ更新が呼ばれても成長・雨ボーナスを二重発火させない
+    const alreadySyncedToday = isDailyUpdate && Number.isFinite(Number(obj.lastGrowthSyncDay)) && Number(obj.lastGrowthSyncDay) >= today;
+    const canAdvanceDaily = isDailyUpdate && !alreadySyncedToday;
+    // 天気連動（プラス方向のみ）：雨の日の日跨ぎは成長進行が +1日 ぶん早まる
+    const rainBonusDays = (canAdvanceDaily && weatherKey === 'rain') ? 1 : 0;
+    const effectiveDelta = canAdvanceDaily ? (deltaDays + rainBonusDays) : 0;
+
+    let curStage = hasExplicitStage
+      ? Math.max(1, Math.min(5, Math.floor(Number(obj.growthStage))))
+      : 0;
+    if (curStage === 1) {
+      obj.seedlingTrack = true;
+    }
+
+    // 1. 段階1（種・芽）起点の統一成長レール（1 → 2 → 3 → 4 → 5）
+    if (obj.seedlingTrack && curStage >= 1 && curStage < 5) {
+      let prog = Math.max(0, Math.floor(Number(obj.growthProgressDays) || 0)) + effectiveDelta;
+      while (prog >= 1 && curStage < 5) {
+        curStage += 1;
+        prog -= 1;
       }
+      obj.growthStage = curStage;
+      obj.growthProgressDays = (curStage >= 5) ? 0 : prog;
+      if (spec && spec.harvest) {
+        const normalQty = Math.max(1, Math.floor(Number(spec.harvest.normalQty) || 1));
+        if (curStage >= 5) {
+          obj.stockCount = Math.max(normalQty, Math.floor(Number(obj.stockCount) || 0));
+          obj.lastRestockDay = today;
+          delete obj.seedlingTrack;
+        } else if (curStage === 4) {
+          obj.stockCount = Math.max(1, Math.floor(Number(obj.stockCount) || 0));
+        } else {
+          obj.stockCount = 0;
+        }
+      } else if (curStage >= 5) {
+        delete obj.seedlingTrack;
+      }
+      if (canAdvanceDaily) obj.lastGrowthSyncDay = today;
       return obj;
     }
 
-    if (obj.lastBoostMonthKey) {
-      obj.lastBoostMonthKey = '';
-      if (obj.stockCount > normalQty) obj.stockCount = normalQty;
-    }
+    // 2. 既存果樹（りんご・ヤシ）：stockCount と growthStage を単一窓口で完全同期
+    if (spec && spec.harvest) {
+      const harv = spec.harvest;
+      const boostMonths = Array.isArray(harv.boostMonths) ? harv.boostMonths : [];
+      const inBoost = boostMonths.includes(month);
+      const normalQty = Math.max(1, Math.floor(Number(harv.normalQty) || 1));
+      const boostQty = Math.max(normalQty, Math.floor(Number(harv.boostQty) || normalQty));
+      const interval = Math.max(1, Math.floor(Number(harv.normalIntervalDays) || 5));
 
-    if ((Number(obj.stockCount) || 0) <= 0) {
+      if (inBoost) {
+        const monthKey = `${year}-${month}`;
+        if (obj.lastBoostMonthKey !== monthKey) {
+          obj.stockCount = boostQty;
+          obj.lastBoostMonthKey = monthKey;
+          obj.lastRestockDay = today;
+          obj.growthStage = 5;
+          obj.growthProgressDays = 0;
+          if (canAdvanceDaily) obj.lastGrowthSyncDay = today;
+          return obj;
+        }
+      } else if (obj.lastBoostMonthKey) {
+        obj.lastBoostMonthKey = '';
+        if (obj.stockCount > normalQty) obj.stockCount = normalQty;
+      }
+
+      const maxStock = inBoost ? boostQty : normalQty;
+      const stockNow = Math.max(0, Math.floor(Number(obj.stockCount) || 0));
+      if (stockNow > 0) {
+        obj.stockCount = stockNow;
+        obj.growthStage = (stockNow >= maxStock) ? 5 : 4;
+        obj.growthProgressDays = 0;
+        if (canAdvanceDaily) obj.lastGrowthSyncDay = today;
+        return obj;
+      }
+
+      // 実が0のとき：2(若葉) → 3(成長) → 5(完熟・実復活) へ進行
+      const prevProg = Math.max(0, Math.floor(Number(obj.growthProgressDays) || 0));
       const refDay = Math.max(Number(obj.lastRestockDay) || 1, Number(obj.lastHarvestDay) || 0);
-      if ((today - refDay) >= interval) {
+      const calendarElapsed = Math.max(0, today - refDay);
+      const nextProg = canAdvanceDaily
+        ? Math.max(calendarElapsed, prevProg + effectiveDelta)
+        : Math.max(calendarElapsed, prevProg);
+
+      if (nextProg >= interval) {
         obj.stockCount = normalQty;
         obj.lastRestockDay = today;
+        obj.growthStage = 5;
+        obj.growthProgressDays = 0;
+      } else {
+        obj.stockCount = 0;
+        obj.growthProgressDays = nextProg;
+        obj.growthStage = (nextProg / interval >= 0.5) ? 3 : 2;
       }
+      if (canAdvanceDaily) obj.lastGrowthSyncDay = today;
+      return obj;
     }
+
+    // 3. 既存非果樹植物（桜・野花・杉）の季節同期
+    if (typeId === 'sakura_tree') {
+      obj.growthStage = (month >= 3 && month <= 5) ? 5 : 3;
+      obj.growthProgressDays = 0;
+    } else if (typeId === 'wildflower_patch') {
+      obj.growthStage = (month >= 3 && month <= 11) ? 4 : 2;
+      obj.growthProgressDays = 0;
+    } else if (typeId === 'cedar_tree') {
+      obj.growthStage = 3;
+      obj.growthProgressDays = 0;
+    }
+    if (canAdvanceDaily) obj.lastGrowthSyncDay = today;
     return obj;
   }
 
-  function syncAllNatureObjects() {
+  // 互換ラッパー：既存呼び出しを単一窓口 syncPlantGrowthForDay へ集約
+  function syncNatureObjectStock(obj, ctx = null) {
+    return syncPlantGrowthForDay(obj, ctx);
+  }
+
+  function syncAllNatureObjects(ctx = null) {
     const VW = window.VoxelWorld;
     if (!VW || typeof VW.getNatureObjects !== 'function') return [];
     const list = VW.getNatureObjects();
-    list.forEach(obj => syncNatureObjectStock(obj));
+    list.forEach(obj => syncPlantGrowthForDay(obj, ctx));
     return list;
   }
 
@@ -3644,6 +3754,8 @@
       const harvestQty = Math.min(stockNow, Math.max(1, harvRule.qty || 1));
       chosenObj.stockCount = Math.max(0, stockNow - harvestQty);
       chosenObj.lastHarvestDay = today;
+      chosenObj.growthStage = chosenObj.stockCount > 0 ? 4 : 2;
+      chosenObj.growthProgressDays = 0;
       const grant = grantNatureItemToRobot(harv.itemId, pos, harvestQty);
       const itemLabel = formatItemName(harv.itemId, true);
       const itemShort = formatItemName(harv.itemId, false);
@@ -5035,9 +5147,9 @@
     return { expiredMap, expiredNotes };
   }
 
-  // 植物育成5段階テーブル（Step 2 土台：1=種・芽は将来の植樹用予約枠、2〜5は既存自然物からセーブ非変更で算出）
+  // 植物育成5段階テーブル（Step 8-2：1=種・芽〜5=完熟を全段階稼働し、既存果樹と単一窓口で統合管理）
   const PLANT_GROWTH_STAGE_TABLE = Object.freeze({
-    1: Object.freeze({ stage: 1, key: 'sprout',  label: '種・芽', active: false }),
+    1: Object.freeze({ stage: 1, key: 'sprout',  label: '種・芽', active: true }),
     2: Object.freeze({ stage: 2, key: 'leaf',    label: '若葉',   active: true }),
     3: Object.freeze({ stage: 3, key: 'growing', label: '成長',   active: true }),
     4: Object.freeze({ stage: 4, key: 'bearing', label: '実り',   active: true }),
@@ -5051,24 +5163,30 @@
     if (!obj || typeof obj !== 'object') return null;
     const typeId = String(obj.typeId || '').trim().toLowerCase();
     const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const o = (opts && typeof opts === 'object') ? opts : null;
+    const hasMonthOverride = hasNum(o && o.month);
 
-    // 将来拡張（Step 8）：オブジェクト側に明示 growthStage (1〜5) があれば優先参照
+    // Step 8-2：オブジェクト側に有効な growthStage (1〜5) があれば優先参照
+    // （季節植物への月指定シミュレート照会時は季節算出を優先し、種・芽からの育成中は明示段階を優先）
     if (hasNum(obj.growthStage)) {
       const explicitStage = Math.max(1, Math.min(5, Math.floor(Number(obj.growthStage))));
-      const info = PLANT_GROWTH_STAGE_TABLE[explicitStage] || PLANT_GROWTH_STAGE_TABLE[3];
-      return {
-        stage: info.stage,
-        key: info.key,
-        label: info.label,
-        active: info.active,
-        typeId,
-        isExplicit: true
-      };
+      const isSeasonalSim = hasMonthOverride && !obj.seedlingTrack && explicitStage >= 2
+        && (typeId === 'sakura_tree' || typeId === 'wildflower_patch');
+      if (!isSeasonalSim) {
+        const info = PLANT_GROWTH_STAGE_TABLE[explicitStage] || PLANT_GROWTH_STAGE_TABLE[3];
+        return {
+          stage: info.stage,
+          key: info.key,
+          label: info.label,
+          active: info.active,
+          typeId,
+          isExplicit: true
+        };
+      }
     }
 
     if (!PLANT_NATURE_TYPE_IDS.includes(typeId)) return null;
 
-    const o = (opts && typeof opts === 'object') ? opts : null;
     const calNow = getCurrentCalendarSafe();
     const today = hasNum(o && o.day) ? Math.max(1, Math.floor(Number(o.day))) : calNow.day;
     let month = calNow.month;
@@ -5383,7 +5501,7 @@
 
     let natureSynced = false;
     if (!skipNatureSync) {
-      syncAllNatureObjects();
+      syncAllNatureObjects({ day, deltaDays, weatherKey, isDailyUpdate: true });
       natureSynced = true;
     }
 
@@ -18010,6 +18128,8 @@
   AE.runDailyWorldUpdate = runDailyWorldUpdate;
   AE.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
   AE.isExpAndScoreEnabled = isExpAndScoreEnabled;
+  AE.syncPlantGrowthForDay = syncPlantGrowthForDay;
+  AE.syncNatureObjectStock = syncNatureObjectStock;
   AE.syncAllNatureObjects = syncAllNatureObjects;
   AE.isFruitItem = isFruitItem;
   AE.isFullGaugeFoodItem = isFullGaugeFoodItem;

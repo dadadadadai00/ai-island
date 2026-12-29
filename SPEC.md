@@ -266,7 +266,7 @@
   - ※物理判定・通過マス・特殊移動（1段登り・落下・水中・建物入退室・気球など）・既存20種モーション・10グループ3Dメモリ解放は一切変更せず維持。
 - **自然物10種（`N6`〜`N10` 含む）・自由クラフト品・AI段階建築の3D描画（PR #24・#27・#33・#34・#37・#38・#47）**：
   - 再利用可能なヘルパー `createHotSpringVisualMesh(opts)` で 1×1×1 の石縁＋温泉らしい湯色（乳白エメラルド系）＋軽量な湯気4粒を描画（全ジオメトリ・マテリアルをヘルパー内で完結生成）。`buildNatureObjects()` の先頭で湯気配列（`hotSpringSteams`）を必ずクリアし、既存の `clearGroupWithDispose(natureObjectsGroup)` へ統合して破棄済み参照や配列増殖を防止。湯気位相は経過時間変数 `hotSpringElapsedTime` ベースで計算する。
-  - `[N7]浮かぶ岩`（上空 `y=5`）・`[N8]野花のしげみ`（冬12〜2月は花なし見た目）・`[N9]潮だまり`・`[N10]見晴らしの切り株` も軽量プリミティブで描画し、同じ `natureObjectsGroup` 内で管理・解放する（手動テストパッドの天気切替・時間帯切替時にも `buildNatureObjects()` で即時再描画）。
+  - `[N7]浮かぶ岩`（上空 `y=5`）・`[N8]野花のしげみ`（冬12〜2月は花なし見た目）・`[N9]潮だまり`・`[N10]見晴らしの切り株` も軽量プリミティブで描画し、同じ `natureObjectsGroup` 内で管理・解放する（手動テストパッドの天気切替・時間帯切替時にも `buildNatureObjects()` で即時再描画）。**Step 8-2** では果樹・植物の3D描画も `ActionEngine.getPlantGrowthState(obj)` を単一参照し、段階1（種・芽＝土盛り＋双葉）〜段階5（完熟）の見た目を既存プリミティブ流用で軽量表示する。
   - 自由クラフト道具・動的回復アイテムの地面3D描画（道具7形状／料理＋色）は `itemGroup` 内で管理し、AI建築物（建設中1個＝杭とロープ枠＋旗／建設中2個＝土台と柱／完成5種：`bed`/`shelter`/`hut`/`step`/`marker`＋Lv1〜Lv5補強パーツ・透過白なしの素材カラー実体描画）は10グループ目 `aiStructuresGroup`（`buildAiStructures()`）で軽量プリミティブ完結生成して管理・解放する。
 - **天候・空・太陽・方位3Dビジュアル（空色・星・照明連動＋使い回し軽量雨粒＆太陽/月・グラデ空・星座・コンパスリング・PR #45・Step 7-1/7-2）**：
   - `world.js` の `updateEnvironmentAndUI()` と `animate()` は、`brain.js` の単一窓口 `getSkyVisualState(opts)`（内部で `getEnvironmentState(opts)` を単一参照）の返り値のみを参照して、空色・朝夕グラデ・星透明度・主要星座ライン・`WORLD_LIGHTING`（既存3灯のみ・新規ライト追加なし）・太陽/月の表示・3Dコンパスリング表示・上部 `#ui-time` 時刻併記を即時更新する。
@@ -319,6 +319,9 @@
   - `brain.js` の `TEMPERATURE_TIER_TABLE`（1〜5：極寒〜猛暑）・`WIND_TIER_TABLE`（1〜5：無風〜暴風）を全段階実稼働し、`ISLAND_CARDINAL_AXES` と厳密一致する8方位テーブル `WIND_DIR_TABLE`（`windDir`＝風上・北=0°/東=90°/南=180°/西=270°、`windVec`＝風下反転、無風時 `null`）と単一窓口（`getWindState`/`setWindState`/`rollWindForNewDay`）を整備。1日目は無風スタート、2日目以降は日跨ぎ抽選・天気補正し、`WORLD_SAVE_KEY`・タイムマシン・1手戻り・`ai_core.js` 24T目境界スナップショット（`turnWindTier`/`turnWindDir`）へ永続化（旧セーブ欠損時は無風へ安全フォールバック）。
   - `action_engine.js` で寒/極寒＝元気 `-1`・暑/猛暑＝水分 `-1`・強風/暴風＝元気 `-1`（合算しても元気最大 `-2`・睡眠最低 `+1` 保証・体力直接ダメージなし）を統合。`EQUIPMENT_SLOTS.wear.active = true`（`🧥`）と汎用消耗窓口 `consumeEquippedSlotDurability(slotKey, opts)`・`recordEquippedWearUse`（環境防御5回ごとに耐久 `-1`）・`resolveCraftWearSpec`・`getEquippedWearProtection`・`getHeatShelterContext`・`getWindShelterContext` を整備し、`craft → place → pickup → equip/unequip → repair → deconstruct → export/import` 全経路でメタ保持。
   - `ai_input.js`（`getTimeAndPostureLine`）は快適・無風以外のときのみ自然な日本語体感語を添え、Tier番号・東西南北・角度・英語キー・対策ヒントを一切露出しない（ネタバレゼロ・3色監査 🔴0・🟡0 維持）。
+- **植物育成（1〜5）と既存果樹の一本化（Step 8-2 完了・PR #72＝Step 8 完了）**：
+  - `action_engine.js` の `PLANT_GROWTH_STAGE_TABLE`（1:種・芽〜5:完熟）を全段階稼働し、既存 `syncNatureObjectStock` を単一窓口 `syncPlantGrowthForDay(obj, ctx)` へ発展統合（`runDailyWorldUpdate` から一括更新・同日複数回呼び出しの冪等性ガード付き）。果樹（りんご・ヤシ）の `stockCount` と `growthStage` を常時セット管理し、収穫残実あり→段階4・実0→段階2→日跨ぎで段階3→段階5＆実復活（秋ブースト10個維持）、雨の日跨ぎはプラス方向のみ `+1日` 加速、段階1（種・芽）オブジェクトも同一レールで `1 → 2 → 3 → 4 → 5` 進行に対応。
+  - `voxel_world.js` の `exportState` / `importState` で `growthStage`・`growthProgressDays`・`lastGrowthSyncDay` を永続化（旧セーブ欠損・不正値は `getPlantGrowthState` で自動補完・タイムマシン/1手戻り完全一致）、`world.js` の3D描画も `getPlantGrowthState(obj)` 単一参照へ連動。
 
 #### 🧪 テスト用仮設定・一時ロック中の機能
 - **固定アイテム耐久とクラフト耐久の線引き（`getItemDurabilityPolicy`）**：`FISHING_ROD_DURABILITY: 0` を含む固定アイテム（既製品）は壊れず無限使用可、クラフト道具・装備は耐久 `5` で消耗＆修繕可能として単一窓口で明文化。
@@ -411,7 +414,7 @@
 | **Step 6（済・Phase 1 完了）** | Phase 1 土台 | 温存中の旧機能の仕分け（`LEGACY_FACILITIES_ENABLED = false` 温存確定、`EXP_AND_SCORE_ENABLED = false` 温存確定＆単一窓口 `AE.isExpAndScoreEnabled()`、体格5段階テーブル `BODY_HEIGHT_TIER_TABLE`/`BODY_WIDTH_TIER_TABLE`〔`SIZE_SPECS`/`BODY_SPECS` と単一情報源共有〕＆単一窓口 `getBodyPhysiqueState()`・Phase 1 Tier 1×1 固定確定・セーブ形式非変更） |
 | **Phase 1.5（済・PR #66〜#68）** | 強化土台完了 | 優先度1：常設回帰テスト基盤 `scripts/verify_foundation.mjs`（構文・Step 1〜6・旧セーブ・ネタバレゼロ・3色監査90パターン🔴0/🟡0）／優先度2：`saveVersion: 1`・`migrateWorldSaveData`・二重保存解消・破損復旧・`QuotaExceededError` 安全弁／優先度3：共通同期出口 `syncWorldAfterMutation`・AI未使用ターン確定入口 `executeTurnDecision`・外部 `abortActiveRequest`＆世代ガード（全33件 PASS） |
 | **Step 7（済・PR #69〜#70）** | Phase 2 拡張 | 空・太陽の見た目進化と方位（Step 7-1 完了：島の北単一窓口 `ISLAND_CARDINAL_AXES`/`getIslandNorthVector`〔北=`-Z`〕・見た目専用5段階の器 `SKY_VISUAL_TIER_TABLE`・独立キー `ai_sky_visual_tier_v1`・`getSkyVisualState(opts)`・Tier 1 顔つき太陽/月＆Tier 2 24時間軌道軽量3D描画／Step 7-2 完了：Tier 3 朝夕グラデ空＆太陽グロー・Tier 4 季節太陽高度差＆主要星座ライン〔北極星=`-Z`〕・Tier 5 将来枠→Tier 4安全フォールバック・独立トグル2種 `ai_compass_ring_enabled_v1`〔海の外周3Dコンパスリング〕＆`ai_clock_display_enabled_v1`〔上部時刻併記〕） |
-| **Step 8（進行中：8-1済・PR #71）** | Phase 2 拡張 | 四季・温度・風・植物の中身追加（Step 8-1 完了：温度 1〜5・風 1〜5＆`windDir` 8方位契約・`wear` 装備汎用化・耐久ポリシー整理・軽量3D風表現・ネタバレゼロ体感描写／Step 8-2 次回：植物育成 1〜5 と既存果樹の一本化） |
+| **Step 8（済・PR #71〜#72）** | Phase 2 拡張 | 四季・温度・風・植物の中身追加（Step 8-1 完了：温度 1〜5・風 1〜5＆`windDir` 8方位契約・`wear` 装備汎用化・耐久ポリシー整理・軽量3D風表現・ネタバレゼロ体感描写／Step 8-2 完了：植物育成 1〜5 と既存果樹の単一窓口一本化 `syncPlantGrowthForDay`・雨加速・冪等性・`growthStage` 永続化＆旧セーブ補完・軽量3D連動） |
 | **Step 9** | Phase 2 拡張 | 災害・風化イベント（規模 1〜5：地震・津波・噴火・風化） |
 | **Step 10（後ろ送り予約）** | Phase 3 仕上げ | 人間だけ操作モード → タイトル画面組み込み（UI・BGM・入口統合）、**日記帳への図鑑ページ統合**、**`🔍` 虫めがね詳細ウィンドウ（大きなプレビュー＋小学生向け短文＋単一窓口数値自動反映）** |
 
