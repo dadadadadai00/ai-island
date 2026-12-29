@@ -123,9 +123,37 @@
     return parts.join(' / ');
   }
 
-  async function callGroqApi(key, cfg, systemText, promptText, sendImageUrl, useJsonFormat, allowReasoning) {
+  let activeRequest = null;
+
+  function abortActiveRequest(reason = '外部中断') {
+    if (!activeRequest) return false;
+    const req = activeRequest;
+    activeRequest = null;
+    if (req.abortedBy === 'external') return false;
+    req.abortedBy = 'external';
+    req.abortReason = String(reason || '外部中断');
+    if (req.activeController) {
+      try { req.activeController.abort(); } catch (e) {}
+    }
+    return true;
+  }
+
+  function isRequestActive() {
+    return Boolean(activeRequest && activeRequest.abortedBy !== 'external');
+  }
+
+  async function callGroqApi(key, cfg, systemText, promptText, sendImageUrl, useJsonFormat, allowReasoning, reqCtx) {
+    if (reqCtx && reqCtx.abortedBy === 'external') {
+      return { ok: false, aborted: true, status: 0, detail: reqCtx.abortReason || '外部中断', usageSummary: '' };
+    }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), CONST.TIMEOUT_MS);
+    if (reqCtx) reqCtx.activeController = controller;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      if (reqCtx && reqCtx.abortedBy === 'external') return;
+      timedOut = true;
+      try { controller.abort(); } catch (e) {}
+    }, CONST.TIMEOUT_MS);
     try {
       const userContent = sendImageUrl
         ? [{ type: 'text', text: promptText }, { type: 'image_url', image_url: { url: sendImageUrl } }]
@@ -161,13 +189,23 @@
       });
       clearTimeout(timer);
 
+      if (reqCtx && reqCtx.abortedBy === 'external') {
+        return { ok: false, aborted: true, status: 0, detail: reqCtx.abortReason || '外部中断', usageSummary: '' };
+      }
+
       if (!res.ok) {
         let errDetail = '';
         try { const ej = await res.json(); errDetail = ej?.error?.message || ''; } catch (e) {}
-        return { ok: false, status: res.status, detail: errDetail, usageSummary: '' };
+        if (reqCtx && reqCtx.abortedBy === 'external') {
+          return { ok: false, aborted: true, status: 0, detail: reqCtx.abortReason || '外部中断', usageSummary: '' };
+        }
+        return { ok: false, aborted: false, status: res.status, detail: errDetail, usageSummary: '' };
       }
 
       const data = await res.json();
+      if (reqCtx && reqCtx.abortedBy === 'external') {
+        return { ok: false, aborted: true, status: 0, detail: reqCtx.abortReason || '外部中断', usageSummary: '' };
+      }
       const choice = data.choices?.[0] || {};
       const raw = choice.message?.content || '';
       const finishReason = choice.finish_reason || '';
@@ -178,39 +216,70 @@
           ? `通信200成功・返答JSONが出力上限(${cfg.maxTokens})で途中切れ`
           : '通信200成功・JSON解析失敗';
         const detail = usageSummary ? `${baseDetail} [${usageSummary}]` : baseDetail;
-        return { ok: false, status: 200, detail, raw, usageSummary };
+        return { ok: false, aborted: false, status: 200, detail, raw, usageSummary };
       }
       const actualModelId = (data && typeof data.model === 'string' && data.model.trim()) ? data.model.trim() : cfg.id;
-      return { ok: true, data: parsed, raw, modelId: actualModelId, usageSummary };
+      return { ok: true, aborted: false, data: parsed, raw, modelId: actualModelId, usageSummary };
     } catch (e) {
       clearTimeout(timer);
-      return { ok: false, status: 0, detail: e.name === 'AbortError' ? 'タイムアウト' : (e.message || '通信エラー'), usageSummary: '' };
+      if (reqCtx && reqCtx.abortedBy === 'external') {
+        return { ok: false, aborted: true, status: 0, detail: reqCtx.abortReason || '外部中断', usageSummary: '' };
+      }
+      const isTimeout = timedOut || (e && e.name === 'AbortError');
+      return { ok: false, aborted: false, status: 0, detail: isTimeout ? 'タイムアウト' : ((e && e.message) || '通信エラー'), usageSummary: '' };
+    } finally {
+      clearTimeout(timer);
+      if (reqCtx && reqCtx.activeController === controller) {
+        reqCtx.activeController = null;
+      }
     }
   }
 
   async function requestDecision(payload) {
     const key = (typeof safeStorage !== 'undefined') ? (safeStorage.getItem('api_groq') || '').trim() : '';
-    if (!key) return { ok: false, reason: 'Groq APIキー未設定', usageSummary: '' };
+    if (!key) return { ok: false, aborted: false, reason: 'Groq APIキー未設定', usageSummary: '' };
 
-    const wantVision = Boolean(payload && payload.mode === 'image' && payload.sendImageUrl);
-    const cfg = getModelConfig(getTargetModelId());
-    const sysText = payload ? payload.systemText : '';
-    const usrText = payload ? payload.promptText : '';
-    const imgUrl = wantVision ? payload.sendImageUrl : null;
-
-    let res = await callGroqApi(key, cfg, sysText, usrText, imgUrl, !wantVision, true);
-    if (!res.ok && res.status === 400 && !wantVision) {
-      res = await callGroqApi(key, cfg, sysText, usrText, null, false, false);
+    if (activeRequest) {
+      abortActiveRequest('新規リクエスト開始');
     }
-    if (res.ok) return res;
+    const reqCtx = { activeController: null, abortedBy: null, abortReason: '' };
+    activeRequest = reqCtx;
 
-    return {
-      ok: false,
-      reason: `[${cfg.id}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`,
-      lastRaw: res.raw || '',
-      lastModelId: cfg.id,
-      usageSummary: res.usageSummary || ''
-    };
+    try {
+      const wantVision = Boolean(payload && payload.mode === 'image' && payload.sendImageUrl);
+      const cfg = getModelConfig(getTargetModelId());
+      const sysText = payload ? payload.systemText : '';
+      const usrText = payload ? payload.promptText : '';
+      const imgUrl = wantVision ? payload.sendImageUrl : null;
+
+      let res = await callGroqApi(key, cfg, sysText, usrText, imgUrl, !wantVision, true, reqCtx);
+      if (reqCtx.abortedBy === 'external' || res.aborted) {
+        return { ok: false, aborted: true, reason: reqCtx.abortReason || res.detail || '外部中断', usageSummary: '' };
+      }
+      if (!res.ok && res.status === 400 && !wantVision) {
+        if (reqCtx.abortedBy === 'external') {
+          return { ok: false, aborted: true, reason: reqCtx.abortReason || '外部中断', usageSummary: '' };
+        }
+        res = await callGroqApi(key, cfg, sysText, usrText, null, false, false, reqCtx);
+        if (reqCtx.abortedBy === 'external' || res.aborted) {
+          return { ok: false, aborted: true, reason: reqCtx.abortReason || res.detail || '外部中断', usageSummary: '' };
+        }
+      }
+      if (res.ok) return res;
+
+      return {
+        ok: false,
+        aborted: false,
+        reason: `[${cfg.id}] HTTP ${res.status}${res.detail ? ': ' + res.detail : ''}`,
+        lastRaw: res.raw || '',
+        lastModelId: cfg.id,
+        usageSummary: res.usageSummary || ''
+      };
+    } finally {
+      if (activeRequest === reqCtx) {
+        activeRequest = null;
+      }
+    }
   }
 
   SYS.api = {
@@ -220,7 +289,9 @@
     getManualModelOverride,
     getTargetModelId,
     extractJsonFromText,
-    requestDecision
+    requestDecision,
+    abortActiveRequest,
+    isRequestActive
   };
 
   if (typeof window.syncGroqModelSelectUI === 'function') {

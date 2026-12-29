@@ -1268,7 +1268,116 @@ function saveWorldState() {
   return savedOk;
 }
 
+function syncWorldAfterMutation(opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const result = {
+    rebuiltTerrain: false,
+    syncedRobot: false,
+    syncedBulb: false,
+    markedCameraDirty: false,
+    updatedUI: false,
+    updatedRange: false,
+    updatedAudit: false,
+    syncedBag: false,
+    updatedDebugPad: false,
+    saved: null
+  };
+
+  if (o.rebuildTerrain) {
+    const fn = (typeof rebuildTerrainAndItems === 'function')
+      ? rebuildTerrainAndItems
+      : (typeof window.rebuildTerrainAndItems === 'function' ? window.rebuildTerrainAndItems : null);
+    if (fn) {
+      fn();
+      result.rebuiltTerrain = true;
+    }
+  }
+  if (o.syncRobot) {
+    const fn = (typeof syncRobot3DPosition === 'function')
+      ? syncRobot3DPosition
+      : (typeof window.syncRobot3DPosition === 'function' ? window.syncRobot3DPosition : null);
+    if (fn) {
+      if (o.immediateRobot) fn(true);
+      else fn();
+      result.syncedRobot = true;
+    }
+  }
+  if (o.syncBulb) {
+    const fn = (typeof applyRobotBulbColor === 'function')
+      ? applyRobotBulbColor
+      : (typeof window.applyRobotBulbColor === 'function' ? window.applyRobotBulbColor : null);
+    if (fn) {
+      fn();
+      result.syncedBulb = true;
+    }
+  }
+  if (o.markCameraDirty) {
+    if (typeof window.markCameraDirty === 'function') {
+      window.markCameraDirty();
+      result.markedCameraDirty = true;
+    } else if (typeof cameraDirty !== 'undefined') {
+      cameraDirty = true;
+      result.markedCameraDirty = true;
+    }
+  }
+  if (o.updateUI !== false) {
+    const fn = (typeof updateEnvironmentAndUI === 'function')
+      ? updateEnvironmentAndUI
+      : (typeof window.updateEnvironmentAndUI === 'function' ? window.updateEnvironmentAndUI : null);
+    if (fn) {
+      fn();
+      result.updatedUI = true;
+    }
+  }
+  if (o.updateRange) {
+    const fn = (typeof window.updateReachableRangeVisual === 'function')
+      ? window.updateReachableRangeVisual
+      : (typeof updateReachableRangeVisual === 'function' ? updateReachableRangeVisual : null);
+    if (fn) {
+      fn(true, true);
+      result.updatedRange = true;
+    }
+  }
+  if (o.updateAudit !== false) {
+    const fn = (typeof window.updateCommandAuditPanel === 'function')
+      ? window.updateCommandAuditPanel
+      : (typeof updateCommandAuditPanel === 'function' ? updateCommandAuditPanel : null);
+    if (fn) {
+      fn();
+      result.updatedAudit = true;
+    }
+  }
+  if (o.syncBag !== false) {
+    const fn = (typeof window.syncRobotBagUI === 'function')
+      ? window.syncRobotBagUI
+      : (typeof syncRobotBagUI === 'function' ? syncRobotBagUI : null);
+    if (fn) {
+      fn();
+      result.syncedBag = true;
+    }
+  }
+  if (o.updateDebugPad) {
+    const fn = (typeof window.updateDebugManualPadStatus === 'function')
+      ? window.updateDebugManualPadStatus
+      : (typeof updateDebugManualPadStatus === 'function' ? updateDebugManualPadStatus : null);
+    if (fn) {
+      fn();
+      result.updatedDebugPad = true;
+    }
+  }
+  if (o.save !== false && typeof saveWorldState === 'function') {
+    result.saved = saveWorldState();
+  }
+  return result;
+}
+window.syncWorldAfterMutation = syncWorldAfterMutation;
+
 function resetGameDirectly() {
+  if (window.AICommCore && typeof window.AICommCore.cancelPendingTurnStages === 'function') {
+    window.AICommCore.cancelPendingTurnStages('初期化リセット');
+  } else if (window.AI_SYS && window.AI_SYS.api && typeof window.AI_SYS.api.abortActiveRequest === 'function') {
+    window.AI_SYS.api.abortActiveRequest('初期化リセット');
+  }
   if (typeof cancelBagAcquireModalAnimation === 'function') cancelBagAcquireModalAnimation(true);
   const keysToRemove = new Set([
     WORLD_SAVE_KEY,

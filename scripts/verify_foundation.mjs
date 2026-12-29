@@ -4,10 +4,7 @@
 // 実行: node scripts/verify_foundation.mjs
 // ・外部パッケージ不要（Node.js 標準モジュールのみ）
 // ・全件 PASS で終了コード 0、1件でも FAIL で終了コード 1
-//
-// TODO (Phase 1.5 優先度3・PR #68 で追加予定):
-//   - ターン確定/同期の共通出口と AI 未使用ターン実行入口の検証
-//   - ai_api.js 通信 abort 外出し検証
+// ・Phase 1（Step 1〜6）＋ Phase 1.5（優先度1〜3）回帰テスト一式
 // ============================================================================
 
 import fs from 'node:fs';
@@ -52,6 +49,19 @@ const failures = [];
 function test(name, fn) {
   try {
     fn();
+    passCount += 1;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failCount += 1;
+    const msg = err && err.stack ? err.stack : String(err);
+    failures.push({ name, msg });
+    console.error(`  FAIL  ${name}\n        ${err && err.message ? err.message : err}`);
+  }
+}
+
+async function asyncTest(name, fn) {
+  try {
+    await fn();
     passCount += 1;
     console.log(`  PASS  ${name}`);
   } catch (err) {
@@ -171,7 +181,7 @@ function createHeadlessSandbox() {
   const sandbox = {
     console,
     Math, Date, JSON, Array, Object, Number, String, Boolean, RegExp, Error, TypeError,
-    Set, Map, Promise, Float32Array, Int32Array, Uint8Array,
+    Set, Map, Promise, Float32Array, Int32Array, Uint8Array, AbortController,
     parseInt, parseFloat, isNaN, isFinite,
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -181,6 +191,7 @@ function createHeadlessSandbox() {
     cancelAnimationFrame: () => {},
     navigator: { userAgent: 'node-verify', clipboard: null },
     performance: { now: () => Date.now() },
+    location: { reload() {} },
     localStorage,
     document,
     addEventListener() {},
@@ -1002,6 +1013,348 @@ test('QuotaExceededError 安全弁: タイムマシン縮小→1回再試行成�
   } finally {
     ctx.localStorage.setItem = origSetItem;
     ctx.showToast = origShowToast;
+  }
+});
+
+// ============================================================================
+// [9] Phase 1.5 優先度3: 同期出口一本化・AI思考層分離・外部abort・世代ガード
+// ============================================================================
+console.log('\n[9] Phase 1.5 優先度3: 同期出口・AI未使用ターン確定・外部abort・世代ガード');
+
+test('syncWorldAfterMutation(opts): 各オプションの呼び分けと既定値動作', () => {
+  resetSandboxWorld(ctx);
+  const calls = [];
+  const savedHooks = {
+    rebuildTerrainAndItems: ctx.rebuildTerrainAndItems,
+    syncRobot3DPosition: ctx.syncRobot3DPosition,
+    applyRobotBulbColor: ctx.applyRobotBulbColor,
+    markCameraDirty: ctx.markCameraDirty,
+    updateEnvironmentAndUI: ctx.updateEnvironmentAndUI,
+    updateReachableRangeVisual: ctx.updateReachableRangeVisual,
+    updateCommandAuditPanel: ctx.updateCommandAuditPanel,
+    syncRobotBagUI: ctx.syncRobotBagUI,
+    updateDebugManualPadStatus: ctx.updateDebugManualPadStatus
+  };
+
+  ctx.rebuildTerrainAndItems = () => calls.push('rebuildTerrain');
+  ctx.syncRobot3DPosition = (imm) => calls.push(imm ? 'syncRobot:immediate' : 'syncRobot:smooth');
+  ctx.applyRobotBulbColor = () => calls.push('syncBulb');
+  ctx.markCameraDirty = () => calls.push('markCameraDirty');
+  ctx.updateEnvironmentAndUI = () => calls.push('updateUI');
+  ctx.updateReachableRangeVisual = () => calls.push('updateRange');
+  ctx.updateCommandAuditPanel = () => calls.push('updateAudit');
+  ctx.syncRobotBagUI = () => calls.push('syncBag');
+  ctx.updateDebugManualPadStatus = () => calls.push('updateDebugPad');
+
+  try {
+    // ケース1: 全ON
+    ctx.localStorage.removeItem('ais_island_voxel_save_v4');
+    const r1 = ctx.syncWorldAfterMutation({
+      rebuildTerrain: true,
+      syncRobot: true,
+      immediateRobot: true,
+      syncBulb: true,
+      markCameraDirty: true,
+      updateUI: true,
+      updateRange: true,
+      updateAudit: true,
+      syncBag: true,
+      updateDebugPad: true,
+      save: true
+    });
+    assert.deepEqual(calls.slice(0, 9), [
+      'rebuildTerrain', 'syncRobot:immediate', 'syncBulb', 'markCameraDirty',
+      'updateUI', 'updateRange', 'updateAudit', 'syncBag', 'updateDebugPad'
+    ]);
+    assert.equal(r1.saved, true);
+    assert.ok(ctx.localStorage.getItem('ais_island_voxel_save_v4'), 'save:true で保存されていること');
+
+    // ケース2: 最小オプション（save:false / rebuildTerrain:false / updateUI:false）
+    calls.length = 0;
+    ctx.localStorage.removeItem('ais_island_voxel_save_v4');
+    const r2 = ctx.syncWorldAfterMutation({
+      rebuildTerrain: false,
+      syncRobot: true,
+      immediateRobot: false,
+      updateUI: false,
+      updateAudit: false,
+      syncBag: false,
+      save: false
+    });
+    assert.deepEqual(calls, ['syncRobot:smooth']);
+    assert.equal(r2.saved, null);
+    assert.equal(ctx.localStorage.getItem('ais_island_voxel_save_v4'), null, 'save:false で保存されないこと');
+  } finally {
+    Object.assign(ctx, savedHooks);
+  }
+});
+
+await asyncTest('executeTurnDecision(): 通信OFF・APIキー未設定での正式ターン確定・最小補完・例外時ロック非固着', async () => {
+  resetSandboxWorld(ctx);
+  ctx.AICommCore.clearTimeMachine();
+  ctx.AICommCore.setEnabled(false);
+  ctx.safeStorage.removeItem('api_groq');
+
+  const lex = getLex(ctx);
+  const beforeStep = lex.TIME_STEP;
+  const beforeEnergy = lex.life.energy;
+  ctx.localStorage.removeItem('ais_island_voxel_save_v4');
+
+  // 最小限の decision（thought/emotion/memo 省略）でも安全に正式確定できること
+  const out = await ctx.AICommCore.executeTurnDecision({ action: 'posture', target: '観察' });
+  assert.equal(out.ok, true, '通信OFF・APIキー未設定でもターン確定できること');
+  assert.equal(lex.TIME_STEP, beforeStep + 1, '時計が1ターン進むこと');
+  assert.ok(lex.life.energy < beforeEnergy, '6ゲージ基本消費が反映されること');
+  assert.ok(ctx.localStorage.getItem('ais_island_voxel_save_v4'), 'saveWorldState が呼ばれていること');
+  assert.equal(ctx.AICommCore.getTimeMachineStatus().historyCount, 1, 'タイムマシンへ1件記録されること');
+  assert.equal(ctx.AICommCore.isTurnBusy(), false, '完了後にロックが解放されていること');
+  assert.equal(ctx.document.getElementById('btn-action').disabled, false, 'ボタンが固着しないこと');
+
+  // 未知・最小 decision（{ action: 'wait' }）でも落ちず、ロックが固着しないこと
+  const outWait = await ctx.AICommCore.executeTurnDecision({ action: 'wait' }, { recordTimeMachine: false });
+  assert.equal(outWait.ok, true);
+  assert.equal(ctx.AICommCore.isTurnBusy(), false);
+  assert.equal(ctx.AICommCore.getTimeMachineStatus().historyCount, 1, 'recordTimeMachine:false で増えないこと');
+
+  // 物理実行で例外が起きても finally で確実にロック解放されること
+  const origExec = ctx.ActionEngine.executeAction;
+  ctx.ActionEngine.executeAction = () => { throw new Error('boom-test'); };
+  try {
+    let threw = false;
+    try {
+      await ctx.AICommCore.executeTurnDecision({ action: 'move', dir: '前' });
+    } catch (e) {
+      threw = true;
+    }
+    assert.equal(threw, true);
+    assert.equal(ctx.AICommCore.isTurnBusy(), false, '例外発生後も isTurnBusy が解放されること');
+    assert.equal(ctx.document.getElementById('btn-action').disabled, false, '例外発生後もボタンが復帰すること');
+  } finally {
+    ctx.ActionEngine.executeAction = origExec;
+  }
+});
+
+await asyncTest('ai_api.js: abortActiveRequest 外部中断と28秒タイムアウトの分離＆HTTP 400再試行遮断', async () => {
+  resetSandboxWorld(ctx);
+  ctx.safeStorage.setItem('api_groq', 'test-key-dummy');
+  const origFetch = ctx.fetch;
+  const origSetTimeout = ctx.setTimeout;
+  const origClearTimeout = ctx.clearTimeout;
+
+  try {
+    // ケース1: 通信待ち中に外部 abortActiveRequest → 即 { ok:false, aborted:true }
+    let capturedSignal = null;
+    ctx.fetch = (_url, init) => new Promise((_resolve, reject) => {
+      capturedSignal = init.signal;
+      init.signal.addEventListener('abort', () => {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    });
+
+    const pAbort = ctx.AI_SYS.api.requestDecision({ systemText: 'sys', promptText: 'usr' });
+    assert.equal(ctx.AI_SYS.api.isRequestActive(), true);
+    const didAbort = ctx.AI_SYS.api.abortActiveRequest('テスト外部中断');
+    assert.equal(didAbort, true);
+    assert.equal(capturedSignal.aborted, true);
+    const resAbort = await pAbort;
+    assert.equal(resAbort.ok, false);
+    assert.equal(resAbort.aborted, true, '外部中断は aborted: true になること');
+    assert.match(resAbort.reason, /テスト外部中断/);
+
+    // ケース2: 28秒タイムアウト発火 → aborted: false かつ理由に「タイムアウト」
+    let timeoutCb = null;
+    ctx.setTimeout = (cb) => { timeoutCb = cb; return 999; };
+    ctx.clearTimeout = () => {};
+    const pTimeout = ctx.AI_SYS.api.requestDecision({ systemText: 'sys', promptText: 'usr' });
+    assert.equal(typeof timeoutCb, 'function');
+    timeoutCb();
+    const resTimeout = await pTimeout;
+    assert.equal(resTimeout.ok, false);
+    assert.equal(resTimeout.aborted, false, 'タイムアウトは外部中断と区別され aborted: false であること');
+    assert.match(resTimeout.reason, /タイムアウト/);
+
+    // ケース3: HTTP 400 返却の直後（json解析中）に外部中断 → 2回目フォールバック再試行を送らないこと
+    ctx.setTimeout = origSetTimeout;
+    ctx.clearTimeout = origClearTimeout;
+    let fetchCount = 0;
+    ctx.fetch = () => {
+      fetchCount += 1;
+      return Promise.resolve({
+        ok: false,
+        status: 400,
+        json: async () => {
+          ctx.AI_SYS.api.abortActiveRequest('400隙間中断');
+          return { error: { message: 'bad request' } };
+        }
+      });
+    };
+    const res400 = await ctx.AI_SYS.api.requestDecision({ systemText: 'sys', promptText: 'usr' });
+    assert.equal(fetchCount, 1, 'HTTP 400 直後の外部中断で2回目再試行を絶対に送らないこと');
+    assert.equal(res400.ok, false);
+    assert.equal(res400.aborted, true);
+  } finally {
+    ctx.fetch = origFetch;
+    ctx.setTimeout = origSetTimeout;
+    ctx.clearTimeout = origClearTimeout;
+    ctx.safeStorage.removeItem('api_groq');
+  }
+});
+
+await asyncTest('runTurn() 割り込み中断: 通信待ち・1.4秒待ち中の通信OFF/タイムマシン/初期化で即abort＆無汚染', async () => {
+  resetSandboxWorld(ctx);
+  ctx.AICommCore.clearTimeMachine();
+  ctx.safeStorage.setItem('api_groq', 'test-key-dummy');
+  const origFetch = ctx.fetch;
+  const origSetTimeout = ctx.setTimeout;
+  const origClearTimeout = ctx.clearTimeout;
+  const lex = getLex(ctx);
+
+  // まずタイムマシン戻し対象を1件作っておく
+  await ctx.AICommCore.executeTurnDecision({ action: 'posture', target: '観察' });
+  const savedAuditBefore = ctx.AICommCore.getLastTurnAudit().actionId;
+
+  const makeControllableTimers = () => {
+    let nextId = 1;
+    const map = new Map();
+    ctx.setTimeout = (cb, ms) => {
+      const id = nextId++;
+      map.set(id, { cb, ms });
+      return id;
+    };
+    ctx.clearTimeout = (id) => { map.delete(id); };
+    return map;
+  };
+
+  try {
+    // サブケースA: 通信待ち中に通信OFF → 即abort・誤エラーなし・盤面不変・ボタン非固着
+    makeControllableTimers();
+    ctx.AICommCore.setEnabled(true);
+    let sigA = null;
+    ctx.fetch = (_u, init) => new Promise((_res, rej) => {
+      sigA = init.signal;
+      init.signal.addEventListener('abort', () => {
+        const e = new Error('Aborted');
+        e.name = 'AbortError';
+        rej(e);
+      });
+    });
+    const stepBeforeA = lex.TIME_STEP;
+    const pA = ctx.AI_SYS.core.runTurn();
+    assert.equal(ctx.AICommCore.isTurnBusy(), true);
+    ctx.AICommCore.setEnabled(false);
+    assert.equal(sigA.aborted, true, '通信OFFで即fetchがabortされること');
+    assert.equal(ctx.AICommCore.isTurnBusy(), false, '通信OFF直後に同期でロック解放されること');
+    assert.equal(ctx.document.getElementById('btn-action').disabled, false);
+    await pA;
+    assert.equal(lex.TIME_STEP, stepBeforeA, '盤面の時計が汚染されないこと');
+    assert.equal(ctx.AICommCore.getLastTurnAudit().error, '', '中断で誤エラーが記録されないこと');
+    assert.equal(ctx.AICommCore.getLastTurnAudit().actionId, savedAuditBefore);
+
+    // サブケースB: 1.4秒思考宣言待ち中にタイムマシン戻し → 即中断・盤面汚染なし
+    const timersB = makeControllableTimers();
+    ctx.AICommCore.setEnabled(true);
+    ctx.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        model: 'openai/gpt-oss-120b',
+        choices: [{ message: { content: JSON.stringify({ action: 'move', dir: '前', n: 1, thought: 'まえへ' }) }, finish_reason: 'stop' }]
+      })
+    });
+    const pB = ctx.AI_SYS.core.runTurn();
+    // fetch 解決〜res.json()〜sleepInterruptible までのマイクロタスクを確実に流す
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    assert.ok(timersB.size > 0, '1.4秒思考宣言タイマーが登録されていること');
+    const rew = ctx.AICommCore.rewindOneTurn();
+    assert.equal(rew.ok, true, 'タイムマシン戻しが成功すること');
+    assert.equal(ctx.AICommCore.isTurnBusy(), false);
+    await pB;
+    assert.equal(lex.TIME_STEP, 0, '1.4秒待ち中断後に移動が確定せず戻した状態が維持されること');
+
+    // サブケースC: 通信待ち中に resetGameDirectly()（初期化）→ 先頭で即abort
+    makeControllableTimers();
+    ctx.AICommCore.setEnabled(true);
+    let sigC = null;
+    ctx.fetch = (_u, init) => new Promise((_res, rej) => {
+      sigC = init.signal;
+      init.signal.addEventListener('abort', () => {
+        const e = new Error('Aborted');
+        e.name = 'AbortError';
+        rej(e);
+      });
+    });
+    const pC = ctx.AI_SYS.core.runTurn();
+    ctx.resetGameDirectly();
+    assert.equal(sigC.aborted, true, '初期化リセットで進行中通信が即abortされること');
+    assert.equal(ctx.AICommCore.isTurnBusy(), false);
+    await pC;
+  } finally {
+    ctx.fetch = origFetch;
+    ctx.setTimeout = origSetTimeout;
+    ctx.clearTimeout = origClearTimeout;
+    ctx.AICommCore.setEnabled(false);
+    ctx.safeStorage.removeItem('api_groq');
+  }
+});
+
+await asyncTest('排他制御と世代ガード: 多重起動抑止＆中断直後の次ターン実行時に旧finallyが新ロックを壊さないこと', async () => {
+  resetSandboxWorld(ctx);
+  ctx.AICommCore.clearTimeMachine();
+  ctx.safeStorage.setItem('api_groq', 'test-key-dummy');
+  const origFetch = ctx.fetch;
+
+  try {
+    // 1) 通信待ち中の多重起動（runTurn 2重・executeTurnDecision）が抑止されること
+    ctx.AICommCore.setEnabled(true);
+    let resolveOldFetch = null;
+    let fetchCalls = 0;
+    ctx.fetch = () => {
+      fetchCalls += 1;
+      return new Promise((resolve) => { resolveOldFetch = resolve; });
+    };
+
+    const p1 = ctx.AI_SYS.core.runTurn();
+    const p1Dup = ctx.AI_SYS.core.runTurn();
+    const busyManual = await ctx.AICommCore.executeTurnDecision({ action: 'posture', target: '観察' });
+    await p1Dup;
+    assert.equal(fetchCalls, 1, '通信待ち中の多重 runTurn が抑止されること');
+    assert.equal(busyManual.ok, false);
+    assert.equal(busyManual.busy, true, '通信待ち中の executeTurnDecision は busy で拒否されること');
+
+    // 2) キャンセル直後に新しい通信ターンを開始 → 旧fetchが遅れて解決しても新世代ロックを絶対に解除しないこと
+    ctx.AICommCore.cancelPendingTurnStages('世代切替テスト');
+    assert.equal(ctx.AICommCore.isTurnBusy(), false);
+
+    let resolveNewFetch = null;
+    ctx.fetch = () => new Promise((resolve) => { resolveNewFetch = resolve; });
+    const p2 = ctx.AI_SYS.core.runTurn();
+    assert.equal(ctx.AICommCore.isTurnBusy(), true, '新世代ターンがロックを獲得していること');
+
+    // 旧世代の fetch を遅れて解決させ、p1 の finally を通過させる
+    resolveOldFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        model: 'openai/gpt-oss-120b',
+        choices: [{ message: { content: JSON.stringify({ action: 'posture', target: '観察', thought: '旧応答' }) } }]
+      })
+    });
+    await p1;
+    assert.equal(ctx.AICommCore.isTurnBusy(), true, '旧世代の finally が新世代の isTurnBusy を絶対に解除しないこと');
+    assert.equal(ctx.document.getElementById('btn-action').disabled, true, '新世代実行中はボタン無効が維持されること');
+
+    // 新世代をキャンセルして後片付け
+    ctx.AICommCore.cancelPendingTurnStages('テスト終了');
+    resolveNewFetch({ ok: false, status: 500, json: async () => ({}) });
+    await p2;
+    assert.equal(ctx.AICommCore.isTurnBusy(), false);
+    assert.equal(ctx.document.getElementById('btn-action').disabled, false);
+  } finally {
+    ctx.fetch = origFetch;
+    ctx.AICommCore.setEnabled(false);
+    ctx.safeStorage.removeItem('api_groq');
   }
 });
 

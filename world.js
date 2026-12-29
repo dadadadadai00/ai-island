@@ -185,6 +185,10 @@ window.setDeferRangeVisual = function(flag) {
   deferRangeVisualUntilArrival = Boolean(flag);
 };
 
+window.markCameraDirty = function() {
+  cameraDirty = true;
+};
+
 function smooth01(x) {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
@@ -6284,14 +6288,27 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
     life.expToday = snap.life.expToday || 0;
     life.isZone = Boolean(snap.life.isZone);
   }
-  if (typeof saveWorldState === 'function') saveWorldState();
-
-  rebuildTerrainAndItems();
-  syncRobot3DPosition(true);
-  updateEnvironmentAndUI();
-  updateReachableRangeVisual(true, true);
-  updateDebugManualPadStatus();
-  updateCommandAuditPanel();
+  if (typeof window.syncWorldAfterMutation === 'function') {
+    window.syncWorldAfterMutation({
+      rebuildTerrain: true,
+      syncRobot: true,
+      immediateRobot: true,
+      updateUI: true,
+      updateRange: true,
+      updateAudit: true,
+      syncBag: true,
+      updateDebugPad: true,
+      save: true
+    });
+  } else {
+    if (typeof saveWorldState === 'function') saveWorldState();
+    rebuildTerrainAndItems();
+    syncRobot3DPosition(true);
+    updateEnvironmentAndUI();
+    updateReachableRangeVisual(true, true);
+    updateDebugManualPadStatus();
+    updateCommandAuditPanel();
+  }
 
   if (toastMsg && typeof showToast === 'function') {
     showToast(toastMsg);
@@ -6449,13 +6466,25 @@ function applyDebugQuickState(presetId) {
     buildNatureObjects();
   }
 
-  if (needTerrainRebuild) rebuildTerrainAndItems();
-  if (typeof saveWorldState === 'function') saveWorldState();
-  if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
-  updateEnvironmentAndUI();
-  updateReachableRangeVisual(true, true);
-  updateDebugManualPadStatus();
-  updateCommandAuditPanel();
+  if (typeof window.syncWorldAfterMutation === 'function') {
+    window.syncWorldAfterMutation({
+      rebuildTerrain: needTerrainRebuild,
+      updateUI: true,
+      updateRange: true,
+      updateAudit: true,
+      syncBag: true,
+      updateDebugPad: true,
+      save: true
+    });
+  } else {
+    if (needTerrainRebuild) rebuildTerrainAndItems();
+    if (typeof saveWorldState === 'function') saveWorldState();
+    if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
+    updateEnvironmentAndUI();
+    updateReachableRangeVisual(true, true);
+    updateDebugManualPadStatus();
+    updateCommandAuditPanel();
+  }
   if (msg && typeof showToast === 'function') showToast(msg);
 }
 
@@ -6569,9 +6598,20 @@ function runDebugManualCommand(cmd) {
     updateReachableRangeVisual(true, true);
     triggerManualBagAnim();
   }
-  updateEnvironmentAndUI();
-  updateDebugManualPadStatus();
-  updateCommandAuditPanel();
+  if (typeof window.syncWorldAfterMutation === 'function') {
+    window.syncWorldAfterMutation({
+      rebuildTerrain: false,
+      updateUI: true,
+      updateAudit: true,
+      syncBag: true,
+      updateDebugPad: true,
+      save: true
+    });
+  } else {
+    updateEnvironmentAndUI();
+    updateDebugManualPadStatus();
+    updateCommandAuditPanel();
+  }
   if (typeof showToast === 'function' && res && res.actionLabel) {
     const rawNote = (res.rawFallDamage && res.rawFallDamage > 0) ? ` [仮ダメ:${res.rawFallDamage}]` : '';
     showToast(`${res.actionLabel}${rawNote}`);
