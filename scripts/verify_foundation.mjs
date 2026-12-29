@@ -266,6 +266,9 @@ function resetSandboxWorld(ctx) {
     if (window.ActionEngine && typeof window.ActionEngine.resetState === 'function') {
       window.ActionEngine.resetState();
     }
+    if (typeof window.closeTitleScreen === 'function') {
+      window.closeTitleScreen({ flushWarning: false });
+    }
   `, ctx);
 }
 
@@ -3118,6 +3121,158 @@ await asyncTest('人間操作で工作・建築した後にAIモード復帰し�
   const audit = AE.getCommandAuditData();
   assert.equal(audit.counts.red, 0, '工作・建築後のAI復帰で 🔴0');
   assert.equal(audit.counts.yellow, 0, '工作・建築後のAI復帰で 🟡0');
+});
+
+// ----------------------------------------------------------------------------
+// 18. Step 10-B1: タイトル画面オーバーレイ・セーブ判定・導線＆誤発火ガード
+// ----------------------------------------------------------------------------
+console.log('\n[18] Step 10-B1: タイトル画面オーバーレイ・セーブ判定・導線＆誤発火ガード');
+
+test('hasSavedWorld() の正常セーブ / 空 / 破損セーブ（復旧後 false＋警告保留）と getInitialSaveSummary()', () => {
+  resetSandboxWorld(ctx);
+  assert.ok(ctx.TITLE_SCREEN_CONFIG && ctx.TITLE_SCREEN_CONFIG.title, 'TITLE_SCREEN_CONFIG が定義されていること');
+
+  // 1) 空状態
+  vm.runInContext('safeStorage.removeItem(WORLD_SAVE_KEY);', ctx);
+  assert.equal(ctx.hasSavedWorld(), false, '空セーブ時は hasSavedWorld() === false');
+  const emptySum = ctx.getInitialSaveSummary();
+  assert.equal(emptySum.hasSave, false);
+  assert.equal(emptySum.summaryText, '');
+
+  // 2) 正常セーブあり（3日目・雨）
+  vm.runInContext(`
+    GAME_DAY = 3;
+    TIME_STEP = 5;
+    setWeatherKey('rain');
+    saveWorldState();
+  `, ctx);
+  assert.equal(ctx.hasSavedWorld(), true, '正常セーブ時は hasSavedWorld() === true');
+  const validSum = ctx.getInitialSaveSummary();
+  assert.equal(validSum.hasSave, true);
+  assert.equal(validSum.day, 3);
+  assert.equal(validSum.weatherKey, 'rain');
+  assert.ok(validSum.summaryText.includes('3日目'), 'サマリーに日数が含まれること');
+  assert.ok(validSum.summaryText.includes('雨'), 'サマリーに天気が含まれること');
+
+  // 3) 破損セーブ（不正JSON）→ loadLocalWorldState() で削除・復旧後 false ＆警告トースト保留
+  const toasted = [];
+  const prevToast = ctx.showToast;
+  ctx.showToast = (msg) => { toasted.push(String(msg || '')); };
+  try {
+    vm.runInContext(`safeStorage.setItem(WORLD_SAVE_KEY, '{broken_json');`, ctx);
+    const loadRes = ctx.loadLocalWorldState();
+    assert.equal(loadRes.corrupted, true, '破損セーブが検知されること');
+    assert.equal(ctx.hasSavedWorld(), false, '破損復旧後は hasSavedWorld() === false');
+    const corrSum = ctx.getInitialSaveSummary();
+    assert.equal(corrSum.hasSave, false);
+    assert.equal(corrSum.corruptedRecovered, true, 'corruptedRecovered が true であること');
+    // タイトルを閉じて島へ入ったタイミングで保留トーストが1回だけ出る
+    ctx.openTitleScreen();
+    assert.equal(toasted.length, 0, 'タイトル表示中は警告トーストが誤発火しないこと');
+    ctx.closeTitleScreen({ flushWarning: true });
+    assert.equal(toasted.length, 1, '島入場時に破損警告トーストが1回表示されること');
+    ctx.closeTitleScreen({ flushWarning: true });
+    assert.equal(toasted.length, 1, '2回目は重複表示されないこと');
+  } finally {
+    ctx.showToast = prevToast;
+  }
+});
+
+await asyncTest('isTitleScreenOpen() === true のとき executeTurnDecision()・runTurn() がブロックされ無汚染', async () => {
+  resetSandboxWorld(ctx);
+  vm.runInContext(`
+    GAME_DAY = 2;
+    TIME_STEP = 4;
+    life.health = 88;
+    life.energy = 77;
+    saveWorldState();
+  `, ctx);
+  const saveBefore = vm.runInContext('safeStorage.getItem(WORLD_SAVE_KEY)', ctx);
+  const posBefore = JSON.parse(JSON.stringify(getLex(ctx).ROBOT.pos));
+
+  ctx.openTitleScreen();
+  assert.equal(ctx.isTitleScreenOpen(), true, 'タイトル画面が開いていること');
+
+  const resExec = await ctx.AICommCore.executeTurnDecision({ action: 'move', dir: '前', n: 1, target: 'なし' }, { source: 'manual', skipThoughtPause: true });
+  assert.equal(resExec.ok, false);
+  assert.equal(resExec.blocked, true);
+  assert.equal(resExec.reason, 'title_screen');
+
+  const resRun = await ctx.AI_SYS.core.runTurn();
+  assert.equal(resRun.ok, false);
+  assert.equal(resRun.blocked, true);
+  assert.equal(resRun.reason, 'title_screen');
+
+  const lexAfter = getLex(ctx);
+  assert.equal(lexAfter.GAME_DAY, 2, 'GAME_DAY が無汚染');
+  assert.equal(lexAfter.TIME_STEP, 4, 'TIME_STEP が無汚染');
+  assert.equal(lexAfter.life.health, 88, '体力が無汚染');
+  assert.equal(lexAfter.life.energy, 77, '元気が無汚染');
+  assert.deepEqual(JSON.parse(JSON.stringify(lexAfter.ROBOT.pos)), posBefore, '座標が無汚染');
+  assert.equal(vm.runInContext('safeStorage.getItem(WORLD_SAVE_KEY)', ctx), saveBefore, 'セーブデータが無汚染');
+
+  ctx.closeTitleScreen({ flushWarning: false });
+});
+
+await asyncTest('openTitleScreen() で安全中断＆セーブ保持のまま再入室、およびセーブあり新規開始（resetGameDirectly）整合', async () => {
+  resetSandboxWorld(ctx);
+  vm.runInContext(`
+    GAME_DAY = 4;
+    TIME_STEP = 9;
+    life.health = 72;
+    saveWorldState();
+  `, ctx);
+  assert.equal(ctx.hasSavedWorld(), true);
+
+  // 1) 設定からタイトルへ戻る → セーブ保持のままタイトル表示 → つづきから再入室
+  const openRes = ctx.openTitleScreen({ reason: 'タイトルへ戻る' });
+  assert.equal(openRes.ok, true);
+  assert.equal(openRes.hasSave, true);
+  assert.equal(ctx.isTitleScreenOpen(), true);
+  assert.equal(ctx.hasSavedWorld(), true, 'タイトルへ戻ってもセーブが消えないこと');
+
+  ctx.continueGameFromTitle();
+  assert.equal(ctx.isTitleScreenOpen(), false, 'つづきからでタイトルが閉じること');
+  assert.equal(getLex(ctx).GAME_DAY, 4, '4日目の状態がそのまま保持されていること');
+  assert.equal(getLex(ctx).TIME_STEP, 9, 'ターン時刻が保持されていること');
+
+  // 2) セーブあり状態で「はじめから」→ 確認キャンセル時は維持、OK時は1日目へ安全初期化（リロード不要）
+  ctx.openTitleScreen();
+  const prevConfirm = ctx.confirm;
+  try {
+    ctx.confirm = () => false;
+    const cancelRes = ctx.startNewGameFromTitle();
+    assert.equal(cancelRes.cancelled, true, '確認キャンセル時は新規開始しないこと');
+    assert.equal(ctx.isTitleScreenOpen(), true, 'キャンセル時はタイトル画面のまま');
+    assert.equal(ctx.hasSavedWorld(), true, 'キャンセル時はセーブ維持');
+
+    ctx.confirm = () => true;
+    const newRes = ctx.startNewGameFromTitle();
+    assert.equal(newRes.ok, true);
+    assert.equal(newRes.reset, true);
+    assert.equal(ctx.isTitleScreenOpen(), false, '新規開始でタイトルが閉じること');
+    assert.equal(ctx.hasSavedWorld(), false, '旧セーブが消去されていること');
+    assert.equal(getLex(ctx).GAME_DAY, 1, '1日目へ初期化されること');
+    assert.equal(getLex(ctx).TIME_STEP, 0, '朝0ターン目へ初期化されること');
+    assert.equal(getLex(ctx).life.health, 100, '体力100へ初期化されること');
+    assert.equal(getLex(ctx).life.fulfillment, 60, '充実60へ初期化されること');
+  } finally {
+    ctx.confirm = prevConfirm;
+  }
+});
+
+test('タイトル開閉後の ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  ctx.openTitleScreen();
+  ctx.continueGameFromTitle();
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = ['TITLE_SCREEN_CONFIG', 'title-screen-overlay', 'openTitleScreen', 'hasSavedWorld', 'タイトル画面'];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" 非露出`);
+  }
+  const audit = ctx.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'タイトル開閉後の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, 'タイトル開閉後の 🟡0 維持');
 });
 
 // ----------------------------------------------------------------------------

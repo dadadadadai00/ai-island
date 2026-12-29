@@ -1676,6 +1676,9 @@
 
   // ゲーム実行層の共通入口（通信OFF・APIキー未設定でも1ターンを正式確定できる）
   async function executeTurnDecision(decisionInput, opts = {}) {
+    if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) {
+      return { ok: false, blocked: true, reason: 'title_screen' };
+    }
     if (isTurnBusy || stageClearTimerId || gameOverTimerId) {
       return {
         ok: false,
@@ -1711,6 +1714,9 @@
   }
 
   async function runTurn() {
+    if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) {
+      return { ok: false, blocked: true, reason: 'title_screen' };
+    }
     if (isTurnBusy || stageClearTimerId || gameOverTimerId) return;
     if (typeof window.cancelBagAcquireModalAnimation === 'function') {
       window.cancelBagAcquireModalAnimation(true);

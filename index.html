@@ -374,11 +374,140 @@
     .hc-submode-btn.active { background: #eff6ff; border-color: #3b82f6; color: #1d4ed8; }
     .human-more-mini-btn { flex-shrink: 0; border: 1.5px solid #94a3b8; background: #ffffff; color: #334155; border-radius: 8px; padding: 3px 7px; font-size: 10.5px; font-weight: 900; cursor: pointer; white-space: nowrap; }
     .human-more-mini-btn.open { background: #e2e8f0; color: #0f172a; }
+
+    /* Step 10-B1：タイトル画面オーバーレイ（100dvh・safe-area・下部親指ゾーン） */
+    body.title-screen-open #status-panel,
+    body.title-screen-open #side-icon-column,
+    body.title-screen-open #fan-menu-wrapper,
+    body.title-screen-open #bottom-panel,
+    body.title-screen-open #btn-command-audit,
+    body.title-screen-open #command-audit-panel,
+    body.title-screen-open #debug-manual-pad {
+      display: none !important;
+    }
+    #title-screen-overlay {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100dvh;
+      z-index: 2500;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: center;
+      padding: max(30px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+      background: linear-gradient(180deg, rgba(11, 21, 40, 0.54) 0%, rgba(11, 21, 40, 0.14) 44%, rgba(11, 21, 40, 0.78) 100%);
+      pointer-events: auto;
+      touch-action: manipulation;
+    }
+    #title-screen-overlay.active { display: flex; }
+    .title-hero-zone {
+      width: 100%;
+      max-width: 380px;
+      text-align: center;
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .title-badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.62);
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      color: #e0f2fe;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    #title-screen-main-title {
+      font-size: clamp(26px, 7.2vw, 34px);
+      font-weight: 900;
+      color: #ffffff;
+      letter-spacing: 0.03em;
+      line-height: 1.2;
+      text-shadow: 0 3px 16px rgba(15, 23, 42, 0.78), 0 1px 3px rgba(15, 23, 42, 0.9);
+    }
+    #title-screen-subtitle {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: rgba(241, 245, 249, 0.94);
+      line-height: 1.45;
+      text-shadow: 0 2px 10px rgba(15, 23, 42, 0.85);
+    }
+    .title-actions-zone {
+      width: 100%;
+      max-width: 360px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-bottom: 4px;
+    }
+    #title-save-notice {
+      display: none;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 800;
+      color: #fef08a;
+      background: rgba(15, 23, 42, 0.74);
+      border: 1px solid rgba(250, 204, 21, 0.48);
+      border-radius: 10px;
+      padding: 6px 10px;
+    }
+    .title-btn {
+      width: 100%;
+      border: none;
+      border-radius: 16px;
+      font-weight: 900;
+      cursor: pointer;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 6px;
+      text-align: center;
+      transition: transform 0.12s, box-shadow 0.12s, opacity 0.15s;
+    }
+    .title-btn:active { transform: translateY(2px); }
+    .title-btn-primary {
+      min-height: 54px;
+      padding: 13px 16px;
+      font-size: 15.5px;
+      color: #ffffff;
+      background: linear-gradient(180deg, #38bdf8 0%, #2563eb 100%);
+      box-shadow: 0 5px 0 #1d4ed8, 0 10px 24px rgba(15, 23, 42, 0.42);
+    }
+    .title-btn-sub {
+      min-height: 46px;
+      padding: 11px 16px;
+      font-size: 14px;
+      color: #0f172a;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1.5px solid rgba(203, 213, 225, 0.95);
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.3);
+    }
   </style>
 </head>
-<body>
+<body class="title-screen-open">
 
 <div id="canvas-container"></div>
+
+<!-- Step 10-B1：タイトル画面オーバーレイ（.modal-overlay 非付与・下部親指ゾーン） -->
+<div id="title-screen-overlay" class="active" role="dialog" aria-label="タイトル画面">
+  <div class="title-hero-zone">
+    <span class="title-badge-pill">🏝️ 自律思考ボクセル箱庭</span>
+    <div id="title-screen-main-title">箱庭AI（AIs-Island）</div>
+    <div id="title-screen-subtitle">小さな島で芽生える、自律思考の箱庭</div>
+  </div>
+  <div class="title-actions-zone">
+    <div id="title-save-notice"></div>
+    <button type="button" class="title-btn title-btn-primary" id="btn-title-continue" style="display:none;" onclick="if(window.continueGameFromTitle){window.continueGameFromTitle();}">▶ つづきから</button>
+    <button type="button" class="title-btn title-btn-primary" id="btn-title-newgame" onclick="if(window.startNewGameFromTitle){window.startNewGameFromTitle();}">🌱 はじめから</button>
+  </div>
+</div>
 
 <!-- 上部パネル：基本6ゲージ＋日数・時刻・設定ボタン -->
 <div id="status-panel">
@@ -798,7 +927,8 @@
         </div>
       </div>
 
-      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1;">
+      <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1; display:flex; flex-direction:column; gap:7px;">
+        <button type="button" class="btn-sub" id="btn-return-title" onclick="if(window.openTitleScreen){window.openTitleScreen({ reason: 'タイトルへ戻る' });}">🏠 タイトル画面へ戻る</button>
         <button type="button" class="btn-danger" onclick="resetGameDirectly()">🔄 すべて0に戻して最初からやり直す（初期化）</button>
       </div>
     </div>

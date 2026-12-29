@@ -306,6 +306,7 @@
 
   function scheduleNextAutoTick(delayMs) {
     if (AUTO_PLAY_LOCKED || !autoPlayEnabled) return;
+    if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return;
     if (autoTimerId) clearTimeout(autoTimerId);
     autoTimerId = setTimeout(runAutoTick, delayMs);
   }
@@ -313,6 +314,7 @@
   async function runAutoTick() {
     autoTimerId = null;
     if (AUTO_PLAY_LOCKED || !autoPlayEnabled) { stopAutoPlay(); return; }
+    if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) { stopAutoPlay(); return; }
     if (!ST.commEnabled) { stopAutoPlay('⏸️ 通信OFFのため自動思考を停止しました'); return; }
     if (isAnyBlockingModalOpen()) { stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました'); return; }
     if (autoBusy) { scheduleNextAutoTick(500); return; }
@@ -331,6 +333,7 @@
     autoBusy = false;
 
     if (AUTO_PLAY_LOCKED || !autoPlayEnabled) return;
+    if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) { stopAutoPlay(); return; }
     if (isAnyBlockingModalOpen()) { stopAutoPlay('⏹ 画面を開いたため自動思考を停止しました'); return; }
     if (ST.lastTurnAudit && ST.lastTurnAudit.error) {
       const is429 = String(ST.lastTurnAudit.error).includes('429');
@@ -957,6 +960,10 @@
   window.stopHumanAutoSleep = stopHumanAutoSleep;
 
   async function startHumanAutoSleep() {
+    if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) {
+      stopHumanAutoSleep('タイトル画面');
+      return;
+    }
     if (humanAutoSleepRunning) {
       stopHumanAutoSleep('手動停止');
       return;
@@ -971,6 +978,10 @@
 
     const stepLoop = async () => {
       if (!humanAutoSleepRunning || mySleepSeq !== humanAutoSleepSeq) return;
+      if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) {
+        stopHumanAutoSleep('タイトル画面');
+        return;
+      }
       if (typeof window.isHumanControlMode === 'function' && !window.isHumanControlMode()) {
         stopHumanAutoSleep('モード切替');
         return;

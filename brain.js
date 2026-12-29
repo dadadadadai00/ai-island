@@ -2338,12 +2338,15 @@ function applyLoadedWorldData(d) {
   return true;
 }
 
+let lastWorldLoadResult = { ok: true, empty: true, corrupted: false, saveVersion: WORLD_SAVE_SCHEMA_VERSION };
+
 function loadLocalWorldState() {
   try {
     const raw = safeStorage.getItem(WORLD_SAVE_KEY);
     if (!raw) {
       ensureIslandRunId();
-      return { ok: true, empty: true, corrupted: false };
+      lastWorldLoadResult = { ok: true, empty: true, corrupted: false };
+      return lastWorldLoadResult;
     }
     let parsed = null;
     try {
@@ -2353,7 +2356,8 @@ function loadLocalWorldState() {
       window._PENDING_LOADED_WORLD_DATA = null;
       setPendingSaveWarning('⚠️ 破損したセーブデータを読み込めなかったため、初期状態で開始しました');
       ensureIslandRunId();
-      return { ok: false, empty: false, corrupted: true };
+      lastWorldLoadResult = { ok: false, empty: false, corrupted: true };
+      return lastWorldLoadResult;
     }
     const migrated = migrateWorldSaveData(parsed);
     if (!migrated) {
@@ -2361,7 +2365,8 @@ function loadLocalWorldState() {
       window._PENDING_LOADED_WORLD_DATA = null;
       setPendingSaveWarning('⚠️ 破損したセーブデータを読み込めなかったため、初期状態で開始しました');
       ensureIslandRunId();
-      return { ok: false, empty: false, corrupted: true };
+      lastWorldLoadResult = { ok: false, empty: false, corrupted: true };
+      return lastWorldLoadResult;
     }
     const hadRunId = Boolean(sanitizeIslandRunId(parsed.islandRunId));
     const hadVersion = Number.isInteger(Number(parsed.saveVersion)) && Number(parsed.saveVersion) >= WORLD_SAVE_SCHEMA_VERSION;
@@ -2370,10 +2375,12 @@ function loadLocalWorldState() {
       migrated.islandRunId = ensureIslandRunId();
       safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(migrated));
     }
-    return { ok: true, empty: false, corrupted: false, saveVersion: migrated.saveVersion };
+    lastWorldLoadResult = { ok: true, empty: false, corrupted: false, saveVersion: migrated.saveVersion };
+    return lastWorldLoadResult;
   } catch (e) {
     ensureIslandRunId();
-    return { ok: false, empty: false, corrupted: false };
+    lastWorldLoadResult = { ok: false, empty: false, corrupted: false };
+    return lastWorldLoadResult;
   }
 }
 window.loadLocalWorldState = loadLocalWorldState;
@@ -2523,11 +2530,20 @@ function syncWorldAfterMutation(opts = {}) {
 }
 window.syncWorldAfterMutation = syncWorldAfterMutation;
 
-function resetGameDirectly() {
+function resetGameDirectly(opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const skipReload = Boolean(o.skipReload);
+
   if (window.AICommCore && typeof window.AICommCore.cancelPendingTurnStages === 'function') {
     window.AICommCore.cancelPendingTurnStages('初期化リセット');
   } else if (window.AI_SYS && window.AI_SYS.api && typeof window.AI_SYS.api.abortActiveRequest === 'function') {
     window.AI_SYS.api.abortActiveRequest('初期化リセット');
+  }
+  if (window.AI_SYS && window.AI_SYS.ui && typeof window.AI_SYS.ui.stopAutoPlay === 'function') {
+    window.AI_SYS.ui.stopAutoPlay();
+  }
+  if (typeof window.stopHumanAutoSleep === 'function') {
+    window.stopHumanAutoSleep('初期化リセット');
   }
   if (typeof cancelBagAcquireModalAnimation === 'function') cancelBagAcquireModalAnimation(true);
   const keysToRemove = new Set([
@@ -2573,6 +2589,8 @@ function resetGameDirectly() {
   } catch (e) {}
 
   keysToRemove.forEach(k => safeStorage.removeItem(k));
+  pendingSaveWarningMessage = '';
+  lastWorldLoadResult = { ok: true, empty: true, corrupted: false };
   clearHazardState({ resetAll: true });
   clearLastWeatheringState();
   window._PENDING_LOADED_WORLD_DATA = null;
@@ -2580,8 +2598,71 @@ function resetGameDirectly() {
   if (window.AICommCore && typeof window.AICommCore.clearTimeMachine === 'function') {
     window.AICommCore.clearTimeMachine();
   }
-  location.reload();
+
+  if (!skipReload) {
+    location.reload();
+    return { ok: true, reloaded: true };
+  }
+
+  // Step 10-B1: タイトル画面からの新規開始時は再読み込みせず1日目の初期状態へ安全に再構築する
+  if (window.VoxelWorld && typeof window.VoxelWorld.initWorld === 'function') {
+    window.VoxelWorld.initWorld();
+  }
+  if (typeof life !== 'undefined' && life) {
+    life.health = 100;
+    life.thirst = 100;
+    life.hunger = 100;
+    life.energy = 100;
+    life.fulfillment = 60;
+    life.expConfirmed = 0;
+    life.expToday = 0;
+    life.isZone = false;
+  }
+  GAME_DAY = 1;
+  TIME_STEP = 0;
+  DIARY_LOGS.length = 0;
+  setWeatherKey('sunny');
+  setWindState(1, null);
+  if (typeof ROBOT !== 'undefined' && ROBOT) {
+    ROBOT.pos = { x: 2, y: 0, z: 2 };
+    ROBOT.rotY = 0;
+    ROBOT.posture = 'stand';
+    ROBOT.emotion = 'normal';
+    ROBOT.sleepTurnsLeft = 0;
+    ROBOT.isResting = false;
+    ROBOT.insideBuildingId = null;
+    ROBOT.carriedChest = null;
+    ROBOT.diaryPages = [];
+    ROBOT.memoryReport = { recent: [], important: [], outcomes: [] };
+    ROBOT.longTermMemo = [];
+    ROBOT.abilities = createZeroAbilityState();
+  }
+  if (window.ActionEngine && typeof window.ActionEngine.resetState === 'function') {
+    window.ActionEngine.resetState();
+  }
+  if (window.AICommCore && typeof window.AICommCore.resetPhysicalHistory === 'function') {
+    window.AICommCore.resetPhysicalHistory();
+  }
+  const msgEl = document.getElementById('message-box');
+  if (msgEl) {
+    msgEl.innerText = '⚙️設定の通信トグルをONにするとGroqと通信して自由に動き始めるよ！';
+  }
+  syncWorldAfterMutation({
+    rebuildTerrain: true,
+    syncRobot: true,
+    immediateRobot: true,
+    syncBulb: true,
+    markCameraDirty: true,
+    updateUI: true,
+    updateRange: true,
+    updateAudit: true,
+    syncBag: true,
+    updateDebugPad: true,
+    save: false
+  });
+  return { ok: true, reloaded: false };
 }
+window.resetGameDirectly = resetGameDirectly;
 
 function getRobotHeightLevel() {
   if (window.ActionEngine && window.ActionEngine.state && window.ActionEngine.state.inWater) return -99;
@@ -4550,3 +4631,203 @@ window.openWishModal = openWishModal;
 syncZoneFeatureToggleUI();
 syncRangeOverlayToggleUI();
 syncTransferAuditToggleUI();
+
+// ============================================================================
+// Step 10-B1：タイトル画面オーバーレイ・セーブ有無判定・安全導線の単一窓口
+// ============================================================================
+const TITLE_SCREEN_CONFIG = Object.freeze({
+  title: '箱庭AI（AIs-Island）',
+  subtitle: '小さな島で芽生える、自律思考の箱庭',
+  continueLabel: '▶ つづきから',
+  newGameLabel: '🌱 はじめから',
+  newGameConfirmText: '今の島の記録を消して、1日目から新しく始めますか？（図鑑は残ります）'
+});
+window.TITLE_SCREEN_CONFIG = TITLE_SCREEN_CONFIG;
+
+let titleScreenOpen = true;
+
+function parseValidSavedWorldData() {
+  try {
+    const raw = safeStorage.getItem(WORLD_SAVE_KEY);
+    if (!raw || typeof raw !== 'string') return null;
+    const parsed = JSON.parse(raw);
+    const migrated = migrateWorldSaveData(parsed);
+    return migrated || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function hasSavedWorld() {
+  return Boolean(parseValidSavedWorldData());
+}
+window.hasSavedWorld = hasSavedWorld;
+
+function getInitialSaveSummary() {
+  const saved = parseValidSavedWorldData();
+  const hasSave = Boolean(saved);
+  const day = hasSave
+    ? Math.max(1, Math.floor(Number(saved.day) || 1))
+    : Math.max(1, Math.floor(Number(GAME_DAY) || 1));
+  const step = hasSave
+    ? Math.max(0, Math.floor(Number(saved.time) || 0))
+    : Math.max(0, Math.floor(Number(TIME_STEP) || 0));
+  const weatherKey = hasSave
+    ? normalizeWeatherKey(saved.weather)
+    : getWeatherKey();
+  const cal = getCalendarInfo(day, step);
+  const seasonLabel = (cal && (cal.seasonLabel || cal.seasonName)) ? String(cal.seasonLabel || cal.seasonName) : '春';
+  const weatherInfo = getWeatherInfo(weatherKey);
+  const weatherLabel = (weatherInfo && weatherInfo.label) ? String(weatherInfo.label) : '晴れ';
+  const weatherIcon = (weatherInfo && weatherInfo.icon) ? String(weatherInfo.icon) : '☀️';
+  const corruptedRecovered = Boolean(lastWorldLoadResult && lastWorldLoadResult.corrupted);
+  const summaryText = hasSave ? `${day}日目・${seasonLabel} ${weatherIcon}${weatherLabel}` : '';
+  return {
+    hasSave,
+    corruptedRecovered,
+    day,
+    step,
+    seasonLabel,
+    weatherKey,
+    weatherLabel,
+    weatherIcon,
+    summaryText
+  };
+}
+window.getInitialSaveSummary = getInitialSaveSummary;
+
+function isTitleScreenOpen() {
+  return Boolean(titleScreenOpen);
+}
+window.isTitleScreenOpen = isTitleScreenOpen;
+
+function closeAllOpenModalsForTitle() {
+  if (typeof closeFanMenu === 'function') closeFanMenu();
+  if (typeof cancelBagAcquireModalAnimation === 'function') {
+    cancelBagAcquireModalAnimation(true);
+  }
+  try {
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      const overlays = document.querySelectorAll('.modal-overlay');
+      overlays.forEach((el) => {
+        if (!el) return;
+        if (el.classList && typeof el.classList.remove === 'function') el.classList.remove('active');
+        if (el.style) el.style.display = 'none';
+      });
+    }
+  } catch (e) {}
+}
+
+function syncTitleScreenUI() {
+  const isOpen = Boolean(titleScreenOpen);
+  if (typeof document === 'undefined') return;
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('title-screen-open', isOpen);
+  }
+  const overlay = document.getElementById('title-screen-overlay');
+  if (overlay) {
+    if (overlay.classList) overlay.classList.toggle('active', isOpen);
+    if (overlay.style) overlay.style.display = isOpen ? 'flex' : 'none';
+  }
+  const titleEl = document.getElementById('title-screen-main-title');
+  if (titleEl) titleEl.textContent = TITLE_SCREEN_CONFIG.title;
+  const subEl = document.getElementById('title-screen-subtitle');
+  if (subEl) subEl.textContent = TITLE_SCREEN_CONFIG.subtitle;
+
+  const summary = getInitialSaveSummary();
+  const contBtn = document.getElementById('btn-title-continue');
+  const newBtn = document.getElementById('btn-title-newgame');
+  const noticeEl = document.getElementById('title-save-notice');
+
+  if (contBtn) {
+    if (summary.hasSave) {
+      contBtn.style.display = 'flex';
+      contBtn.textContent = summary.summaryText
+        ? `${TITLE_SCREEN_CONFIG.continueLabel}（${summary.summaryText}）`
+        : TITLE_SCREEN_CONFIG.continueLabel;
+    } else {
+      contBtn.style.display = 'none';
+    }
+  }
+  if (newBtn) {
+    newBtn.textContent = TITLE_SCREEN_CONFIG.newGameLabel;
+    if (newBtn.classList) {
+      newBtn.classList.toggle('title-btn-primary', !summary.hasSave);
+      newBtn.classList.toggle('title-btn-sub', summary.hasSave);
+    }
+  }
+  if (noticeEl) {
+    if (summary.corruptedRecovered && pendingSaveWarningMessage) {
+      noticeEl.textContent = '⚠️ 前回の破損データを初期状態へ復旧しました';
+      noticeEl.style.display = 'block';
+    } else {
+      noticeEl.textContent = '';
+      noticeEl.style.display = 'none';
+    }
+  }
+}
+window.syncTitleScreenUI = syncTitleScreenUI;
+
+function openTitleScreen(opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const reason = String(o.reason || 'タイトルへ戻る');
+  if (window.AICommCore && typeof window.AICommCore.cancelPendingTurnStages === 'function') {
+    window.AICommCore.cancelPendingTurnStages(reason);
+  } else if (window.AI_SYS && window.AI_SYS.api && typeof window.AI_SYS.api.abortActiveRequest === 'function') {
+    window.AI_SYS.api.abortActiveRequest(reason);
+  }
+  if (window.AI_SYS && window.AI_SYS.ui && typeof window.AI_SYS.ui.stopAutoPlay === 'function') {
+    window.AI_SYS.ui.stopAutoPlay();
+  }
+  if (typeof window.stopHumanAutoSleep === 'function') {
+    window.stopHumanAutoSleep(reason);
+  }
+  closeAllOpenModalsForTitle();
+  titleScreenOpen = true;
+  syncTitleScreenUI();
+  if (typeof window.onTitleScreenStateChange === 'function') {
+    window.onTitleScreenStateChange(true);
+  }
+  return { ok: true, open: true, hasSave: hasSavedWorld(), summary: getInitialSaveSummary() };
+}
+window.openTitleScreen = openTitleScreen;
+
+function closeTitleScreen(opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  titleScreenOpen = false;
+  syncTitleScreenUI();
+  if (typeof window.onTitleScreenStateChange === 'function') {
+    window.onTitleScreenStateChange(false);
+  }
+  if (o.flushWarning !== false && typeof flushPendingSaveWarningToast === 'function') {
+    flushPendingSaveWarningToast();
+  }
+  return { ok: true, open: false };
+}
+window.closeTitleScreen = closeTitleScreen;
+
+function continueGameFromTitle() {
+  return closeTitleScreen({ flushWarning: true });
+}
+window.continueGameFromTitle = continueGameFromTitle;
+
+function startNewGameFromTitle(opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const hadSave = hasSavedWorld();
+  if (hadSave) {
+    if (!o.skipConfirm) {
+      const ok = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+        ? window.confirm(TITLE_SCREEN_CONFIG.newGameConfirmText)
+        : true;
+      if (!ok) return { ok: false, cancelled: true };
+    }
+    resetGameDirectly({ skipReload: true });
+    closeTitleScreen({ flushWarning: false });
+    return { ok: true, reset: true, open: false };
+  }
+  closeTitleScreen({ flushWarning: true });
+  return { ok: true, reset: false, open: false };
+}
+window.startNewGameFromTitle = startNewGameFromTitle;
+
+syncTitleScreenUI();
