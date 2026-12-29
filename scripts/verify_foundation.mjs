@@ -244,6 +244,9 @@ function resetSandboxWorld(ctx) {
     GAME_DAY = 1;
     TIME_STEP = 0;
     if (typeof window.setWeatherKey === 'function') window.setWeatherKey('sunny');
+    if (typeof window.setWindState === 'function') window.setWindState(1, null);
+    if (typeof window.clearHazardState === 'function') window.clearHazardState({ resetAll: true });
+    if (typeof window.clearLastWeatheringState === 'function') window.clearLastWeatheringState();
     if (typeof window.onMemoryModeChange === 'function') window.onMemoryModeChange('rolling');
     if (typeof ROBOT !== 'undefined' && ROBOT) {
       ROBOT.pos = { x: 2, y: 0, z: 2 };
@@ -2189,6 +2192,267 @@ await asyncTest('exportState/importState の growthStage 永続化・旧セー�
   const tmRestoredApple = VW.natureObjects.find(n => n.typeId === 'apple_tree');
   assert.equal(tmRestoredApple.growthStage, 5, 'タイムマシン巻き戻しで growthStage が5へ復元される');
   assert.equal(tmRestoredApple.stockCount, 1);
+});
+
+// ----------------------------------------------------------------------------
+// 14. Step 9-1: 災害・風化の共通契約・保護領域ガード・風化実稼働・安全フロア・ネタバレゼロ
+// ----------------------------------------------------------------------------
+console.log('\n[14] Step 9-1: 災害・風化の共通契約・保護領域・風化実稼働・安全フロア');
+
+test('HAZARD/WEATHERINGテーブル・ai_hazard_enabled_v1独立保存・activeHazardとlastWeatheringの非衝突', () => {
+  resetSandboxWorld(ctx);
+
+  // テーブル定義確認
+  assert.deepEqual(Object.keys(ctx.HAZARD_KIND_TABLE).sort(), ['eruption', 'quake', 'tsunami']);
+  assert.deepEqual(Object.keys(ctx.HAZARD_SCALE_TABLE).map(Number), [1, 2, 3, 4, 5]);
+  assert.deepEqual(Object.keys(ctx.WEATHERING_SCALE_TABLE).map(Number), [1, 2, 3, 4, 5]);
+
+  // 独立キー ai_hazard_enabled_v1（既定 true・不正値フォールバック・WORLD_SAVE_KEY 非干渉）
+  ctx.localStorage.removeItem('ai_hazard_enabled_v1');
+  assert.equal(ctx.getHazardEnabled(), true, '未設定時は既定 true');
+  assert.equal(ctx.setHazardEnabled(false), false);
+  assert.equal(ctx.getHazardEnabled(), false);
+  ctx.localStorage.setItem('ai_hazard_enabled_v1', 'broken_value');
+  assert.equal(ctx.getHazardEnabled(), true, '不正値は true へ安全フォールバック');
+  ctx.setHazardEnabled(true);
+
+  // weathering を activeHazard へ入れようとしても拒否され平常になること
+  const rejected = ctx.setHazardState({ kind: 'weathering', scale: 3, phase: 'active', remainingTurns: 2 });
+  assert.equal(rejected.kind, null);
+  assert.equal(rejected.scale, 0);
+  assert.equal(rejected.phase, 'none');
+
+  // 自然災害（quake）をセットした状態で風化結果を更新しても災害スロットが塞がれない・上書きされないこと
+  ctx.setHazardState({ kind: 'quake', scale: 4, phase: 'omen', remainingTurns: 1, lastRollDay: 6 });
+  ctx.setLastWeatheringState({ day: 6, scale: 3, collapsedCount: 2, decayedItemCount: 1 });
+  const env = ctx.getEnvironmentState({ day: 6, step: 0 });
+  assert.equal(env.hazard.kind, 'quake');
+  assert.equal(env.hazard.scale, 4);
+  assert.equal(env.hazard.isOmen, true);
+  assert.equal(env.weathering.day, 6);
+  assert.equal(env.weathering.scale, 3);
+  assert.equal(env.weathering.isToday, true);
+
+  // advanceHazardTurn: omen(1T) -> active -> ended (+cooldownUntilDay)
+  const step1 = ctx.advanceHazardTurn({ day: 6 });
+  assert.equal(step1.transition, 'omen_to_active');
+  assert.equal(step1.current.phase, 'active');
+  assert.ok(step1.current.remainingTurns >= 1);
+  let guard = 0;
+  let lastStep = step1;
+  while (lastStep.current.phase !== 'none' && guard < 10) {
+    lastStep = ctx.advanceHazardTurn({ day: 6 });
+    guard++;
+  }
+  assert.equal(lastStep.transition, 'ended');
+  assert.equal(lastStep.current.kind, null);
+  assert.ok(lastStep.current.cooldownUntilDay >= 10, '収束後にクールダウンが設定される');
+});
+
+test('保護領域ガード（湧き水・自然物10種・初期座標・キャラ直下・建築直下・クラフト品/装備品/食料）が風化で消えない', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+  const B = VW.CONST.BLOCK;
+
+  // 湧き水 (6,0,0)・直下・周囲8マス足場
+  assert.equal(AE.isProtectedHazardCell(6, 0, 0), true, '湧き水本体保護');
+  assert.equal(AE.isProtectedHazardCell(6, -1, 0), true, '湧き水直下保護');
+  assert.equal(AE.isProtectedHazardCell(5, -1, -1), true, '湧き水周囲8マス足場保護');
+
+  // 自然物10種すべてと直下地面
+  assert.equal(VW.natureObjects.length, 10);
+  for (const obj of VW.natureObjects) {
+    assert.equal(AE.isProtectedHazardCell(obj.x, obj.y, obj.z), true, `自然物 ${obj.code} 本体保護`);
+    assert.equal(AE.isProtectedHazardCell(obj.x, obj.y - 1, obj.z), true, `自然物 ${obj.code} 直下保護`);
+  }
+
+  // 初期座標 (2,0,2) 周辺・キャラ直下・地下 y<=-2
+  assert.equal(AE.isProtectedHazardCell(2, -1, 2), true, '初期座標直下保護');
+  assert.equal(AE.isProtectedHazardCell(3, -1, 3), true, '初期座標周囲保護');
+  assert.equal(AE.isProtectedHazardCell(-8, -2, -8), true, '地下2段目以下保護');
+
+  // 保護外の空き座標に建築物を建てた場合、本体と直下が保護される
+  const st = VW.addStructure({
+    id: 'struct_protect_1',
+    code: 'S1',
+    name: 'テストかこい',
+    type: 'shelter',
+    structureType: 'shelter',
+    buildState: 'built',
+    x: -8, y: 0, z: -8,
+    durability: 40,
+    maxDurability: 40
+  });
+  assert.ok(st);
+  assert.equal(AE.isProtectedHazardCell(-8, 0, -8), true, '建築物本体保護');
+  assert.equal(AE.isProtectedHazardCell(-8, -1, -8), true, '建築物直下保護');
+
+  // 地面アイテム保護判定：クラフト品・装備品・食料・保護領域内は完全保護、保護外の一般素材のみ非保護
+  const craftedTool = { id: 'craft_1', name: '自作の棒', isCrafted: true, craftKind: 'tool', x: -9, y: 0, z: -9, count: 1 };
+  const craftedWear = { id: 'craft_2', name: '葉の服', isCrafted: true, equipSlot: 'wear', x: -9, y: 0, z: -8, count: 1 };
+  const foodApple = { id: 'apple', name: 'リンゴ', x: -9, y: 0, z: -7, count: 1 };
+  const protectedBranch = { id: 'branch', name: '枝', x: 6, y: 0, z: 1, count: 1 }; // 湧き水周囲
+  const exposedBranch = { id: 'branch', name: '枝', x: -9, y: 0, z: -6, count: 1 };
+  assert.equal(AE.isProtectedGroundItem(craftedTool), true);
+  assert.equal(AE.isProtectedGroundItem(craftedWear), true);
+  assert.equal(AE.isProtectedGroundItem(foodApple), true);
+  assert.equal(AE.isProtectedGroundItem(protectedBranch), true);
+  assert.equal(AE.isProtectedGroundItem(exposedBranch), false);
+
+  // 実際に規模5で風化を実行しても保護対象アイテムがすべて残ること
+  VW.items = [craftedTool, craftedWear, foodApple, protectedBranch];
+  const res = AE.applyDailyWeathering({ day: 2, weatheringScale: 5, forceWeathering: true });
+  assert.equal(res.ran, true);
+  assert.equal(res.decayedItemCount, 0, '保護対象アイテムは1個も消えない');
+  assert.equal(VW.items.length, 4);
+  // 保護領域に積んだ LOOSE_SOIL も保護されること（例：初期座標周囲 (3,0,2)）
+  VW.set(3, 0, 2, B.LOOSE_SOIL);
+  const resSoil = AE.applyDailyWeathering({ day: 3, weatheringScale: 5, forceWeathering: true });
+  assert.equal(VW.get(3, 0, 2), B.LOOSE_SOIL, '保護領域の緩い土は崩れない');
+  assert.equal(resSoil.collapsedCount, 0);
+});
+
+test('日跨ぎ風化（weatheringRan === true）で保護外LOOSE_SOIL崩れ・素材減少が動き、建築耐久二重削りなし＆同日冪等', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+  const B = VW.CONST.BLOCK;
+
+  // 保護外座標 (-9, 0, -9) と (-9, 0, -8) に緩い土を設置
+  VW.set(-9, 0, -9, B.LOOSE_SOIL);
+  VW.set(-9, 0, -8, B.LOOSE_SOIL);
+  // 保護外に一般素材（枝×2）と保護対象のリンゴ×1を設置
+  VW.items = [
+    { id: 'branch', name: '枝', x: -9, y: 0, z: -7, count: 2 },
+    { id: 'apple', name: 'リンゴ', x: -9, y: 0, z: -6, count: 1 }
+  ];
+  // 建築物を1棟配置（耐久40・晴れでStep 4劣化は -1 だけになるはず）
+  VW.addStructure({
+    id: 'struct_w_1',
+    code: 'S1',
+    name: 'かこい',
+    type: 'shelter',
+    structureType: 'shelter',
+    buildState: 'built',
+    x: -7, y: 0, z: -7,
+    durability: 40,
+    maxDurability: 40
+  });
+
+  // 晴れ＋強風（規模3相当：maxSoilCollapse=2, maxItemDecay=1）で日跨ぎ実行
+  ctx.setWeatherKey('sunny');
+  ctx.setWindState(4, 'N');
+  const d1 = AE.runDailyWorldUpdate({ day: 2, prevDay: 1, deltaDays: 1, skipWeatherRoll: true, weatheringScale: 3 });
+  assert.equal(d1.weatheringRan, true, '1回目は風化が実行される');
+  assert.equal(d1.weatheringRes.collapsedCount, 2, '保護外の緩い土2マスが崩れる');
+  assert.equal(d1.weatheringRes.decayedItemCount, 1, '保護外の一般素材が1個減少');
+  assert.equal(VW.get(-9, 0, -9), B.AIR);
+  assert.equal(VW.get(-9, 0, -8), B.AIR);
+  const appleAfter = VW.items.find(i => i.id === 'apple');
+  const branchAfter = VW.items.find(i => i.id === 'branch');
+  assert.ok(appleAfter && appleAfter.count === 1, '食料（リンゴ）は保護される');
+  assert.ok(branchAfter && branchAfter.count === 1, '枝は2→1へ減少');
+  // 建築耐久は Step 4 の晴れ -1 のみ（風化による二重削りなし）
+  const stAfter = VW.getStructures().find(s => s.id === 'struct_w_1');
+  assert.equal(stAfter.durability, 39, '建築耐久はStep 4の1日分(-1)のみで二重削りなし');
+
+  // 同日2回目呼び出し：冪等性ガードにより再実行されないこと
+  VW.set(-9, 0, -9, B.LOOSE_SOIL);
+  const d2 = AE.runDailyWorldUpdate({ day: 2, prevDay: 1, deltaDays: 1, skipWeatherRoll: true, weatheringScale: 5 });
+  assert.equal(d2.weatheringRan, false, '同日2回目は冪等性ガードでスキップ');
+  assert.equal(d2.weatheringRes.skippedIdempotent, true);
+  assert.equal(VW.get(-9, 0, -9), B.LOOSE_SOIL, '同日2回目では土が崩れない');
+});
+
+await asyncTest('WORLD_SAVE_KEY永続化・旧セーブ欠損補完・タイムマシン巻き戻し・体力15安全フロア整合', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  // 体力15安全フロア検証
+  assert.equal(AE.computeHazardSafeHealthDamage(100, 10, 1), 0, '規模1は体力ダメージ0');
+  assert.equal(AE.computeHazardSafeHealthDamage(100, 10, 3), 0, '規模3は体力ダメージ0');
+  assert.equal(AE.computeHazardSafeHealthDamage(100, 10, 4), 5, '規模4は上限5');
+  assert.equal(AE.computeHazardSafeHealthDamage(100, 10, 5), 10, '規模5は上限10');
+  assert.equal(AE.computeHazardSafeHealthDamage(20, 10, 5), 5, '体力20→15止まり（ダメージ5）');
+  assert.equal(AE.computeHazardSafeHealthDamage(15, 10, 5), 0, '体力15→0ダメージ');
+  assert.equal(AE.computeHazardSafeHealthDamage(12, 10, 5), 0, '体力12→12不変（0ダメージ）');
+
+  // WORLD_SAVE_KEY 永続化と復元
+  ctx.setHazardState({ kind: 'tsunami', scale: 4, phase: 'omen', remainingTurns: 2, cooldownUntilDay: 0, lastRollDay: 7 });
+  ctx.setLastWeatheringState({ day: 7, scale: 2, collapsedCount: 1, decayedItemCount: 0 });
+  assert.equal(ctx.saveWorldState(), true);
+  const savedRaw = JSON.parse(ctx.localStorage.getItem('ais_island_voxel_save_v4'));
+  assert.equal(savedRaw.saveVersion, 1, 'saveVersion: 1 を維持');
+  assert.equal(savedRaw.hazard.kind, 'tsunami');
+  assert.equal(savedRaw.lastWeathering.day, 7);
+
+  ctx.clearHazardState({ resetAll: true });
+  ctx.clearLastWeatheringState();
+  const loadRes = ctx.loadLocalWorldState();
+  assert.equal(loadRes.ok, true);
+  assert.equal(ctx.getHazardState().kind, 'tsunami');
+  assert.equal(ctx.getHazardState().scale, 4);
+  assert.equal(ctx.getLastWeatheringState().day, 7);
+
+  // 旧セーブ欠損補完（hazard / lastWeathering なし）
+  delete savedRaw.hazard;
+  delete savedRaw.lastWeathering;
+  ctx.localStorage.setItem('ais_island_voxel_save_v4', JSON.stringify(savedRaw));
+  ctx.loadLocalWorldState();
+  assert.equal(ctx.getHazardState().kind, null);
+  assert.equal(ctx.getHazardState().scale, 0);
+  assert.equal(ctx.getLastWeatheringState().day, 0);
+
+  // タイムマシン巻き戻し整合（災害 omen 状態で1ターン進行 → active 遷移 → rewindOneTurn で omen へ復元）
+  ctx.AICommCore.clearTimeMachine();
+  ctx.setHazardState({ kind: 'eruption', scale: 3, phase: 'omen', remainingTurns: 1, lastRollDay: 8 });
+  const turnOut = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { recordTimeMachine: true });
+  assert.equal(turnOut.ok, true);
+  assert.equal(ctx.getHazardState().phase, 'active', '1ターン経過で omen -> active');
+  const rew = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rew && rew.ok), true);
+  assert.equal(ctx.getHazardState().kind, 'eruption');
+  assert.equal(ctx.getHazardState().phase, 'omen', 'タイムマシン巻き戻しで omen へ復元');
+  assert.equal(ctx.getHazardState().remainingTurns, 1);
+});
+
+test('ai_input.js ネタバレゼロ（災害・風化状態）および3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  const states = [
+    { label: '平常', setup: () => {} },
+    { label: '地震予兆', setup: () => ctx.setHazardState({ kind: 'quake', scale: 2, phase: 'omen', remainingTurns: 1 }) },
+    { label: '地震大規模', setup: () => ctx.setHazardState({ kind: 'quake', scale: 5, phase: 'active', remainingTurns: 2 }) },
+    { label: '津波予兆', setup: () => ctx.setHazardState({ kind: 'tsunami', scale: 4, phase: 'omen', remainingTurns: 2 }) },
+    { label: '噴火降灰', setup: () => ctx.setHazardState({ kind: 'eruption', scale: 4, phase: 'active', remainingTurns: 3 }) },
+    { label: '風化当日', setup: () => ctx.setLastWeatheringState({ day: 1, scale: 4, collapsedCount: 2, decayedItemCount: 1 }) }
+  ];
+
+  const forbiddenTokens = [
+    'activeHazard', 'lastWeathering', 'quake', 'tsunami', 'eruption', 'weathering',
+    '規模1', '規模2', '規模3', '規模4', '規模5', 'scale', 'cooldown', '確率',
+    '安全フロア', '即死', '高台へ逃げ', '小屋へ避難'
+  ];
+
+  for (const st of states) {
+    resetSandboxWorld(ctx);
+    st.setup();
+    const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+    if (st.label === '平常') {
+      assert.equal(prompt.includes('/ 様子:'), false, '平常時は様子描写を追加しないこと');
+    } else {
+      assert.equal(prompt.includes('/ 様子:'), true, `[${st.label}] 自然な日本語の様子描写が含まれること`);
+    }
+    for (const tok of forbiddenTokens) {
+      assert.equal(prompt.includes(tok), false, `[${st.label}] 禁止語 "${tok}" がプロンプトに含まれないこと`);
+    }
+    const audit = AE.getCommandAuditData();
+    assert.ok(audit && audit.counts, `[${st.label}] 監査データが取得できること`);
+    assert.equal(audit.counts.red, 0, `[${st.label}] 3色監査 🔴0 維持`);
+    assert.equal(audit.counts.yellow, 0, `[${st.label}] 3色監査 🟡0 維持`);
+  }
 });
 
 // ----------------------------------------------------------------------------

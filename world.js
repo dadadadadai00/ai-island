@@ -6722,12 +6722,16 @@ function captureDebugSnapshot() {
   const VW = window.VoxelWorld;
   const AE = window.ActionEngine;
   const curWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
+  const curHazard = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
+  const curWeathering = (typeof window.getLastWeatheringState === 'function') ? window.getLastWeatheringState() : null;
   const snap = {
     gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
     timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
     weather: (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny',
     windTier: curWind.tier,
     windDir: curWind.dir,
+    hazard: curHazard,
+    lastWeathering: curWeathering,
     voxelState: (VW && typeof VW.exportState === 'function') ? VW.exportState() : null,
     actionState: (AE && typeof AE.exportState === 'function') ? AE.exportState() : null,
     robot: null,
@@ -6785,6 +6789,8 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
   if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = Math.max(0, Math.floor(snap.timeStep));
   if (typeof window.setWeatherKey === 'function') window.setWeatherKey(snap.weather);
   if (typeof window.setWindState === 'function') window.setWindState(snap.windTier, snap.windDir);
+  if (typeof window.setHazardState === 'function') window.setHazardState(snap.hazard);
+  if (typeof window.setLastWeatheringState === 'function') window.setLastWeatheringState(snap.lastWeathering);
 
   if (snap.voxelState && VW && typeof VW.importState === 'function') {
     VW.importState(snap.voxelState);
@@ -6857,6 +6863,7 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
 
   let expiredNotes = [];
   let decayNotes = [];
+  let weatheringNotes = [];
   if (AE && typeof AE.runDailyWorldUpdate === 'function') {
     const dailyRes = AE.runDailyWorldUpdate({
       day: GAME_DAY,
@@ -6867,6 +6874,7 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
     });
     if (dailyRes && Array.isArray(dailyRes.expiredNotes)) expiredNotes = dailyRes.expiredNotes;
     if (dailyRes && Array.isArray(dailyRes.decayNotes)) decayNotes = dailyRes.decayNotes;
+    if (dailyRes && Array.isArray(dailyRes.weatheringNotes)) weatheringNotes = dailyRes.weatheringNotes;
   } else {
     if (typeof window.rollWeatherForNewDay === 'function') {
       window.rollWeatherForNewDay(GAME_DAY);
@@ -6882,6 +6890,9 @@ function advanceDebugCalendarDays(deltaDays, customLabel = '') {
   }
   if (decayNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
     decayNotes.forEach(note => DIARY_LOGS.push(`🏚️ ${note}`));
+  }
+  if (weatheringNotes.length > 0 && typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
+    weatheringNotes.forEach(note => DIARY_LOGS.push(`🍃 ${note}`));
   }
   const cal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(GAME_DAY, TIME_STEP) : null;
   const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;

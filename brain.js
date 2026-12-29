@@ -640,6 +640,254 @@ function resolveWindTier(_step = TIME_STEP, _seasonKey = null, _weatherKey = nul
   return getWindState().tier;
 }
 
+// ============================================================================
+// Step 9-1：自然災害（地震・津波・噴火：規模 1〜5）＆風化（規模 1〜5）の共通契約・単一窓口
+// ・自然災害（activeHazard）と日跨ぎ風化（lastWeathering）を明確に分離し、災害スロットを塞がない
+// ・独立保存キー ai_hazard_enabled_v1（既定 true・WORLD_SAVE_KEY / タイムマシン非干渉）
+// ============================================================================
+const HAZARD_ENABLED_STORAGE_KEY = window.HAZARD_ENABLED_STORAGE_KEY = 'ai_hazard_enabled_v1';
+const HAZARD_KIND_KEYS = window.HAZARD_KIND_KEYS = Object.freeze(['quake', 'tsunami', 'eruption']);
+const HAZARD_KIND_TABLE = window.HAZARD_KIND_TABLE = Object.freeze({
+  quake:    Object.freeze({ key: 'quake',    label: '地震', icon: '🪨', active: true }),
+  tsunami:  Object.freeze({ key: 'tsunami',  label: '津波', icon: '🌊', active: true }),
+  eruption: Object.freeze({ key: 'eruption', label: '噴火', icon: '🌋', active: true })
+});
+const HAZARD_SCALE_TABLE = window.HAZARD_SCALE_TABLE = Object.freeze({
+  1: Object.freeze({ scale: 1, key: 'minor',    label: 'ごく小さい', activeTurns: 1, healthDamageMax: 0 }),
+  2: Object.freeze({ scale: 2, key: 'small',    label: '小さい',     activeTurns: 2, healthDamageMax: 0 }),
+  3: Object.freeze({ scale: 3, key: 'moderate', label: '中くらい',   activeTurns: 2, healthDamageMax: 0 }),
+  4: Object.freeze({ scale: 4, key: 'large',    label: '大きい',     activeTurns: 3, healthDamageMax: 5 }),
+  5: Object.freeze({ scale: 5, key: 'severe',   label: 'とても大きい', activeTurns: 3, healthDamageMax: 10 })
+});
+const WEATHERING_SCALE_TABLE = window.WEATHERING_SCALE_TABLE = Object.freeze({
+  1: Object.freeze({ scale: 1, key: 'gentle', label: 'ごく穏やか', maxSoilCollapse: 1, maxItemDecay: 0 }),
+  2: Object.freeze({ scale: 2, key: 'mild',   label: '穏やか',     maxSoilCollapse: 1, maxItemDecay: 1 }),
+  3: Object.freeze({ scale: 3, key: 'steady', label: 'やや強め',   maxSoilCollapse: 2, maxItemDecay: 1 }),
+  4: Object.freeze({ scale: 4, key: 'strong', label: '強め',       maxSoilCollapse: 2, maxItemDecay: 2 }),
+  5: Object.freeze({ scale: 5, key: 'harsh',  label: '激しい',     maxSoilCollapse: 3, maxItemDecay: 2 })
+});
+const HAZARD_DEFAULT_COOLDOWN_DAYS = 4;
+
+function normalizeHazardEnabledFlag(raw) {
+  if (raw === false || raw === 0) return false;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === '0' || s === 'false' || s === 'off' || s === 'no') return false;
+    if (s === '1' || s === 'true' || s === 'on' || s === 'yes') return true;
+  }
+  return true;
+}
+
+function getHazardEnabled() {
+  try {
+    const raw = safeStorage.getItem(HAZARD_ENABLED_STORAGE_KEY);
+    if (raw === null || raw === undefined || raw === '') return true;
+    return normalizeHazardEnabledFlag(raw);
+  } catch (e) {
+    return true;
+  }
+}
+
+function setHazardEnabled(flag) {
+  const safe = normalizeHazardEnabledFlag(flag);
+  try {
+    safeStorage.setItem(HAZARD_ENABLED_STORAGE_KEY, safe ? '1' : '0');
+  } catch (e) {}
+  return safe;
+}
+
+function createDefaultHazardState() {
+  return {
+    kind: null,
+    scale: 0,
+    phase: 'none',
+    remainingTurns: 0,
+    cooldownUntilDay: 0,
+    lastRollDay: 0
+  };
+}
+
+function normalizeHazardKind(raw) {
+  if (typeof raw !== 'string') return null;
+  const k = raw.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(HAZARD_KIND_TABLE, k) ? k : null;
+}
+
+function normalizeHazardScale(raw) {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1, Math.min(5, n));
+}
+
+function normalizeHazardState(raw) {
+  const base = createDefaultHazardState();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const cooldownUntilDay = Number.isFinite(Number(raw.cooldownUntilDay))
+    ? Math.max(0, Math.floor(Number(raw.cooldownUntilDay)))
+    : 0;
+  const lastRollDay = Number.isFinite(Number(raw.lastRollDay))
+    ? Math.max(0, Math.floor(Number(raw.lastRollDay)))
+    : 0;
+  const kind = normalizeHazardKind(raw.kind);
+  if (!kind) {
+    return {
+      kind: null,
+      scale: 0,
+      phase: 'none',
+      remainingTurns: 0,
+      cooldownUntilDay,
+      lastRollDay
+    };
+  }
+  const scale = normalizeHazardScale(raw.scale) || 1;
+  const rawPhase = (typeof raw.phase === 'string') ? raw.phase.trim().toLowerCase() : '';
+  const phase = (rawPhase === 'omen' || rawPhase === 'active') ? rawPhase : (rawPhase === 'none' ? 'none' : 'active');
+  const remainingTurns = Number.isFinite(Number(raw.remainingTurns))
+    ? Math.max(0, Math.floor(Number(raw.remainingTurns)))
+    : 0;
+  if (phase === 'none' || remainingTurns <= 0) {
+    return {
+      kind: null,
+      scale: 0,
+      phase: 'none',
+      remainingTurns: 0,
+      cooldownUntilDay,
+      lastRollDay
+    };
+  }
+  return {
+    kind,
+    scale,
+    phase,
+    remainingTurns,
+    cooldownUntilDay,
+    lastRollDay
+  };
+}
+
+let WORLD_HAZARD_STATE = createDefaultHazardState();
+
+function getHazardState() {
+  WORLD_HAZARD_STATE = normalizeHazardState(WORLD_HAZARD_STATE);
+  return Object.assign({}, WORLD_HAZARD_STATE);
+}
+
+function setHazardState(next) {
+  WORLD_HAZARD_STATE = normalizeHazardState(next);
+  return getHazardState();
+}
+
+function clearHazardState(opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const resetAll = Boolean(o.resetAll);
+  const prev = getHazardState();
+  WORLD_HAZARD_STATE = {
+    kind: null,
+    scale: 0,
+    phase: 'none',
+    remainingTurns: 0,
+    cooldownUntilDay: resetAll ? 0 : prev.cooldownUntilDay,
+    lastRollDay: resetAll ? 0 : prev.lastRollDay
+  };
+  return getHazardState();
+}
+
+function advanceHazardTurn(opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const cur = getHazardState();
+  if (!cur.kind || cur.phase === 'none') {
+    return { changed: false, transition: 'none', prev: cur, current: cur };
+  }
+  const nextRem = Math.max(0, cur.remainingTurns - 1);
+  if (nextRem > 0) {
+    const updated = setHazardState(Object.assign({}, cur, { remainingTurns: nextRem }));
+    return { changed: true, transition: 'tick', prev: cur, current: updated };
+  }
+  if (cur.phase === 'omen') {
+    const spec = HAZARD_SCALE_TABLE[cur.scale] || HAZARD_SCALE_TABLE[1];
+    const activeTurns = Number.isFinite(Number(o.activeTurns))
+      ? Math.max(1, Math.floor(Number(o.activeTurns)))
+      : Math.max(1, Number(spec.activeTurns) || 2);
+    const updated = setHazardState(Object.assign({}, cur, {
+      phase: 'active',
+      remainingTurns: activeTurns
+    }));
+    return { changed: true, transition: 'omen_to_active', prev: cur, current: updated };
+  }
+  const curDay = Number.isFinite(Number(o.day))
+    ? Math.max(1, Math.floor(Number(o.day)))
+    : Math.max(1, Math.floor(Number(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1) || 1));
+  const cooldownDays = Number.isFinite(Number(o.cooldownDays))
+    ? Math.max(0, Math.floor(Number(o.cooldownDays)))
+    : HAZARD_DEFAULT_COOLDOWN_DAYS;
+  const updated = setHazardState({
+    kind: null,
+    scale: 0,
+    phase: 'none',
+    remainingTurns: 0,
+    cooldownUntilDay: Math.max(cur.cooldownUntilDay || 0, curDay + cooldownDays),
+    lastRollDay: cur.lastRollDay || curDay
+  });
+  return { changed: true, transition: 'ended', prev: cur, current: updated };
+}
+
+function createDefaultWeatheringState() {
+  return {
+    day: 0,
+    scale: 0,
+    collapsedCount: 0,
+    decayedItemCount: 0
+  };
+}
+
+function normalizeWeatheringState(raw) {
+  const base = createDefaultWeatheringState();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const day = Number.isFinite(Number(raw.day)) ? Math.max(0, Math.floor(Number(raw.day))) : 0;
+  if (day <= 0) return base;
+  const rawScale = Number.isFinite(Number(raw.scale)) ? Math.floor(Number(raw.scale)) : 0;
+  const scale = rawScale <= 0 ? 0 : Math.max(1, Math.min(5, rawScale));
+  const collapsedCount = Number.isFinite(Number(raw.collapsedCount))
+    ? Math.max(0, Math.floor(Number(raw.collapsedCount)))
+    : 0;
+  const decayedItemCount = Number.isFinite(Number(raw.decayedItemCount))
+    ? Math.max(0, Math.floor(Number(raw.decayedItemCount)))
+    : 0;
+  return { day, scale, collapsedCount, decayedItemCount };
+}
+
+let WORLD_WEATHERING_STATE = createDefaultWeatheringState();
+
+function getLastWeatheringState() {
+  WORLD_WEATHERING_STATE = normalizeWeatheringState(WORLD_WEATHERING_STATE);
+  return Object.assign({}, WORLD_WEATHERING_STATE);
+}
+
+function setLastWeatheringState(next) {
+  WORLD_WEATHERING_STATE = normalizeWeatheringState(next);
+  return getLastWeatheringState();
+}
+
+function clearLastWeatheringState() {
+  WORLD_WEATHERING_STATE = createDefaultWeatheringState();
+  return getLastWeatheringState();
+}
+
+window.getHazardEnabled = getHazardEnabled;
+window.setHazardEnabled = setHazardEnabled;
+window.normalizeHazardKind = normalizeHazardKind;
+window.normalizeHazardScale = normalizeHazardScale;
+window.normalizeHazardState = normalizeHazardState;
+window.getHazardState = getHazardState;
+window.setHazardState = setHazardState;
+window.clearHazardState = clearHazardState;
+window.advanceHazardTurn = advanceHazardTurn;
+window.normalizeWeatheringState = normalizeWeatheringState;
+window.getLastWeatheringState = getLastWeatheringState;
+window.setLastWeatheringState = setLastWeatheringState;
+window.clearLastWeatheringState = clearLastWeatheringState;
+
 function getEnvironmentState(opts = null) {
   const o = (opts && typeof opts === 'object') ? opts : null;
   const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -678,6 +926,20 @@ function getEnvironmentState(opts = null) {
   const temperatureTier = resolveTemperatureTier(step, seasonKey, wInf.key, windInfo.tier);
   const tempInfo = TEMPERATURE_TIER_TABLE[temperatureTier] || TEMPERATURE_TIER_TABLE[3];
 
+  const hazardRaw = (o && o.hazard !== undefined) ? normalizeHazardState(o.hazard) : getHazardState();
+  const hazardKindInfo = hazardRaw.kind ? (HAZARD_KIND_TABLE[hazardRaw.kind] || null) : null;
+  const hazard = Object.assign({}, hazardRaw, {
+    label: hazardKindInfo ? hazardKindInfo.label : '',
+    icon: hazardKindInfo ? hazardKindInfo.icon : '',
+    isOmen: Boolean(hazardRaw.kind && hazardRaw.phase === 'omen'),
+    isActive: Boolean(hazardRaw.kind && hazardRaw.phase === 'active')
+  });
+
+  const weatheringRaw = (o && o.weathering !== undefined) ? normalizeWeatheringState(o.weathering) : getLastWeatheringState();
+  const weathering = Object.assign({}, weatheringRaw, {
+    isToday: Boolean(weatheringRaw.day === day && (weatheringRaw.collapsedCount > 0 || weatheringRaw.decayedItemCount > 0))
+  });
+
   return {
     day,
     step,
@@ -702,7 +964,9 @@ function getEnvironmentState(opts = null) {
     isWindy: windInfo.tier >= 4,
     windDir,
     windDeg,
-    windVec
+    windVec,
+    hazard,
+    weathering
   };
 }
 
@@ -1807,6 +2071,8 @@ function applyLoadedWorldData(d) {
   TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(migrated.time) || 0));
   setWeatherKey(migrated.weather);
   setWindState(migrated.windTier, migrated.windDir);
+  setHazardState(migrated.hazard);
+  setLastWeatheringState(migrated.lastWeathering);
 
   if (migrated.actionState && window.ActionEngine && typeof window.ActionEngine.importState === 'function') {
     window.ActionEngine.importState(migrated.actionState);
@@ -1911,6 +2177,8 @@ function saveWorldState() {
     weather: getWeatherKey(),
     windTier: getWindState().tier,
     windDir: getWindState().dir,
+    hazard: getHazardState(),
+    lastWeathering: getLastWeatheringState(),
     lastMessage: msgEl ? msgEl.innerText : '',
     actionState
   };
@@ -2083,6 +2351,8 @@ function resetGameDirectly() {
   } catch (e) {}
 
   keysToRemove.forEach(k => safeStorage.removeItem(k));
+  clearHazardState({ resetAll: true });
+  clearLastWeatheringState();
   window._PENDING_LOADED_WORLD_DATA = null;
   CURRENT_ISLAND_RUN_ID = generateIslandRunId();
   if (window.AICommCore && typeof window.AICommCore.clearTimeMachine === 'function') {
