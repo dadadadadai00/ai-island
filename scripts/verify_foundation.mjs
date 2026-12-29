@@ -2953,6 +2953,174 @@ await asyncTest('人間操作後にAIモード復帰しても ai_input.js ネタ
 });
 
 // ----------------------------------------------------------------------------
+// [17] Step 10-A2: 人間操作 工作・建築UIペイロード＆3Dタップ移動/調査補助
+// ----------------------------------------------------------------------------
+console.log('\n[17] Step 10-A2: 人間操作 工作・建築入力＆3Dタップ補助');
+
+await asyncTest('人間操作 craft ペイロード組み立て（空欄名補完・ねらい別・修理）と道具/移動/wear/料理/修理の正式確定', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  ctx.AICommCore.setEnabled(false);
+  ctx.setControlMode('human');
+
+  // 素材を用意
+  AE.addBagItem('branch', 4);
+  AE.addBagItem('fiber', 4);
+  AE.addBagItem('stone', 4);
+  AE.addBagItem('large_leaf', 4);
+  AE.addBagItem('apple', 2);
+  AE.addBagItem('coconut', 2);
+
+  // 1) 道具クラフト（空欄名自動補完）
+  const dTool = ctx.buildHumanCraftDecision({ mode: 'create', materials: ['branch', 'stone'], preset: 'tool', name: '' });
+  assert.ok(dTool && dTool.craft.name === '枝の道具', '空欄名が自動補完される');
+  const rTool = await ctx.AICommCore.executeTurnDecision(dTool, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rTool.ok, true);
+  assert.equal(rTool.actionRes.ok, true, '道具クラフト成功');
+
+  // 2) 移動装備クラフト（cord含む＋mobilityねらい）
+  const dMob = ctx.buildHumanCraftDecision({ mode: 'create', materials: ['fiber', 'branch'], preset: 'mobility', name: '' });
+  assert.ok(dMob && dMob.craft.name === '繊維のわらじ');
+  const rMob = await ctx.AICommCore.executeTurnDecision(dMob, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rMob.ok, true);
+  assert.equal(rMob.actionRes.ok, true, '移動装備クラフト成功');
+  const mobItem = AE.state.bag.find(s => s && s.equipSlot === 'mobility');
+  assert.ok(mobItem && mobItem.moveTier >= 2, 'equipSlot=mobility が付与される');
+
+  // 3) 防寒・雨具（wear）クラフト
+  const dWear = ctx.buildHumanCraftDecision({ mode: 'create', materials: ['large_leaf', 'fiber'], preset: 'wear', name: '' });
+  assert.ok(dWear && dWear.craft.name === '大きな葉のマント');
+  const rWear = await ctx.AICommCore.executeTurnDecision(dWear, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rWear.ok, true);
+  assert.equal(rWear.actionRes.ok, true, 'wear装備クラフト成功');
+  const wearItem = AE.state.bag.find(s => s && s.equipSlot === 'wear');
+  assert.ok(wearItem, 'equipSlot=wear が付与される');
+
+  // 4) 回復料理クラフト（shape='dish'）
+  const dFood = ctx.buildHumanCraftDecision({ mode: 'create', materials: ['apple', 'coconut'], preset: 'food', name: '' });
+  assert.equal(dFood.craft.shape, 'dish');
+  const rFood = await ctx.AICommCore.executeTurnDecision(dFood, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rFood.ok, true);
+  assert.equal(rFood.actionRes.ok, true, '回復料理クラフト成功');
+
+  // 5) 傷んだ移動装備の修理クラフト
+  mobItem.durability = 2;
+  const dRep = ctx.buildHumanCraftDecision({ mode: 'repair', repairTarget: mobItem.name, repairMaterial: 'stone' });
+  const rRep = await ctx.AICommCore.executeTurnDecision(dRep, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rRep.ok, true);
+  assert.equal(rRep.actionRes.ok, true, '修理クラフト成功');
+  assert.equal(mobItem.durability, 5, '修理で耐久が5へ全回復');
+  ctx.setControlMode('ai');
+});
+
+await asyncTest('人間操作 build ペイロード組み立て（空き地方向・空欄名・隣接target）と新規/追加強化/修繕の正式確定', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+  VW.resetToDefault();
+  ctx.AICommCore.setEnabled(false);
+  ctx.setControlMode('human');
+
+  AE.addBagItem('branch', 6);
+  AE.addBagItem('stone', 6);
+  AE.addBagItem('large_leaf', 4);
+
+  // 1) 新規建築（dir='auto' で空き地自動補完・空欄名補完）
+  const dNew = ctx.buildHumanBuildDecision({ mode: 'new', materials: ['branch', 'stone', 'large_leaf'], style: 'shelter', dir: 'auto', name: '' });
+  assert.ok(dNew && dNew.dir && dNew.dir !== 'auto', '空き地方向が自動補完される');
+  assert.equal(dNew.build.name, 'かこい', 'スタイル既定名が自動補完される');
+  const rNew = await ctx.AICommCore.executeTurnDecision(dNew, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rNew.ok, true);
+  assert.equal(rNew.actionRes.ok, true, '新規建築成功');
+
+  const builtSt = VW.getStructures().find(s => s && s.id === rNew.actionRes.builtStructureId) || VW.getStructures()[0];
+  assert.ok(builtSt && builtSt.code, '建築物が生成される');
+  const invCount = (s) => Array.isArray(s && s.investedMaterials) ? s.investedMaterials.length : Number((s && s.investedMaterials) || 0);
+  const invBefore = invCount(builtSt);
+
+  // 2) 隣接建築への追加強化（target 指定）
+  const dUpg = ctx.buildHumanBuildDecision({ mode: 'upgrade', targetCode: builtSt.code, materials: ['stone'] });
+  assert.equal(dUpg.target, builtSt.code);
+  const rUpg = await ctx.AICommCore.executeTurnDecision(dUpg, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rUpg.ok, true);
+  assert.equal(rUpg.actionRes.ok, true, '追加強化成功');
+  const afterUpg = VW.getStructures().find(s => s && s.id === builtSt.id);
+  assert.ok(invCount(afterUpg) > invBefore, '投入素材が加算される');
+
+  // 3) 傷んだ隣接建築の修繕（耐久回復）
+  const maxDur = Number(afterUpg.maxDurability || 40);
+  VW.updateStructure(builtSt.id, { durability: 10 });
+  const dFix = ctx.buildHumanBuildDecision({ mode: 'upgrade', targetCode: builtSt.code, materials: ['branch'] });
+  const rFix = await ctx.AICommCore.executeTurnDecision(dFix, { source: 'manual', skipThoughtPause: true });
+  assert.equal(rFix.ok, true);
+  assert.equal(rFix.actionRes.ok, true, '建築修繕成功');
+  const afterFix = VW.getStructures().find(s => s && s.id === builtSt.id);
+  assert.ok(Number(afterFix.durability) > 10 && Number(afterFix.durability) <= maxDur, '建築耐久が回復');
+  ctx.setControlMode('ai');
+});
+
+test('3Dタップ決定ヘルパー resolveHumanTapDecision の全分岐（足元・遠距離クランプ・近距離対象・ガード）', () => {
+  resetSandboxWorld(ctx);
+  const plain = (o) => JSON.parse(JSON.stringify(o));
+  const baseCtx = { isHuman: true, modalOpen: false, sleepTurnsLeft: 0, isLocked: false, pos: { x: 2, y: 0, z: 2 }, rotY: Math.PI, walkMaxStep: 5 };
+
+  // 1) AIモード・睡眠中・モーダル表示中・ロック中は常に null
+  assert.equal(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: 0 }, Object.assign({}, baseCtx, { isHuman: false })), null, 'AIモードは無効');
+  assert.equal(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: 0 }, Object.assign({}, baseCtx, { sleepTurnsLeft: 2 })), null, '睡眠中は無効');
+  assert.equal(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: 0 }, Object.assign({}, baseCtx, { modalOpen: true })), null, 'モーダル中は無効');
+  assert.equal(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: 0 }, Object.assign({}, baseCtx, { isLocked: true })), null, 'ロック中は無効');
+
+  // 2) 足元地面タップは誤タップ防止で null
+  assert.equal(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: 2 }, baseCtx), null, '足元地面は無視');
+
+  // 3) 遠距離地面タップ → 相対8方向＆walkMaxStepクランプ（rotY=PIで前=-Z、距離8→5歩へクランプ）
+  const dFarGround = plain(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: -6 }, baseCtx));
+  assert.deepEqual(dFarGround, { action: 'move', dir: '前', n: 5, target: 'なし' });
+  const dFarGroundEquip = plain(ctx.resolveHumanTapDecision({ kind: 'ground', x: 2, y: 0, z: -6 }, Object.assign({}, baseCtx, { walkMaxStep: 10 })));
+  assert.equal(dFarGroundEquip.n, 8, '移動装備ありならwalkMaxStep=10まで歩ける');
+
+  // 4) 近距離の自然物・建築物・落ち物・湧き水 → interact / pickup / drink
+  const dNatNear = plain(ctx.resolveHumanTapDecision({ kind: 'nature', x: 2, y: 0, z: 1, targetCode: 'N1', targetName: 'りんごの木' }, baseCtx));
+  assert.deepEqual(dNatNear, { action: 'interact', dir: '前', n: 1, target: 'N1' });
+
+  const dItemNear = plain(ctx.resolveHumanTapDecision({ kind: 'item', x: 3, y: 0, z: 2, targetName: '枝' }, baseCtx));
+  assert.deepEqual(dItemNear, { action: 'pickup', dir: '右', n: 1, target: '枝' });
+
+  const dSpringNear = plain(ctx.resolveHumanTapDecision({ kind: 'spring', x: 1, y: 0, z: 2, targetName: '湧き水' }, baseCtx));
+  assert.deepEqual(dSpringNear, { action: 'drink', dir: '左', n: 1, target: '湧き水' });
+
+  // 5) 遠距離の自然物 → 接近 move（target指定）
+  const dNatFar = plain(ctx.resolveHumanTapDecision({ kind: 'nature', x: 5, y: 0, z: 4, targetCode: 'N1', targetName: 'りんごの木' }, baseCtx));
+  assert.equal(dNatFar.action, 'move');
+  assert.equal(dNatFar.target, 'N1');
+  assert.equal(dNatFar.n, 3);
+});
+
+await asyncTest('人間操作で工作・建築した後にAIモード復帰してもネタバレゼロ＆3色監査 🔴0・🟡0 を維持', async () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  ctx.AICommCore.setEnabled(false);
+  ctx.setControlMode('human');
+  AE.addBagItem('branch', 4);
+  AE.addBagItem('stone', 4);
+
+  const dCraft = ctx.buildHumanCraftDecision({ mode: 'create', materials: ['branch', 'stone'], preset: 'tool', name: '' });
+  await ctx.AICommCore.executeTurnDecision(dCraft, { source: 'manual', skipThoughtPause: true });
+  const dBuild = ctx.buildHumanBuildDecision({ mode: 'new', materials: ['branch', 'stone'], style: 'marker', dir: 'auto', name: '' });
+  await ctx.AICommCore.executeTurnDecision(dBuild, { source: 'manual', skipThoughtPause: true });
+
+  ctx.setControlMode('ai');
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = ['buildHumanCraftDecision', 'buildHumanBuildDecision', 'resolveHumanTapDecision', 'ai_control_mode_v1', '人間操作'];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" 非露出`);
+  }
+  const audit = AE.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, '工作・建築後のAI復帰で 🔴0');
+  assert.equal(audit.counts.yellow, 0, '工作・建築後のAI復帰で 🟡0');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

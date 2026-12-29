@@ -1070,6 +1070,768 @@
     }
   }
 
+  // ============================================================================
+  // Step 10-A2：工作・建築ペイロード組み立て＆3Dタップ解決（純粋関数ヘルパー＋モーダルUI）
+  // ============================================================================
+  const HUMAN_CRAFT_PRESETS = Object.freeze({
+    tool:     { key: 'tool',     label: '🛠️ 道具',     intent: '道具として使う',       shape: 'tool', suffix: 'の道具' },
+    mobility: { key: 'mobility', label: '👟 移動装備', intent: '速く歩くための靴',     shape: 'tool', suffix: 'のわらじ' },
+    wear:     { key: 'wear',     label: '🧥 防寒・雨具', intent: '雨や寒さを防ぐマント', shape: 'tool', suffix: 'のマント' },
+    food:     { key: 'food',     label: '🍲 回復料理', intent: 'おいしく食べる料理',   shape: 'dish', suffix: 'の料理' }
+  });
+
+  const HUMAN_BUILD_STYLES = Object.freeze({
+    bed:     { key: 'bed',     label: '🛏️ ねどこ',   defaultName: 'ねどこ',   intent: '休める寝床' },
+    shelter: { key: 'shelter', label: '🏕️ かこい',   defaultName: 'かこい',   intent: '雨と風を防ぐかこい' },
+    hut:     { key: 'hut',     label: '🏠 こや',     defaultName: 'こや',     intent: 'しっかり休める小屋' },
+    step:    { key: 'step',    label: '🪜 あしば',   defaultName: 'あしば',   intent: '上に登れる足場' },
+    marker:  { key: 'marker',  label: '🚩 めじるし', defaultName: 'めじるし', intent: '場所の目印' }
+  });
+
+  const HUMAN_DESIGN_COLORS = Object.freeze([
+    { hex: '#8b5cf6', label: 'むらさき' },
+    { hex: '#10b981', label: 'みどり' },
+    { hex: '#f59e0b', label: 'きいろ' },
+    { hex: '#0ea5e9', label: 'みずいろ' },
+    { hex: '#ef4444', label: 'あか' },
+    { hex: '#b45309', label: 'ちゃいろ' }
+  ]);
+
+  const HUMAN_BUILD_DIR_OPTIONS = Object.freeze([
+    { val: 'auto', label: 'おまかせ(空き地)' },
+    { val: '前',   label: '前' },
+    { val: '左前', label: '左前' },
+    { val: '右前', label: '右前' },
+    { val: '左',   label: '左' },
+    { val: '右',   label: '右' },
+    { val: '後',   label: '後' }
+  ]);
+
+  const HUMAN_ITEM_JP_FALLBACK = Object.freeze({
+    onigiri: 'おにぎり', water_bottle: '水ボトル', dirt: '土', gem: '宝石', spring_seed: '湧き水のもと',
+    seed: '種', apple: 'リンゴ', flower: '花', stone: '石', wood: '木', oil: 'オイル', grass: '草',
+    empty_bottle: '空の水ボトル', coconut: 'ヤシの実', branch: '枝', fiber: '繊維',
+    fishing_rod: '釣り竿', fish: '魚', large_leaf: '大きな葉', clay: '粘土', driftwood: '流木'
+  });
+
+  function resolveHumanItemDisplayLabel(idOrSlot) {
+    if (!idOrSlot) return '素材';
+    if (typeof idOrSlot === 'object') {
+      if (idOrSlot.name && String(idOrSlot.name).trim()) return String(idOrSlot.name).trim();
+      if (typeof window.resolveBagSlotDisplayInfo === 'function') {
+        const inf = window.resolveBagSlotDisplayInfo(idOrSlot);
+        if (inf && inf.label) return inf.label;
+      }
+      idOrSlot = idOrSlot.id;
+    }
+    const key = String(idOrSlot || '').trim();
+    if (HUMAN_ITEM_JP_FALLBACK[key]) return HUMAN_ITEM_JP_FALLBACK[key];
+    if (window.ActionEngine && typeof window.ActionEngine.formatItemName === 'function') {
+      try {
+        const n = window.ActionEngine.formatItemName(key, false);
+        if (n) return n;
+      } catch (e) {}
+    }
+    return key || '素材';
+  }
+
+  function isHumanFoodMaterialId(id) {
+    return ['apple', 'coconut', 'fish', 'onigiri'].includes(String(id || '').trim());
+  }
+
+  // 工作ペイロードの純粋組み立て関数（ヘッドレス検証対応）
+  function buildHumanCraftDecision(input = {}) {
+    const inp = (input && typeof input === 'object') ? input : {};
+    if (inp.mode === 'repair') {
+      const targetItem = String(inp.repairTarget || '').trim();
+      const matId = String(inp.repairMaterial || (Array.isArray(inp.materials) ? inp.materials[0] : '') || '').trim();
+      if (!targetItem || !matId) return null;
+      return {
+        action: 'craft',
+        dir: 'なし',
+        n: 1,
+        target: 'なし',
+        craft: {
+          materials: [targetItem, matId]
+        }
+      };
+    }
+
+    const rawMats = Array.isArray(inp.materials)
+      ? inp.materials.map(x => String(x || '').trim()).filter(Boolean).slice(0, 3)
+      : [];
+    if (rawMats.length < 2 || rawMats.length > 3) return null;
+
+    const presetKey = HUMAN_CRAFT_PRESETS[inp.preset] ? inp.preset : 'tool';
+    const preset = HUMAN_CRAFT_PRESETS[presetKey];
+    const firstLabel = resolveHumanItemDisplayLabel(rawMats[0]);
+    const rawName = String(inp.name || '').trim();
+    const safeName = (rawName || `${firstLabel}${preset.suffix}`).slice(0, 24);
+    const safeIntent = String(inp.intent || preset.intent).trim().slice(0, 32);
+    const safeShape = String(inp.shape || preset.shape).trim().slice(0, 20);
+    const safeColor = String(inp.color || HUMAN_DESIGN_COLORS[0].hex).trim().slice(0, 20);
+
+    return {
+      action: 'craft',
+      dir: 'なし',
+      n: 1,
+      target: 'なし',
+      craft: {
+        materials: rawMats,
+        name: safeName,
+        intent: safeIntent,
+        shape: safeShape,
+        color: safeColor
+      }
+    };
+  }
+  window.buildHumanCraftDecision = buildHumanCraftDecision;
+
+  // 建築ペイロードの純粋組み立て関数（ヘッドレス検証対応）
+  function buildHumanBuildDecision(input = {}) {
+    const inp = (input && typeof input === 'object') ? input : {};
+    const rawMats = Array.isArray(inp.materials)
+      ? inp.materials.map(x => String(x || '').trim()).filter(Boolean).slice(0, 4)
+      : [];
+    if (rawMats.length < 1 || rawMats.length > 4) return null;
+
+    if (inp.mode === 'upgrade') {
+      const targetCode = String(inp.targetCode || inp.target || '').trim();
+      if (!targetCode) return null;
+      return {
+        action: 'build',
+        dir: 'なし',
+        n: 1,
+        target: targetCode,
+        build: {
+          materials: rawMats,
+          target: targetCode
+        }
+      };
+    }
+
+    const styleKey = HUMAN_BUILD_STYLES[inp.style] ? inp.style : 'bed';
+    const styleMeta = HUMAN_BUILD_STYLES[styleKey];
+    const rawName = String(inp.name || '').trim();
+    const safeName = (rawName || styleMeta.defaultName).slice(0, 24);
+    const safeIntent = String(inp.intent || styleMeta.intent).trim().slice(0, 32);
+    const safeColor = String(inp.color || HUMAN_DESIGN_COLORS[1].hex).trim().slice(0, 20);
+    const rawDir = String(inp.dir || 'auto').trim();
+    const resolvedDir = (!rawDir || rawDir === 'auto') ? resolveHumanAutoDir('place', safeName) : rawDir;
+
+    return {
+      action: 'build',
+      dir: resolvedDir,
+      n: 1,
+      target: 'なし',
+      build: {
+        materials: rawMats,
+        style: styleKey,
+        color: safeColor,
+        name: safeName,
+        intent: safeIntent
+      }
+    };
+  }
+  window.buildHumanBuildDecision = buildHumanBuildDecision;
+
+  // ワールド差分 (dx, dz) → キャラ向き基準の相対8方向へ変換
+  function worldDeltaToHumanRelDir(dx, dz, rotYOverride) {
+    const rotY = Number.isFinite(rotYOverride)
+      ? rotYOverride
+      : ((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
+    const fx = Math.sin(rotY);
+    const fz = Math.cos(rotY);
+    const rx = -fz;
+    const rz = fx;
+    const fwdDot = dx * fx + dz * fz;
+    const rightDot = dx * rx + dz * rz;
+    if (Math.abs(fwdDot) < 1e-6 && Math.abs(rightDot) < 1e-6) return 'なし';
+    // atan2(rightDot, fwdDot): 0=前, +PI/4=右前, +PI/2=右, +3PI/4=右後, PI=後, -3PI/4=左後, -PI/2=左, -PI/4=左前
+    const deg = (Math.atan2(rightDot, fwdDot) * 180) / Math.PI;
+    if (deg >= -22.5 && deg < 22.5) return '前';
+    if (deg >= 22.5 && deg < 67.5) return '右前';
+    if (deg >= 67.5 && deg < 112.5) return '右';
+    if (deg >= 112.5 && deg < 157.5) return '右後';
+    if (deg >= 157.5 || deg < -157.5) return '後';
+    if (deg >= -157.5 && deg < -112.5) return '左後';
+    if (deg >= -112.5 && deg < -67.5) return '左';
+    return '左前';
+  }
+
+  // 3Dタップ補助の純粋決定ヘルパー（ヘッドレス検証対応）
+  function resolveHumanTapDecision(tapInfo, ctxOverride = null) {
+    const t = (tapInfo && typeof tapInfo === 'object') ? tapInfo : null;
+    if (!t || !Number.isFinite(t.x) || !Number.isFinite(t.z)) return null;
+    const ov = (ctxOverride && typeof ctxOverride === 'object') ? ctxOverride : {};
+
+    const isHuman = (ov.isHuman !== undefined)
+      ? Boolean(ov.isHuman)
+      : (typeof window.isHumanControlMode === 'function' && window.isHumanControlMode());
+    if (!isHuman) return null;
+
+    if (ov.modalOpen === true) return null;
+
+    const AE = window.ActionEngine;
+    const sleepLeft = (ov.sleepTurnsLeft !== undefined)
+      ? Number(ov.sleepTurnsLeft)
+      : Number((AE && AE.state && AE.state.sleepTurnsLeft) || 0);
+    if (sleepLeft > 0) return null;
+
+    const isLocked = (ov.isLocked !== undefined)
+      ? Boolean(ov.isLocked)
+      : Boolean(CORE && typeof CORE.isActionLocked === 'function' && CORE.isActionLocked());
+    if (isLocked) return null;
+
+    const pos = ov.pos
+      || ((AE && typeof AE.getRobotPos === 'function') ? AE.getRobotPos() : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 }));
+    const px = Math.round(pos.x);
+    const py = Math.round(pos.y);
+    const pz = Math.round(pos.z);
+    const tx = Math.round(t.x);
+    const ty = Number.isFinite(t.y) ? Math.round(t.y) : py;
+    const tz = Math.round(t.z);
+
+    const dx = tx - px;
+    const dz = tz - pz;
+    const chebDist = Math.max(Math.abs(dx), Math.abs(dz));
+    const sameY = Math.abs(ty - py) <= 1;
+    const rotY = Number.isFinite(ov.rotY)
+      ? ov.rotY
+      : ((typeof ROBOT !== 'undefined' && ROBOT && Number.isFinite(ROBOT.rotY)) ? ROBOT.rotY : Math.PI);
+    const walkMax = Number.isFinite(ov.walkMaxStep)
+      ? Math.max(1, Math.floor(ov.walkMaxStep))
+      : ((AE && typeof AE.getMoveLimits === 'function') ? Math.max(1, Number(AE.getMoveLimits().walkMaxStep) || 5) : 5);
+
+    const relDir = worldDeltaToHumanRelDir(dx, dz, rotY);
+    const clampedSteps = Math.max(1, Math.min(walkMax, chebDist || 1));
+    const kind = String(t.kind || 'ground');
+    const targetRef = String(t.targetCode || t.targetName || 'なし').trim() || 'なし';
+
+    if (kind === 'item') {
+      if (chebDist <= 1 && sameY) {
+        return { action: 'pickup', dir: chebDist === 0 ? 'なし' : relDir, n: 1, target: String(t.targetName || 'なし').trim() || 'なし' };
+      }
+      return { action: 'move', dir: relDir, n: clampedSteps, target: 'なし' };
+    }
+
+    if (kind === 'spring') {
+      if (chebDist <= 1 && sameY) {
+        return { action: 'drink', dir: relDir, n: 1, target: '湧き水' };
+      }
+      return { action: 'move', dir: relDir, n: clampedSteps, target: '湧き水' };
+    }
+
+    if (kind === 'nature' || kind === 'structure') {
+      if (chebDist <= 1 && sameY) {
+        return { action: 'interact', dir: relDir, n: 1, target: targetRef };
+      }
+      return { action: 'move', dir: relDir, n: clampedSteps, target: targetRef };
+    }
+
+    // ground（地面ブロック）
+    if (dx === 0 && dz === 0) return null;
+    return { action: 'move', dir: relDir, n: clampedSteps, target: 'なし' };
+  }
+  window.resolveHumanTapDecision = resolveHumanTapDecision;
+
+  // --- 工作・建築モーダル状態＆描画 ---
+  const hcState = {
+    tab: 'craft',        // 'craft' | 'build'
+    craftMode: 'create', // 'create' | 'repair'
+    craftMats: [],       // string[] (max 3)
+    craftPreset: 'tool',
+    craftColor: HUMAN_DESIGN_COLORS[0].hex,
+    craftName: '',
+    repairTarget: '',
+    repairMat: '',
+    buildMode: 'new',    // 'new' | 'upgrade'
+    buildMats: [],       // string[] (max 4)
+    buildStyle: 'bed',
+    buildColor: HUMAN_DESIGN_COLORS[1].hex,
+    buildDir: 'auto',
+    buildName: '',
+    upgradeTargetCode: ''
+  };
+
+  function collectHumanCraftBagSummary() {
+    const slots = (typeof window.getNormalizedBagSlots === 'function')
+      ? window.getNormalizedBagSlots()
+      : ((window.ActionEngine && window.ActionEngine.state && Array.isArray(window.ActionEngine.state.bag)) ? window.ActionEngine.state.bag : []);
+    const materials = [];
+    const repairTargets = [];
+    slots.forEach(s => {
+      if (!s || !s.id || !(Number(s.count) > 0)) return;
+      const isCrafted = Boolean(s.crafted || s.craftKind === 'tool' || s.craftKind === 'food' || s.equipSlot);
+      if (isCrafted) {
+        const dur = Number(s.durability);
+        const maxDur = Number(s.maxDurability || 5);
+        if (s.craftKind !== 'food' && Number.isFinite(dur) && dur < maxDur) {
+          repairTargets.push({
+            key: String(s.name || s.id),
+            label: `${resolveHumanItemDisplayLabel(s)}（耐久 ${dur}/${maxDur}）`
+          });
+        }
+        return;
+      }
+      if (s.id === 'fishing_rod' || s.id === 'empty_bottle') return;
+      materials.push({
+        id: s.id,
+        label: resolveHumanItemDisplayLabel(s),
+        count: Math.floor(Number(s.count) || 0),
+        isFood: isHumanFoodMaterialId(s.id)
+      });
+    });
+
+    // 装着中の傷んだ装備も修理候補に含める
+    const AE = window.ActionEngine;
+    const eqState = (AE && typeof AE.getEquipmentState === 'function') ? AE.getEquipmentState() : null;
+    if (eqState && typeof eqState === 'object') {
+      ['mobility', 'wear', 'tool'].forEach(slotKey => {
+        const eq = eqState[slotKey];
+        if (!eq || !eq.id) return;
+        const dur = Number(eq.durability);
+        const maxDur = Number(eq.maxDurability || 5);
+        if (Number.isFinite(dur) && dur < maxDur) {
+          repairTargets.push({
+            key: String(eq.name || eq.id),
+            label: `${resolveHumanItemDisplayLabel(eq)}（装着中・耐久 ${dur}/${maxDur}）`
+          });
+        }
+      });
+    }
+    return { materials, repairTargets };
+  }
+
+  function getAdjacentStructuresForHumanBuild() {
+    const VW = window.VoxelWorld;
+    const AE = window.ActionEngine;
+    if (!VW || typeof VW.findAdjacentStructures8 !== 'function') return [];
+    const pos = (AE && typeof AE.getRobotPos === 'function')
+      ? AE.getRobotPos()
+      : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : { x: 2, y: 0, z: 2 });
+    return VW.findAdjacentStructures8(Math.round(pos.x), Math.round(pos.y), Math.round(pos.z)) || [];
+  }
+
+  function countSelectedMat(arr, matId) {
+    return arr.filter(x => x === matId).length;
+  }
+
+  function renderHumanCraftModal() {
+    const body = document.getElementById('hc-scroll-body');
+    const submitBtn = document.getElementById('btn-hc-submit');
+    const tabCraft = document.getElementById('tab-hc-craft');
+    const tabBuild = document.getElementById('tab-hc-build');
+    if (!body) return;
+
+    if (tabCraft) tabCraft.classList.toggle('active', hcState.tab === 'craft');
+    if (tabBuild) tabBuild.classList.toggle('active', hcState.tab === 'build');
+
+    const { materials, repairTargets } = collectHumanCraftBagSummary();
+    const nonFoodMats = materials.filter(m => !m.isFood);
+    const adjStructs = getAdjacentStructuresForHumanBuild();
+
+    body.innerHTML = '';
+
+    if (hcState.tab === 'craft') {
+      // 修理候補があるときは修理セクションを表示
+      if (repairTargets.length > 0) {
+        const subBar = document.createElement('div');
+        subBar.className = 'hc-submode-bar';
+        [
+          ['create', '🛠️ 新しくつくる'],
+          ['repair', `🔧 修理する（${repairTargets.length}件）`]
+        ].forEach(([mKey, label]) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'hc-submode-btn' + (hcState.craftMode === mKey ? ' active' : '');
+          b.textContent = label;
+          b.onclick = () => { hcState.craftMode = mKey; renderHumanCraftModal(); };
+          subBar.appendChild(b);
+        });
+        body.appendChild(subBar);
+      } else {
+        hcState.craftMode = 'create';
+      }
+
+      if (hcState.craftMode === 'repair') {
+        if (!repairTargets.some(r => r.key === hcState.repairTarget)) {
+          hcState.repairTarget = repairTargets[0] ? repairTargets[0].key : '';
+        }
+        if (!nonFoodMats.some(m => m.id === hcState.repairMat)) {
+          hcState.repairMat = nonFoodMats[0] ? nonFoodMats[0].id : '';
+        }
+
+        const secTarget = document.createElement('div');
+        secTarget.className = 'hc-section';
+        secTarget.innerHTML = '<div class="hc-section-title"><span>🔧 修理する道具・装備</span></div>';
+        const tGrid = document.createElement('div');
+        tGrid.className = 'hc-chip-grid';
+        repairTargets.forEach(rt => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'hc-chip' + (hcState.repairTarget === rt.key ? ' active' : '');
+          b.textContent = rt.label;
+          b.onclick = () => { hcState.repairTarget = rt.key; renderHumanCraftModal(); };
+          tGrid.appendChild(b);
+        });
+        secTarget.appendChild(tGrid);
+        body.appendChild(secTarget);
+
+        const secMat = document.createElement('div');
+        secMat.className = 'hc-section';
+        secMat.innerHTML = '<div class="hc-section-title"><span>📦 使う素材（非食料1個）</span></div>';
+        const mGrid = document.createElement('div');
+        mGrid.className = 'hc-chip-grid';
+        if (!nonFoodMats.length) {
+          mGrid.innerHTML = '<span class="hc-sub-note">修理に使える素材がありません</span>';
+        } else {
+          nonFoodMats.forEach(m => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'hc-chip' + (hcState.repairMat === m.id ? ' active' : '');
+            b.textContent = `${m.label} ×${m.count}`;
+            b.onclick = () => { hcState.repairMat = m.id; renderHumanCraftModal(); };
+            mGrid.appendChild(b);
+          });
+        }
+        secMat.appendChild(mGrid);
+        body.appendChild(secMat);
+
+        if (submitBtn) {
+          const ready = Boolean(hcState.repairTarget && hcState.repairMat);
+          submitBtn.textContent = '🔧 修理する';
+          submitBtn.disabled = !ready;
+        }
+        return;
+      }
+
+      // 新規工作モード
+      const secSel = document.createElement('div');
+      secSel.className = 'hc-section';
+      secSel.innerHTML = `<div class="hc-section-title"><span>📦 素材を2〜3個選ぶ</span><span class="hc-sub-note">${hcState.craftMats.length} / 3個</span></div>`;
+
+      const selBar = document.createElement('div');
+      selBar.className = 'hc-selected-bar';
+      if (!hcState.craftMats.length) {
+        selBar.innerHTML = '<span class="hc-sub-note">下の素材をタップして追加（タップで外せます）</span>';
+      } else {
+        hcState.craftMats.forEach((mid, idx) => {
+          const tag = document.createElement('span');
+          tag.className = 'hc-sel-tag';
+          tag.textContent = `${resolveHumanItemDisplayLabel(mid)} ✕`;
+          tag.onclick = () => { hcState.craftMats.splice(idx, 1); renderHumanCraftModal(); };
+          selBar.appendChild(tag);
+        });
+      }
+      secSel.appendChild(selBar);
+
+      const mGrid = document.createElement('div');
+      mGrid.className = 'hc-chip-grid';
+      if (!materials.length) {
+        mGrid.innerHTML = '<span class="hc-sub-note">持ち物に工作素材がありません</span>';
+      } else {
+        materials.forEach(m => {
+          const used = countSelectedMat(hcState.craftMats, m.id);
+          const rem = m.count - used;
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'hc-chip' + (used > 0 ? ' active' : '');
+          b.disabled = hcState.craftMats.length >= 3 || rem <= 0;
+          b.textContent = `${m.label} (${rem})`;
+          b.onclick = () => {
+            if (hcState.craftMats.length < 3 && rem > 0) {
+              hcState.craftMats.push(m.id);
+              renderHumanCraftModal();
+            }
+          };
+          mGrid.appendChild(b);
+        });
+      }
+      secSel.appendChild(mGrid);
+      body.appendChild(secSel);
+
+      // ねらいチップ
+      const secPreset = document.createElement('div');
+      secPreset.className = 'hc-section';
+      secPreset.innerHTML = '<div class="hc-section-title"><span>🎯 ねらいを選ぶ</span></div>';
+      const pGrid = document.createElement('div');
+      pGrid.className = 'hc-chip-grid';
+      Object.values(HUMAN_CRAFT_PRESETS).forEach(p => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'hc-chip' + (hcState.craftPreset === p.key ? ' active' : '');
+        b.textContent = p.label;
+        b.onclick = () => { hcState.craftPreset = p.key; renderHumanCraftModal(); };
+        pGrid.appendChild(b);
+      });
+      secPreset.appendChild(pGrid);
+      body.appendChild(secPreset);
+
+      // 色＆名前（空欄自動補完）
+      const secOpt = document.createElement('div');
+      secOpt.className = 'hc-section';
+      secOpt.innerHTML = '<div class="hc-section-title"><span>🎨 色・名前（空欄でおまかせ命名）</span></div>';
+      const cGrid = document.createElement('div');
+      cGrid.className = 'hc-chip-grid';
+      HUMAN_DESIGN_COLORS.forEach(c => {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'hc-color-dot' + (hcState.craftColor === c.hex ? ' active' : '');
+        dot.style.background = c.hex;
+        dot.title = c.label;
+        dot.onclick = () => { hcState.craftColor = c.hex; renderHumanCraftModal(); };
+        cGrid.appendChild(dot);
+      });
+      secOpt.appendChild(cGrid);
+
+      const nameInp = document.createElement('input');
+      nameInp.type = 'text';
+      nameInp.className = 'setting-input';
+      nameInp.maxLength = 24;
+      nameInp.placeholder = '名前（空欄なら自動で名前をつけます）';
+      nameInp.value = hcState.craftName;
+      nameInp.oninput = (e) => { hcState.craftName = e.target.value; };
+      secOpt.appendChild(nameInp);
+      body.appendChild(secOpt);
+
+      if (submitBtn) {
+        submitBtn.textContent = '🛠️ 工作する';
+        submitBtn.disabled = hcState.craftMats.length < 2;
+      }
+      return;
+    }
+
+    // --- 建築タブ ---
+    if (adjStructs.length > 0) {
+      const subBar = document.createElement('div');
+      subBar.className = 'hc-submode-bar';
+      [
+        ['new', '🏗️ 新しく建てる'],
+        ['upgrade', `🔧 隣の建築に足す・修繕（${adjStructs.length}棟）`]
+      ].forEach(([mKey, label]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'hc-submode-btn' + (hcState.buildMode === mKey ? ' active' : '');
+        b.textContent = label;
+        b.onclick = () => { hcState.buildMode = mKey; renderHumanCraftModal(); };
+        subBar.appendChild(b);
+      });
+      body.appendChild(subBar);
+    } else {
+      hcState.buildMode = 'new';
+    }
+
+    // 隣接建築選択（upgrade時）
+    if (hcState.buildMode === 'upgrade') {
+      if (!adjStructs.some(s => s && s.code === hcState.upgradeTargetCode)) {
+        hcState.upgradeTargetCode = adjStructs[0] ? adjStructs[0].code : '';
+      }
+      const secAdj = document.createElement('div');
+      secAdj.className = 'hc-section';
+      secAdj.innerHTML = '<div class="hc-section-title"><span>🏠 対象の建築（周囲8マス）</span></div>';
+      const aGrid = document.createElement('div');
+      aGrid.className = 'hc-chip-grid';
+      adjStructs.forEach(s => {
+        const stTag = s.buildState === 'building' ? '建設中' : `Lv${s.level || 1}`;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'hc-chip warm' + (hcState.upgradeTargetCode === s.code ? ' active' : '');
+        b.textContent = `[${s.code}]${s.name || '建築'}（${stTag}）`;
+        b.onclick = () => { hcState.upgradeTargetCode = s.code; renderHumanCraftModal(); };
+        aGrid.appendChild(b);
+      });
+      secAdj.appendChild(aGrid);
+      body.appendChild(secAdj);
+    }
+
+    // 非食料素材1〜4個選択
+    const secMat = document.createElement('div');
+    secMat.className = 'hc-section';
+    secMat.innerHTML = `<div class="hc-section-title"><span>🧱 使う素材（非食料1〜4個）</span><span class="hc-sub-note">${hcState.buildMats.length} / 4個</span></div>`;
+    const selBar = document.createElement('div');
+    selBar.className = 'hc-selected-bar';
+    if (!hcState.buildMats.length) {
+      selBar.innerHTML = '<span class="hc-sub-note">下の素材をタップして追加（タップで外せます）</span>';
+    } else {
+      hcState.buildMats.forEach((mid, idx) => {
+        const tag = document.createElement('span');
+        tag.className = 'hc-sel-tag';
+        tag.textContent = `${resolveHumanItemDisplayLabel(mid)} ✕`;
+        tag.onclick = () => { hcState.buildMats.splice(idx, 1); renderHumanCraftModal(); };
+        selBar.appendChild(tag);
+      });
+    }
+    secMat.appendChild(selBar);
+
+    const mGrid = document.createElement('div');
+    mGrid.className = 'hc-chip-grid';
+    if (!nonFoodMats.length) {
+      mGrid.innerHTML = '<span class="hc-sub-note">持ち物に建築できる素材がありません</span>';
+    } else {
+      nonFoodMats.forEach(m => {
+        const used = countSelectedMat(hcState.buildMats, m.id);
+        const rem = m.count - used;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'hc-chip' + (used > 0 ? ' active' : '');
+        b.disabled = hcState.buildMats.length >= 4 || rem <= 0;
+        b.textContent = `${m.label} (${rem})`;
+        b.onclick = () => {
+          if (hcState.buildMats.length < 4 && rem > 0) {
+            hcState.buildMats.push(m.id);
+            renderHumanCraftModal();
+          }
+        };
+        mGrid.appendChild(b);
+      });
+    }
+    secMat.appendChild(mGrid);
+    body.appendChild(secMat);
+
+    if (hcState.buildMode === 'new') {
+      // スタイル5種
+      const secStyle = document.createElement('div');
+      secStyle.className = 'hc-section';
+      secStyle.innerHTML = '<div class="hc-section-title"><span>🏠 種類を選ぶ</span></div>';
+      const sGrid = document.createElement('div');
+      sGrid.className = 'hc-chip-grid';
+      Object.values(HUMAN_BUILD_STYLES).forEach(st => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'hc-chip' + (hcState.buildStyle === st.key ? ' active' : '');
+        b.textContent = st.label;
+        b.onclick = () => { hcState.buildStyle = st.key; renderHumanCraftModal(); };
+        sGrid.appendChild(b);
+      });
+      secStyle.appendChild(sGrid);
+      body.appendChild(secStyle);
+
+      // 設置方向
+      const secDir = document.createElement('div');
+      secDir.className = 'hc-section';
+      secDir.innerHTML = '<div class="hc-section-title"><span>🧭 建てる向き</span></div>';
+      const dGrid = document.createElement('div');
+      dGrid.className = 'hc-chip-grid';
+      HUMAN_BUILD_DIR_OPTIONS.forEach(d => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'hc-chip' + (hcState.buildDir === d.val ? ' active' : '');
+        b.textContent = d.label;
+        b.onclick = () => { hcState.buildDir = d.val; renderHumanCraftModal(); };
+        dGrid.appendChild(b);
+      });
+      secDir.appendChild(dGrid);
+      body.appendChild(secDir);
+
+      // 色＆名前
+      const secOpt = document.createElement('div');
+      secOpt.className = 'hc-section';
+      secOpt.innerHTML = '<div class="hc-section-title"><span>🎨 色・名前（空欄でおまかせ命名）</span></div>';
+      const cGrid = document.createElement('div');
+      cGrid.className = 'hc-chip-grid';
+      HUMAN_DESIGN_COLORS.forEach(c => {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'hc-color-dot' + (hcState.buildColor === c.hex ? ' active' : '');
+        dot.style.background = c.hex;
+        dot.title = c.label;
+        dot.onclick = () => { hcState.buildColor = c.hex; renderHumanCraftModal(); };
+        cGrid.appendChild(dot);
+      });
+      secOpt.appendChild(cGrid);
+
+      const nameInp = document.createElement('input');
+      nameInp.type = 'text';
+      nameInp.className = 'setting-input';
+      nameInp.maxLength = 24;
+      nameInp.placeholder = '名前（空欄なら自動で名前をつけます）';
+      nameInp.value = hcState.buildName;
+      nameInp.oninput = (e) => { hcState.buildName = e.target.value; };
+      secOpt.appendChild(nameInp);
+      body.appendChild(secOpt);
+    }
+
+    if (submitBtn) {
+      const ready = hcState.buildMode === 'upgrade'
+        ? Boolean(hcState.upgradeTargetCode && hcState.buildMats.length >= 1)
+        : (hcState.buildMats.length >= 1);
+      submitBtn.textContent = hcState.buildMode === 'upgrade' ? '🔧 素材を足す・修繕' : '🏗️ 建てる';
+      submitBtn.disabled = !ready;
+    }
+  }
+
+  function openHumanCraftModal(initialTab = 'craft') {
+    if (typeof window.closeFanMenu === 'function') window.closeFanMenu();
+    if (typeof window.cancelBagAcquireModalAnimation === 'function') window.cancelBagAcquireModalAnimation(true);
+    hcState.tab = (initialTab === 'build') ? 'build' : 'craft';
+    hcState.craftMats = [];
+    hcState.buildMats = [];
+    hcState.craftName = '';
+    hcState.buildName = '';
+    renderHumanCraftModal();
+    if (typeof window.openModal === 'function') {
+      window.openModal('modal-human-craft');
+    } else {
+      const m = document.getElementById('modal-human-craft');
+      if (m) { m.style.display = 'flex'; m.classList.add('active'); }
+    }
+  }
+  window.openHumanCraftModal = openHumanCraftModal;
+
+  function submitHumanCraftModal() {
+    if (!CORE || typeof CORE.executeTurnDecision !== 'function') return;
+    let dec = null;
+    if (hcState.tab === 'craft') {
+      dec = hcState.craftMode === 'repair'
+        ? buildHumanCraftDecision({ mode: 'repair', repairTarget: hcState.repairTarget, repairMaterial: hcState.repairMat })
+        : buildHumanCraftDecision({
+            mode: 'create',
+            materials: hcState.craftMats,
+            preset: hcState.craftPreset,
+            color: hcState.craftColor,
+            name: hcState.craftName
+          });
+    } else {
+      dec = hcState.buildMode === 'upgrade'
+        ? buildHumanBuildDecision({ mode: 'upgrade', targetCode: hcState.upgradeTargetCode, materials: hcState.buildMats })
+        : buildHumanBuildDecision({
+            mode: 'new',
+            materials: hcState.buildMats,
+            style: hcState.buildStyle,
+            color: hcState.buildColor,
+            dir: hcState.buildDir,
+            name: hcState.buildName
+          });
+    }
+    if (!dec) return;
+    if (typeof window.closeModal === 'function') {
+      window.closeModal('modal-human-craft');
+    } else {
+      const m = document.getElementById('modal-human-craft');
+      if (m) { m.style.display = 'none'; m.classList.remove('active'); }
+    }
+    CORE.executeTurnDecision(dec, { source: 'manual', skipThoughtPause: true });
+  }
+
+  function bindHumanCraftModalEvents() {
+    const tabCraft = document.getElementById('tab-hc-craft');
+    const tabBuild = document.getElementById('tab-hc-build');
+    const submitBtn = document.getElementById('btn-hc-submit');
+    if (tabCraft && !tabCraft._hcBound) {
+      tabCraft._hcBound = true;
+      tabCraft.onclick = () => { hcState.tab = 'craft'; renderHumanCraftModal(); };
+    }
+    if (tabBuild && !tabBuild._hcBound) {
+      tabBuild._hcBound = true;
+      tabBuild.onclick = () => { hcState.tab = 'build'; renderHumanCraftModal(); };
+    }
+    if (submitBtn && !submitBtn._hcBound) {
+      submitBtn._hcBound = true;
+      submitBtn.onclick = submitHumanCraftModal;
+    }
+  }
+
   function syncHumanControlButtonsLock(lockedOverride) {
     const panel = document.getElementById('human-control-panel');
     if (!panel) return;
@@ -1084,6 +1846,7 @@
   window.syncHumanControlButtonsLock = syncHumanControlButtonsLock;
 
   function injectHumanControlUI() {
+    bindHumanCraftModalEvents();
     const bottomPanel = document.getElementById('bottom-panel');
     if (!bottomPanel || document.getElementById('human-control-panel')) return;
 
@@ -1095,7 +1858,10 @@
           <span class="human-mode-badge">👤 操作</span>
           <div class="human-step-chips" id="human-step-chips"></div>
         </div>
-        <button type="button" class="human-switch-ai-btn" id="btn-switch-ai-mode">🤖 AIへ</button>
+        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+          <button type="button" class="human-more-mini-btn" id="btn-human-more">⋯ 他</button>
+          <button type="button" class="human-switch-ai-btn" id="btn-switch-ai-mode">🤖 AIへ</button>
+        </div>
       </div>
       <div class="human-sleep-bar" id="human-sleep-bar">
         <div class="human-sleep-title" id="human-sleep-title">💤 すやすや睡眠中</div>
@@ -1111,8 +1877,8 @@
           <button type="button" class="human-act-btn" id="btn-human-dig" data-human-turn-btn="1">⛏️ 掘る</button>
           <button type="button" class="human-act-btn warm" id="btn-human-pickup" data-human-turn-btn="1">🤲 拾う</button>
           <button type="button" class="human-act-btn primary" id="btn-human-drink-rest" data-human-turn-btn="1">💧 飲む</button>
+          <button type="button" class="human-act-btn warm" id="btn-human-craft" data-human-turn-btn="1">🔨 つくる</button>
           <button type="button" class="human-act-btn sleep" id="btn-human-sleep" data-human-turn-btn="1">💤 眠る</button>
-          <button type="button" class="human-act-btn" id="btn-human-more">⋯ その他</button>
         </div>
       </div>
       <div class="human-extra-row" id="human-extra-row">
@@ -1170,9 +1936,12 @@
         runHumanCommand({ action: 'rest', dir: 'なし', n: 1, target: 'なし' });
       }
     });
+    bind('btn-human-craft', () => openHumanCraftModal('craft'));
     bind('btn-human-sleep', () => runHumanCommand({ action: 'sleep', dir: 'なし', n: 1, target: 'なし' }));
     bind('btn-human-more', () => {
       humanExtraRowOpen = !humanExtraRowOpen;
+      const moreBtn = document.getElementById('btn-human-more');
+      if (moreBtn) moreBtn.classList.toggle('open', humanExtraRowOpen);
       const extraRow = document.getElementById('human-extra-row');
       if (extraRow) extraRow.classList.toggle('open', humanExtraRowOpen);
       if (typeof window.syncDebugManualPadPosition === 'function') window.syncDebugManualPadPosition();
@@ -1363,6 +2132,7 @@
     buildTurnCopyText, setAutoPlay, stopAutoPlay, isAutoPlay: () => !AUTO_PLAY_LOCKED && autoPlayEnabled,
     setTrueLoopState, syncTimeMachineButtonsUI, syncDiaryNotebookPanel,
     syncHumanControlModeUI, syncHumanControlButtonsLock, resolveHumanAutoDir,
+    buildHumanCraftDecision, buildHumanBuildDecision, resolveHumanTapDecision, openHumanCraftModal,
     startHumanAutoSleep, stopHumanAutoSleep
   };
 

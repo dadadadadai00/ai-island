@@ -348,6 +348,32 @@
     .bag-human-act-btn.eq { background: #ecfdf5; border-color: #34d399; color: #065f46; }
     .bag-human-act-btn.danger { background: #fff1f2; border-color: #fda4af; color: #be123c; }
     .bag-human-act-btn:disabled { opacity: 0.45; pointer-events: none; }
+
+    /* Step 10-A2：人間操作 工作・建築モーダル */
+    #modal-human-craft .modal-content { overflow: hidden; padding: 12px 14px; gap: 0; max-width: 400px; }
+    #hc-fixed-header { flex-shrink: 0; display: flex; flex-direction: column; gap: 7px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
+    .hc-tab-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1f5f9; padding: 4px; border-radius: 11px; }
+    .hc-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 8px; padding: 7px 6px; font-size: 11.5px; font-weight: 900; cursor: pointer; text-align: center; }
+    .hc-tab-btn.active { background: #ffffff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+    #hc-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 9px; padding: 9px 2px 12px; }
+    #hc-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
+    .hc-section { background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 11px; padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; }
+    .hc-section-title { font-size: 11px; font-weight: 900; color: #1e293b; display: flex; justify-content: space-between; align-items: center; }
+    .hc-sub-note { font-size: 10px; font-weight: 700; color: #64748b; }
+    .hc-chip-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+    .hc-chip { border: 1.5px solid #cbd5e1; background: #ffffff; color: #1e293b; border-radius: 8px; padding: 5px 8px; font-size: 11px; font-weight: 900; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+    .hc-chip.active { background: #2563eb; border-color: #1d4ed8; color: #ffffff; }
+    .hc-chip.warm.active { background: #d97706; border-color: #b45309; color: #ffffff; }
+    .hc-chip:disabled { opacity: 0.4; pointer-events: none; }
+    .hc-color-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #cbd5e1; cursor: pointer; padding: 0; }
+    .hc-color-dot.active { border-color: #0f172a; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2563eb; transform: scale(1.08); }
+    .hc-selected-bar { display: flex; flex-wrap: wrap; gap: 4px; min-height: 26px; align-items: center; background: #ffffff; border: 1px dashed #94a3b8; border-radius: 8px; padding: 4px 6px; }
+    .hc-sel-tag { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; border-radius: 6px; padding: 2px 7px; font-size: 10.5px; font-weight: 900; cursor: pointer; }
+    .hc-submode-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .hc-submode-btn { border: 1.5px solid #cbd5e1; background: #ffffff; color: #475569; border-radius: 8px; padding: 6px 4px; font-size: 10.5px; font-weight: 900; cursor: pointer; }
+    .hc-submode-btn.active { background: #eff6ff; border-color: #3b82f6; color: #1d4ed8; }
+    .human-more-mini-btn { flex-shrink: 0; border: 1.5px solid #94a3b8; background: #ffffff; color: #334155; border-radius: 8px; padding: 3px 7px; font-size: 10.5px; font-weight: 900; cursor: pointer; white-space: nowrap; }
+    .human-more-mini-btn.open { background: #e2e8f0; color: #0f172a; }
   </style>
 </head>
 <body>
@@ -604,6 +630,24 @@
         <button type="button" class="btn-sub" onclick="closeModal('modal-wish')">閉じる</button>
         <button type="button" class="btn-wish-reset" id="wish-reset-btn" onclick="resetWishAbilities()" disabled>すべて0に戻す</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 🔨 人間操作：工作・建築モーダル（Step 10-A2） -->
+<div class="modal-overlay" id="modal-human-craft" style="display:none;">
+  <div class="modal-content">
+    <div id="hc-fixed-header">
+      <div class="modal-title">🔨 つくる（工作・建築）</div>
+      <div class="hc-tab-bar">
+        <button type="button" class="hc-tab-btn active" id="tab-hc-craft">🛠️ 工作</button>
+        <button type="button" class="hc-tab-btn" id="tab-hc-build">🏗️ 建築</button>
+      </div>
+    </div>
+    <div id="hc-scroll-body" data-allow-inner-scroll="1"></div>
+    <div id="hc-fixed-footer">
+      <button type="button" class="btn-sub" onclick="closeModal('modal-human-craft')">閉じる</button>
+      <button type="button" class="btn-primary" id="btn-hc-submit">🔨 つくる</button>
     </div>
   </div>
 </div>
