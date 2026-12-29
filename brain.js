@@ -123,14 +123,15 @@ window.createZeroAbilityState = createZeroAbilityState;
 window.normalizeAbilityState = normalizeAbilityState;
 
 let currentDiaryMainTab = 'report';
-const TURNS_PER_DAY = 25;
+const TURNS_PER_DAY = 24;
 const CALENDAR_CONFIG = window.CALENDAR_CONFIG = {
-  TURNS_PER_DAY: 25,
+  TURNS_PER_DAY: 24,
+  START_HOUR: 6,         // 1日の起点時刻（TIME_STEP=0 が朝6:00・1ターン＝1時間）
   DAYS_PER_MONTH: 5,
   MONTHS_PER_YEAR: 12,
   DAYS_PER_YEAR: 60,     // 5日×12ヶ月＝1年60日
   START_MONTH: 3,        // 3月1日（春）スタート
-  LIFESPAN_AGE_MAX: 100  // 1年（60日＝1500ターン）で100歳に到達する土台
+  LIFESPAN_AGE_MAX: 100  // 1年（60日＝1440ターン）で100歳に到達する土台
 };
 const WORLD_SAVE_KEY = 'ais_island_voxel_save_v4';
 const ZONE_FEATURE_STORAGE_KEY = 'ais_island_zone_enabled_v1';
@@ -272,11 +273,14 @@ window.getCalendarInfo = getCalendarInfo;
 
 function getTimePeriodInfo(step = TIME_STEP) {
   const s = Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step) || 0)));
-  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   en: 'MORNING',    phaseIdx: 0, skyHex: 0x0f1d36, starOpacity: 0.55 };
-  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   en: 'NOON',       phaseIdx: 1, skyHex: 0x152c52, starOpacity: 0.40 };
-  if (s < 15) return { label: '🌇 夕方', short: '夕方', en: 'EVENING',    phaseIdx: 2, skyHex: 0x1e1638, starOpacity: 0.78 };
-  if (s < 20) return { label: '🌙 夜',   short: '夜',   en: 'NIGHT',      phaseIdx: 3, skyHex: 0x070d19, starOpacity: 0.95 };
-  return             { label: '🌌 深夜', short: '深夜', en: 'LATE_NIGHT', phaseIdx: 4, skyHex: 0x030712, starOpacity: 1.00 };
+  const startHour = (CALENDAR_CONFIG && Number.isFinite(CALENDAR_CONFIG.START_HOUR)) ? CALENDAR_CONFIG.START_HOUR : 6;
+  const hour = (startHour + s) % 24;
+  const clockText = `${hour}:00`;
+  if (s < 5)  return { label: '☀️ 朝',   short: '朝',   en: 'MORNING',    phaseIdx: 0, hour, clockText, skyHex: 0x0f1d36, starOpacity: 0.55 };
+  if (s < 10) return { label: '🌤️ 昼',   short: '昼',   en: 'NOON',       phaseIdx: 1, hour, clockText, skyHex: 0x152c52, starOpacity: 0.40 };
+  if (s < 13) return { label: '🌇 夕方', short: '夕方', en: 'EVENING',    phaseIdx: 2, hour, clockText, skyHex: 0x1e1638, starOpacity: 0.78 };
+  if (s < 18) return { label: '🌙 夜',   short: '夜',   en: 'NIGHT',      phaseIdx: 3, hour, clockText, skyHex: 0x070d19, starOpacity: 0.95 };
+  return             { label: '🌌 深夜', short: '深夜', en: 'LATE_NIGHT', phaseIdx: 4, hour, clockText, skyHex: 0x030712, starOpacity: 1.00 };
 }
 
 // 天候サイクル（単一情報源：sunny / cloudy / rain）

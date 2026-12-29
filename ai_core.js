@@ -506,7 +506,7 @@
 
   function advanceTurnClock() {
     ST.turnSequenceNo++;
-    const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 25;
+    const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 24;
     if (++TIME_STEP >= maxTurns) {
       TIME_STEP = 0;
       GAME_DAY++;

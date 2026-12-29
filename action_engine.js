@@ -391,7 +391,7 @@
       : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
     const phaseIdx = (typeof getTimePeriodInfo === 'function')
       ? Number(getTimePeriodInfo(step).phaseIdx)
-      : (step < 5 ? 0 : (step < 10 ? 1 : (step < 15 ? 2 : (step < 20 ? 3 : 4))));
+      : (step < 5 ? 0 : (step < 10 ? 1 : (step < 13 ? 2 : (step < 18 ? 3 : 4))));
     const table = phaseIdx >= 4 ? LATE_NIGHT_VISION_RANGE : (phaseIdx === 3 ? NIGHT_VISION_RANGE : VISION_RANGE);
     if (Number.isFinite(table[kind])) return table[kind];
     if (Number.isFinite(table.nature)) return table.nature;
@@ -11290,14 +11290,14 @@
     };
   }
 
-  // 夜の冷え判定（案A：深夜 21〜25T は年中冷える、冬 12〜2月は夜 16〜20T も冷える）
+  // 夜の冷え判定（案A：深夜 19〜24T は年中冷える、冬 12〜2月は夜 14〜18T も冷える）
   function isNightColdTurn(stepOverride = null, seasonKeyOverride = null) {
     const step = Number.isFinite(stepOverride)
       ? Math.max(0, Math.floor(stepOverride))
       : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
     const phaseIdx = (typeof getTimePeriodInfo === 'function')
       ? Number(getTimePeriodInfo(step).phaseIdx)
-      : (step < 5 ? 0 : (step < 10 ? 1 : (step < 15 ? 2 : (step < 20 ? 3 : 4))));
+      : (step < 5 ? 0 : (step < 10 ? 1 : (step < 13 ? 2 : (step < 18 ? 3 : 4))));
     if (phaseIdx >= 4) return true;
     if (phaseIdx === 3) {
       const seasonKey = (typeof seasonKeyOverride === 'string' && seasonKeyOverride)
