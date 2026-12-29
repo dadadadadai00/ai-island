@@ -11290,17 +11290,24 @@
     };
   }
 
-  // 夜の冷え判定（案A：深夜 19〜24T は年中冷える、冬 12〜2月は夜 14〜18T も冷える）
+  // 夜の冷え判定（温度5段階の単一窓口 getEnvironmentState 経由：temperatureTier <= 2、未定義時は既存フォールバック）
   function isNightColdTurn(stepOverride = null, seasonKeyOverride = null) {
     const step = Number.isFinite(stepOverride)
       ? Math.max(0, Math.floor(stepOverride))
       : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
+    const hasSeasonOverride = (typeof seasonKeyOverride === 'string' && seasonKeyOverride.trim().length > 0);
+    if (typeof window !== 'undefined' && typeof window.getEnvironmentState === 'function') {
+      const envOpts = { step };
+      if (hasSeasonOverride) envOpts.seasonKey = seasonKeyOverride;
+      const env = window.getEnvironmentState(envOpts);
+      if (env && typeof env.isCold === 'boolean') return env.isCold;
+    }
     const phaseIdx = (typeof getTimePeriodInfo === 'function')
       ? Number(getTimePeriodInfo(step).phaseIdx)
       : (step < 5 ? 0 : (step < 10 ? 1 : (step < 13 ? 2 : (step < 18 ? 3 : 4))));
     if (phaseIdx >= 4) return true;
     if (phaseIdx === 3) {
-      const seasonKey = (typeof seasonKeyOverride === 'string' && seasonKeyOverride)
+      const seasonKey = hasSeasonOverride
         ? seasonKeyOverride
         : getCurrentCalendarSafe().seasonKey;
       return seasonKey === 'winter';
@@ -14881,17 +14888,30 @@
       return;
     }
 
-    const turnWeatherKey = (actionRes && typeof actionRes.turnWeather === 'string')
-      ? actionRes.turnWeather
-      : (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function' ? window.getWeatherKey() : 'sunny');
-    const turnTimeStep = (actionRes && Number.isFinite(actionRes.turnTimeStep))
-      ? Math.max(0, Math.floor(actionRes.turnTimeStep))
-      : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
-    const turnSeasonKey = (actionRes && typeof actionRes.turnSeasonKey === 'string' && actionRes.turnSeasonKey)
-      ? actionRes.turnSeasonKey
-      : getCurrentCalendarSafe().seasonKey;
-    const isRainTurn = (turnWeatherKey === 'rain');
-    const isColdTurn = isNightColdTurn(turnTimeStep, turnSeasonKey);
+    const envOpts = {};
+    if (actionRes && typeof actionRes.turnWeather === 'string' && actionRes.turnWeather) {
+      envOpts.weatherKey = actionRes.turnWeather;
+    }
+    if (actionRes && Number.isFinite(actionRes.turnTimeStep)) {
+      envOpts.step = Math.max(0, Math.floor(actionRes.turnTimeStep));
+    }
+    if (actionRes && typeof actionRes.turnSeasonKey === 'string' && actionRes.turnSeasonKey) {
+      envOpts.seasonKey = actionRes.turnSeasonKey;
+    }
+    const envState = (typeof window !== 'undefined' && typeof window.getEnvironmentState === 'function')
+      ? window.getEnvironmentState(envOpts)
+      : null;
+    const turnWeatherKey = envState
+      ? envState.weatherKey
+      : (envOpts.weatherKey || (typeof window !== 'undefined' && typeof window.getWeatherKey === 'function' ? window.getWeatherKey() : 'sunny'));
+    const turnTimeStep = envState
+      ? envState.step
+      : (Number.isFinite(envOpts.step) ? envOpts.step : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0));
+    const turnSeasonKey = envState
+      ? envState.seasonKey
+      : (envOpts.seasonKey || getCurrentCalendarSafe().seasonKey);
+    const isRainTurn = envState ? Boolean(envState.isRain) : (turnWeatherKey === 'rain');
+    const isColdTurn = envState ? Boolean(envState.isCold) : isNightColdTurn(turnTimeStep, turnSeasonKey);
     const rainShelterCtx = isRainTurn ? getRainShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const coldShelterCtx = isColdTurn ? getColdShelterContext() : { sheltered: false, shelterType: null, shelterName: '' };
     const isInvalidTurn = Boolean(actionRes && actionRes.invalidAction);

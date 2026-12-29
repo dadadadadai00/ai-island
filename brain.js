@@ -351,6 +351,103 @@ window.setWeatherKey = setWeatherKey;
 window.cycleWeatherKey = cycleWeatherKey;
 window.rollWeatherForNewDay = rollWeatherForNewDay;
 
+// 環境の基本（5段階統一の器：温度 1〜5・風 1〜5）＆単一窓口 getEnvironmentState(opts)
+// Step 1 稼働範囲：温度は 2（寒い＝既存の夜の冷え）と 3（快適）のみ稼働、1/4/5 は予約枠。風は 1（無風）固定・windDir: null 予約枠。
+const TEMPERATURE_TIER_TABLE = window.TEMPERATURE_TIER_TABLE = Object.freeze({
+  1: Object.freeze({ tier: 1, key: 'freezing',    label: '極寒', active: false }),
+  2: Object.freeze({ tier: 2, key: 'cold',        label: '寒い', active: true }),
+  3: Object.freeze({ tier: 3, key: 'comfortable', label: '快適', active: true }),
+  4: Object.freeze({ tier: 4, key: 'hot',         label: '暑い', active: false }),
+  5: Object.freeze({ tier: 5, key: 'scorching',   label: '猛暑', active: false })
+});
+const WIND_TIER_TABLE = window.WIND_TIER_TABLE = Object.freeze({
+  1: Object.freeze({ tier: 1, key: 'calm',   label: '無風',     active: true }),
+  2: Object.freeze({ tier: 2, key: 'breeze', label: 'そよ風',   active: false }),
+  3: Object.freeze({ tier: 3, key: 'windy',  label: 'やや強風', active: false }),
+  4: Object.freeze({ tier: 4, key: 'strong', label: '強風',     active: false }),
+  5: Object.freeze({ tier: 5, key: 'gale',   label: '暴風',     active: false })
+});
+const ENV_SEASON_LABELS = Object.freeze({
+  spring: '春',
+  summer: '夏',
+  autumn: '秋',
+  winter: '冬'
+});
+
+function normalizeEnvSeasonKey(raw) {
+  const k = (typeof raw === 'string') ? raw.trim().toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(ENV_SEASON_LABELS, k) ? k : '';
+}
+
+function resolveTemperatureTier(step = TIME_STEP, seasonKey = null, _weatherKey = null) {
+  const safeStep = (step !== null && step !== undefined && step !== '' && Number.isFinite(Number(step)))
+    ? Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(step))))
+    : Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(TIME_STEP) || 0)));
+  const tp = getTimePeriodInfo(safeStep);
+  const phaseIdx = tp ? Number(tp.phaseIdx) : 0;
+  if (phaseIdx >= 4) return 2;
+  if (phaseIdx === 3) {
+    const sk = normalizeEnvSeasonKey(seasonKey) || getCalendarInfo(GAME_DAY, safeStep).seasonKey;
+    if (sk === 'winter') return 2;
+  }
+  return 3;
+}
+
+function resolveWindTier(_step = TIME_STEP, _seasonKey = null, _weatherKey = null) {
+  return 1;
+}
+
+function getEnvironmentState(opts = null) {
+  const o = (opts && typeof opts === 'object') ? opts : null;
+  const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  const day = hasNum(o && o.day)
+    ? Math.max(1, Math.floor(Number(o.day)))
+    : Math.max(1, Math.floor(Number(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1) || 1));
+  const step = hasNum(o && o.step)
+    ? Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(o.step))))
+    : Math.max(0, Math.min(TURNS_PER_DAY - 1, Math.floor(Number(typeof TIME_STEP !== 'undefined' ? TIME_STEP : 0) || 0)));
+  const tp = getTimePeriodInfo(step);
+  const cal = getCalendarInfo(day, step);
+  const optSeasonKey = (o && typeof o.seasonKey === 'string') ? normalizeEnvSeasonKey(o.seasonKey) : '';
+  const seasonKey = optSeasonKey || (cal && cal.seasonKey) || 'spring';
+  const seasonLabel = ENV_SEASON_LABELS[seasonKey] || (cal && cal.seasonLabel) || '春';
+  const weatherKey = (o && typeof o.weatherKey === 'string' && o.weatherKey.trim())
+    ? normalizeWeatherKey(o.weatherKey)
+    : getWeatherKey();
+  const wInf = getWeatherInfo(weatherKey);
+  const temperatureTier = resolveTemperatureTier(step, seasonKey, wInf.key);
+  const tempInfo = TEMPERATURE_TIER_TABLE[temperatureTier] || TEMPERATURE_TIER_TABLE[3];
+  const windTier = resolveWindTier(step, seasonKey, wInf.key);
+  const windInfo = WIND_TIER_TABLE[windTier] || WIND_TIER_TABLE[1];
+  return {
+    day,
+    step,
+    hour: tp.hour,
+    clockText: tp.clockText,
+    phaseIdx: tp.phaseIdx,
+    timeShort: tp.short,
+    timeLabel: tp.label,
+    seasonKey,
+    seasonLabel,
+    weatherKey: wInf.key,
+    weatherLabel: wInf.label,
+    isRain: wInf.key === 'rain',
+    temperatureTier: tempInfo.tier,
+    temperatureKey: tempInfo.key,
+    temperatureLabel: tempInfo.label,
+    isCold: tempInfo.tier <= 2,
+    isHot: tempInfo.tier >= 4,
+    windTier: windInfo.tier,
+    windKey: windInfo.key,
+    windLabel: windInfo.label,
+    windDir: null
+  };
+}
+
+window.resolveTemperatureTier = resolveTemperatureTier;
+window.resolveWindTier = resolveWindTier;
+window.getEnvironmentState = getEnvironmentState;
+
 function getExpressionSpec(key) {
   return DEFAULT_EXPRESSIONS.find(e => e.key === key) || DEFAULT_EXPRESSIONS[0];
 }
