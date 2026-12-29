@@ -5466,6 +5466,244 @@
     };
   }
 
+  // ============================================================================
+  // Step 9-1：保護領域ガード・地面アイテム保護・日跨ぎ風化（activeHazard と完全分離）
+  // ============================================================================
+  const HAZARD_PROTECTED_GROUND_ITEM_IDS = Object.freeze([
+    'apple', 'coconut', 'fish', 'onigiri', 'water_bottle', 'empty_water_bottle',
+    'spring_item', 'gem', 'fishing_rod', 'seed'
+  ]);
+
+  function isProtectedHazardCell(x, y, z) {
+    const ix = Math.round(Number(x));
+    const iy = Math.round(Number(y));
+    const iz = Math.round(Number(z));
+    if (!Number.isFinite(ix) || !Number.isFinite(iy) || !Number.isFinite(iz)) return true;
+
+    // 地下2段目以下（y <= -2）は島地盤として完全保護
+    if (iy <= -2) return true;
+
+    // 初期スポーン座標 (2, 0, 2) 周辺の足場を保護
+    if (Math.abs(ix - 2) <= 1 && Math.abs(iz - 2) <= 1 && (iy === 0 || iy === -1)) return true;
+
+    // キャラ現在位置および真下地面を保護（落下死防止）
+    const rPos = getRobotPos();
+    if (rPos && ix === Math.round(rPos.x) && iz === Math.round(rPos.z) && (iy === Math.round(rPos.y) || iy === Math.round(rPos.y) - 1)) {
+      return true;
+    }
+
+    const VW = window.VoxelWorld;
+    if (!VW) return true;
+    const B = VW.CONST && VW.CONST.BLOCK;
+    if (B && typeof VW.get === 'function' && typeof VW.inBounds === 'function' && VW.inBounds(ix, iy, iz)) {
+      const blk = VW.get(ix, iy, iz);
+      if (blk === B.SPRING || blk === B.NATURE || blk === B.BUILDING || blk === B.CHEST || blk === B.SIGN || blk === B.STRUCTURE) {
+        return true;
+      }
+    }
+
+    // 自然の湧き水（既定 (6,0,0) 含む）とその直下＆周囲8マス足場を完全保護
+    const springs = (Array.isArray(VW.naturalSprings) && VW.naturalSprings.length > 0)
+      ? VW.naturalSprings
+      : [VW.DEFAULT_NATURAL_SPRING_POS || { x: 6, y: 0, z: 0 }];
+    for (let i = 0; i < springs.length; i++) {
+      const sp = springs[i];
+      if (!sp) continue;
+      const sx = Math.round(Number(sp.x) || 0);
+      const sy = Math.round(Number(sp.y) || 0);
+      const sz = Math.round(Number(sp.z) || 0);
+      if (Math.abs(ix - sx) <= 1 && Math.abs(iz - sz) <= 1 && (iy === sy || iy === sy - 1)) {
+        return true;
+      }
+    }
+
+    // 自然物10種（N1〜N10）の本体および直下地面を完全保護
+    const natures = Array.isArray(VW.natureObjects) ? VW.natureObjects : [];
+    for (let i = 0; i < natures.length; i++) {
+      const obj = natures[i];
+      if (!obj) continue;
+      const nx = Math.round(Number(obj.x) || 0);
+      const ny = Math.round(Number(obj.y) || 0);
+      const nz = Math.round(Number(obj.z) || 0);
+      const nh = Math.max(1, Math.floor(Number(obj.h) || 1));
+      if (ix === nx && iz === nz && iy >= ny - 1 && iy <= ny + nh - 1) {
+        return true;
+      }
+    }
+
+    // AI建築物の本体および直下地面を保護
+    const structs = (typeof VW.getStructures === 'function') ? VW.getStructures() : (Array.isArray(VW.structures) ? VW.structures : []);
+    for (let i = 0; i < structs.length; i++) {
+      const st = structs[i];
+      if (!st) continue;
+      const sx = Math.round(Number(st.x) || 0);
+      const sy = Math.round(Number(st.y) || 0);
+      const sz = Math.round(Number(st.z) || 0);
+      if (ix === sx && iz === sz && (iy === sy || iy === sy - 1)) {
+        return true;
+      }
+    }
+
+    // 既存施設ON時の建物・宝箱・看板の直下地面も保護
+    if (isLegacyFacilitiesEnabled()) {
+      const buildings = Array.isArray(VW.BUILDINGS) ? VW.BUILDINGS : [];
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (!b || b.fallenOut) continue;
+        const bx = Math.round(Number(b.x) || 0);
+        const by = Math.round(Number.isFinite(b.y) ? b.y : (b.baseY || 0));
+        const bz = Math.round(Number(b.z) || 0);
+        if (ix === bx && iz === bz && (iy === by || iy === by - 1)) return true;
+      }
+      const chests = Array.isArray(VW.chests) ? VW.chests : [];
+      for (let i = 0; i < chests.length; i++) {
+        const c = chests[i];
+        if (!c) continue;
+        const cx = Math.round(Number(c.x) || 0);
+        const cy = Math.round(Number(c.y) || 0);
+        const cz = Math.round(Number(c.z) || 0);
+        if (ix === cx && iz === cz && (iy === cy || iy === cy - 1)) return true;
+      }
+    }
+
+    return false;
+  }
+
+  function isProtectedGroundItem(item) {
+    if (!item || typeof item !== 'object') return true;
+    if (item.isCrafted) return true;
+    if (item.equipSlot) return true;
+    const id = String(item.id || item.itemId || '').trim().toLowerCase();
+    if (!id) return true;
+    if (HAZARD_PROTECTED_GROUND_ITEM_IDS.includes(id)) return true;
+    if (typeof isFullGaugeFoodItem === 'function' && isFullGaugeFoodItem(item)) return true;
+    if (isProtectedHazardCell(item.x, item.y, item.z)) return true;
+    return false;
+  }
+
+  function resolveWeatheringScale(envOrOpts = null) {
+    const o = (envOrOpts && typeof envOrOpts === 'object') ? envOrOpts : {};
+    if (Number.isFinite(Number(o.weatheringScale)) && Number(o.weatheringScale) >= 1) {
+      return Math.max(1, Math.min(5, Math.floor(Number(o.weatheringScale))));
+    }
+    const env = (typeof window !== 'undefined' && typeof window.getEnvironmentState === 'function')
+      ? window.getEnvironmentState({
+        weatherKey: (typeof o.weatherKey === 'string' && o.weatherKey) ? o.weatherKey : undefined,
+        windTier: Number.isFinite(Number(o.windTier)) ? Number(o.windTier) : undefined
+      })
+      : null;
+    const wKey = (env && env.weatherKey) ? env.weatherKey : (o.weatherKey || 'sunny');
+    const windTier = (env && Number.isFinite(env.windTier)) ? env.windTier : (Number(o.windTier) || 1);
+    let scale = 1;
+    if (wKey === 'cloudy') scale += 1;
+    else if (wKey === 'rain') scale += 2;
+    if (windTier >= 5) scale += 2;
+    else if (windTier >= 3) scale += 1;
+    return Math.max(1, Math.min(5, scale));
+  }
+
+  function applyDailyWeathering(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const day = Number.isFinite(Number(o.day)) ? Math.max(1, Math.floor(Number(o.day))) : getCurrentGameDaySafe();
+    const forceWeathering = Boolean(o.forceWeathering);
+
+    // 同日冪等性ガード：同じ日に二重実行しない
+    const prevW = (typeof window !== 'undefined' && typeof window.getLastWeatheringState === 'function')
+      ? window.getLastWeatheringState()
+      : null;
+    if (!forceWeathering && prevW && prevW.day === day) {
+      return {
+        ran: false,
+        skippedIdempotent: true,
+        day,
+        scale: prevW.scale,
+        collapsedCount: 0,
+        decayedItemCount: 0,
+        weatheringNotes: []
+      };
+    }
+
+    const scale = resolveWeatheringScale(o);
+    const table = (typeof window !== 'undefined' && window.WEATHERING_SCALE_TABLE) ? window.WEATHERING_SCALE_TABLE : null;
+    const spec = (table && table[scale]) ? table[scale] : { scale, maxSoilCollapse: 1, maxItemDecay: 0 };
+    const maxSoilCollapse = Math.max(0, Math.floor(Number(spec.maxSoilCollapse) || 0));
+    const maxItemDecay = Math.max(0, Math.floor(Number(spec.maxItemDecay) || 0));
+
+    const VW = window.VoxelWorld;
+    let collapsedCount = 0;
+    let decayedItemCount = 0;
+    const weatheringNotes = [];
+
+    // 1. 保護領域外の表層 LOOSE_SOIL を規模に応じ 1〜3マス崩して平らに戻す
+    if (VW && VW.CONST && VW.CONST.BLOCK && typeof VW.get === 'function' && typeof VW.set === 'function' && maxSoilCollapse > 0) {
+      const B = VW.CONST.BLOCK;
+      const minX = Number.isFinite(VW.CONST.MIN_X) ? VW.CONST.MIN_X : -10;
+      const maxX = Number.isFinite(VW.CONST.MAX_X) ? VW.CONST.MAX_X : 14;
+      const minZ = Number.isFinite(VW.CONST.MIN_Z) ? VW.CONST.MIN_Z : -10;
+      const maxZ = Number.isFinite(VW.CONST.MAX_Z) ? VW.CONST.MAX_Z : 14;
+      const maxY = Number.isFinite(VW.CONST.MAX_Y) ? VW.CONST.MAX_Y : 24;
+
+      outerSoil:
+      for (let y = maxY; y >= 0; y--) {
+        for (let x = minX; x <= maxX; x++) {
+          for (let z = minZ; z <= maxZ; z++) {
+            if (collapsedCount >= maxSoilCollapse) break outerSoil;
+            if (VW.get(x, y, z) !== B.LOOSE_SOIL) continue;
+            // 表層のみ対象（上にブロックが積まれている場合は崩さない）
+            if (y < maxY && VW.get(x, y + 1, z) !== B.AIR) continue;
+            if (isProtectedHazardCell(x, y, z)) continue;
+            VW.set(x, y, z, B.AIR);
+            collapsedCount += 1;
+          }
+        }
+      }
+      if (collapsedCount > 0 && typeof VW.settleGravityStructures === 'function') {
+        VW.settleGravityStructures();
+      }
+    }
+
+    // 2. 保護除外外の地面基本素材を最小限（0〜2個）だけ風化減少させる
+    if (VW && Array.isArray(VW.items) && maxItemDecay > 0) {
+      for (let i = VW.items.length - 1; i >= 0 && decayedItemCount < maxItemDecay; i--) {
+        const it = VW.items[i];
+        if (isProtectedGroundItem(it)) continue;
+        const cnt = Math.max(1, Math.floor(Number(it.count) || 1));
+        if (cnt > 1) {
+          it.count = cnt - 1;
+        } else {
+          VW.items.splice(i, 1);
+        }
+        decayedItemCount += 1;
+      }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.setLastWeatheringState === 'function') {
+      window.setLastWeatheringState({
+        day,
+        scale,
+        collapsedCount,
+        decayedItemCount
+      });
+    }
+
+    if (collapsedCount > 0) {
+      weatheringNotes.push('積まれていた土が少し崩れて平らになった');
+    }
+    if (decayedItemCount > 0) {
+      weatheringNotes.push('地面に置かれたままの素材が少し風化した');
+    }
+
+    return {
+      ran: true,
+      skippedIdempotent: false,
+      day,
+      scale,
+      collapsedCount,
+      decayedItemCount,
+      weatheringNotes
+    };
+  }
+
   function runDailyWorldUpdate(opts = null) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -5476,6 +5714,7 @@
     const skipWeatherRoll = Boolean(o.skipWeatherRoll);
     const skipExpCommit = Boolean(o.skipExpCommit);
     const skipNatureSync = Boolean(o.skipNatureSync);
+    const skipWeathering = Boolean(o.skipWeathering);
 
     if (!skipWeatherRoll && typeof window !== 'undefined' && typeof window.rollWeatherForNewDay === 'function') {
       window.rollWeatherForNewDay(day);
@@ -5505,7 +5744,7 @@
       natureSynced = true;
     }
 
-    // 建築劣化（Step 4-1 接続済み・STRUCTURE_DECAY_ENABLED=false の間は実変更なし）・風化（Step 9 予約）
+    // 建築劣化（Step 4-1 接続済み）・風化（Step 9-1 実稼働：建築耐久は二重削りしない）
     const decayRes = applyDailyStructureDecay({
       deltaDays,
       weatherKey,
@@ -5514,7 +5753,19 @@
     });
     const decayRan = Boolean(decayRes && decayRes.ran);
     const decayNotes = (decayRes && Array.isArray(decayRes.decayNotes)) ? decayRes.decayNotes : [];
-    const weatheringRan = false;
+
+    const weatheringRes = skipWeathering
+      ? { ran: false, skippedIdempotent: false, day, scale: 0, collapsedCount: 0, decayedItemCount: 0, weatheringNotes: [] }
+      : applyDailyWeathering({
+        day,
+        deltaDays,
+        weatherKey,
+        windTier: windNow.tier,
+        forceWeathering: Boolean(o.forceWeathering),
+        weatheringScale: o.weatheringScale
+      });
+    const weatheringRan = Boolean(weatheringRes && weatheringRes.ran);
+    const weatheringNotes = (weatheringRes && Array.isArray(weatheringRes.weatheringNotes)) ? weatheringRes.weatheringNotes : [];
 
     const hookCtx = {
       day,
@@ -5531,7 +5782,9 @@
       decayRan,
       decayRes,
       decayNotes,
-      weatheringRan
+      weatheringRan,
+      weatheringRes,
+      weatheringNotes
     };
     const hookResults = [];
     for (let i = 0; i < dailyWorldUpdateHooks.length; i++) {
@@ -5561,6 +5814,8 @@
       decayRes,
       decayNotes,
       weatheringRan,
+      weatheringRes,
+      weatheringNotes,
       hookResults
     };
   }
@@ -13405,6 +13660,97 @@
     };
   }
 
+  // Step 9-1：Step 9-2 用の共通器（災害軽減コンテキスト＆体力即死絶対防止フロア）
+  const HAZARD_HEALTH_SAFETY_FLOOR = 15;
+
+  function computeHazardSafeHealthDamage(currentHealth, rawDamage, scale = 0) {
+    const s = Math.floor(Number(scale) || 0);
+    const dmg = Math.floor(Number(rawDamage) || 0);
+    // 規模 1〜3 は体力直接ダメージなし
+    if (s <= 3 || dmg <= 0) return 0;
+    const cur = Number.isFinite(Number(currentHealth))
+      ? Math.max(0, Math.min(100, Math.floor(Number(currentHealth))))
+      : 0;
+    // すでに安全フロア（15）以下なら 0 ダメージ（即死絶対防止）
+    if (cur <= HAZARD_HEALTH_SAFETY_FLOOR) return 0;
+    const scaleCap = (s >= 5) ? 10 : 5;
+    const capped = Math.min(dmg, scaleCap);
+    return Math.max(0, Math.min(capped, cur - HAZARD_HEALTH_SAFETY_FLOOR));
+  }
+
+  function getHazardShelterContext(kind = null, posOverride = null) {
+    const k = (typeof kind === 'string') ? kind.trim().toLowerCase() : '';
+    const VW = window.VoxelWorld;
+    const pos = posOverride || getRobotPos();
+    const inWater = Boolean(AE.state.inWater);
+    const legacyOn = isLegacyFacilitiesEnabled();
+    const building = (!inWater && legacyOn && VW && typeof VW.getBuildingAt === 'function')
+      ? (VW.getBuildingAt(pos.x, pos.y, pos.z) || null)
+      : null;
+    if (building) {
+      return {
+        sheltered: true,
+        shelterType: 'building',
+        shelterName: building.name ? String(building.name) : '建物',
+        mitigationLevel: 2,
+        structure: null,
+        wearItem: null,
+        building
+      };
+    }
+    if (!inWater && VW && typeof VW.findAdjacentStructures8 === 'function') {
+      const adjStructs = VW.findAdjacentStructures8(pos.x, pos.y, pos.z);
+      let best = null;
+      for (let i = 0; i < adjStructs.length; i++) {
+        const st = adjStructs[i];
+        const stType = st ? (st.structureType || st.type) : '';
+        if (!isStructureFunctional(st)) continue;
+        if (stType !== 'shelter' && stType !== 'hut') continue;
+        const bestType = best ? (best.structureType || best.type) : '';
+        if (!best || (stType === 'hut' && bestType !== 'hut')) {
+          best = st;
+        }
+      }
+      if (best) {
+        const bestType = best.structureType || best.type;
+        return {
+          sheltered: true,
+          shelterType: bestType,
+          shelterName: best.name ? String(best.name) : (bestType === 'hut' ? 'こや' : 'かこい'),
+          mitigationLevel: bestType === 'hut' ? 2 : 1,
+          structure: best,
+          wearItem: null,
+          building: null
+        };
+      }
+    }
+    if (!inWater) {
+      // 衣服（wear）は降灰（eruption）や波しぶき・風の軽減に連動
+      const wearKind = (k === 'tsunami') ? 'rain' : (k === 'eruption' ? 'wind' : null);
+      const wearProt = getEquippedWearProtection(wearKind);
+      if (wearProt && wearProt.protected && wearProt.item) {
+        return {
+          sheltered: true,
+          shelterType: 'wear',
+          shelterName: wearProt.name,
+          mitigationLevel: 1,
+          structure: null,
+          wearItem: wearProt.item,
+          building: null
+        };
+      }
+    }
+    return {
+      sheltered: false,
+      shelterType: null,
+      shelterName: '',
+      mitigationLevel: 0,
+      structure: null,
+      wearItem: null,
+      building: null
+    };
+  }
+
   // 睡眠Tierの共通解決関数：使えるもののうち最大Tierの行を返す（眠れないときは null）
   function resolveSleepTier(ctx) {
     const c = ctx || getSleepContext();
@@ -18182,6 +18528,13 @@
   AE.getColdShelterContext = getColdShelterContext;
   AE.getHeatShelterContext = getHeatShelterContext;
   AE.getWindShelterContext = getWindShelterContext;
+  AE.HAZARD_HEALTH_SAFETY_FLOOR = HAZARD_HEALTH_SAFETY_FLOOR;
+  AE.computeHazardSafeHealthDamage = computeHazardSafeHealthDamage;
+  AE.getHazardShelterContext = getHazardShelterContext;
+  AE.isProtectedHazardCell = isProtectedHazardCell;
+  AE.isProtectedGroundItem = isProtectedGroundItem;
+  AE.resolveWeatheringScale = resolveWeatheringScale;
+  AE.applyDailyWeathering = applyDailyWeathering;
   AE.WEAR_PROTECTION_KEYS = WEAR_PROTECTION_KEYS;
   AE.WEAR_USES_PER_DURABILITY = WEAR_USES_PER_DURABILITY;
   AE.getEquipSlotIcon = getEquipSlotIcon;

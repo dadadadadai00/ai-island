@@ -417,12 +417,16 @@
       ? window.ActionEngine.exportState() : null;
 
     const curWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
+    const curHazard = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
+    const curWeathering = (typeof window.getLastWeatheringState === 'function') ? window.getLastWeatheringState() : null;
     return {
       gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
       timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
       weather: (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny',
       windTier: curWind.tier,
       windDir: curWind.dir,
+      hazard: curHazard,
+      lastWeathering: curWeathering,
       turnSequenceNo: ST.turnSequenceNo || 0,
       lastTurnWasMoving: Boolean(ST.lastTurnWasMoving),
       robot: robotSnap,
@@ -446,6 +450,8 @@
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;
     if (typeof window.setWeatherKey === 'function') window.setWeatherKey(snap.weather);
     if (typeof window.setWindState === 'function') window.setWindState(snap.windTier, snap.windDir);
+    if (typeof window.setHazardState === 'function') window.setHazardState(snap.hazard);
+    if (typeof window.setLastWeatheringState === 'function') window.setLastWeatheringState(snap.lastWeathering);
     ST.turnSequenceNo = Number.isFinite(snap.turnSequenceNo) ? snap.turnSequenceNo : 0;
     ST.lastTurnWasMoving = Boolean(snap.lastTurnWasMoving);
 
@@ -680,9 +686,16 @@
       if (decayNotes.length > 0) {
         decayNotes.forEach(note => DIARY_LOGS.push(`🏚️ ${note}`));
       }
+      const weatheringNotes = (dailyRes && Array.isArray(dailyRes.weatheringNotes)) ? dailyRes.weatheringNotes : [];
+      if (weatheringNotes.length > 0) {
+        weatheringNotes.forEach(note => DIARY_LOGS.push(`🍃 ${note}`));
+      }
       if (!dailyRes && window.ActionEngine && typeof window.ActionEngine.syncAllNatureObjects === 'function') {
         window.ActionEngine.syncAllNatureObjects();
       }
+    }
+    if (typeof window.advanceHazardTurn === 'function') {
+      window.advanceHazardTurn({ day: GAME_DAY });
     }
   }
 
@@ -907,11 +920,15 @@
     const turnTimeStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
     const turnCal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, turnTimeStep) : null;
     const turnWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
+    const turnHazard = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
+    const turnWeathering = (typeof window.getLastWeatheringState === 'function') ? window.getLastWeatheringState() : null;
     actionRes.turnWeather = turnWeatherKey;
     actionRes.turnTimeStep = turnTimeStep;
     actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
     actionRes.turnWindTier = turnWind.tier;
     actionRes.turnWindDir = turnWind.dir;
+    actionRes.turnHazard = turnHazard;
+    actionRes.turnWeathering = turnWeathering;
 
     const dayBeforeSleepStep = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
     advanceTurnClock();
@@ -1095,12 +1112,16 @@
     const turnTimeStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
     const turnCal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, turnTimeStep) : null;
     const turnWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
+    const turnHazard = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
+    const turnWeathering = (typeof window.getLastWeatheringState === 'function') ? window.getLastWeatheringState() : null;
     if (actionRes && typeof actionRes === 'object') {
       actionRes.turnWeather = turnWeatherKey;
       actionRes.turnTimeStep = turnTimeStep;
       actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
       actionRes.turnWindTier = turnWind.tier;
       actionRes.turnWindDir = turnWind.dir;
+      actionRes.turnHazard = turnHazard;
+      actionRes.turnWeathering = turnWeathering;
     }
     if (!isZeroTurn) {
       advanceTurnClock();

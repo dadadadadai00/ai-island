@@ -504,6 +504,20 @@
         const wFeel = windFeelMap[env.windTier] || '';
         if (tFeel) envFeelSuffix += ` / 体感:${tFeel}`;
         if (wFeel) envFeelSuffix += ` / 風:${wFeel}`;
+        const hz = env.hazard || null;
+        if (hz && (hz.isOmen || hz.isActive)) {
+          let hzFeel = '';
+          if (hz.kind === 'quake') {
+            hzFeel = hz.isOmen ? '足元がかすかに揺れた' : (hz.scale >= 4 ? '地面が大きく揺れている' : '地面が揺れている');
+          } else if (hz.kind === 'tsunami') {
+            hzFeel = hz.isOmen ? '海の潮がいつもより引いている' : '高い波が岸辺に押し寄せている';
+          } else if (hz.kind === 'eruption') {
+            hzFeel = hz.isOmen ? '遠くの空に灰色の煙が見える' : '空から灰が降っている';
+          }
+          if (hzFeel) envFeelSuffix += ` / 様子:${hzFeel}`;
+        } else if (env.weathering && env.weathering.isToday) {
+          envFeelSuffix += ' / 様子:まわりの土や地面が少し崩れている';
+        }
       }
     }
     const carrySuffix = (legacyOn && aeSt && aeSt.carriedChest) ? ' / 両手:空の宝箱を抱えている' : '';
