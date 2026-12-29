@@ -305,6 +305,7 @@
   - **旧施設（`LEGACY_FACILITIES_ENABLED = false`）**：自然環境土台を正式本番仕様として確定し、旧施設・宝箱・看板・気球コードは既存単一窓口 `VoxelWorld.isLegacyFacilitiesEnabled()` のまま温存。
   - **経験値・宝石スコア（`EXP_AND_SCORE_ENABLED = false`）**：OFF 温存を正式確定し、単一窓口 `ActionEngine.isExpAndScoreEnabled()` へ参照を統一（上部6ゲージ・日記帳のレイアウト枠は維持、毎ターン・ロード時は `0` 固定）。
   - **体格5段階の器と Tier 1×1 固定**：`brain.js` に5段階テーブル `BODY_HEIGHT_TIER_TABLE`（1〜5）／`BODY_WIDTH_TIER_TABLE`（1〜5）を既存 `SIZE_SPECS` / `BODY_SPECS` と単一情報源として紐づけ、単一窓口 `getBodyPhysiqueState(opts)`（`PHYSIQUE_LOCKED_TO_TIER_1 = true`・Phase 1 は **Tier 1×1〔極小 `tiny` × やせっちょ `slim1`・1×1×1〕固定** を正式仕様として確定、テスト用 `unlock: true` および不正値・範囲外の Tier 1 フォールバック対応）へ `brain.js`・`action_engine.js`・`world.js`・`ai_core.js` の参照を一本化（セーブ形式非変更・旧セーブ互換）。
+- **セーブスキーマ・二重保存解消・破損復旧・容量安全弁（Phase 1.5 優先度2）**：`WORLD_SAVE_KEY`（`ais_island_voxel_save_v4`）へ `saveVersion: 1`（`WORLD_SAVE_SCHEMA_VERSION = 1`・図鑑の `version: 1` とは独立）と段階移行窓口 `migrateWorldSaveData(raw)` を導入。永続化を `WORLD_SAVE_KEY` へ一本化して `AE.saveState()` の旧別キー（`ais_island_action_state_v7`）二重書込を停止しつつ、旧別キーのみに残るセーブの救出・自動統合＆掃除互換を維持。明確な破損セーブ（不正JSON・非オブジェクト・配列・`null`）は自動削除＋初期起動＋UI初期化後の1回トースト通知（`flushPendingSaveWarningToast`）で安全復旧し、`safeStorage.setItem` は `boolean` 戻り値＋`QuotaExceededError` 時のタイムマシン縮小ハンドラ（`skipRecovery` 責務分離・再帰防止・1回再試行・クールダウン付き警告）を備える。
 
 #### 🧪 テスト用仮設定・一時ロック中の機能
 - **釣り竿の耐久**：`FISHING_ROD_DURABILITY: 0`（テスト中は壊れず無限使用可）。

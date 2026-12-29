@@ -5741,13 +5741,10 @@
   }
 
   function saveState() {
+    // Phase 1.5 優先度2：永続化は WORLD_SAVE_KEY (saveWorldState) へ一本化し、
+    // ここではフラグ・視界ビット列・UIの同期のみを行う（二重保存解消）
     syncRobotFlags();
     AE.state.seenVoxelBits = encodeSeenBitsetToBase64();
-    try {
-      const json = JSON.stringify(AE.state);
-      if (typeof safeStorage !== 'undefined') safeStorage.setItem(CONST.STORAGE_KEY, json);
-      else if (typeof localStorage !== 'undefined') localStorage.setItem(CONST.STORAGE_KEY, json);
-    } catch (e) {}
     if (typeof window.syncRobotBagUI === 'function') window.syncRobotBagUI();
     if (typeof window.renderLearnedRulesList === 'function') window.renderLearnedRulesList();
   }
@@ -5759,11 +5756,18 @@
         saveState();
         return;
       }
+      // 旧セーブ互換：WORLD_SAVE_KEY に actionState がなく旧別キーのみに残っている場合は救出して本体へ統合
       const raw = (typeof safeStorage !== 'undefined')
         ? safeStorage.getItem(CONST.STORAGE_KEY)
         : (typeof localStorage !== 'undefined' ? localStorage.getItem(CONST.STORAGE_KEY) : null);
-      if (raw) importState(JSON.parse(raw));
-      else AE.state = createDefaultActionState();
+      if (raw) {
+        importState(JSON.parse(raw));
+        if (typeof saveWorldState === 'function') {
+          saveWorldState();
+        }
+      } else {
+        AE.state = createDefaultActionState();
+      }
     } catch (e) {
       AE.state = createDefaultActionState();
     }
