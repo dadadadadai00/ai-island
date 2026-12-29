@@ -5844,6 +5844,126 @@ function tryOpenFacilityByTap(clientX, clientY) {
   return false;
 }
 
+// Step 10-A2：人間操作モード専用 3Dタップ移動・調査補助（AIモード・モーダル表示中・睡眠中・ロック中は完全無効）
+function tryHumanTapWorldAction(clientX, clientY) {
+  if (typeof window.isHumanControlMode !== 'function' || !window.isHumanControlMode()) return false;
+  if (typeof window.resolveHumanTapDecision !== 'function') return false;
+  const core = window.AICommCore;
+  if (!core || typeof core.executeTurnDecision !== 'function') return false;
+  if (typeof core.isActionLocked === 'function' && core.isActionLocked()) return false;
+  const modalOpen = Boolean(document.querySelector('.modal-overlay.active'));
+  if (modalOpen) return false;
+  if (!activeCamera || !renderer) return false;
+
+  const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
+  if (!VW || !VW.CONST || !Number.isFinite(VW.CONST.SUB_SIZE)) return false;
+  if (AE && AE.state && AE.state.sleepTurnsLeft > 0) return false;
+
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+
+  facilityPointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  facilityPointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  facilityRaycaster.setFromCamera(facilityPointerNdc, activeCamera);
+
+  const subSize = VW.CONST.SUB_SIZE;
+  const x0 = typeof VW.voxelToWorldX === 'function' ? VW.voxelToWorldX(0) : (-2 * subSize);
+  const y0 = typeof VW.voxelToWorldY === 'function' ? VW.voxelToWorldY(0) : 0;
+  const z0 = typeof VW.voxelToWorldZ === 'function' ? VW.voxelToWorldZ(0) : (-2 * subSize);
+  const toVoxel = (pt) => ({
+    x: Math.round((pt.x - x0) / subSize),
+    y: Math.round((pt.y - y0) / subSize),
+    z: Math.round((pt.z - z0) / subSize)
+  });
+
+  const isDescendantOf = (obj, parentGroup) => {
+    let cur = obj;
+    while (cur) {
+      if (cur === parentGroup) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  let tapInfo = null;
+  const objHits = facilityRaycaster.intersectObjects(
+    [natureObjectsGroup, aiStructuresGroup, itemGroup, placedSpringsGroup],
+    true
+  );
+  if (objHits.length > 0) {
+    const h = objHits[0];
+    const v = toVoxel(h.point);
+    if (isDescendantOf(h.object, natureObjectsGroup)) {
+      const natList = (typeof VW.getNatureObjects === 'function') ? VW.getNatureObjects() : (Array.isArray(VW.natureObjects) ? VW.natureObjects : []);
+      let best = (typeof VW.getNatureObjectAt === 'function') ? VW.getNatureObjectAt(v.x, v.y, v.z) : null;
+      if (!best && natList.length) {
+        let bestD = 999;
+        natList.forEach(n => {
+          if (!n) return;
+          const d = Math.hypot((n.x - v.x), (n.z - v.z));
+          if (d < bestD && d <= 1.8) { bestD = d; best = n; }
+        });
+      }
+      if (best) {
+        tapInfo = { kind: 'nature', x: best.x, y: best.y, z: best.z, targetCode: best.code || '', targetName: best.name || '' };
+      }
+    } else if (isDescendantOf(h.object, aiStructuresGroup)) {
+      const stList = (typeof VW.getStructures === 'function') ? VW.getStructures() : (Array.isArray(VW.structures) ? VW.structures : []);
+      let best = (typeof VW.getStructureAt === 'function') ? VW.getStructureAt(v.x, v.y, v.z) : null;
+      if (!best && stList.length) {
+        let bestD = 999;
+        stList.forEach(s => {
+          if (!s) return;
+          const d = Math.hypot((s.x - v.x), (s.z - v.z));
+          if (d < bestD && d <= 1.8) { bestD = d; best = s; }
+        });
+      }
+      if (best) {
+        tapInfo = { kind: 'structure', x: best.x, y: best.y, z: best.z, targetCode: best.code || '', targetName: best.name || '' };
+      }
+    } else if (isDescendantOf(h.object, itemGroup)) {
+      const items = (typeof VW.getItems === 'function') ? VW.getItems() : (Array.isArray(VW.items) ? VW.items : []);
+      let best = null;
+      let bestD = 999;
+      items.forEach(it => {
+        if (!it) return;
+        const d = Math.hypot((it.x - v.x), (it.z - v.z));
+        if (d < bestD && d <= 1.5) { bestD = d; best = it; }
+      });
+      if (best) {
+        tapInfo = { kind: 'item', x: best.x, y: best.y, z: best.z, targetName: best.name || best.id || '' };
+      }
+    } else if (isDescendantOf(h.object, placedSpringsGroup)) {
+      const springs = (typeof VW.getSprings === 'function') ? VW.getSprings() : (Array.isArray(VW.springs) ? VW.springs : []);
+      let best = null;
+      let bestD = 999;
+      springs.forEach(sp => {
+        if (!sp) return;
+        const d = Math.hypot((sp.x - v.x), (sp.z - v.z));
+        if (d < bestD && d <= 1.8) { bestD = d; best = sp; }
+      });
+      if (best) {
+        tapInfo = { kind: 'spring', x: best.x, y: best.y, z: best.z, targetName: '湧き水' };
+      }
+    }
+  }
+
+  if (!tapInfo) {
+    const groundHits = facilityRaycaster.intersectObjects([opaqueSubMesh, translucentSubMesh], false);
+    if (groundHits.length > 0) {
+      const v = toVoxel(groundHits[0].point);
+      tapInfo = { kind: 'ground', x: v.x, y: v.y, z: v.z };
+    }
+  }
+
+  if (!tapInfo) return false;
+  const dec = window.resolveHumanTapDecision(tapInfo, { modalOpen });
+  if (!dec) return false;
+  core.executeTurnDecision(dec, { source: 'manual', skipThoughtPause: true });
+  return true;
+}
+
 function syncCameraButtonsUI() {
   document.getElementById('cam-ground-btn').classList.toggle('cam-active', manualCameraMode === 'ground');
   document.getElementById('cam-ug-btn').classList.toggle('cam-active', manualCameraMode === 'underground');
@@ -7563,7 +7683,9 @@ function onPointerUpOrCancel(e) {
   }
 
   if (wasTap) {
-    tryOpenFacilityByTap(tapX, tapY);
+    if (!tryOpenFacilityByTap(tapX, tapY)) {
+      tryHumanTapWorldAction(tapX, tapY);
+    }
   }
 }
 window.addEventListener('pointerup', onPointerUpOrCancel, { passive: true });
