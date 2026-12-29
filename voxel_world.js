@@ -461,6 +461,7 @@
     return spots.map(sp => {
       const spec = NATURE_CATALOG[sp.typeId] || {};
       const harv = spec.harvest || null;
+      const initStock = harv && harv.initialReady ? Math.max(1, Number(harv.normalQty) || 1) : 0;
       const entry = {
         id: sp.id,
         code: sp.code,
@@ -473,13 +474,30 @@
         x: sp.x,
         y: sp.y,
         z: sp.z,
-        stockCount: harv && harv.initialReady ? Math.max(1, Number(harv.normalQty) || 1) : 0,
+        stockCount: initStock,
         lastRestockDay: 1,
         lastHarvestDay: 0,
         lastBoostMonthKey: '',
         lastSearchSuccessDay: 0,
         lastObserveDropDay: 0
       };
+      if (sp.typeId === 'apple_tree' || sp.typeId === 'palm_tree') {
+        entry.growthStage = initStock > 0 ? 5 : 2;
+        entry.growthProgressDays = 0;
+        entry.lastGrowthSyncDay = 1;
+      } else if (sp.typeId === 'sakura_tree') {
+        entry.growthStage = 5;
+        entry.growthProgressDays = 0;
+        entry.lastGrowthSyncDay = 1;
+      } else if (sp.typeId === 'wildflower_patch') {
+        entry.growthStage = 4;
+        entry.growthProgressDays = 0;
+        entry.lastGrowthSyncDay = 1;
+      } else if (sp.typeId === 'cedar_tree') {
+        entry.growthStage = 3;
+        entry.growthProgressDays = 0;
+        entry.lastGrowthSyncDay = 1;
+      }
       if (spec.enterable !== undefined) entry.enterable = Boolean(spec.enterable);
       if (spec.bathState) entry.bathState = String(spec.bathState);
       return entry;
@@ -2498,6 +2516,44 @@
         }
         if (obj.bathState || spec.bathState) {
           entry.bathState = String(obj.bathState || spec.bathState);
+        }
+        const isPlantType = (
+          entry.typeId === 'apple_tree'
+          || entry.typeId === 'palm_tree'
+          || entry.typeId === 'sakura_tree'
+          || entry.typeId === 'cedar_tree'
+          || entry.typeId === 'wildflower_patch'
+        );
+        const rawStage = Number(obj.growthStage);
+        const hasValidStage = (obj.growthStage !== undefined && obj.growthStage !== null && obj.growthStage !== '' && Number.isInteger(rawStage) && rawStage >= 1 && rawStage <= 5);
+        if (hasValidStage) {
+          entry.growthStage = rawStage;
+          entry.growthProgressDays = Number.isFinite(Number(obj.growthProgressDays))
+            ? Math.max(0, Math.floor(Number(obj.growthProgressDays)))
+            : 0;
+          entry.lastGrowthSyncDay = Number.isFinite(Number(obj.lastGrowthSyncDay))
+            ? Math.max(0, Math.floor(Number(obj.lastGrowthSyncDay)))
+            : 0;
+          if (obj.seedlingTrack) entry.seedlingTrack = true;
+        } else if (isPlantType) {
+          let inferredStage = 3;
+          if (typeof window !== 'undefined' && window.ActionEngine && typeof window.ActionEngine.getPlantGrowthState === 'function') {
+            const gState = window.ActionEngine.getPlantGrowthState(entry);
+            if (gState && Number.isInteger(gState.stage) && gState.stage >= 1 && gState.stage <= 5) {
+              inferredStage = gState.stage;
+            }
+          } else if (spec.harvest) {
+            inferredStage = entry.stockCount > 0 ? 5 : 2;
+          } else if (entry.typeId === 'wildflower_patch') {
+            inferredStage = 4;
+          }
+          entry.growthStage = inferredStage;
+          entry.growthProgressDays = Number.isFinite(Number(obj.growthProgressDays))
+            ? Math.max(0, Math.floor(Number(obj.growthProgressDays)))
+            : 0;
+          entry.lastGrowthSyncDay = Number.isFinite(Number(obj.lastGrowthSyncDay))
+            ? Math.max(0, Math.floor(Number(obj.lastGrowthSyncDay)))
+            : 0;
         }
         return entry;
       });

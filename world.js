@@ -2415,8 +2415,39 @@ function buildNatureObjects() {
     const g = new THREE.Group();
     g.position.set(wx, wy, wz);
 
-    if (obj.typeId === 'apple_tree') {
-      // 1×1×1 りんごの木（実の個数に応じて赤いリンゴを表示）
+    const growthState = (window.ActionEngine && typeof window.ActionEngine.getPlantGrowthState === 'function')
+      ? window.ActionEngine.getPlantGrowthState(obj)
+      : null;
+    const growthStage = growthState ? growthState.stage : 3;
+
+    if (growthState && growthStage === 1) {
+      // 段階1（種・芽）：小さな土盛り＋双葉の軽量表現
+      const mound = new THREE.Mesh(
+        new THREE.SphereGeometry(0.042, 8, 6),
+        new THREE.MeshLambertMaterial({ color: 0x78350f })
+      );
+      mound.scale.set(1.2, 0.45, 1.2);
+      mound.position.y = 0.012;
+      const stem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.006, 0.008, 0.042, 6),
+        new THREE.MeshLambertMaterial({ color: 0x4ade80 })
+      );
+      stem.position.y = 0.036;
+      const leafMat = new THREE.MeshLambertMaterial({ color: 0x86efac });
+      const leafL = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), leafMat);
+      leafL.scale.set(1.3, 0.45, 0.85);
+      leafL.position.set(-0.020, 0.058, 0);
+      leafL.rotation.z = 0.35;
+      const leafR = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), leafMat);
+      leafR.scale.set(1.3, 0.45, 0.85);
+      leafR.position.set(0.020, 0.058, 0);
+      leafR.rotation.z = -0.35;
+      g.add(mound, stem, leafL, leafR);
+    } else if (obj.typeId === 'apple_tree') {
+      // 1×1×1 りんごの木（getPlantGrowthState の段階2〜5＋実の個数に連動）
+      const canopyScale = growthStage <= 2 ? 0.82 : (growthStage === 3 ? 0.94 : (growthStage >= 5 ? 1.04 : 1.0));
+      const mainColor = growthStage <= 2 ? 0x4ade80 : 0x22c55e;
+      const topColor = growthStage <= 2 ? 0x22c55e : 0x16a34a;
       const trunk = new THREE.Mesh(
         new THREE.CylinderGeometry(0.022, 0.030, 0.11, 8),
         new THREE.MeshLambertMaterial({ color: 0x7c4a2d })
@@ -2424,20 +2455,22 @@ function buildNatureObjects() {
       trunk.position.y = 0.055;
       const canopyMain = new THREE.Mesh(
         new THREE.SphereGeometry(0.076, 12, 10),
-        new THREE.MeshLambertMaterial({ color: 0x22c55e })
+        new THREE.MeshLambertMaterial({ color: mainColor })
       );
-      canopyMain.scale.set(1.06, 0.92, 1.06);
+      canopyMain.scale.set(1.06 * canopyScale, 0.92 * canopyScale, 1.06 * canopyScale);
       canopyMain.position.y = 0.142;
       const canopyTop = new THREE.Mesh(
         new THREE.SphereGeometry(0.054, 10, 8),
-        new THREE.MeshLambertMaterial({ color: 0x16a34a })
+        new THREE.MeshLambertMaterial({ color: topColor })
       );
+      canopyTop.scale.setScalar(canopyScale);
       canopyTop.position.set(0.015, 0.178, -0.01);
       g.add(trunk, canopyMain, canopyTop);
 
       const stock = Math.max(0, Math.min(10, Math.floor(Number(obj.stockCount) || 0)));
-      if (stock > 0) {
-        const appleMat = new THREE.MeshLambertMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.15 });
+      if (stock > 0 && growthStage >= 4) {
+        const appleColor = growthStage >= 5 ? 0xef4444 : 0xf97316;
+        const appleMat = new THREE.MeshLambertMaterial({ color: appleColor, emissive: 0x991b1b, emissiveIntensity: 0.15 });
         const radius = stock === 1 ? 0.022 : 0.018;
         for (let i = 0; i < stock; i++) {
           const ang = (i / Math.max(1, stock)) * Math.PI * 2 + 0.4;
@@ -2449,7 +2482,9 @@ function buildNatureObjects() {
         }
       }
     } else if (obj.typeId === 'palm_tree') {
-      // 2×1×1（高さ2）ヤシの木
+      // 2×1×1（高さ2）ヤシの木（getPlantGrowthState の段階2〜5＋実の個数に連動）
+      const frondScale = growthStage <= 2 ? 0.85 : (growthStage === 3 ? 0.95 : 1.0);
+      const frondColor = growthStage <= 2 ? 0x4ade80 : 0x16a34a;
       const segMatA = new THREE.MeshLambertMaterial({ color: 0x92400e });
       const segMatB = new THREE.MeshLambertMaterial({ color: 0xb45309 });
       for (let s = 0; s < 5; s++) {
@@ -2464,12 +2499,13 @@ function buildNatureObjects() {
       }
       const crownX = 0.020;
       const crownY = 0.365;
-      const frondMat = new THREE.MeshLambertMaterial({ color: 0x16a34a });
+      const frondMat = new THREE.MeshLambertMaterial({ color: frondColor });
       for (let f = 0; f < 6; f++) {
         const ang = (f / 6) * Math.PI * 2;
         const frondGroup = new THREE.Group();
         frondGroup.position.set(crownX, crownY, 0);
         frondGroup.rotation.y = ang;
+        frondGroup.scale.setScalar(frondScale);
         const blade = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.010, 0.115), frondMat);
         blade.position.set(0, 0.008, 0.056);
         blade.rotation.x = 0.28;
@@ -2480,7 +2516,7 @@ function buildNatureObjects() {
         g.add(frondGroup);
       }
       const stock = Math.max(0, Math.min(4, Math.floor(Number(obj.stockCount) || 0)));
-      if (stock > 0) {
+      if (stock > 0 && growthStage >= 4) {
         const cocoMat = new THREE.MeshLambertMaterial({ color: 0x713f12 });
         for (let i = 0; i < stock; i++) {
           const ang = (i / Math.max(1, stock)) * Math.PI * 2 + 0.5;
