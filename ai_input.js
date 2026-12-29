@@ -126,6 +126,10 @@
 
   function getBaseTurnDrainAmount() {
     const AE = window.ActionEngine;
+    if (AE && typeof AE.getBaseTurnDrainAmount === 'function') {
+      const val = Number(AE.getBaseTurnDrainAmount());
+      if (Number.isFinite(val) && val > 0) return val;
+    }
     if (AE && typeof AE.getBodyStats === 'function') {
       const bs = AE.getBodyStats();
       const total = Number(bs.baseTurnDrain || 0) + Number(bs.baseActionDrain || 0);

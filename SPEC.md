@@ -300,9 +300,9 @@
 - **能力値の器＆表ゲージUI（PR #42・#44・#48）**：4項目（`forage`・`stamina`・`craft`・`recovery`）すべて物理接続済み。裏ゲージ自動蓄積（有効行動成功時 `+1`・上限100・プレイヤー非表示＆AI完全非露出）が稼働中。表ゲージ（`wish`）は既定 `0`、中央下「＋」扇メニュー3つ目の `🌟 願い` モーダル（`#modal-wish`）から合計上限 `100`・`5` 刻みでいつでも配分・0リセット可能。
 - **実ダメージ計算**：`DAMAGE_ENABLED = true`（2段以上落下・頭上/足元掘削・ゲージ0時の限界消耗ダメージが有効。事実ログと赤フラッシュに連動）。
 - **徒歩の1ターン最大歩数＆装備スロットの器・移動装備クラフト（Step 3-1・3-2）**：`WALK_MAX_STEP = 5`（素の徒歩は Tier 1＝最大5マス）。`MOVE_TIER_TABLE`（1=5 / 2=10 / 3=15 / 4=20 / 5=25歩）・装備スロット `AE.state.equipment`（`mobility` 稼働、`wear`/`tool` 予約・旧セーブ互換）・単一API（`getEquipmentState`/`equipItem`/`unequipSlot`・所有権一貫＆満杯ガード）・既存 `interact` による着脱（16コマンド維持・事実ログのみ）・`getMoveLimits()` の `moveTier` 連動（不正値/未装備時は Tier 1 へ安全フォールバック）に加え、自由 `craft` から非食料2〜3個＋`cord`必須＋移動/履物ねらいで Tier 2（10歩）／Tier 3（15歩）の移動装備を生成・着脱・永続化できる（Tier 4〜5 は将来温存）。
+- **1ターン基本消費と食料収支（Step 5 確定）**：5段階テーブル `ActionEngine.BASE_DRAIN_TIER_TABLE`（Tier 1〜5＝合計 `-1 / -2 / -3 / -4 / -5`）と単一窓口 `getBaseDrainSpec(tierOverride)` / `getBaseTurnDrainAmount(tierOverride)`（不正値・範囲外は既定 Tier 1 へ安全フォールバック）を整備し、**Tier 1（合計 `-1`：`BASE_DRAIN_TIER = 1`, `BASE_TURN_DRAIN = 1`, `BASE_ACTION_DRAIN = 0`）を正式稼働仕様として確定**（将来の体格差・難易度調整時に `BASE_DRAIN_TIER` で段階切替可能、セーブ形式非変更）。
 
 #### 🧪 テスト用仮設定・一時ロック中の機能
-- **1ターン基本消費の緩和**：本来 `-2` のところ、テスト用に **`-1` へ一時緩和**（`BASE_TURN_DRAIN: 1`, `BASE_ACTION_DRAIN: 0`。`BASE_ACTION_DRAIN` を `1` に戻す1か所で復帰可能）。
 - **釣り竿の耐久**：`FISHING_ROD_DURABILITY: 0`（テスト中は壊れず無限使用可）。
 - **経験値・宝石スコア**：`EXP_AND_SCORE_ENABLED: false`（毎ターン0固定）。
 - **体格変更**：極小（1×1×1）・やせっちょ固定（設定UIはロック中）。
@@ -391,7 +391,7 @@
 | **Step 2（済）** | Phase 1 土台 | 1日ごとの変化（日跨ぎワールド更新フック `runDailyWorldUpdate(opts)` の一本化・植物育成 1〜5 の枠 `PLANT_GROWTH_STAGE_TABLE`/`getPlantGrowthState`・劣化/風化の差し込み口） |
 | **Step 3（済）** | Phase 1 土台 | 装備と移動（Step 3-1 完了：装備スロット `AE.state.equipment`・`interact`＆単一API着脱・移動 5段階 `5/10/15/20/25`歩の器と `getMoveLimits()` 連動／Step 3-2 完了：`craft` からの移動装備入手〔非食料2〜3個＋`cord`必須＋移動/履物ねらいで Tier 2/3 生成・全経路メタ保持・`👟`表示・3色監査整合〕） |
 | **Step 4（済）** | Phase 1 土台 | 道具の耐久・建築の劣化と修繕（Step 4-1 完了：5段階の器 `ITEM_DURABILITY_TABLE`/`STRUCTURE_CONDITION_TABLE`・`isFunctional`/`isDarkened`・劣化/消耗フック・機能停止ガード・半分リサイクル土台 `getRecycleYield`・日跨ぎ事実ログ／Step 4-2 完了：建築/道具/移動装備の修繕導線・`interact` 分解＆半分リサイクル〔`VW.removeStructure`・各種安全ガード・満杯足元ドロップ〕・移動装備6歩以上のみ消耗・機能停止3D暗転描画＆睡眠日跨ぎ再描画・稼働スイッチON） |
-| **Step 5** | Phase 1 土台 | 食料と基本消費の収支確定（`-1` 維持か `-2` 本番化かの最終決定） |
+| **Step 5（済）** | Phase 1 土台 | 食料と基本消費の収支確定（5段階テーブル `BASE_DRAIN_TIER_TABLE`〔1〜5＝合計 `-1〜-5`〕と単一窓口 `getBaseDrainSpec`/`getBaseTurnDrainAmount` を整備し、Tier 1〔合計 `-1`〕を正式仕様として確定・セーブ形式非変更） |
 | **Step 6** | Phase 1 土台 | 温存中の旧機能の仕分け（`LEGACY_FACILITIES_ENABLED`・スコア・体格固定の採否） |
 | **Step 7** | Phase 2 拡張 | 空・太陽の見た目進化と方位（表現 1〜5：顔つき太陽 → リアル空＋現実時刻・コンパス統一、`world.js` 旧25T境界回収込み） |
 | **Step 8** | Phase 2 拡張 | 四季・温度・風・植物の中身追加（Step 1・2 の残り段階を順次肉付け） |
