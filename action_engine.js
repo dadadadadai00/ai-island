@@ -608,6 +608,11 @@
     return !(VW && VW.CONST && VW.CONST.LEGACY_FACILITIES_ENABLED === false);
   }
 
+  // Step 6：経験値・宝石スコアの単一窓口（Phase 1 は false で温存確定）
+  function isExpAndScoreEnabled() {
+    return Boolean(CONST.EXP_AND_SCORE_ENABLED);
+  }
+
   function getActiveBuildingsList() {
     if (!isLegacyFacilitiesEnabled()) return [];
     const VW = window.VoxelWorld;
@@ -5208,7 +5213,7 @@
     if (!list.length) return '空っぽ';
     return list.map(e => {
       const base = `${formatItemName(e.id, withCode)}×${Math.floor(Number(e.count))}`;
-      return (CONST.EXP_AND_SCORE_ENABLED && Number.isFinite(Number(e.points)) && Number(e.points) > 0)
+      return (isExpAndScoreEnabled() && Number.isFinite(Number(e.points)) && Number(e.points) > 0)
         ? `${base}(${Math.floor(Number(e.points))}点)`
         : base;
     }).join('・');
@@ -5617,7 +5622,7 @@
     if (saved && typeof saved === 'object') {
       AE.state = Object.assign(base, JSON.parse(JSON.stringify(saved)));
       AE.state.stage = Math.max(1, Math.floor(Number(saved.stage) || 1));
-      AE.state.gemScore = CONST.EXP_AND_SCORE_ENABLED ? Math.max(0, Math.floor(Number(saved.gemScore) || 0)) : 0;
+      AE.state.gemScore = isExpAndScoreEnabled() ? Math.max(0, Math.floor(Number(saved.gemScore) || 0)) : 0;
       AE.state.bag = normalizeBagArray(saved.bag);
       AE.state.storage = normalizeStorageObj(saved.storage);
       AE.state.storedChests = Array.isArray(saved.storedChests)
@@ -5836,15 +5841,25 @@
     const balloonStep = lims.balloonMaxStep;
     const bagSlots = getBagSlotCap();
     const maxStack = Math.max(1, Math.floor(Number(BAG_RULES.defaultMaxStack) || 125));
+    const phys = (typeof window !== 'undefined' && typeof window.getBodyPhysiqueState === 'function')
+      ? window.getBodyPhysiqueState()
+      : null;
+    const hRank = (phys && Number.isFinite(phys.hRank)) ? phys.hRank : 1;
+    const wRank = (phys && Number.isFinite(phys.wRank)) ? phys.wRank : 1;
+    const slimRank = (phys && Number.isFinite(phys.slimRank)) ? phys.slimRank : 5;
+    const sizeAvg = (phys && Number.isFinite(phys.sizeAvg)) ? phys.sizeAvg : 1;
+    const stairMax = (phys && Number.isFinite(phys.stairMax)) ? phys.stairMax : 0;
+    const standH = (phys && Number.isFinite(phys.standH)) ? phys.standH : 1;
+    const crawlH = (phys && Number.isFinite(phys.crawlH)) ? phys.crawlH : 1;
 
     return Object.assign({
-      hRank: 1, wRank: 1, slimRank: 5, sizeAvg: 1,
-      stairMax: 0,
+      hRank, wRank, slimRank, sizeAvg,
+      stairMax,
       climbMax: 1,
       jumpClimbMax: 2,
-      standH: 1,
-      crawlH: 1,
-      bodyHeight: 1,
+      standH,
+      crawlH,
+      bodyHeight: standH,
       digReach: 1,
       digQuota: 1,
       moveMasses: Math.ceil(moveStep / 5),
@@ -12256,7 +12271,7 @@
       markKindRecognized(`item:${itemId}`);
       if (slot.initial) tookInitialTreasure = true;
 
-      if (CONST.EXP_AND_SCORE_ENABLED && itemId === 'gem' && slot.initial) {
+      if (isExpAndScoreEnabled() && itemId === 'gem' && slot.initial) {
         let unitPoints = 0;
         if (Number.isFinite(Number(slot.points)) && Number(slot.points) > 0) {
           unitPoints = Math.floor(Number(slot.points));
@@ -12298,7 +12313,7 @@
       clearCurrentGoal();
     }
 
-    if (CONST.EXP_AND_SCORE_ENABLED && totalGemPoints > 0) {
+    if (isExpAndScoreEnabled() && totalGemPoints > 0) {
       AE.state.gemScore = (AE.state.gemScore || 0) + totalGemPoints;
     }
     saveState();
@@ -12314,7 +12329,7 @@
     const summaryTxt = takenIds.map(id => `${formatItemName(id, false)}×${takenSummaryMap[id]}`).join('・');
     const restLoot = getChestLootList(chest);
     const restNote = restLoot.length > 0 ? `（蓋は閉じた・箱の残り:${getChestLootSummaryJa(chest, false)}）` : '（宝箱は空になり蓋が閉じた）';
-    const ptNote = (CONST.EXP_AND_SCORE_ENABLED && totalGemPoints > 0) ? `（宝石価値 +${totalGemPoints}点 / 合計${AE.state.gemScore}点）` : '';
+    const ptNote = (isExpAndScoreEnabled() && totalGemPoints > 0) ? `（宝石価値 +${totalGemPoints}点 / 合計${AE.state.gemScore}点）` : '';
 
     const firstChestLoot = tookInitialTreasure
       ? consumeFirstSuccessReaction('rule', `chest_loot:${chest.id || 'default'}`)
@@ -12326,7 +12341,7 @@
       ok: true,
       fulfillmentGain: 0,
       noExpGain: true,
-      gemPointsGain: CONST.EXP_AND_SCORE_ENABLED ? totalGemPoints : 0,
+      gemPointsGain: isExpAndScoreEnabled() ? totalGemPoints : 0,
       firstSuccessReaction: firstChestLoot,
       motionHint: firstChestLoot ? 'joy' : 'pickup',
       openChestAutoModal: chest.id || 'chest_ground_1',
@@ -16450,7 +16465,7 @@
     if (!Number.isFinite(lifeObj.expConfirmed)) lifeObj.expConfirmed = 0;
     if (!Number.isFinite(lifeObj.expToday))     lifeObj.expToday = 0;
 
-    if (!CONST.EXP_AND_SCORE_ENABLED) {
+    if (!isExpAndScoreEnabled()) {
       lifeObj.expConfirmed = 0;
       lifeObj.expToday = 0;
       AE.state.gemScore = 0;
@@ -17404,6 +17419,7 @@
   AE.registerDailyWorldUpdateHook = registerDailyWorldUpdateHook;
   AE.runDailyWorldUpdate = runDailyWorldUpdate;
   AE.isLegacyFacilitiesEnabled = isLegacyFacilitiesEnabled;
+  AE.isExpAndScoreEnabled = isExpAndScoreEnabled;
   AE.syncAllNatureObjects = syncAllNatureObjects;
   AE.isFruitItem = isFruitItem;
   AE.isFullGaugeFoodItem = isFullGaugeFoodItem;
