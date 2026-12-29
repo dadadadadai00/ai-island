@@ -207,21 +207,57 @@
       pendingReplay: tmState.pendingReplay || null
     };
     const store = (typeof safeStorage !== 'undefined') ? safeStorage : (typeof localStorage !== 'undefined' ? localStorage : null);
-    if (!store) return;
-    try {
-      store.setItem(TIMEMACHINE_KEY, JSON.stringify(payload));
-    } catch (e) {
-      while (payload.history.length > 1 || payload.redoStack.length > 1) {
-        if (payload.history.length > 1) payload.history.shift();
-        else if (payload.redoStack.length > 1) payload.redoStack.shift();
-        try {
-          store.setItem(TIMEMACHINE_KEY, JSON.stringify(payload));
-          tmState.history = payload.history;
-          tmState.redoStack = payload.redoStack;
-          return;
-        } catch (e2) {}
+    if (!store) return false;
+    const tryWrite = (data) => {
+      try {
+        const res = store.setItem(TIMEMACHINE_KEY, JSON.stringify(data), { skipRecovery: true });
+        return res !== false;
+      } catch (e) {
+        return false;
+      }
+    };
+    if (tryWrite(payload)) return true;
+    while (payload.history.length > 0 || payload.redoStack.length > 0) {
+      if (payload.history.length > 0) payload.history.shift();
+      else if (payload.redoStack.length > 0) payload.redoStack.shift();
+      if (payload.history.length === 0 && payload.redoStack.length === 0) {
+        payload.pendingReplay = null;
+      }
+      if (tryWrite(payload)) {
+        tmState.history = payload.history;
+        tmState.redoStack = payload.redoStack;
+        tmState.pendingReplay = payload.pendingReplay;
+        return true;
       }
     }
+    try { store.removeItem(TIMEMACHINE_KEY); } catch (e) {}
+    tmState.history = [];
+    tmState.redoStack = [];
+    tmState.pendingReplay = null;
+    return false;
+  }
+
+  function shrinkTimeMachineForQuota(targetKey) {
+    if (targetKey === TIMEMACHINE_KEY) return false;
+    const store = (typeof safeStorage !== 'undefined') ? safeStorage : (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!store) return false;
+    if (tmState.history.length > 1 || tmState.redoStack.length > 0) {
+      tmState.history = tmState.history.slice(-1);
+      tmState.redoStack = [];
+      if (saveTimeMachineStore()) return true;
+    }
+    if (tmState.history.length > 0 || tmState.redoStack.length > 0 || tmState.pendingReplay || store.getItem(TIMEMACHINE_KEY) !== null) {
+      tmState.history = [];
+      tmState.redoStack = [];
+      tmState.pendingReplay = null;
+      try { store.removeItem(TIMEMACHINE_KEY); } catch (e) {}
+      return true;
+    }
+    return false;
+  }
+
+  if (typeof safeStorage !== 'undefined' && typeof safeStorage.registerQuotaRecoveryHandler === 'function') {
+    safeStorage.registerQuotaRecoveryHandler(shrinkTimeMachineForQuota);
   }
 
   function loadTimeMachineStore() {
@@ -1345,6 +1381,7 @@
         AE.state.sleepTurnsLeft = 0;
         if (typeof ROBOT !== 'undefined' && ROBOT) ROBOT.sleepTurnsLeft = 0;
         if (typeof AE.saveState === 'function') AE.saveState();
+        if (typeof saveWorldState === 'function') saveWorldState();
       }
 
       if (SYS.ui && typeof SYS.ui.setTrueLoopState === 'function') {

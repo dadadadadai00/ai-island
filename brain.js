@@ -550,6 +550,49 @@ function normalizeSizeKey() { return 'tiny'; }
 function normalizeBodyKey() { return 'slim1'; }
 
 const safeStorageMem = Object.create(null);
+const safeStorageQuotaHandlers = [];
+let safeStorageHandlingQuota = false;
+let safeStorageLastQuotaWarnAt = 0;
+let pendingSaveWarningMessage = '';
+
+function isQuotaExceededError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const name = String(err.name || '');
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+  if (err.code === 22 || err.code === 1014) return true;
+  return false;
+}
+
+function setPendingSaveWarning(msg) {
+  const text = String(msg || '').trim();
+  if (!text) return;
+  pendingSaveWarningMessage = text;
+}
+
+function flushPendingSaveWarningToast() {
+  if (!pendingSaveWarningMessage) return false;
+  const text = pendingSaveWarningMessage;
+  if (typeof showToast === 'function') {
+    pendingSaveWarningMessage = '';
+    try { showToast(text); } catch (e) {}
+    return true;
+  }
+  return false;
+}
+
+function notifyQuotaWarningOnce(msg) {
+  const now = Date.now();
+  if (now - safeStorageLastQuotaWarnAt < 10000) return false;
+  safeStorageLastQuotaWarnAt = now;
+  const text = String(msg || '⚠️ 保存容量がいっぱいのため、一時記憶のみで続行します');
+  if (typeof showToast === 'function') {
+    try { showToast(text); } catch (e) {}
+  } else {
+    setPendingSaveWarning(text);
+  }
+  return true;
+}
+
 const safeStorage = {
   getItem(k) {
     try {
@@ -559,16 +602,66 @@ const safeStorage = {
       return Object.prototype.hasOwnProperty.call(safeStorageMem, k) ? safeStorageMem[k] : null;
     }
   },
-  setItem(k, v) {
+  setItem(k, v, opts = null) {
+    const key = String(k);
     const str = String(v);
-    safeStorageMem[k] = str;
-    try { localStorage.setItem(k, str); } catch (e) {}
+    const skipRecovery = Boolean(opts && opts.skipRecovery);
+    safeStorageMem[key] = str;
+    try {
+      localStorage.setItem(key, str);
+      return true;
+    } catch (e) {
+      const isQuota = isQuotaExceededError(e);
+      if (isQuota && !skipRecovery && !safeStorageHandlingQuota) {
+        safeStorageHandlingQuota = true;
+        try {
+          for (let i = 0; i < safeStorageQuotaHandlers.length; i++) {
+            const fn = safeStorageQuotaHandlers[i];
+            if (typeof fn !== 'function') continue;
+            try { fn(key); } catch (_he) {}
+          }
+          try {
+            localStorage.setItem(key, str);
+            return true;
+          } catch (_e2) {}
+        } finally {
+          safeStorageHandlingQuota = false;
+        }
+      }
+      if (isQuota && !skipRecovery) {
+        notifyQuotaWarningOnce();
+      }
+      return false;
+    }
   },
   removeItem(k) {
-    delete safeStorageMem[k];
-    try { localStorage.removeItem(k); } catch (e) {}
+    const key = String(k);
+    delete safeStorageMem[key];
+    try { localStorage.removeItem(key); } catch (e) {}
+  },
+  registerQuotaRecoveryHandler(fn) {
+    if (typeof fn !== 'function') return () => {};
+    if (!safeStorageQuotaHandlers.includes(fn)) {
+      safeStorageQuotaHandlers.push(fn);
+    }
+    return function unregisterQuotaRecoveryHandler() {
+      const idx = safeStorageQuotaHandlers.indexOf(fn);
+      if (idx >= 0) safeStorageQuotaHandlers.splice(idx, 1);
+    };
+  },
+  getPendingSaveWarning() {
+    return pendingSaveWarningMessage;
+  },
+  clearPendingSaveWarning() {
+    pendingSaveWarningMessage = '';
+  },
+  resetQuotaWarnCooldown() {
+    safeStorageLastQuotaWarnAt = 0;
   }
 };
+window.isQuotaExceededError = isQuotaExceededError;
+window.flushPendingSaveWarningToast = flushPendingSaveWarningToast;
+window.safeStorage = safeStorage;
 
 function isZoneFeatureEnabled() {
   return safeStorage.getItem(ZONE_FEATURE_STORAGE_KEY) === '1';
@@ -1011,88 +1104,133 @@ function syncPostureForCurrentCell() {
   }
 }
 
+const WORLD_SAVE_SCHEMA_VERSION = 1;
+const LEGACY_ACTION_STATE_STORAGE_KEY = 'ais_island_action_state_v7';
+window.WORLD_SAVE_SCHEMA_VERSION = WORLD_SAVE_SCHEMA_VERSION;
 window._PENDING_LOADED_WORLD_DATA = null;
 
-function applyLoadedWorldData(d) {
-  if (!d || typeof d !== 'object') return;
-  window._PENDING_LOADED_WORLD_DATA = d;
+function migrateWorldSaveData(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const migrated = Object.assign({}, raw);
+  const rawVer = Number(migrated.saveVersion);
+  let ver = (Number.isInteger(rawVer) && rawVer >= 1) ? rawVer : 0;
 
-  const loadedRunId = sanitizeIslandRunId(d.islandRunId);
+  // v0 (saveVersion 未設定の旧セーブ) -> v1
+  if (ver < 1) {
+    migrated.saveVersion = 1;
+    ver = 1;
+  }
+  // 将来の v2 移行はここへ段階的に追加する: if (ver < 2) { ... ver = 2; }
+
+  migrated.saveVersion = Math.max(ver, WORLD_SAVE_SCHEMA_VERSION);
+  return migrated;
+}
+window.migrateWorldSaveData = migrateWorldSaveData;
+
+function applyLoadedWorldData(d) {
+  const migrated = migrateWorldSaveData(d);
+  if (!migrated) return false;
+  window._PENDING_LOADED_WORLD_DATA = migrated;
+
+  const loadedRunId = sanitizeIslandRunId(migrated.islandRunId);
   if (loadedRunId) {
     CURRENT_ISLAND_RUN_ID = loadedRunId;
   } else {
     CURRENT_ISLAND_RUN_ID = ensureIslandRunId();
-    d.islandRunId = CURRENT_ISLAND_RUN_ID;
+    migrated.islandRunId = CURRENT_ISLAND_RUN_ID;
   }
 
-  if (d.life) life = new LifeCore(d.life);
-  if (d.voxelWorld && window.VoxelWorld && typeof window.VoxelWorld.importState === 'function') {
-    window.VoxelWorld.importState(d.voxelWorld);
+  if (migrated.life) life = new LifeCore(migrated.life);
+  if (migrated.voxelWorld && window.VoxelWorld && typeof window.VoxelWorld.importState === 'function') {
+    window.VoxelWorld.importState(migrated.voxelWorld);
   }
-  if (Array.isArray(d.logs) && d.logs.length) DIARY_LOGS = d.logs;
-  GAME_DAY = Math.max(1, Number(d.day) || 1);
-  TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(d.time) || 0));
-  setWeatherKey(d.weather);
+  if (Array.isArray(migrated.logs) && migrated.logs.length) DIARY_LOGS = migrated.logs;
+  GAME_DAY = Math.max(1, Number(migrated.day) || 1);
+  TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(migrated.time) || 0));
+  setWeatherKey(migrated.weather);
 
-  if (d.actionState && window.ActionEngine && typeof window.ActionEngine.importState === 'function') {
-    window.ActionEngine.importState(d.actionState);
+  if (migrated.actionState && window.ActionEngine && typeof window.ActionEngine.importState === 'function') {
+    window.ActionEngine.importState(migrated.actionState);
   }
 
-  if (d.robot && d.robot.pos) {
-    ROBOT = Object.assign(createZeroRobotState(), d.robot);
+  if (migrated.robot && migrated.robot.pos) {
+    ROBOT = Object.assign(createZeroRobotState(), migrated.robot);
     delete ROBOT.longTermMemory;
-    ROBOT.rigType = (d.robot.rigType === 'stick') ? 'stick' : 'box';
-    const loadedPhys = getBodyPhysiqueState({ sizeLevel: d.robot.sizeLevel, bodyType: d.robot.bodyType });
+    ROBOT.rigType = (migrated.robot.rigType === 'stick') ? 'stick' : 'box';
+    const loadedPhys = getBodyPhysiqueState({ sizeLevel: migrated.robot.sizeLevel, bodyType: migrated.robot.bodyType });
     ROBOT.sizeLevel = loadedPhys.sizeLevel;
     ROBOT.bodyType = loadedPhys.bodyType;
-    ROBOT.emotion = POSE_TABLE[d.robot.emotion] ? d.robot.emotion : 'normal';
+    ROBOT.emotion = POSE_TABLE[migrated.robot.emotion] ? migrated.robot.emotion : 'normal';
     ROBOT.bulbEmotion = null;
-    ROBOT.sleepTurnsLeft = Math.max(0, Math.floor(Number(d.robot.sleepTurnsLeft) || 0));
-    ROBOT.isResting = Boolean(d.robot.isResting);
-    ROBOT.insideBuildingId = d.robot.insideBuildingId ? String(d.robot.insideBuildingId) : null;
+    ROBOT.sleepTurnsLeft = Math.max(0, Math.floor(Number(migrated.robot.sleepTurnsLeft) || 0));
+    ROBOT.isResting = Boolean(migrated.robot.isResting);
+    ROBOT.insideBuildingId = migrated.robot.insideBuildingId ? String(migrated.robot.insideBuildingId) : null;
     ROBOT.pos = {
-      x: Math.round(Number(d.robot.pos.x) || 2),
-      y: Math.round(Number(d.robot.pos.y) || 0),
-      z: Math.round(Number(d.robot.pos.z) || 2)
+      x: Math.round(Number(migrated.robot.pos.x) || 2),
+      y: Math.round(Number(migrated.robot.pos.y) || 0),
+      z: Math.round(Number(migrated.robot.pos.z) || 2)
     };
     delete ROBOT.traits;
     delete ROBOT.hiddenParams;
     delete ROBOT.failStreaks;
     delete ROBOT.failDebt;
-    ROBOT.abilities = normalizeAbilityState(d.robot.abilities);
-    ROBOT.memoryReport = normalizeMemoryReport(d.robot.memoryReport);
-    ROBOT.longTermMemo = normalizeLongTermMemo(d.robot.longTermMemo);
-    ROBOT.diaryPages = Array.isArray(d.robot.diaryPages) ? d.robot.diaryPages.slice(-MEMORY_LIMITS.RECENT) : [];
+    ROBOT.abilities = normalizeAbilityState(migrated.robot.abilities);
+    ROBOT.memoryReport = normalizeMemoryReport(migrated.robot.memoryReport);
+    ROBOT.longTermMemo = normalizeLongTermMemo(migrated.robot.longTermMemo);
+    ROBOT.diaryPages = Array.isArray(migrated.robot.diaryPages) ? migrated.robot.diaryPages.slice(-MEMORY_LIMITS.RECENT) : [];
     if (!ROBOT.memoryReport.recent.length && ROBOT.diaryPages.length) {
       ROBOT.memoryReport.recent = ROBOT.diaryPages.slice(-MEMORY_LIMITS.RECENT);
     }
     syncPostureForCurrentCell();
   }
 
-  if (d.lastMessage && typeof d.lastMessage === 'string') {
+  if (migrated.lastMessage && typeof migrated.lastMessage === 'string') {
     const msgEl = document.getElementById('message-box');
-    if (msgEl) msgEl.innerText = d.lastMessage;
+    if (msgEl) msgEl.innerText = migrated.lastMessage;
   }
+  return true;
 }
 
-(function loadLocalWorldState() {
+function loadLocalWorldState() {
   try {
     const raw = safeStorage.getItem(WORLD_SAVE_KEY);
     if (!raw) {
       ensureIslandRunId();
-      return;
+      return { ok: true, empty: true, corrupted: false };
     }
-    const parsed = JSON.parse(raw);
-    const hadRunId = Boolean(parsed && typeof parsed === 'object' && sanitizeIslandRunId(parsed.islandRunId));
-    applyLoadedWorldData(parsed);
-    if (!hadRunId && parsed && typeof parsed === 'object') {
-      parsed.islandRunId = ensureIslandRunId();
-      safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(parsed));
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (_parseErr) {
+      safeStorage.removeItem(WORLD_SAVE_KEY);
+      window._PENDING_LOADED_WORLD_DATA = null;
+      setPendingSaveWarning('⚠️ 破損したセーブデータを読み込めなかったため、初期状態で開始しました');
+      ensureIslandRunId();
+      return { ok: false, empty: false, corrupted: true };
     }
+    const migrated = migrateWorldSaveData(parsed);
+    if (!migrated) {
+      safeStorage.removeItem(WORLD_SAVE_KEY);
+      window._PENDING_LOADED_WORLD_DATA = null;
+      setPendingSaveWarning('⚠️ 破損したセーブデータを読み込めなかったため、初期状態で開始しました');
+      ensureIslandRunId();
+      return { ok: false, empty: false, corrupted: true };
+    }
+    const hadRunId = Boolean(sanitizeIslandRunId(parsed.islandRunId));
+    const hadVersion = Number.isInteger(Number(parsed.saveVersion)) && Number(parsed.saveVersion) >= WORLD_SAVE_SCHEMA_VERSION;
+    applyLoadedWorldData(migrated);
+    if (!hadRunId || !hadVersion) {
+      migrated.islandRunId = ensureIslandRunId();
+      safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(migrated));
+    }
+    return { ok: true, empty: false, corrupted: false, saveVersion: migrated.saveVersion };
   } catch (e) {
     ensureIslandRunId();
+    return { ok: false, empty: false, corrupted: false };
   }
-})();
+}
+window.loadLocalWorldState = loadLocalWorldState;
+loadLocalWorldState();
 
 function saveWorldState() {
   const msgEl = document.getElementById('message-box');
@@ -1103,6 +1241,7 @@ function saveWorldState() {
     ? window.VoxelWorld.exportState() : null;
 
   const payload = {
+    saveVersion: WORLD_SAVE_SCHEMA_VERSION,
     islandRunId: ensureIslandRunId(),
     life: life.exportSave(),
     robot: ROBOT,
@@ -1114,10 +1253,19 @@ function saveWorldState() {
     lastMessage: msgEl ? msgEl.innerText : '',
     actionState
   };
-  safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(payload));
+  const savedOk = safeStorage.setItem(WORLD_SAVE_KEY, JSON.stringify(payload));
+  if (savedOk) {
+    const legacyKey = (window.ActionEngine && window.ActionEngine.CONST && window.ActionEngine.CONST.STORAGE_KEY)
+      ? window.ActionEngine.CONST.STORAGE_KEY
+      : LEGACY_ACTION_STATE_STORAGE_KEY;
+    if (legacyKey && safeStorage.getItem(legacyKey) !== null) {
+      safeStorage.removeItem(legacyKey);
+    }
+  }
   if (window.ActionEngine && typeof window.ActionEngine.saveState === 'function') {
     window.ActionEngine.saveState();
   }
+  return savedOk;
 }
 
 function resetGameDirectly() {

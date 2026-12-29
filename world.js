@@ -6284,6 +6284,7 @@ function restoreDebugSnapshot(snap, toastMsg = '') {
     life.expToday = snap.life.expToday || 0;
     life.isZone = Boolean(snap.life.isZone);
   }
+  if (typeof saveWorldState === 'function') saveWorldState();
 
   rebuildTerrainAndItems();
   syncRobot3DPosition(true);
@@ -6923,6 +6924,9 @@ rebuildTerrainAndItems();
 syncRobot3DPosition(true);
 updateAllCamerasTransform();
 updateEnvironmentAndUI();
+if (typeof window.flushPendingSaveWarningToast === 'function') {
+  window.flushPendingSaveWarningToast();
+}
 
 const clock = new THREE.Clock();
 let prevAnimElapsed = 0;

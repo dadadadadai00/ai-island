@@ -5,12 +5,9 @@
 // ・外部パッケージ不要（Node.js 標準モジュールのみ）
 // ・全件 PASS で終了コード 0、1件でも FAIL で終了コード 1
 //
-// TODO (Phase 1.5 優先度2・PR #67 で追加予定):
-//   - WORLD_SAVE_KEY の saveVersion: 1 付与とマイグレーション窓口検証
-//   - safeStorage QuotaExceededError 時のタイムマシン縮小＋警告検証
 // TODO (Phase 1.5 優先度3・PR #68 で追加予定):
 //   - ターン確定/同期の共通出口と AI 未使用ターン実行入口の検証
-//   - ai_api.js 通信 abort 外出しと restoreDebugSnapshot の saveWorldState() 同期検証
+//   - ai_api.js 通信 abort 外出し検証
 // ============================================================================
 
 import fs from 'node:fs';
@@ -851,6 +848,161 @@ test('3色監査マトリクス（代表状態 × 記憶モード × 天気 × �
     }
   }
   assert.equal(checkedCases, scenarios.length * memoryModes.length * weathers.length * steps.length);
+});
+
+// ----------------------------------------------------------------------------
+// 8. Phase 1.5 優先度2（saveVersion: 1・移行窓口・二重保存解消・破損復旧・容量安全弁）
+// ----------------------------------------------------------------------------
+console.log('\n[8] Phase 1.5 優先度2: セーブスキーマ・二重保存解消・破損復旧・容量安全弁');
+
+test('saveWorldState(): saveVersion: 1 付与＆WORLD_SAVE_KEY 一本化＆旧別キー自動掃除', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const legacyKey = AE.CONST.STORAGE_KEY;
+  ctx.localStorage.setItem(legacyKey, JSON.stringify({ bag: [{ id: 'stone', count: 1 }] }));
+  assert.notEqual(ctx.localStorage.getItem(legacyKey), null, '事前状態: 旧別キーが存在');
+
+  AE.addBagItem('branch', 2, 1);
+  const ok = ctx.saveWorldState();
+  assert.equal(ok, true, 'saveWorldState が true を返すこと');
+  const raw = ctx.localStorage.getItem('ais_island_voxel_save_v4');
+  assert.ok(raw, 'WORLD_SAVE_KEY へ保存されていること');
+  const parsed = JSON.parse(raw);
+  assert.equal(parsed.saveVersion, 1, 'saveVersion: 1 が付与されていること');
+  assert.ok(parsed.actionState && Array.isArray(parsed.actionState.bag), 'actionState が本体に含まれること');
+  assert.equal(ctx.localStorage.getItem(legacyKey), null, '旧別キーが自動掃除されていること');
+
+  // AE.saveState() 単独呼び出しでも旧別キーへ二重書込しないこと
+  AE.saveState();
+  assert.equal(ctx.localStorage.getItem(legacyKey), null, 'AE.saveState() で旧別キーが復活しないこと');
+});
+
+test('migrateWorldSaveData(): saveVersion なし旧セーブの v1 移行＆図鑑 version: 1 非干渉', () => {
+  resetSandboxWorld(ctx);
+  const dexKey = 'ai_island_invention_dex_v1';
+  const dexBefore = JSON.stringify({
+    version: 1,
+    items: [{ key: 'run_x:craft:c1', kind: 'tool', name: '石おの', createdAt: 100, updatedAt: 100 }]
+  });
+  ctx.localStorage.setItem(dexKey, dexBefore);
+
+  const migrated = ctx.migrateWorldSaveData({ day: 4, time: 2, weather: 'cloudy' });
+  assert.ok(migrated && migrated.saveVersion === 1, 'saveVersion 欠損データが v1 へ移行されること');
+  assert.equal(migrated.day, 4);
+  assert.equal(ctx.migrateWorldSaveData(null), null);
+  assert.equal(ctx.migrateWorldSaveData([1, 2, 3]), null);
+  assert.equal(ctx.migrateWorldSaveData('bad'), null);
+
+  // 図鑑ストア（version: 1）と完全に非干渉であること
+  const dexAfter = JSON.parse(ctx.localStorage.getItem(dexKey));
+  assert.equal(dexAfter.version, 1);
+  assert.equal(dexAfter.items.length, 1);
+});
+
+test('旧別キー ais_island_action_state_v7 のみの旧セーブを AE.loadState() で救出・本体統合', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const legacyKey = AE.CONST.STORAGE_KEY;
+
+  // WORLD_SAVE_KEY に actionState が無く、旧別キーにのみ持ち物がある状態を再現
+  ctx.localStorage.removeItem('ais_island_voxel_save_v4');
+  ctx.window._PENDING_LOADED_WORLD_DATA = null;
+  ctx.localStorage.setItem(legacyKey, JSON.stringify({
+    bag: [{ id: 'driftwood', count: 3, obtainedDay: 1 }],
+    stage: 1
+  }));
+
+  AE.loadState();
+  assert.equal(AE.countBagItem('driftwood'), 3, '旧別キーから持ち物が救出されていること');
+  const mergedRaw = ctx.localStorage.getItem('ais_island_voxel_save_v4');
+  assert.ok(mergedRaw, '救出後に WORLD_SAVE_KEY へ統合保存されていること');
+  const merged = JSON.parse(mergedRaw);
+  assert.equal(merged.saveVersion, 1);
+  assert.equal(merged.actionState.bag.find(s => s.id === 'driftwood').count, 3);
+  assert.equal(ctx.localStorage.getItem(legacyKey), null, '統合後に旧別キーが掃除されていること');
+});
+
+test('破損セーブ（不正JSON・配列・null）の検知・削除・初期起動・保留トースト1回表示', () => {
+  const brokenCases = ['{broken-json', '[1,2,3]', 'null'];
+  for (const rawBad of brokenCases) {
+    resetSandboxWorld(ctx);
+    ctx.safeStorage.clearPendingSaveWarning();
+    ctx.localStorage.setItem('ais_island_voxel_save_v4', rawBad);
+
+    const res = ctx.loadLocalWorldState();
+    assert.equal(res.corrupted, true, `破損入力 ${rawBad} が破損検知されること`);
+    assert.equal(ctx.localStorage.getItem('ais_island_voxel_save_v4'), null, '破損キーが削除されること');
+    assert.ok(ctx.safeStorage.getPendingSaveWarning().length > 0, '保留トーストメッセージが設定されること');
+
+    const toasts = [];
+    const origShowToast = ctx.showToast;
+    ctx.showToast = (m) => toasts.push(String(m));
+    try {
+      const flushed1 = ctx.flushPendingSaveWarningToast();
+      const flushed2 = ctx.flushPendingSaveWarningToast();
+      assert.equal(flushed1, true, '1回目で保留トーストが表示されること');
+      assert.equal(flushed2, false, '2回目は重複表示しないこと');
+      assert.equal(toasts.length, 1);
+    } finally {
+      ctx.showToast = origShowToast;
+    }
+  }
+});
+
+test('QuotaExceededError 安全弁: タイムマシン縮小→1回再試行成功 & 継続超過時の無限ループ防止＋警告', () => {
+  resetSandboxWorld(ctx);
+  const origSetItem = ctx.localStorage.setItem.bind(ctx.localStorage);
+  const origShowToast = ctx.showToast;
+  const toasts = [];
+  ctx.showToast = (m) => toasts.push(String(m));
+  ctx.safeStorage.resetQuotaWarnCooldown();
+
+  try {
+    // ケース1: タイムマシンを保存した状態で容量超過 → ハンドラがタイムマシンを削り、1回再試行で保存成功
+    ctx.localStorage.setItem('ais_island_timemachine_v6', JSON.stringify({ history: [{ turnNo: 1 }, { turnNo: 2 }], redoStack: [] }));
+    let failUntilTmShrunk = true;
+    ctx.localStorage.setItem = (k, v) => {
+      if (k === 'ais_island_voxel_save_v4' && failUntilTmShrunk) {
+        if (ctx.localStorage.getItem('ais_island_timemachine_v6') !== null) {
+          const err = new Error('Quota exceeded');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        failUntilTmShrunk = false;
+      }
+      return origSetItem(k, v);
+    };
+
+    const recovered = ctx.saveWorldState();
+    assert.equal(recovered, true, 'タイムマシン縮小後の1回再試行で保存成功すること');
+    assert.equal(ctx.localStorage.getItem('ais_island_timemachine_v6'), null, 'タイムマシンが削除されて空きを作ったこと');
+
+    // ケース2: 縮小後も常に QuotaExceededError → 無限ループせず false 返却＆警告発動（クールダウンで連打抑止）
+    let attempts = 0;
+    ctx.localStorage.setItem = (k, v) => {
+      if (k === 'ais_island_voxel_save_v4') {
+        attempts += 1;
+        const err = new Error('Quota exceeded');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      return origSetItem(k, v);
+    };
+
+    toasts.length = 0;
+    ctx.safeStorage.resetQuotaWarnCooldown();
+    const failed1 = ctx.saveWorldState();
+    assert.equal(failed1, false, '継続超過時は false を返すこと');
+    assert.equal(attempts, 2, '初回＋1回再試行のみで無限ループしないこと');
+    assert.equal(toasts.length, 1, '警告トーストが1回発動すること');
+
+    const failed2 = ctx.saveWorldState();
+    assert.equal(failed2, false);
+    assert.equal(toasts.length, 1, 'クールダウン中は警告トーストを連打しないこと');
+  } finally {
+    ctx.localStorage.setItem = origSetItem;
+    ctx.showToast = origShowToast;
+  }
 });
 
 // ----------------------------------------------------------------------------
