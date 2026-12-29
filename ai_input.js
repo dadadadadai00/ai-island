@@ -596,6 +596,11 @@
         craftedEntries.push(`${cName}×1`);
         return;
       }
+      if (typeof slot === 'object' && slot.equipSlot && slot.id && Number(slot.count) > 0) {
+        const eName = String(slot.name || slot.id).trim();
+        craftedEntries.push(`${eName}×1`);
+        return;
+      }
       if (typeof slot === 'string') {
         totals[slot] = (totals[slot] || 0) + 1;
       } else if (slot.id && Number(slot.count) > 0) {
@@ -608,6 +613,22 @@
       return code ? `[${code}]${name}×${totals[id]}` : `${name}×${totals[id]}`;
     }).concat(craftedEntries);
     return `[持ち物] ${entries.length ? entries.join(', ') : 'なし'}`;
+  }
+
+  function getEquipmentLine() {
+    const AE = window.ActionEngine;
+    if (!AE || typeof AE.getEquipmentState !== 'function') return '';
+    const eq = AE.getEquipmentState();
+    if (!eq || typeof eq !== 'object') return '';
+    const names = [];
+    ['mobility', 'wear', 'tool'].forEach(slotKey => {
+      const item = eq[slotKey];
+      if (item && typeof item === 'object' && (item.name || item.id)) {
+        names.push(String(item.name || item.id).trim());
+      }
+    });
+    if (!names.length) return '';
+    return `[装備] ${names.join(', ')}`;
   }
 
   function getSurroundingsLines() {
@@ -780,8 +801,10 @@
     blocks.push(getGaugesLine());
     const facilitiesLine = getLearnedFacilitiesLine();
     if (facilitiesLine) blocks.push(facilitiesLine);
+    blocks.push(getBagLine());
+    const equipLine = getEquipmentLine();
+    if (equipLine) blocks.push(equipLine);
     blocks.push(
-      getBagLine(),
       ...surroundingsLines,
       ...getOptionSetsLines(),
       ...getMemoryReportLines(),
