@@ -494,8 +494,20 @@
     }
     const wInf = (typeof window.getWeatherInfo === 'function') ? window.getWeatherInfo() : null;
     const weatherSuffix = (wInf && wInf.label) ? ` / 天気:${wInf.label}` : '';
+    let envFeelSuffix = '';
+    if (typeof window.getEnvironmentState === 'function') {
+      const env = window.getEnvironmentState({ day, step });
+      if (env) {
+        const tempFeelMap = { 1: 'とても寒い', 2: '寒い', 4: '暑い', 5: 'とても暑い' };
+        const windFeelMap = { 2: 'そよ風', 3: 'やや強い風', 4: '強い風', 5: '激しい風' };
+        const tFeel = tempFeelMap[env.temperatureTier] || '';
+        const wFeel = windFeelMap[env.windTier] || '';
+        if (tFeel) envFeelSuffix += ` / 体感:${tFeel}`;
+        if (wFeel) envFeelSuffix += ` / 風:${wFeel}`;
+      }
+    }
     const carrySuffix = (legacyOn && aeSt && aeSt.carriedChest) ? ' / 両手:空の宝箱を抱えている' : '';
-    return `[時間と姿勢] ${datePart} ${slotName}${weatherSuffix} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
+    return `[時間と姿勢] ${datePart} ${slotName}${weatherSuffix}${envFeelSuffix} / 姿勢:${posture}${placeSuffix}${carrySuffix}`;
   }
 
   function getCurrentGoalLine() {

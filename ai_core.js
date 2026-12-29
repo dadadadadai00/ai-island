@@ -416,10 +416,13 @@
     const actionSnap = (window.ActionEngine && typeof window.ActionEngine.exportState === 'function')
       ? window.ActionEngine.exportState() : null;
 
+    const curWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
     return {
       gameDay: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
       timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
       weather: (typeof window.getWeatherKey === 'function') ? window.getWeatherKey() : 'sunny',
+      windTier: curWind.tier,
+      windDir: curWind.dir,
       turnSequenceNo: ST.turnSequenceNo || 0,
       lastTurnWasMoving: Boolean(ST.lastTurnWasMoving),
       robot: robotSnap,
@@ -442,6 +445,7 @@
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;
     if (typeof window.setWeatherKey === 'function') window.setWeatherKey(snap.weather);
+    if (typeof window.setWindState === 'function') window.setWindState(snap.windTier, snap.windDir);
     ST.turnSequenceNo = Number.isFinite(snap.turnSequenceNo) ? snap.turnSequenceNo : 0;
     ST.lastTurnWasMoving = Boolean(snap.lastTurnWasMoving);
 
@@ -571,6 +575,7 @@
         : { hidden: { forage: 0, stamina: 0, craft: 0, recovery: 0 }, wish: { forage: 0, stamina: 0, craft: 0, recovery: 0 } };
     }
     if (typeof window.setWeatherKey === 'function') window.setWeatherKey('sunny');
+    if (typeof window.setWindState === 'function') window.setWindState(1, null);
     clearTimeMachine();
   }
 
@@ -650,6 +655,9 @@
       } else {
         if (typeof window.rollWeatherForNewDay === 'function') {
           window.rollWeatherForNewDay(GAME_DAY);
+        }
+        if (typeof window.rollWindForNewDay === 'function') {
+          window.rollWindForNewDay(GAME_DAY);
         }
         if (typeof life !== 'undefined' && life && typeof life.commitTodayExpToConfirmed === 'function') {
           life.commitTodayExpToConfirmed();
@@ -898,9 +906,12 @@
     const turnWeatherLabel = (turnWeatherInfo && turnWeatherInfo.label) ? turnWeatherInfo.label : '晴れ';
     const turnTimeStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
     const turnCal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, turnTimeStep) : null;
+    const turnWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
     actionRes.turnWeather = turnWeatherKey;
     actionRes.turnTimeStep = turnTimeStep;
     actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
+    actionRes.turnWindTier = turnWind.tier;
+    actionRes.turnWindDir = turnWind.dir;
 
     const dayBeforeSleepStep = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
     advanceTurnClock();
@@ -1083,10 +1094,13 @@
     const turnWeatherLabel = (turnWeatherInfo && turnWeatherInfo.label) ? turnWeatherInfo.label : '晴れ';
     const turnTimeStep = (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0;
     const turnCal = (typeof getCalendarInfo === 'function') ? getCalendarInfo(typeof GAME_DAY !== 'undefined' ? GAME_DAY : 1, turnTimeStep) : null;
+    const turnWind = (typeof window.getWindState === 'function') ? window.getWindState() : { tier: 1, dir: null };
     if (actionRes && typeof actionRes === 'object') {
       actionRes.turnWeather = turnWeatherKey;
       actionRes.turnTimeStep = turnTimeStep;
       actionRes.turnSeasonKey = (turnCal && turnCal.seasonKey) ? turnCal.seasonKey : 'spring';
+      actionRes.turnWindTier = turnWind.tier;
+      actionRes.turnWindDir = turnWind.dir;
     }
     if (!isZeroTurn) {
       advanceTurnClock();
