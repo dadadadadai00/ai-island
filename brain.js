@@ -1389,10 +1389,21 @@ function resolveBagSlotDisplayInfo(entry) {
     const shape = (entry.design && entry.design.shape) ? String(entry.design.shape) : (craftKind === 'food' ? 'food' : 'tool');
     const rawColor = (entry.design && entry.design.color) ? String(entry.design.color) : '';
     const accentColor = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#8b5a2b';
+    const eqSlot = (typeof entry.equipSlot === 'string') ? entry.equipSlot.trim().toLowerCase() : '';
+    const icon = craftKind === 'food'
+      ? '🍱'
+      : (eqSlot === 'mobility' ? '👟' : (CRAFT_SHAPE_ICON_MAP[shape] || '🛠️'));
     return {
-      icon: craftKind === 'food' ? '🍱' : (CRAFT_SHAPE_ICON_MAP[shape] || '🛠️'),
+      icon,
       label: String(entry.name || (craftKind === 'food' ? '手作り料理' : '手作り道具')),
       accentColor
+    };
+  }
+  const rawEq = (typeof entry.equipSlot === 'string') ? entry.equipSlot.trim().toLowerCase() : '';
+  if (rawEq === 'mobility') {
+    return {
+      icon: '👟',
+      label: String(entry.name || entry.id)
     };
   }
   return BAG_ICON_MAP[entry.id] || { icon: '📦', label: entry.id };
@@ -1402,7 +1413,9 @@ function cloneBagSlotForUI(entry) {
   if (!entry || !entry.id) return null;
   const cnt = Math.floor(Number(entry.count) || 0);
   if (cnt <= 0) return null;
-  const out = { id: String(entry.id), count: entry.isCrafted ? 1 : cnt };
+  const rawEqSlot = (typeof entry.equipSlot === 'string') ? entry.equipSlot.trim().toLowerCase() : '';
+  const hasEqSlot = (rawEqSlot === 'mobility' || rawEqSlot === 'wear' || rawEqSlot === 'tool');
+  const out = { id: String(entry.id), count: (entry.isCrafted || hasEqSlot) ? 1 : cnt };
   if (entry.isCrafted) {
     out.isCrafted = true;
     out.craftKind = (entry.craftKind === 'food') ? 'food' : 'tool';
@@ -1426,6 +1439,17 @@ function cloneBagSlotForUI(entry) {
         shape: out.craftKind === 'food' ? 'food' : String(entry.design.shape || 'tool'),
         color: String(entry.design.color || '#8b5a2b')
       };
+    }
+  } else if (hasEqSlot && entry.name) {
+    out.name = String(entry.name);
+  }
+  if (hasEqSlot && (!entry.isCrafted || out.craftKind !== 'food')) {
+    out.equipSlot = rawEqSlot;
+    if (entry.moveTier !== undefined && entry.moveTier !== null && entry.moveTier !== '') {
+      const mt = Number(entry.moveTier);
+      if (Number.isInteger(mt) && mt >= 1 && mt <= 5) {
+        out.moveTier = mt;
+      }
     }
   }
   return out;
