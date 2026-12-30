@@ -8261,9 +8261,72 @@
     return notes;
   }
 
+  function isGravityLandingBlockedAt(x, y, z) {
+    const VW = window.VoxelWorld;
+    if (!VW) return false;
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    if (!VW.inBounds(ix, iy, iz) || VW.isSolid(ix, iy, iz)) return true;
+    if (VW.isNatureBlock && VW.isNatureBlock(ix, iy - 1, iz)) return true;
+    if (VW.isStructureBlock && VW.isStructureBlock(ix, iy - 1, iz)) {
+      const stLand = VW.getStructureAt ? VW.getStructureAt(ix, iy - 1, iz) : null;
+      if (!isStructureFunctional(stLand) || !stLand.climbable) return true;
+    }
+    if (isNaturalSpringBlockAt(ix, iy - 1, iz)) return true;
+    if (typeof VW.getEntityAt === 'function' && (VW.getEntityAt(ix, iy, iz) || VW.getEntityAt(ix, iy - 1, iz))) return true;
+    return false;
+  }
+
+  function findSafeGravityLandingFallback(posX, startY, posZ, stats) {
+    const VW = window.VoxelWorld;
+    if (!VW) return null;
+    const wRank = stats ? stats.wRank : 1;
+    const minClear = stats ? (stats.crawlH || 1) : 1;
+    let bestLand = null;
+    let bestSea = null;
+
+    for (let radius = 1; radius <= 2; radius++) {
+      for (let ox = -radius; ox <= radius; ox++) {
+        for (let oz = -radius; oz <= radius; oz++) {
+          if (Math.max(Math.abs(ox), Math.abs(oz)) !== radius) continue;
+          const tx = posX + ox;
+          const tz = posZ + oz;
+          if (VW.isWaterfallXZ && VW.isWaterfallXZ(tx, tz)) continue;
+          if (VW.isSeaXZ && VW.isSeaXZ(tx, tz)) {
+            if (!AE.state.carriedChest && !bestSea) {
+              const seaY = VW.CONST.SEA_SURFACE_Y;
+              bestSea = { x: tx, y: seaY, z: tz, inWater: true };
+            }
+            continue;
+          }
+          if (!VW.isLandXZ || !VW.isLandXZ(tx, tz)) continue;
+          const fy = VW.findFootprintFloorBelow(tx, startY, tz, wRank);
+          if (fy < VW.CONST.MIN_Y || fy > startY) continue;
+          if (isGravityLandingBlockedAt(tx, fy, tz)) continue;
+          const clear = VW.getCeilingClearance(tx, fy, tz, wRank);
+          if (clear < minClear) continue;
+          const score = radius * 100 + Math.abs(startY - fy);
+          if (!bestLand || score < bestLand.score) {
+            bestLand = { x: tx, y: fy, z: tz, inWater: false, score };
+          }
+        }
+      }
+      if (bestLand) return bestLand;
+    }
+    return bestSea;
+  }
+
+  function isGroundedForRest(pos, insideBld = null) {
+    if (insideBld) return true;
+    const VW = window.VoxelWorld;
+    if (!VW || !pos || typeof VW.inBounds !== 'function' || typeof VW.isSolid !== 'function') return true;
+    const ix = Math.round(pos.x), iy = Math.round(pos.y), iz = Math.round(pos.z);
+    if (!VW.inBounds(ix, iy - 1, iz)) return true;
+    return VW.isSolid(ix, iy - 1, iz);
+  }
+
   function resolveRobotAfterGravity(pos, stats, stepPath) {
     const VW = window.VoxelWorld;
-    const out = { curY: pos.y, digDropSub: 0, underFallDmg: 0, poppedUp: false, voidClearFall: false };
+    const out = { curX: pos.x, curY: pos.y, curZ: pos.z, digDropSub: 0, underFallDmg: 0, poppedUp: false, voidClearFall: false, landedInWater: false };
     if (!VW || AE.state.inWater) return out;
     if (AE.state.insideBuildingId === 'balloon') return out;
 
@@ -8303,20 +8366,48 @@
     }
 
     if (newFloorY < pos.y) {
-      out.digDropSub = pos.y - newFloorY;
-      out.curY = newFloorY;
-      out.underFallDmg = computeUnderDigFallDamage(out.digDropSub, stats);
-      const clear = VW.getCeilingClearance(pos.x, newFloorY, pos.z, stats.wRank);
-      let nextPosture = (curPosture === 'sit') ? 'stand' : curPosture;
-      if (nextPosture === 'stand' && clear < stats.standH && clear >= stats.crawlH) nextPosture = 'crawl';
-      AE.state.onBuilding = VW.isOnBuildingRoof(pos.x, newFloorY, pos.z, stats.wRank);
-      applyPosToRobot(pos.x, newFloorY, pos.z, nextPosture);
+      let landX = pos.x;
+      let landY = newFloorY;
+      let landZ = pos.z;
+      let landInWater = false;
+
+      if (isGravityLandingBlockedAt(pos.x, newFloorY, pos.z)) {
+        const fallback = findSafeGravityLandingFallback(pos.x, pos.y, pos.z, stats);
+        if (fallback) {
+          landX = fallback.x;
+          landY = fallback.y;
+          landZ = fallback.z;
+          landInWater = Boolean(fallback.inWater);
+        }
+      }
+
+      out.curX = landX;
+      out.curY = landY;
+      out.curZ = landZ;
+      out.landedInWater = landInWater;
+      out.digDropSub = Math.max(0, pos.y - landY);
+      out.underFallDmg = landInWater
+        ? computeWaterFallDamage(out.digDropSub, stats)
+        : computeUnderDigFallDamage(out.digDropSub, stats);
+
+      let nextPosture = landInWater ? 'swim' : ((curPosture === 'sit') ? 'stand' : curPosture);
+      if (!landInWater) {
+        const clear = VW.getCeilingClearance(landX, landY, landZ, stats.wRank);
+        if (nextPosture === 'stand' && clear < stats.standH && clear >= stats.crawlH) nextPosture = 'crawl';
+        AE.state.inWater = false;
+        AE.state.onBuilding = VW.isOnBuildingRoof(landX, landY, landZ, stats.wRank);
+      } else {
+        AE.state.inWater = true;
+        AE.state.onBuilding = false;
+      }
+      applyPosToRobot(landX, landY, landZ, nextPosture);
       if (Array.isArray(stepPath)) {
         stepPath.push({
-          x: pos.x, y: newFloorY, z: pos.z, absX: pos.x, absZ: pos.z, subY: newFloorY,
-          posture: nextPosture, inWater: false, inSpring: false,
-          rotY: rotNow, stepKind: out.underFallDmg > 0 ? 'high_drop' : 'safe_drop',
-          diffSub: -out.digDropSub, horizSteps: 0, splash: false
+          x: landX, y: landY, z: landZ, absX: landX, absZ: landZ, subY: landY,
+          posture: nextPosture, inWater: landInWater, inSpring: false,
+          rotY: rotNow,
+          stepKind: landInWater ? 'enter_water' : (out.underFallDmg > 0 ? 'high_drop' : 'safe_drop'),
+          diffSub: -out.digDropSub, horizSteps: (landX !== pos.x || landZ !== pos.z) ? 1 : 0, splash: landInWater && out.digDropSub > 0
         });
       }
     }
@@ -8969,10 +9060,11 @@
     const canEatNow = Boolean(consumableEdibleId && !isUtilityIndoor);
     const canDrinkNow = hasDrinkable && !isThirstFull && !isUtilityIndoor;
 
+    const canRestGroundedNow = isGroundedForRest(pos, insideBld);
     const makeRestOrAlt = (avoidPlay = false, isInside = false, suppressRest = false) => {
       if (inWaterNow) return avoidPlay ? '別の方向へ泳いで移動する(move / dir:前 / n:2 / target:なし)' : '水辺で気ままに遊ぶ(play)';
       if (isUtilityIndoor) return '室内のようすを静かにみる(posture / target:観察)';
-      if (!suppressRest) {
+      if (!suppressRest && canRestGroundedNow) {
         if (nearSpring) {
           return legacyOnNow
             ? 'ひと休みする(rest / 湧き水そばのため水消費なし)'
@@ -9580,9 +9672,9 @@
         if (isRestGaugesHealthy) {
           springOpts.push('別の場所へ移動する(move)');
           springOpts.push('まわりを見わたす(posture / target:観察)');
-          springOpts.push(springRestOpt);
+          if (canRestGroundedNow) springOpts.push(springRestOpt);
         } else {
-          springOpts.push(springRestOpt);
+          if (canRestGroundedNow) springOpts.push(springRestOpt);
           springOpts.push('別の場所へ移動する(move)');
           springOpts.push('まわりを見わたす(posture / target:観察)');
         }
@@ -10406,7 +10498,7 @@
           } else if (id === 'water_bottle') {
             const waterOpts = [];
             if (!isThirstFull) waterOpts.push(`飲んで水分を回復する(drink / target:${name} ※0ターン・空ボトル残存)`);
-            if (!hasRestInSets()) waterOpts.push('水ボトルを使ってひと休みする(rest / 水ボトル1本消費)');
+            if (canRestGroundedNow && !hasRestInSets()) waterOpts.push('水ボトルを使ってひと休みする(rest / 水ボトル1本消費)');
             waterOpts.push(moveOrFallback('持ったまま別の場所へ移動する(move)'));
             waterOpts.push(groundPlaceLabel(name));
             waterOpts.push(knowStorage ? altStoreOrExplore : 'まわりを見わたす(posture / target:観察)');
@@ -16697,7 +16789,9 @@
       const gravRes = settleWorldGravity();
       const stepPath = [];
       const robGrav = resolveRobotAfterGravity(pos, stats, stepPath);
+      const curX = Number.isFinite(robGrav.curX) ? robGrav.curX : pos.x;
       const curY = robGrav.curY;
+      const curZ = Number.isFinite(robGrav.curZ) ? robGrav.curZ : pos.z;
       const digDropSub = robGrav.digDropSub;
       const underFallDmg = robGrav.underFallDmg;
 
@@ -16708,13 +16802,13 @@
           return;
         }
         if (robGrav.voidClearFall) return;
-        const stackSpot = findFullBagSoilStackSpot(pos.x, curY, pos.z, rotAfterDig, stats);
+        const stackSpot = findFullBagSoilStackSpot(curX, curY, curZ, rotAfterDig, stats);
         if (stackSpot) {
           VW.set(stackSpot.x, stackSpot.y, stackSpot.z, B.LOOSE_SOIL);
           stackedCount++;
           return;
         }
-        if (t.x !== pos.x || t.z !== pos.z) {
+        if (t.x !== curX || t.z !== curZ) {
           const fy = VW.findFloorBelowCell(t.x, Math.max(t.y, curY), t.z);
           if (fy >= VW.CONST.MIN_Y && VW.inBounds(t.x, fy, t.z) && !VW.isSolid(t.x, fy, t.z)) {
             VW.set(t.x, fy, t.z, B.LOOSE_SOIL);
@@ -16737,7 +16831,7 @@
           if (randClay < clayChance) {
             incrementDailyGatherCount('clay_dig', clayToday, 1);
             const clayQty = Math.max(1, clayRule.qty || 1);
-            const clayGrant = grantNatureItemToRobot('clay', { x: pos.x, y: curY, z: pos.z }, clayQty);
+            const clayGrant = grantNatureItemToRobot('clay', { x: curX, y: curY, z: curZ }, clayQty);
             markKindRecognized('item:clay');
             clayBagged = clayGrant.added;
             clayDropped = clayGrant.dropped;
@@ -16756,7 +16850,7 @@
         };
       }
 
-      scanVisibleVoxelsToMemory({ x: pos.x, y: curY, z: pos.z }, stats);
+      scanVisibleVoxelsToMemory({ x: curX, y: curY, z: curZ }, stats);
       const overheadDmg = computeOverheadDigDamage(overheadDugCount, stats);
       const totalDigDamage = underFallDmg + overheadDmg;
       saveState();
@@ -18031,6 +18125,10 @@
       if (AE.state.inWater) {
         saveState();
         return { ok: false, motionHint: 'swim', actionLabel: '🏊 水の中では休めなかった', physicalResult: '水の中では落ち着いて休めなかった' };
+      }
+      if (!isGroundedForRest(pos, insideBldNow)) {
+        saveState();
+        return { ok: false, motionHint: 'idle', actionLabel: '🍵 空中では休憩できなかった', physicalResult: '足場のない空中では落ち着いて休めなかった' };
       }
       const legacyOnRest = isLegacyFacilitiesEnabled();
       const nearSpringRest = !insideBldNow ? findReachablePlacedSpring(pos, stats) : null;
@@ -19736,13 +19834,14 @@
       important: false
     };
 
-    // 13. rest（#5 交換所・保管庫は不可）
-    const canRest = Boolean(!inWater && !carrying && !isUtilityIndoor && (nearSpring || countBagItem('water_bottle') > 0));
+    // 13. rest（#5 交換所・保管庫は不可・空中不可）
+    const canRestGrounded = isGroundedForRest(pos, insideBld);
+    const canRest = Boolean(!inWater && !carrying && !isUtilityIndoor && canRestGrounded && (nearSpring || countBagItem('water_bottle') > 0));
     res.rest = {
       canRun: canRest,
       detail: canRest
         ? (nearSpring ? '湧き水そばで休憩可' : '水ボトル1本で休憩可')
-        : (isUtilityIndoor ? '施設内不可' : (isLegacyFacilitiesEnabled() ? '水ボトル/湧き水なし' : '湧き水なし')),
+        : (!canRestGrounded ? '空中は不可' : (isUtilityIndoor ? '施設内不可' : (isLegacyFacilitiesEnabled() ? '水ボトル/湧き水なし' : '湧き水なし'))),
       important: false
     };
 
@@ -20790,4 +20889,6 @@
   AE.canEntityOccupyCell = canEntityOccupyCell;
   AE.stepEntitiesTurn = stepEntitiesTurn;
   AE.syncEntitiesOnNewDay = syncEntitiesOnNewDay;
+  AE.resolveRobotAfterGravity = resolveRobotAfterGravity;
+  AE.isGroundedForRest = isGroundedForRest;
 })();

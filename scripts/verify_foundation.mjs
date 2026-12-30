@@ -4861,6 +4861,170 @@ test('敵対キャラ登場・隣接状態での ai_input.js ネタバレゼロ�
 });
 
 // ----------------------------------------------------------------------------
+// 26. PR #85: 31,250ブロック描画耐性＆高速化・落下/空中rest/自然物直下ガード
+// ----------------------------------------------------------------------------
+console.log('\n[26] PR #85: 31,250ブロック描画耐性＆高速化・落下/空中rest/自然物直下ガード');
+
+test('forEachExposedVoxel が初期/全面/3D極端虫食い(26,775個)で isExposed と完全一致し MAX_SUB_INSTANCES >= 31250 であること', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const C = VW.CONST;
+  const B = C.BLOCK;
+
+  // world.js の MAX_SUB_INSTANCES >= 31250 かつ共有 Matrix4 再利用を確認
+  const worldSrc = fs.readFileSync(path.join(REPO_ROOT, 'world.js'), 'utf8');
+  const mMax = worldSrc.match(/const\s+MAX_SUB_INSTANCES\s*=\s*(\d+)/);
+  assert.ok(mMax && Number(mMax[1]) >= 31250, `MAX_SUB_INSTANCES が 31250 以上であること（実測: ${mMax ? mMax[1] : 'none'}）`);
+  assert.equal(worldSrc.includes('const voxelWorkMatrix = new THREE.Matrix4()'), true, '共有 Matrix4 が定義されていること');
+
+  const verifyExactMatch = (label, expectedCount = null) => {
+    const fastKeys = [];
+    VW.forEachExposedVoxel((x, y, z, id, wx, wy, wz) => {
+      fastKeys.push(`${x},${y},${z},${id},${wx.toFixed(2)},${wy.toFixed(2)},${wz.toFixed(2)}`);
+    });
+    const refKeys = [];
+    for (let x = C.MIN_X; x <= C.MAX_X; x++) {
+      const wx = VW.voxelToWorldX(x);
+      for (let y = C.MIN_Y; y <= C.MAX_Y; y++) {
+        const wy = y * C.SUB_SIZE + 0.10;
+        for (let z = C.MIN_Z; z <= C.MAX_Z; z++) {
+          const id = VW.get(x, y, z);
+          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE || id === B.STRUCTURE) continue;
+          if (y !== -2 && !VW.isExposed(x, y, z)) continue;
+          refKeys.push(`${x},${y},${z},${id},${wx.toFixed(2)},${wy.toFixed(2)},${VW.voxelToWorldZ(z).toFixed(2)}`);
+        }
+      }
+    }
+    assert.equal(fastKeys.length, refKeys.length, `[${label}] 露出ブロック数が完全一致`);
+    if (expectedCount !== null) {
+      assert.equal(fastKeys.length, expectedCount, `[${label}] 期待露出数 ${expectedCount} と一致`);
+    }
+    for (let i = 0; i < fastKeys.length; i++) {
+      if (fastKeys[i] !== refKeys[i]) {
+        assert.fail(`[${label}] index=${i} 不一致: fast=${fastKeys[i]} vs ref=${refKeys[i]}`);
+      }
+    }
+  };
+
+  // 1) 初期状態
+  VW.resetToDefault();
+  verifyExactMatch('initial', 4064);
+
+  // 2) 全面31,250埋め（自然物・湧き水保持）
+  for (let x = C.MIN_X; x <= C.MAX_X; x++)
+    for (let y = C.MIN_Y; y <= C.MAX_Y; y++)
+      for (let z = C.MIN_Z; z <= C.MAX_Z; z++) VW.set(x, y, z, B.SOIL);
+  VW.enforceStaticStructures();
+  verifyExactMatch('full_31250', 6460);
+
+  // 3) 3D極端虫食い（露出26,775個 > 旧上限24,000）
+  for (let x = C.MIN_X; x <= C.MAX_X; x++)
+    for (let y = C.MIN_Y; y <= C.MAX_Y; y++)
+      for (let z = C.MIN_Z; z <= C.MAX_Z; z++) {
+        VW.set(x, y, z, ((x + 2 * y + 3 * z + 1000) % 7 === 0) ? B.AIR : B.SOIL);
+      }
+  VW.enforceStaticStructures();
+  verifyExactMatch('worst_3d_swiss', 26775);
+});
+
+test('resolveRobotAfterGravity で落下先に自然物・他キャラ・自然湧き水・登れない建築があっても重なりスタックしないこと', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  const stats = AE.getBodyStats();
+
+  // 1) 自然物（[N1]りんごの木 (5,0,4)）の真上 y=3 から垂直落下 → 上に乗らず近傍安全マスへ着地
+  VW.resetToDefault();
+  lex.ROBOT.pos = { x: 5, y: 3, z: 4 };
+  AE.state.inWater = false;
+  const rNat = AE.resolveRobotAfterGravity({ x: 5, y: 3, z: 4 }, stats, []);
+  assert.equal(rNat.curX === 5 && rNat.curZ === 4 && rNat.curY === 1, false, '自然物の上(5,1,4)に乗らないこと');
+  assert.equal(VW.isNatureBlock(rNat.curX, rNat.curY - 1, rNat.curZ), false, '着地先の真下が自然物でないこと');
+
+  // 2) 自然湧き水 (6,0,0) の真上 y=3 から垂直落下 → 上に乗らない
+  VW.resetToDefault();
+  lex.ROBOT.pos = { x: 6, y: 3, z: 0 };
+  const rSpr = AE.resolveRobotAfterGravity({ x: 6, y: 3, z: 0 }, stats, []);
+  assert.equal(rSpr.curX === 6 && rSpr.curZ === 0 && rSpr.curY === 1, false, '自然湧き水の上(6,1,0)に乗らないこと');
+  assert.equal(VW.isSpringBlock(rSpr.curX, rSpr.curY - 1, rSpr.curZ), false, '着地先の真下が湧き水でないこと');
+
+  // 3) 登れない建築（hut）の真上 y=3 から垂直落下 → 上に乗らない
+  VW.resetToDefault();
+  VW.addStructure({ id: 'st_hut_grav', code: 'S1', name: 'こや', type: 'hut', structureType: 'hut', buildState: 'built', climbable: false, x: 0, y: 0, z: 0 });
+  lex.ROBOT.pos = { x: 0, y: 3, z: 0 };
+  const rSt = AE.resolveRobotAfterGravity({ x: 0, y: 3, z: 0 }, stats, []);
+  assert.equal(rSt.curX === 0 && rSt.curZ === 0 && rSt.curY === 1, false, '登れない建築の上(0,1,0)に乗らないこと');
+  assert.equal(VW.isStructureBlock(rSt.curX, rSt.curY - 1, rSt.curZ), false, '着地先の真下が登れない建築でないこと');
+
+  // 4) 他キャラ (2,0,2) の真上 y=3 から垂直落下 → 重ならない
+  VW.resetToDefault();
+  VW.addEntity({ id: 'ent_grav_1', code: 'E1', kind: 'resident_traveler', faction: 'friendly', name: 'たびの住人', x: 2, y: 0, z: 2 });
+  lex.ROBOT.pos = { x: 2, y: 3, z: 2 };
+  const rEnt = AE.resolveRobotAfterGravity({ x: 2, y: 3, z: 2 }, stats, []);
+  assert.equal(VW.getEntityAt(rEnt.curX, rEnt.curY, rEnt.curZ), null, '着地先に他キャラがいないこと');
+  assert.equal(VW.getEntityAt(rEnt.curX, rEnt.curY - 1, rEnt.curZ), null, '着地先の真下に他キャラがいないこと');
+});
+
+test('足元が空気の状態で rest がブロックされ、地上接地時は従来どおり実行可能・3色監査 🔴0/🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+
+  // 空中（湧き水(6,0,0)と同高度でなくても、水ボトル所持かつ足元空気の y=3）
+  AE.addBagItem('water_bottle', 1);
+  lex.ROBOT.pos = { x: 2, y: 3, z: 2 };
+  AE.state.inWater = false;
+  assert.equal(AE.isGroundedForRest({ x: 2, y: 3, z: 2 }, null), false, '足元空気では未接地判定');
+  const airRest = AE.executeAction({ action: 'rest', dir: 'なし', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(airRest.ok, false, '空中では rest がブロックされる');
+  assert.equal(airRest.actionLabel.includes('空中'), true, '空中ブロック理由が返る');
+
+  const airAudit = AE.getCommandAuditData();
+  assert.equal(airAudit.counts.red, 0, '空中状態での 3色監査 🔴0 維持');
+  assert.equal(airAudit.counts.yellow, 0, '空中状態での 3色監査 🟡0 維持');
+
+  // 地上接地時（湧き水(6,0,0)の隣 (5,0,0)）は従来どおり休憩可能
+  lex.ROBOT.pos = { x: 5, y: 0, z: 0 };
+  assert.equal(AE.isGroundedForRest({ x: 5, y: 0, z: 0 }, null), true, '地上接地時は接地判定');
+  const landRest = AE.executeAction({ action: 'rest', dir: 'なし', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(landRest.ok, true, '地上湧き水そばでは従来どおり rest 成功');
+  const landAudit = AE.getCommandAuditData();
+  assert.equal(landAudit.counts.red, 0, '地上状態での 3色監査 🔴0 維持');
+  assert.equal(landAudit.counts.yellow, 0, '地上状態での 3色監査 🟡0 維持');
+});
+
+test('[N7]浮かぶ岩を除く自然物の真下ブロックが掘削ガードされ空中浮遊しないこと', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  const B = VW.CONST.BLOCK;
+  VW.resetToDefault();
+
+  // [N1]りんごの木 (5,0,4) の真下 (5,-1,4) は掘削不可
+  assert.equal(VW.isNatureSupportBlock(5, -1, 4), true, '[N1]真下は自然物支持ブロック');
+  assert.equal(VW.isDiggable(5, -1, 4), false, '[N1]真下は isDiggable === false');
+
+  // 隣 (4,0,4) から前下（[N1]の真下 (5,-1,4)）を掘ろうとしても拒否され土が残る
+  lex.ROBOT.pos = { x: 4, y: 0, z: 4 };
+  lex.ROBOT.rotY = Math.PI / 2; // +X 方向を向く
+  const digRes = AE.executeAction({ action: 'dig', dir: '前下', n: 1, target: '土', lifeObj: lex.life });
+  assert.equal(digRes.ok, false, '自然物真下の土は掘削拒否される');
+  assert.notEqual(VW.get(5, -1, 4), B.AIR, '自然物真下の土が消えずに残っていること');
+
+  // [N7]浮かぶ岩 (9,5,-5) は浮遊前提のため、仮に真下 (9,4,-5) に土を置いても掘削可能のまま
+  VW.set(9, 4, -5, B.LOOSE_SOIL);
+  assert.equal(VW.isNatureSupportBlock(9, 4, -5), false, '[N7]浮かぶ岩の真下は支持ガード対象外');
+  assert.equal(VW.isDiggable(9, 4, -5), true, '[N7]浮かぶ岩の真下の土は掘削可能');
+
+  // 湧き水 (6,0,0) の真下 (6,-1,0) は既存の崩壊仕様を維持（掘削可能）
+  assert.equal(VW.isDiggable(6, -1, 0), true, '湧き水直下は既存仕様どおり掘削可能');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

@@ -1925,9 +1925,22 @@
     return false;
   }
 
+  function isNatureSupportBlock(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    if (!inBounds(ix, iy + 1, iz)) return false;
+    if (grid[idxOf(ix, iy + 1, iz)] !== B.NATURE) return false;
+    const aboveObj = getNatureObjectAt(ix, iy + 1, iz);
+    if (!aboveObj) return false;
+    if (Math.round(Number(aboveObj.y) || 0) !== iy + 1) return false;
+    if (aboveObj.typeId === 'floating_rock') return false;
+    if (getNatureAccessMode(aboveObj) === 'flight') return false;
+    return true;
+  }
+
   function isDiggable(x, y, z) {
     const id = get(x, y, z);
     if (id === B.AIR || id === B.BEDROCK || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE || id === B.STRUCTURE) return false;
+    if (isNatureSupportBlock(x, y, z)) return false;
     return true;
   }
 
@@ -2573,17 +2586,51 @@
     VW.items = [];
   }
 
+  const OPAQUE_TERRAIN_LUT = (() => {
+    const lut = new Uint8Array(256);
+    for (let id = 1; id < 256; id++) {
+      if (id !== B.BUILDING && id !== B.SPRING && id !== B.SIGN && id !== B.CHEST && id !== B.NATURE && id !== B.STRUCTURE) {
+        lut[id] = 1;
+      }
+    }
+    return lut;
+  })();
+
   function forEachExposedVoxel(cb) {
-    for (let x = CONST.MIN_X; x <= CONST.MAX_X; x++) {
-      const wx = voxelToWorldX(x);
-      for (let y = CONST.MIN_Y; y <= CONST.MAX_Y; y++) {
-        const wy = y * CONST.SUB_SIZE + 0.10;
-        for (let z = CONST.MIN_Z; z <= CONST.MAX_Z; z++) {
-          const id = grid[idxOf(x, y, z)];
-          if (id === B.AIR || id === B.BUILDING || id === B.SPRING || id === B.SIGN || id === B.CHEST || id === B.NATURE || id === B.STRUCTURE) continue;
-          const forceGreenBottom = (y === -2);
-          if (!forceGreenBottom && !isExposed(x, y, z)) continue;
-          cb(x, y, z, id, wx, wy, voxelToWorldZ(z));
+    const minX = CONST.MIN_X, minY = CONST.MIN_Y, minZ = CONST.MIN_Z;
+    const sizeX = CONST.SIZE_X, sizeY = CONST.SIZE_Y, sizeZ = CONST.SIZE_Z;
+    const maxXi = sizeX - 1, maxYi = sizeY - 1, maxZi = sizeZ - 1;
+    const strideY = sizeZ;
+    const strideX = sizeY * sizeZ;
+    const subSize = CONST.SUB_SIZE;
+    const lut = OPAQUE_TERRAIN_LUT;
+    const g = grid;
+
+    for (let xi = 0; xi < sizeX; xi++) {
+      const x = minX + xi;
+      const wx = (x - 2) * subSize;
+      const xBase = xi * strideX;
+      const xAtEdge = (xi === 0 || xi === maxXi);
+
+      for (let yi = 0; yi < sizeY; yi++) {
+        const y = minY + yi;
+        const wy = y * subSize + 0.10;
+        const xyBase = xBase + yi * strideY;
+        const forceRow = (y === -2) || xAtEdge || (yi === 0 || yi === maxYi);
+
+        for (let zi = 0; zi < sizeZ; zi++) {
+          const idx = xyBase + zi;
+          const id = g[idx];
+          if (!lut[id]) continue;
+          if (!forceRow && zi !== 0 && zi !== maxZi) {
+            if (lut[g[idx + strideX]] && lut[g[idx - strideX]]
+              && lut[g[idx + strideY]] && lut[g[idx - strideY]]
+              && lut[g[idx + 1]] && lut[g[idx - 1]]) {
+              continue;
+            }
+          }
+          const z = minZ + zi;
+          cb(x, y, z, id, wx, wy, (z - 2) * subSize);
         }
       }
     }
@@ -2932,6 +2979,7 @@
   VW.getBuildingNameAt = getBuildingNameAt;
   VW.isSpringOverlap = isSpringOverlap;
   VW.isWaterProtected = isWaterProtected;
+  VW.isNatureSupportBlock = isNatureSupportBlock;
   VW.isDiggable = isDiggable;
   VW.isExposed = isExposed;
   VW.isDigExposed = isDigExposed;
