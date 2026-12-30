@@ -4201,6 +4201,228 @@ test('Tier 5 接続・GPS取得済み・低精度状態での ai_input.js ネタ
 });
 
 // ----------------------------------------------------------------------------
+// [23] Step 11-1: 共通エンティティ土台・双方向衝突・ターン/日跨ぎ同期・セーブ/巻き戻し
+// ----------------------------------------------------------------------------
+console.log('\n[23] Step 11-1: 共通エンティティ土台・双方向衝突・ターン同期・セーブ/巻き戻し');
+
+test('VW.entities 共通契約サニタイズ・MAX_ACTIVE_ENTITIES=4上限・E1〜E4一意性・検索API動作', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  VW.resetToDefault();
+
+  assert.equal(VW.CONST.MAX_ACTIVE_ENTITIES, 4, '上限は4体');
+  assert.equal(VW.getEntities().length, 0, 'Step 11-1 は自動スポーン0体');
+
+  // 不正値サニタイズとコード重複回避（意図的に同じ E1 を指定しても E2 へ振り分けられる）
+  const e1 = VW.addEntity({
+    id: 'ent_a', code: 'E1', kind: 'test_resident', faction: 'friendly',
+    name: 'たびの住人', x: 0, y: 0, z: 0, hp: 99, maxHp: 3, affinity: 99, state: 'invalid_state'
+  });
+  assert.ok(e1);
+  assert.equal(e1.code, 'E1');
+  assert.equal(e1.hp, 3, 'hp は maxHp 以内にクランプ');
+  assert.equal(e1.affinity, 5, 'affinity は -5..5 にクランプ');
+  assert.equal(e1.state, 'idle', '不正 state は idle フォールバック');
+  assert.equal(VW.isSolid(0, 0, 0), false, '地形 grid を一切書き換えない');
+
+  const e2 = VW.addEntity({
+    id: 'ent_b', code: 'E1', kind: 'test_critter', faction: 'bad_faction',
+    name: 'しまリス', x: 1, y: 0, z: 0
+  });
+  assert.ok(e2);
+  assert.equal(e2.code, 'E2', '重複コード E1 は空きコード E2 へ自動補正');
+  assert.equal(e2.faction, 'neutral', '不正 faction は neutral フォールバック');
+
+  // 同一座標への重複追加は拒否
+  assert.equal(VW.addEntity({ id: 'ent_dup', x: 0, y: 0, z: 0 }), null, '同一座標への重複配置は拒否');
+
+  const e3 = VW.addEntity({ id: 'ent_c', code: 'E3', name: 'うみどり', x: -1, y: 0, z: 0 });
+  const e4 = VW.addEntity({ id: 'ent_d', code: 'E4', name: 'かげの生き物', faction: 'hostile', x: 0, y: 0, z: 1 });
+  assert.ok(e3 && e4);
+  assert.equal(VW.getEntities().length, 4);
+
+  // 5体目は上限4体により拒否
+  assert.equal(VW.addEntity({ id: 'ent_5', name: '超過キャラ', x: 0, y: 0, z: -1 }), null, '5体目は上限で拒否');
+  const codes = new Set(VW.getEntities().map(e => e.code));
+  assert.equal(codes.size, 4, 'E1〜E4 の一意性を保証');
+
+  // getEntityAt / findAdjacentEntities8 / findEntityByTarget
+  assert.equal(VW.getEntityAt(1, 0, 0).id, 'ent_b');
+  assert.equal(VW.getEntityAt(1, 0, 0, 'ent_b'), null, 'ignoreId で自身を除外できる');
+  const adj = VW.findAdjacentEntities8(0, 0, 0);
+  assert.equal(adj.length, 3, '(0,0,0) の周囲8マスに3体が検出される');
+  assert.equal(VW.findEntityByTarget('[E2]しまリス').id, 'ent_b');
+  assert.equal(VW.findEntityByTarget('E4').id, 'ent_d');
+  assert.equal(VW.findEntityByTarget('たびの住人').id, 'ent_a');
+
+  // updateEntity / removeEntity / clearEntities
+  const moved = VW.updateEntity('ent_a', { x: 0, y: 0, z: -1, state: 'wander' });
+  assert.ok(moved && moved.z === -1 && moved.state === 'wander');
+  assert.equal(VW.removeEntity('E2').id, 'ent_b');
+  assert.equal(VW.getEntities().length, 3);
+  assert.equal(VW.clearEntities(), 3);
+  assert.equal(VW.getEntities().length, 0);
+});
+
+await asyncTest('exportState/importState 永続化・旧セーブ欠損/破損の [] 安全復元・resetGameDirectly 初期化・タイムマシン巻き戻し一致', async () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  VW.resetToDefault();
+  ctx.AICommCore.clearTimeMachine();
+
+  VW.addEntity({ id: 'ent_save_1', code: 'E1', kind: 'resident_test', faction: 'friendly', name: 'たびの住人', x: -2, y: 0, z: -2, affinity: 2, discovered: true });
+  const exported = VW.exportState();
+  assert.ok(Array.isArray(exported.entities) && exported.entities.length === 1);
+
+  // 1) セーブ＆ロード永続化
+  assert.equal(ctx.saveWorldState(), true);
+  VW.clearEntities();
+  assert.equal(VW.getEntities().length, 0);
+  ctx.loadLocalWorldState();
+  assert.equal(VW.getEntities().length, 1);
+  assert.equal(VW.getEntities()[0].id, 'ent_save_1');
+  assert.equal(VW.getEntities()[0].affinity, 2);
+
+  // 2) 旧セーブ（entities 欠損・非配列・破損要素）での安全復元
+  const legacyExport = Object.assign({}, exported);
+  delete legacyExport.entities;
+  VW.importState(legacyExport);
+  assert.equal(VW.getEntities().length, 0, '旧セーブ（entities欠損）は [] へ安全復元');
+
+  const brokenExport = Object.assign({}, exported, { entities: 'corrupted_value' });
+  VW.importState(brokenExport);
+  assert.equal(VW.getEntities().length, 0, 'entities が非配列でも [] へ安全復元');
+
+  // 3) タイムマシン巻き戻し一致（1ターン進行でエンティティ移動 → rewindOneTurn で元座標へ完全復元）
+  VW.resetToDefault();
+  ctx.AICommCore.clearTimeMachine();
+  VW.addEntity({ id: 'ent_tm', code: 'E1', name: 'たびの住人', x: -2, y: 0, z: -2, cooldown: 2 });
+  const turnRes = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { recordTimeMachine: true });
+  assert.equal(turnRes.ok, true);
+  assert.equal(VW.getEntities()[0].cooldown, 1, '1ターン進行で cooldown が1減る');
+  const rew = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rew && rew.ok), true);
+  assert.equal(VW.getEntities().length, 1);
+  assert.equal(VW.getEntities()[0].x, -2);
+  assert.equal(VW.getEntities()[0].z, -2);
+  assert.equal(VW.getEntities()[0].cooldown, 2, 'タイムマシン巻き戻しで座標と cooldown が完全復元');
+
+  // 4) resetGameDirectly({ skipReload: true }) で空配列初期化
+  ctx.resetGameDirectly({ skipReload: true });
+  assert.equal(VW.getEntities().length, 0, 'resetGameDirectly({ skipReload: true }) で entities が初期化される');
+});
+
+test('双方向衝突ガード（主人公の進入＆着地ブロック・斜め脇通過許可・canEntityOccupyCell の全障害物ブロック）', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+
+  // 主人公を (2, 0, 2) に配置し、正面(北: z-1) の (2, 0, 1) にエンティティを配置
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  lex.ROBOT.rotY = Math.PI; // 北向き（前 = z-1）
+  AE.state.inWater = false;
+  VW.addEntity({ id: 'ent_block', code: 'E1', name: 'たびの住人', x: 2, y: 0, z: 1 });
+
+  // 主人公が他キャラのいる正面マスへ進めないこと
+  const blockedMove = AE.executeAction({ action: 'move', dir: '前', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(blockedMove.ok, false, '他キャラがいるマスへの進入はブロックされる');
+  assert.equal(lex.ROBOT.pos.x, 2);
+  assert.equal(lex.ROBOT.pos.z, 2);
+
+  // 案A：他キャラの脇を斜め移動（右前 = x+1, z-1 = (3, 0, 1)）は通過許可
+  const diagMove = AE.executeAction({ action: 'move', dir: '右前', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(diagMove.ok, true, '斜め脇通過（案A）は許可される');
+  assert.equal(lex.ROBOT.pos.x, 3);
+  assert.equal(lex.ROBOT.pos.z, 1);
+
+  // 他キャラ側 canEntityOccupyCell の全障害物ブロック確認
+  assert.equal(AE.canEntityOccupyCell(3, 0, 1), false, '主人公現在座標はブロック');
+  assert.equal(AE.canEntityOccupyCell(2, 0, 1), false, '他の他キャラ座標はブロック');
+  assert.equal(AE.canEntityOccupyCell(2, 0, 1, 'ent_block'), true, '自身除外なら空き地扱い');
+  assert.equal(AE.canEntityOccupyCell(6, 0, 0), false, '自然の湧き水はブロック');
+  assert.equal(AE.canEntityOccupyCell(5, 0, 4), false, '自然物（りんごの木）はブロック');
+  assert.equal(AE.canEntityOccupyCell(-15, -2, -15), false, '海はブロック');
+  assert.equal(AE.canEntityOccupyCell(0, 3, 0), false, '空中（足元なし）はブロック');
+
+  VW.addStructure({ id: 'st_occ', code: 'S1', name: 'かこい', type: 'shelter', structureType: 'shelter', buildState: 'built', x: 0, y: 0, z: 0 });
+  assert.equal(AE.canEntityOccupyCell(0, 0, 0), false, '建築物マスはブロック');
+  assert.equal(AE.canEntityOccupyCell(0, 1, 0), false, '登れない建築物の上もブロック');
+  assert.equal(AE.canEntityOccupyCell(-2, 0, -2), true, '平地の空きマスは通行可能');
+});
+
+await asyncTest('ターン同期整合（通常1T・人間操作1T・睡眠スキップ1Tで1回ずつ発火・0T回復は非発火・日跨ぎ同日冪等）', async () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+
+  // cooldown=10 のエンティティを置いて、1ターンごとに1回だけ減ることを全経路で確認
+  VW.addEntity({ id: 'ent_sync', code: 'E1', name: 'しまリス', x: -3, y: 0, z: -3, cooldown: 10 });
+
+  // 1) 通常1ターン（共通入口）
+  const r1 = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'manual' });
+  assert.equal(r1.ok, true);
+  assert.equal(VW.getEntities()[0].cooldown, 9, '通常1ターンで stepEntitiesTurn が1回発火');
+
+  // 2) 人間操作1ターン
+  ctx.setControlMode('human', { skipInterrupt: true });
+  const r2 = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'human' });
+  assert.equal(r2.ok, true);
+  assert.equal(VW.getEntities()[0].cooldown, 8, '人間操作1ターンで stepEntitiesTurn が1回発火');
+
+  // 3) 0ターン回復（リンゴを食べる）では発火しない
+  AE.addBagItem('apple', 1);
+  lex.life.hunger = 60;
+  const rZero = await ctx.AICommCore.executeTurnDecision({ action: 'eat', dir: 'なし', n: 1, target: 'リンゴ' }, { source: 'human' });
+  assert.equal(rZero.ok, true);
+  assert.equal(rZero.actionRes.isZeroTurnRecovery, true);
+  assert.equal(VW.getEntities()[0].cooldown, 8, '0ターン回復では stepEntitiesTurn は発火しない');
+
+  // 4) 睡眠開始（1T）＋睡眠スキップ（1T）で各1回発火
+  const rSleepStart = await ctx.AICommCore.executeTurnDecision({ action: 'sleep', dir: 'なし', n: 5, target: 'なし' }, { source: 'human' });
+  assert.equal(rSleepStart.ok, true);
+  assert.equal(VW.getEntities()[0].cooldown, 7, '睡眠開始ターンで1回発火');
+  assert.ok(AE.state.sleepTurnsLeft > 0);
+  const rSleepAuto = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'human' });
+  assert.equal(rSleepAuto.ok, true);
+  assert.equal(VW.getEntities()[0].cooldown, 6, '睡眠スキップ1ターンで1回発火');
+
+  // 5) 日跨ぎ syncEntitiesOnNewDay の同日冪等性（自動スポーン0体）
+  const d1 = AE.runDailyWorldUpdate({ day: 2, prevDay: 1, deltaDays: 1, source: 'turn' });
+  assert.equal(d1.entitiesSynced, true, '2日目初回は同期実行');
+  assert.equal(d1.entitySyncRes.spawnedCount, 0, 'Step 11-1 は自動スポーン0体');
+  const d2 = AE.runDailyWorldUpdate({ day: 2, prevDay: 1, deltaDays: 1, source: 'turn' });
+  assert.equal(d2.entitiesSynced, false, '同日2回目は冪等スキップ');
+  assert.equal(d2.entitySyncRes.skippedIdempotent, true);
+
+  ctx.setControlMode('ai', { skipInterrupt: true });
+});
+
+test('Step 11-1 エンティティ配置時の VISION_RANGE(entity)・ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  VW.resetToDefault();
+
+  assert.equal(AE.getEffectiveVisionRange('entity', 2), 18, '朝昼夕の entity 視界は18');
+  assert.equal(AE.getEffectiveVisionRange('entity', 15), 10, '夜の entity 視界は10');
+  assert.equal(AE.getEffectiveVisionRange('entity', 20), 6, '深夜の entity 視界は6');
+
+  VW.addEntity({ id: 'ent_sec', code: 'E1', kind: 'hostile_shadow', faction: 'hostile', name: 'かげの生き物', x: 0, y: 0, z: 0, hp: 3, affinity: -2, cooldown: 1 });
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = ['hostile', 'friendly', 'neutral', 'affinity', 'maxHp', 'cooldown', 'ENTITY_CATALOG', 'hostile_shadow'];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" を露出しないこと`);
+  }
+  const audit = AE.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'Step 11-1 後の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, 'Step 11-1 後の 🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

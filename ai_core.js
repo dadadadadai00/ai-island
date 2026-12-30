@@ -661,7 +661,9 @@
     };
   }
 
-  function advanceTurnClock() {
+  function advanceTurnClock(opts = null) {
+    const clockOpts = (opts && typeof opts === 'object') ? opts : {};
+    const isSleeping = Boolean(clockOpts.isSleeping);
     ST.turnSequenceNo++;
     const maxTurns = (typeof TURNS_PER_DAY !== 'undefined') ? TURNS_PER_DAY : 24;
     if (++TIME_STEP >= maxTurns) {
@@ -740,6 +742,14 @@
       if (hazardMutatedWorld && typeof rebuildTerrainAndItems === 'function') {
         rebuildTerrainAndItems();
       }
+    }
+    if (window.ActionEngine && typeof window.ActionEngine.stepEntitiesTurn === 'function') {
+      window.ActionEngine.stepEntitiesTurn({
+        day: (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1,
+        timeStep: (typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? TIME_STEP : 0,
+        isSleeping,
+        isZeroTurn: false
+      });
     }
   }
 
@@ -994,7 +1004,7 @@
     actionRes.turnWeathering = turnWeathering;
 
     const dayBeforeSleepStep = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) ? GAME_DAY : 1;
-    advanceTurnClock();
+    advanceTurnClock({ isSleeping: true });
     const dayChangedDuringSleep = (typeof GAME_DAY !== 'undefined' && Number.isFinite(GAME_DAY)) && (GAME_DAY !== dayBeforeSleepStep);
     if (AE) AE.updateSixGaugesAndExp(life, actionRes);
     const afterGauges = snapshotLifeGauges();
@@ -1034,6 +1044,8 @@
 
     if (dayChangedDuringSleep && typeof rebuildTerrainAndItems === 'function') {
       rebuildTerrainAndItems();
+    } else if (typeof window.syncEntitiesVisual === 'function') {
+      window.syncEntitiesVisual();
     }
     if (typeof window.playRobotTurnMotion === 'function') {
       window.playRobotTurnMotion({ stepPath: [], finalEmotion: finalEmo, holdMs: 5000, keepEmotion });

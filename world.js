@@ -495,6 +495,7 @@ function isFlatCurveCellSafe(gx, gy, gz) {
       }
     }
   }
+  if (typeof VW.getEntityAt === 'function' && (VW.getEntityAt(ix, iy, iz) || VW.getEntityAt(ix, iy - 1, iz))) return false;
   return true;
 }
 
@@ -2141,6 +2142,121 @@ function clearGroupWithDispose(group) {
     try { mat.dispose(); } catch (e) {}
   });
 }
+
+// Step 11-1：動く住人・生き物・敵対キャラ用の軽量3Dエンティティ枠（出現時1回生成・移動時は位置/向きのみ更新・新規ライトなし）
+const entitiesGroup = new THREE.Group();
+scene.add(entitiesGroup);
+const entityMeshMap = new Map();
+
+function parseEntityVisualHex(rawColor, fallbackHex) {
+  const s = String(rawColor || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return parseInt(s.slice(1), 16);
+  return fallbackHex;
+}
+
+function getEntityDesignKey(ent) {
+  const d = (ent && ent.design && typeof ent.design === 'object') ? ent.design : {};
+  return `${String(d.style || ent.faction || 'critter')}|${String(d.color || '')}|${String(d.accentColor || '')}|${Number(d.scale || 1).toFixed(2)}`;
+}
+
+function createEntityVisualMesh(ent) {
+  const grp = new THREE.Group();
+  const d = (ent && ent.design && typeof ent.design === 'object') ? ent.design : {};
+  const style = String(d.style || (ent && ent.faction === 'friendly' ? 'resident' : (ent && ent.faction === 'hostile' ? 'hostile' : 'critter'))).toLowerCase();
+  const mainHex = parseEntityVisualHex(d.color, style === 'resident' ? 0x38bdf8 : (style === 'hostile' ? 0x7c3aed : 0xf59e0b));
+  const accentHex = parseEntityVisualHex(d.accentColor, style === 'resident' ? 0xfef08a : (style === 'hostile' ? 0xef4444 : 0xfde68a));
+  const scale = Number.isFinite(Number(d.scale)) ? Math.max(0.55, Math.min(1.25, Number(d.scale))) : 0.9;
+
+  const mainMat = new THREE.MeshLambertMaterial({ color: mainHex });
+  const accentMat = new THREE.MeshLambertMaterial({ color: accentHex });
+  const eyeMat = new THREE.MeshLambertMaterial({ color: style === 'hostile' ? 0xfef08a : 0x1e293b });
+
+  if (style === 'resident') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.08), mainMat);
+    body.position.y = 0.055;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.09, 0.095), accentMat);
+    head.position.y = 0.15;
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.016, 0.01), eyeMat);
+    eyeL.position.set(-0.022, 0.155, 0.048);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.016, 0.01), eyeMat);
+    eyeR.position.set(0.022, 0.155, 0.048);
+    grp.add(body, head, eyeL, eyeR);
+  } else if (style === 'hostile') {
+    const cloak = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.15, 6), mainMat);
+    cloak.position.y = 0.08;
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), accentMat);
+    core.position.y = 0.155;
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.01), eyeMat);
+    eyeL.position.set(-0.02, 0.158, 0.044);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.01), eyeMat);
+    eyeR.position.set(0.02, 0.158, 0.044);
+    grp.add(cloak, core, eyeL, eyeR);
+  } else {
+    // critter / box 共通軽量プリミティブ
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.075, 0.115), mainMat);
+    torso.position.y = 0.042;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.07, 0.075), accentMat);
+    head.position.set(0, 0.09, 0.04);
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.01), eyeMat);
+    eyeL.position.set(-0.018, 0.095, 0.078);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.01), eyeMat);
+    eyeR.position.set(0.018, 0.095, 0.078);
+    grp.add(torso, head, eyeL, eyeR);
+  }
+
+  grp.scale.set(scale, scale, scale);
+  grp.userData = { entityId: ent.id, entityCode: ent.code || '' };
+  return grp;
+}
+
+function syncEntitiesVisual() {
+  const VW = window.VoxelWorld;
+  const list = (VW && typeof VW.getEntities === 'function') ? VW.getEntities() : [];
+  const activeIds = new Set();
+
+  for (let i = 0; i < list.length; i++) {
+    const ent = list[i];
+    if (!ent || !ent.id) continue;
+    activeIds.add(ent.id);
+    const designKey = getEntityDesignKey(ent);
+    let entry = entityMeshMap.get(ent.id);
+    if (entry && entry.designKey !== designKey) {
+      clearGroupWithDispose(entry.group);
+      entitiesGroup.remove(entry.group);
+      entityMeshMap.delete(ent.id);
+      entry = null;
+    }
+    if (!entry) {
+      const grp = createEntityVisualMesh(ent);
+      entitiesGroup.add(grp);
+      entry = { group: grp, designKey };
+      entityMeshMap.set(ent.id, entry);
+    }
+    const wx = (typeof VW.voxelToWorldX === 'function') ? VW.voxelToWorldX(ent.x) : 0;
+    const wy = (typeof VW.voxelToWorldY === 'function') ? VW.voxelToWorldY(ent.y) : 0;
+    const wz = (typeof VW.voxelToWorldZ === 'function') ? VW.voxelToWorldZ(ent.z) : 0;
+    entry.group.position.set(wx, wy, wz);
+    entry.group.rotation.y = Number.isFinite(Number(ent.rotY)) ? Number(ent.rotY) : 0;
+    entry.group.userData.entityCode = ent.code || '';
+  }
+
+  // 退去・島初期化・タイムマシン復元で消えたエンティティのジオメトリ／マテリアルを確実に破棄
+  const staleIds = [];
+  entityMeshMap.forEach((entry, id) => {
+    if (!activeIds.has(id)) staleIds.push(id);
+  });
+  for (let i = 0; i < staleIds.length; i++) {
+    const id = staleIds[i];
+    const entry = entityMeshMap.get(id);
+    if (entry && entry.group) {
+      clearGroupWithDispose(entry.group);
+      entitiesGroup.remove(entry.group);
+    }
+    entityMeshMap.delete(id);
+  }
+  return entityMeshMap.size;
+}
+window.syncEntitiesVisual = syncEntitiesVisual;
 
 function tagFacilityClickable(rootObj, facilityType, extraData = null) {
   rootObj.traverse(obj => {
@@ -4571,6 +4687,7 @@ function rebuildTerrainAndItems() {
   buildBalloonSpot();
   buildChests();
   buildSignBoard();
+  syncEntitiesVisual();
   lastRangeOverlayKey = '';
   updateReachableRangeVisual(true);
   updateDebugManualPadStatus();
