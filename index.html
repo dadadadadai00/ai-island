@@ -245,18 +245,18 @@
     .eff-val-box { width: 88px; text-align: right; font-size: 9.5px; font-weight: 900; white-space: nowrap; }
     .diary-log-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 9px; padding: 7px 9px; font-size: 10.5px; color: #334155; line-height: 1.48; max-height: 140px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; flex-shrink: 0; }
 
-    /* 📘 Step C-2：AI図面・発明図鑑モーダル */
-    #modal-dex .modal-content { overflow: hidden; padding: 12px 14px; gap: 0; }
-    #dex-fixed-header { flex-shrink: 0; display: flex; flex-direction: column; gap: 7px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
-    .dex-header-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .dex-tab-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; background: #f1f5f9; padding: 4px; border-radius: 11px; }
-    .dex-tab-btn { border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 8px; padding: 6px 2px; font-size: 10px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
+    /* 📘 Step 10-C1：日記帳統合・図鑑ページ（自然物10種＋AI図面・発明図鑑） */
+    .dex-header-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .dex-header-title { font-size: 12px; font-weight: 900; color: #0f172a; }
+    .dex-header-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .dex-tab-bar { display: flex; flex-wrap: wrap; gap: 4px; background: #f1f5f9; padding: 4px; border-radius: 11px; }
+    .dex-tab-btn { flex: 1 1 auto; min-width: 58px; border: 1.5px solid transparent; background: transparent; color: #64748b; border-radius: 8px; padding: 6px 4px; font-size: 10px; font-weight: 900; cursor: pointer; text-align: center; transition: all 0.15s; white-space: nowrap; }
     .dex-tab-btn.active { background: #ffffff; color: #1d4ed8; border-color: #3b82f6; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
-    #dex-scroll-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; padding: 10px 2px 12px; }
     #dex-card-list { display: flex; flex-direction: column; gap: 8px; }
     .dex-empty-box { background: #f8fafc; border: 1.5px dashed #cbd5e1; border-radius: 12px; padding: 16px 12px; text-align: center; font-size: 11px; font-weight: 700; color: #64748b; line-height: 1.55; }
     .dex-card { display: flex; align-items: flex-start; gap: 10px; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 9px 10px; }
-    .dex-thumb { position: relative; width: 54px; height: 54px; flex-shrink: 0; background: #ffffff; border: 2px solid #94a3b8; border-radius: 11px; display: flex; justify-content: center; align-items: center; }
+    .dex-card.masked { background: #f1f5f9; border-style: dashed; border-color: #cbd5e1; opacity: 0.88; }
+    .dex-thumb { position: relative; width: 54px; height: 54px; flex-shrink: 0; background: #ffffff; border: 2px solid #94a3b8; border-radius: 11px; display: flex; justify-content: center; align-items: center; font-size: 24px; }
     .dex-color-dot { position: absolute; right: 3px; bottom: 3px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
     .dex-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
     .dex-card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
@@ -269,15 +269,15 @@
     .dex-badge.type { background: #e0f2fe; border-color: #7dd3fc; color: #0369a1; }
     .dex-badge.tool { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
     .dex-badge.food { background: #ffedd5; border-color: #fdba74; color: #9a3412; }
+    .dex-badge.nature { background: #ecfdf5; border-color: #6ee7b7; color: #047857; }
     .dex-badge.accent { background: #f3e8ff; border-color: #d8b4fe; color: #6b21a8; }
     .dex-badge.neutral { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
     .dex-card-intent { font-size: 10.5px; font-weight: 700; color: #475569; line-height: 1.4; word-break: break-word; }
     .dex-mat-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 1px; }
     .dex-mat-chip { font-size: 9.5px; font-weight: 800; color: #334155; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 1.5px 5px; white-space: nowrap; }
     .dex-card-meta { font-size: 9.5px; font-weight: 700; color: #64748b; }
-    #dex-fixed-footer { flex-shrink: 0; padding-top: 8px; border-top: 1px solid #e2e8f0; background: #ffffff; display: flex; flex-direction: column; gap: 6px; }
-    .dex-footer-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
-    .btn-dex-clear { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; padding: 9px 10px; border-radius: 10px; font-size: 11px; font-weight: 900; cursor: pointer; white-space: nowrap; }
+    .dex-panel-actions { display: flex; justify-content: flex-end; padding-top: 4px; }
+    .btn-dex-clear { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; padding: 8px 10px; border-radius: 10px; font-size: 11px; font-weight: 900; cursor: pointer; white-space: nowrap; }
     .btn-dex-clear:disabled { opacity: 0.45; cursor: not-allowed; }
 
     /* 🌟 表ゲージ（願い枠）モーダル */
@@ -654,7 +654,7 @@
   </div>
 </div>
 
-<!-- 📖 日記帳モーダル（2タブ：レポート / 今の状態） -->
+<!-- 📖 日記帳モーダル（3タブ：レポート / 今の状態 / 図鑑） -->
 <div class="modal-overlay" id="modal-diary" style="display:none;">
   <div class="modal-content">
     <div id="diary-fixed-header">
@@ -662,6 +662,7 @@
       <div class="diary-tab-bar">
         <button type="button" class="diary-tab-btn active" id="tab-diary-report" onclick="switchDiaryMainTab('report')">📝 レポート</button>
         <button type="button" class="diary-tab-btn" id="tab-diary-status" onclick="switchDiaryMainTab('status')">❤️ 今の状態</button>
+        <button type="button" class="diary-tab-btn" id="tab-diary-dex" onclick="switchDiaryMainTab('dex')">📘 図鑑</button>
       </div>
     </div>
 
@@ -730,39 +731,32 @@
           </ul>
         </div>
       </div>
+
+      <!-- タブ3：図鑑（自然物10種＋AI図面・発明図鑑／独立保存・他セーブ持ち越し） -->
+      <div id="diary-tab-panel-dex" class="diary-tab-panel" style="display:none;">
+        <div class="dex-header-top">
+          <div class="dex-header-title">📘 島の自然・AI発明図鑑</div>
+          <div class="dex-header-badges">
+            <span class="mini-modal-badge" id="dex-nature-badge">自然 0 / 10</span>
+            <span class="mini-modal-badge" id="dex-total-badge">発明 0 / 100件</span>
+          </div>
+        </div>
+        <div class="dex-tab-bar">
+          <button type="button" class="dex-tab-btn active" id="tab-dex-all" onclick="switchInventionDexTab('all')">すべて(0)</button>
+          <button type="button" class="dex-tab-btn" id="tab-dex-nature" onclick="switchInventionDexTab('nature')">自然(0)</button>
+          <button type="button" class="dex-tab-btn" id="tab-dex-build" onclick="switchInventionDexTab('build')">建築(0)</button>
+          <button type="button" class="dex-tab-btn" id="tab-dex-tool" onclick="switchInventionDexTab('tool')">道具・装備(0)</button>
+          <button type="button" class="dex-tab-btn" id="tab-dex-food" onclick="switchInventionDexTab('food')">回復(0)</button>
+        </div>
+        <div id="dex-card-list"></div>
+        <div class="dex-panel-actions">
+          <button type="button" class="btn-dex-clear" id="dex-clear-btn" onclick="clearInventionDex()" disabled>🗑️ 発明図鑑を空にする</button>
+        </div>
+      </div>
     </div>
 
     <div id="diary-fixed-footer">
       <button type="button" class="btn-sub" onclick="closeModal('modal-diary')">日記帳を閉じる</button>
-    </div>
-  </div>
-</div>
-
-<!-- 📘 AI図面・発明図鑑モーダル（独立保存・他セーブ持ち越し） -->
-<div class="modal-overlay" id="modal-dex" style="display:none;">
-  <div class="modal-content">
-    <div id="dex-fixed-header">
-      <div class="dex-header-top">
-        <div class="modal-title">📘 AI図面・発明図鑑</div>
-        <span class="mini-modal-badge" id="dex-total-badge">0 / 100件</span>
-      </div>
-      <div class="dex-tab-bar">
-        <button type="button" class="dex-tab-btn active" id="tab-dex-all" onclick="switchInventionDexTab('all')">すべて(0)</button>
-        <button type="button" class="dex-tab-btn" id="tab-dex-build" onclick="switchInventionDexTab('build')">建築図面(0)</button>
-        <button type="button" class="dex-tab-btn" id="tab-dex-tool" onclick="switchInventionDexTab('tool')">道具(0)</button>
-        <button type="button" class="dex-tab-btn" id="tab-dex-food" onclick="switchInventionDexTab('food')">回復(0)</button>
-      </div>
-    </div>
-
-    <div id="dex-scroll-body" data-allow-inner-scroll="1">
-      <div id="dex-card-list"></div>
-    </div>
-
-    <div id="dex-fixed-footer">
-      <div class="dex-footer-row">
-        <button type="button" class="btn-sub" onclick="closeModal('modal-dex')">閉じる</button>
-        <button type="button" class="btn-dex-clear" id="dex-clear-btn" onclick="clearInventionDex()" disabled>🗑️ 図鑑を空にする</button>
-      </div>
     </div>
   </div>
 </div>
