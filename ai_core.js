@@ -462,6 +462,7 @@
     if (typeof window.hideRobotSpeechBubble === 'function') window.hideRobotSpeechBubble();
     if (typeof window.closeChestModal === 'function') window.closeChestModal();
     if (typeof window.cancelBagAcquireModalAnimation === 'function') window.cancelBagAcquireModalAnimation(true);
+    if (typeof window.closeDetailModal === 'function') window.closeDetailModal();
 
     if (typeof GAME_DAY !== 'undefined' && Number.isFinite(snap.gameDay)) GAME_DAY = snap.gameDay;
     if (typeof TIME_STEP !== 'undefined' && Number.isFinite(snap.timeStep)) TIME_STEP = snap.timeStep;

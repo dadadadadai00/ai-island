@@ -3792,6 +3792,202 @@ test('日記帳図鑑タブ・ViewModel利用後の ai_input.js ネタバレゼ�
   assert.equal(audit.counts.yellow, 0, 'Step 10-C1 後の 🟡0 維持');
 });
 
+// ============================================================================
+// [21] Step 10-C2: 🔍 虫めがね詳細ウィンドウ＆持ち物／図鑑連携
+// ============================================================================
+console.log('\n[21] Step 10-C2: 🔍 虫めがね詳細ウィンドウ＆持ち物／図鑑連携');
+
+test('openDetailModal/closeDetailModal の正常描画（item/structure/nature・未発見伏せ・不正引数耐性・z-index: 80）', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  // 1) index.html に #modal-detail と z-index: 80 が定義され、ID重複ゼロであること
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+  assert.equal(html.includes('id="modal-detail"'), true, '#modal-detail が存在する');
+  assert.equal(/#modal-detail\s*\{[^}]*z-index:\s*80\s*;/.test(html), true, '#modal-detail は z-index: 80');
+  const idMatches = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+  const dupIds = idMatches.filter((id, idx) => idMatches.indexOf(id) !== idx);
+  assert.deepEqual(dupIds, [], `index.html に重複IDがないこと (dups=${dupIds.join(',')})`);
+
+  // 2) 不正引数耐性
+  assert.equal(ctx.openDetailModal('unknown', 'apple'), null, '不正 kind は開かない');
+  assert.equal(ctx.openDetailModal('item', null), null, 'null payload は開かない');
+  assert.equal(ctx.isDetailModalOpen(), false, '不正呼び出し後は閉じたまま');
+
+  // 3) item（動的料理）
+  const vmItem = ctx.openDetailModal('item', {
+    id: 'craft_d1',
+    name: '特製リンゴ焼き',
+    isCrafted: true,
+    craftKind: 'food',
+    recoveryTier: 3,
+    materials: ['apple', 'coconut']
+  });
+  assert.equal(ctx.isDetailModalOpen(), true);
+  assert.equal(vmItem.recovery.amount, AE.RECOVERY_TIER_TABLE[3].amount);
+  assert.equal(ctx.document.getElementById('detail-modal-title').textContent, '特製リンゴ焼き');
+
+  // 4) structure（完成小屋）
+  const vmStruct = ctx.openDetailModal('structure', {
+    id: 's_d1',
+    code: 'S1',
+    name: '丸太小屋',
+    structureType: 'hut',
+    buildState: 'built',
+    durabilityTier: 4,
+    durability: 80,
+    sleepTier: 4
+  });
+  assert.equal(ctx.isDetailModalOpen(), true);
+  assert.equal(vmStruct.durability.max, AE.STRUCTURE_DURABILITY_TABLE[4].maxDurability);
+  assert.equal(ctx.document.getElementById('detail-modal-title').textContent, '[S1] 丸太小屋');
+
+  // 5) nature（未発見時は伏せ表示のみ・発見後は実名＆成長段階）
+  const appleObj = ctx.VoxelWorld.getNatureObjects().find(o => o && o.typeId === 'apple_tree');
+  const vmHidden = ctx.openDetailModal('nature', appleObj);
+  assert.equal(vmHidden.masked, true);
+  assert.equal(ctx.document.getElementById('detail-modal-title').textContent.includes('？？？'), true);
+  assert.equal(ctx.document.getElementById('detail-modal-sub').textContent, '未発見の自然物');
+
+  AE.state.recognizedTargets[`nature:${appleObj.id}`] = true;
+  const vmFound = ctx.openDetailModal('nature', appleObj);
+  assert.equal(vmFound.masked, false);
+  assert.equal(ctx.document.getElementById('detail-modal-title').textContent.includes('りんごの木'), true);
+
+  ctx.closeDetailModal();
+  assert.equal(ctx.isDetailModalOpen(), false);
+});
+
+test('親モーダル（#modal-bag / #modal-diary）を開いたまま #modal-detail を開閉しても親が閉じず復帰する', () => {
+  resetSandboxWorld(ctx);
+
+  // 1) #modal-bag 上で #modal-detail を開閉
+  ctx.openRobotBagModal();
+  assert.equal(ctx.isModalVisibleById('modal-bag'), true);
+  ctx.openDetailModal('item', 'apple');
+  assert.equal(ctx.isDetailModalOpen(), true);
+  assert.equal(ctx.isModalVisibleById('modal-bag'), true, '詳細表示中も親 #modal-bag は閉じない');
+  ctx.closeDetailModal();
+  assert.equal(ctx.isDetailModalOpen(), false);
+  assert.equal(ctx.isModalVisibleById('modal-bag'), true, '詳細を閉じても親 #modal-bag へそのまま復帰');
+  ctx.closeModal('modal-bag');
+
+  // 2) #modal-diary（図鑑タブ）上で #modal-detail を開閉
+  ctx.openInventionDexModal();
+  assert.equal(ctx.isModalVisibleById('modal-diary'), true);
+  assert.equal(ctx.getCurrentDiaryMainTab(), 'dex');
+  ctx.openDetailModal('nature', 'apple_tree');
+  assert.equal(ctx.isDetailModalOpen(), true);
+  assert.equal(ctx.isModalVisibleById('modal-diary'), true, '詳細表示中も親 #modal-diary は閉じない');
+  ctx.closeDetailModal();
+  assert.equal(ctx.isDetailModalOpen(), false);
+  assert.equal(ctx.isModalVisibleById('modal-diary'), true, '詳細を閉じても親 #modal-diary へそのまま復帰');
+  assert.equal(ctx.getCurrentDiaryMainTab(), 'dex', '図鑑タブ状態も維持される');
+  ctx.closeModal('modal-diary');
+});
+
+await asyncTest('openTitleScreen・resetGameDirectly・タイムマシン復元時に #modal-detail が確実に閉じる', async () => {
+  resetSandboxWorld(ctx);
+  ctx.AICommCore.setEnabled(false);
+  ctx.AICommCore.clearTimeMachine();
+  ctx.setControlMode('human');
+
+  // 1) openTitleScreen() で閉じる
+  ctx.openDetailModal('item', 'apple');
+  assert.equal(ctx.isDetailModalOpen(), true);
+  ctx.openTitleScreen({ reason: 'テスト' });
+  assert.equal(ctx.isDetailModalOpen(), false, 'openTitleScreen() で #modal-detail が閉じる');
+  ctx.closeTitleScreen();
+
+  // 2) resetGameDirectly({ skipReload: true }) で閉じる
+  ctx.openDetailModal('item', 'stone');
+  assert.equal(ctx.isDetailModalOpen(), true);
+  ctx.resetGameDirectly({ skipReload: true });
+  assert.equal(ctx.isDetailModalOpen(), false, 'resetGameDirectly() で #modal-detail が閉じる');
+
+  // 3) タイムマシン復元（rewindOneTurn -> restoreWorldSnapshot）で閉じる
+  const rAct = await ctx.AICommCore.executeTurnDecision({ action: 'posture', dir: 'なし', n: 1, target: '観察' }, { source: 'human' });
+  assert.equal(rAct.ok, true);
+  ctx.openDetailModal('item', 'branch');
+  assert.equal(ctx.isDetailModalOpen(), true);
+  const rew = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rew && rew.ok), true);
+  assert.equal(ctx.isDetailModalOpen(), false, 'タイムマシン復元時に #modal-detail が閉じる');
+
+  ctx.setControlMode('ai');
+});
+
+test('人間操作モード持ち物行動シート非破壊（🔍くわしく共存）＆ ai_input.js ネタバレゼロ・3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  // 持ち物にリンゴと移動装備を入れて、人間操作モードで持ち物モーダル描画
+  AE.addBagItem('apple', 1);
+  AE.state.bag.push({
+    id: 'craft_mob_test',
+    name: '草のわらじ',
+    count: 1,
+    isCrafted: true,
+    craftKind: 'tool',
+    equipSlot: 'mobility',
+    moveTier: 2,
+    durability: 5
+  });
+  ctx.setControlMode('human');
+  const grid = ctx.document.getElementById('bag-modal-grid');
+  const sheet = ctx.document.getElementById('bag-human-actions');
+  if (grid && Array.isArray(grid.children)) grid.children.length = 0;
+  if (sheet && Array.isArray(sheet.children)) sheet.children.length = 0;
+  ctx.openRobotBagModal();
+  assert.ok(grid && grid.children && grid.children.length >= 2);
+
+  // 1枠目（リンゴ）をタップ → 行動シートに「食べる」「置く」「投げる」「🔍 くわしく」が共存
+  if (sheet && Array.isArray(sheet.children)) sheet.children.length = 0;
+  grid.children[0].onclick();
+  const collectTexts = (node, acc = []) => {
+    if (!node) return acc;
+    if (node.textContent) acc.push(String(node.textContent));
+    if (Array.isArray(node.children)) node.children.forEach(c => collectTexts(c, acc));
+    return acc;
+  };
+  const texts = collectTexts(sheet).join(' | ');
+  assert.equal(texts.includes('食べる'), true, '人間モード行動シートに「食べる」が維持されている');
+  assert.equal(texts.includes('置く'), true, '人間モード行動シートに「置く」が維持されている');
+  assert.equal(texts.includes('投げる'), true, '人間モード行動シートに「投げる」が維持されている');
+  assert.equal(texts.includes('🔍 くわしく'), true, '人間モード行動シートに「🔍 くわしく」が追加されている');
+
+  // 「🔍 くわしく」ボタンをクリックすると親 #modal-bag を残したまま #modal-detail が開く
+  const findBtnByText = (node, label) => {
+    if (!node) return null;
+    if (String(node.textContent || '') === label && typeof node.onclick === 'function') return node;
+    if (Array.isArray(node.children)) {
+      for (const c of node.children) {
+        const hit = findBtnByText(c, label);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  const detailBtn = findBtnByText(sheet, '🔍 くわしく');
+  assert.ok(detailBtn, '「🔍 くわしく」ボタンが見つかる');
+  detailBtn.onclick({ stopPropagation() {} });
+  assert.equal(ctx.isDetailModalOpen(), true, '「🔍 くわしく」で詳細ウィンドウが開く');
+  assert.equal(ctx.isModalVisibleById('modal-bag'), true, '親 #modal-bag は開いたまま');
+  ctx.closeDetailModal();
+  ctx.closeModal('modal-bag');
+
+  // AI観察モードへ復帰してネタバレゼロ＆3色監査 🔴0・🟡0 を確認
+  ctx.setControlMode('ai');
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = ['openDetailModal', 'closeDetailModal', 'modal-detail', 'くわしく', 'まだ見つけていません', '5ゲージ各'];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" 非露出`);
+  }
+  const audit = ctx.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'Step 10-C2 後の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, 'Step 10-C2 後の 🟡0 維持');
+});
+
 // ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------

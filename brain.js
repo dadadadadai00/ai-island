@@ -2546,6 +2546,7 @@ function resetGameDirectly(opts = {}) {
     window.stopHumanAutoSleep('初期化リセット');
   }
   if (typeof cancelBagAcquireModalAnimation === 'function') cancelBagAcquireModalAnimation(true);
+  if (typeof closeDetailModal === 'function') closeDetailModal();
   const keysToRemove = new Set([
     WORLD_SAVE_KEY,
     'ais_island_voxel_save_v3',
@@ -3283,7 +3284,7 @@ function renderHumanBagActionSheet(slots, animActive) {
   const box = (typeof document !== 'undefined' && document) ? document.getElementById('bag-human-actions') : null;
   if (!box) return;
   const humanOn = (typeof isHumanControlMode === 'function') ? isHumanControlMode() : false;
-  if (!humanOn || animActive) {
+  if (animActive) {
     selectedHumanBagSlotIdx = -1;
     box.style.display = 'none';
     box.innerHTML = '';
@@ -3303,6 +3304,41 @@ function renderHumanBagActionSheet(slots, animActive) {
     });
   }
 
+  // AI観察モード時：装着中装備（あれば）＋持ち物タップで 🔍 詳細表示できる案内のみ表示
+  if (!humanOn) {
+    selectedHumanBagSlotIdx = -1;
+    if (!equippedEntries.length && (!Array.isArray(slots) || !slots.length)) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    box.style.display = 'flex';
+    box.innerHTML = '';
+    if (equippedEntries.length > 0) {
+      const eqRow = document.createElement('div');
+      eqRow.className = 'bag-human-eq-row';
+      equippedEntries.forEach(eq => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'bag-human-act-btn eq';
+        btn.textContent = `🔍 ${eq.icon} ${eq.label}（装備中）`;
+        btn.onclick = (e) => {
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          if (typeof openDetailModal === 'function') openDetailModal('item', eq.item);
+        };
+        eqRow.appendChild(btn);
+      });
+      box.appendChild(eqRow);
+    }
+    if (Array.isArray(slots) && slots.length > 0) {
+      const hint = document.createElement('div');
+      hint.className = 'bag-human-hint';
+      hint.textContent = '🔍 持ち物をタップすると詳しい性能を見られます';
+      box.appendChild(hint);
+    }
+    return;
+  }
+
   if (selectedHumanBagSlotIdx >= slots.length) selectedHumanBagSlotIdx = -1;
   const entry = (selectedHumanBagSlotIdx >= 0 && slots[selectedHumanBagSlotIdx]) ? slots[selectedHumanBagSlotIdx] : null;
   const isSleeping = Boolean(AE && AE.state && AE.state.sleepTurnsLeft > 0);
@@ -3316,13 +3352,30 @@ function renderHumanBagActionSheet(slots, animActive) {
     const eqRow = document.createElement('div');
     eqRow.className = 'bag-human-eq-row';
     equippedEntries.forEach(eq => {
+      const wrap = document.createElement('span');
+      wrap.className = 'bag-human-eq-chip';
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'bag-human-act-btn eq';
       btn.disabled = locked;
       btn.textContent = `${eq.icon} ${eq.label}を外す`;
       btn.onclick = () => triggerHumanBagDecision({ action: 'interact', dir: 'なし', n: 1, target: eq.label });
-      eqRow.appendChild(btn);
+      wrap.appendChild(btn);
+
+      const detBtn = document.createElement('button');
+      detBtn.type = 'button';
+      detBtn.className = 'bag-detail-mini-btn';
+      detBtn.title = `${eq.label}のくわしい情報`;
+      detBtn.setAttribute('aria-label', `${eq.label}のくわしい情報`);
+      detBtn.textContent = '🔍';
+      detBtn.onclick = (e) => {
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+        if (typeof openDetailModal === 'function') openDetailModal('item', eq.item);
+      };
+      wrap.appendChild(detBtn);
+
+      eqRow.appendChild(wrap);
     });
     box.appendChild(eqRow);
   }
@@ -3332,7 +3385,7 @@ function renderHumanBagActionSheet(slots, animActive) {
     hint.className = 'bag-human-hint';
     hint.textContent = isSleeping
       ? '💤 睡眠中は持ち物を使えません（起きたら使えます）'
-      : '👆 持ち物をタップすると、使う・置く・装備などのボタンが出ます';
+      : '👆 持ち物をタップすると、使う・置く・装備・くわしく見るボタンが出ます';
     box.appendChild(hint);
     return;
   }
@@ -3372,6 +3425,17 @@ function renderHumanBagActionSheet(slots, animActive) {
   if (canHumanDeconstructBagItem(entry)) {
     addBtn('🔧 分解', 'danger', { action: 'interact', dir: 'なし', n: 1, target: `${info.label}を分解` });
   }
+
+  const detailBtn = document.createElement('button');
+  detailBtn.type = 'button';
+  detailBtn.className = 'bag-human-act-btn sub';
+  detailBtn.textContent = '🔍 くわしく';
+  detailBtn.onclick = (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (typeof openDetailModal === 'function') openDetailModal('item', entry);
+  };
+  btnRow.appendChild(detailBtn);
+
   box.appendChild(btnRow);
 }
 
@@ -3384,6 +3448,7 @@ function renderBagGridInto(gridEl, audit = null, animOpt = null) {
     ? animOpt.deltaMap
     : null;
   const interactiveHuman = Boolean(animOpt && animOpt.interactiveHuman);
+  const detailOnTap = Boolean(animOpt && animOpt.detailOnTap);
   const cap = getBagSlotCapacity();
   const totalSlots = Math.max(10, Math.min(25, Math.max(cap, slots.length)));
   const badgedDeltaIds = Object.create(null);
@@ -3409,6 +3474,12 @@ function renderBagGridInto(gridEl, audit = null, animOpt = null) {
         slotEl.onclick = () => {
           selectedHumanBagSlotIdx = (selectedHumanBagSlotIdx === i) ? -1 : i;
           renderRobotBagModal();
+        };
+      } else if (detailOnTap) {
+        slotEl.style.cursor = 'pointer';
+        slotEl.onclick = (e) => {
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          if (typeof openDetailModal === 'function') openDetailModal('item', entry);
         };
       }
       if (audit) decorateSlotWithAudit(slotEl, entry.id, audit, 'bag');
@@ -3450,7 +3521,7 @@ function renderRobotBagModal() {
     animActive ? null : audit,
     animActive
       ? { slotsOverride: slots, deltaMap: bagAcquireAnimState.deltaMap }
-      : { interactiveHuman }
+      : { interactiveHuman, detailOnTap: !interactiveHuman }
   );
   renderHumanBagActionSheet(slots, animActive);
 }
@@ -3868,7 +3939,7 @@ function renderDiaryModal() {
       `<div class="diary-six-cell">🎓 経験：${st.totalExp}<span class="diary-six-sub">確定${st.expConfirmed}＋当日${st.expToday}</span></div>`
     ].join('');
   }
-  renderBagGridInto(document.getElementById('bag-grid'), getActiveTransferAudit());
+  renderBagGridInto(document.getElementById('bag-grid'), getActiveTransferAudit(), { detailOnTap: true });
   if (currentDiaryMainTab === 'dex' && typeof renderInventionDexModal === 'function') {
     renderInventionDexModal();
   }
@@ -4484,9 +4555,293 @@ function buildDexStatusBadges(entry) {
   return badges;
 }
 
+// ============================================================================
+// 🔍 Step 10-C2：虫めがね詳細ウィンドウ（人間UI専用・手書き数値ゼロ・親モーダル保持）
+// ============================================================================
+let detailModalState = { open: false, kind: null, viewModel: null };
+
+function isDetailModalOpen() {
+  if (typeof document !== 'undefined' && document) {
+    const el = document.getElementById('modal-detail');
+    if (el) {
+      return Boolean(el.classList.contains('active') || el.style.display === 'flex');
+    }
+  }
+  return Boolean(detailModalState.open);
+}
+
+function getLastDetailModalState() {
+  return {
+    open: isDetailModalOpen(),
+    kind: detailModalState.kind,
+    viewModel: detailModalState.viewModel
+  };
+}
+
+function closeDetailModal() {
+  detailModalState = { open: false, kind: null, viewModel: null };
+  if (typeof document !== 'undefined' && document) {
+    const el = document.getElementById('modal-detail');
+    if (el) {
+      el.classList.remove('active');
+      el.style.display = 'none';
+    }
+  }
+  return true;
+}
+
+function buildDetailSpecRow(label, value) {
+  const row = document.createElement('div');
+  row.className = 'detail-spec-row';
+  const lbl = document.createElement('span');
+  lbl.className = 'detail-spec-label';
+  lbl.textContent = label;
+  const val = document.createElement('span');
+  val.className = 'detail-spec-val';
+  val.textContent = value;
+  row.appendChild(lbl);
+  row.appendChild(val);
+  return row;
+}
+
+function renderDetailModalContent(kind, vm) {
+  if (typeof document === 'undefined' || !document) return;
+  const iconEl = document.getElementById('detail-modal-icon');
+  const titleEl = document.getElementById('detail-modal-title');
+  const subEl = document.getElementById('detail-modal-sub');
+  const bodyEl = document.getElementById('detail-modal-body');
+  if (!bodyEl) return;
+
+  bodyEl.innerHTML = '';
+  bodyEl.scrollTop = 0;
+
+  if (kind === 'nature') {
+    if (iconEl) {
+      iconEl.textContent = vm.icon || (vm.masked ? '❓' : '🌿');
+      iconEl.style.borderColor = vm.masked ? '#cbd5e1' : '#34d399';
+    }
+    if (titleEl) titleEl.textContent = vm.code ? `[${vm.code}] ${vm.name}` : vm.name;
+    if (subEl) subEl.textContent = vm.masked ? '未発見の自然物' : `${vm.category || '自然'} ／ ${vm.accessModeLabel || ''}`;
+
+    if (vm.masked) {
+      const maskBox = document.createElement('div');
+      maskBox.className = 'detail-masked-box';
+      maskBox.textContent = vm.summaryText || 'まだ見つけていません';
+      bodyEl.appendChild(maskBox);
+      return;
+    }
+
+    const specBox = document.createElement('div');
+    specBox.className = 'detail-spec-list';
+    if (vm.accessModeLabel) specBox.appendChild(buildDetailSpecRow('行き方', vm.accessModeLabel));
+    if (vm.growth) {
+      specBox.appendChild(buildDetailSpecRow('成長段階', `${vm.growth.stage} / ${vm.growth.maxStage}（${vm.growth.label}）`));
+    }
+    if (vm.harvest) {
+      specBox.appendChild(buildDetailSpecRow('いまの実', `${vm.harvest.itemName} ${vm.harvest.stockCount} / ${vm.harvest.maxStock}個`));
+      const boostTxt = (Array.isArray(vm.harvest.boostMonths) && vm.harvest.boostMonths.length)
+        ? `（${vm.harvest.boostMonths[0]}〜${vm.harvest.boostMonths[vm.harvest.boostMonths.length - 1]}月は最大${vm.harvest.boostQty}個）`
+        : '';
+      specBox.appendChild(buildDetailSpecRow('再実り周期', `${vm.harvest.intervalDays}日ごと${boostTxt}`));
+    }
+    if (specBox.children.length) bodyEl.appendChild(specBox);
+
+    if (Array.isArray(vm.effects) && vm.effects.length) {
+      const effBox = document.createElement('div');
+      effBox.className = 'detail-section-box';
+      const effTitle = document.createElement('div');
+      effTitle.className = 'detail-section-title';
+      effTitle.textContent = '✨ 特徴・できること';
+      effBox.appendChild(effTitle);
+      const ul = document.createElement('ul');
+      ul.className = 'detail-effect-list';
+      vm.effects.forEach(txt => {
+        const li = document.createElement('li');
+        li.textContent = txt;
+        ul.appendChild(li);
+      });
+      effBox.appendChild(ul);
+      bodyEl.appendChild(effBox);
+    }
+    return;
+  }
+
+  if (kind === 'structure') {
+    if (iconEl) {
+      iconEl.textContent = vm.buildState === 'building' ? '🚧' : (vm.climbable ? '🪜' : '🏠');
+      iconEl.style.borderColor = vm.color || '#60a5fa';
+    }
+    if (titleEl) titleEl.textContent = vm.code ? `[${vm.code}] ${vm.name}` : vm.name;
+    if (subEl) subEl.textContent = `${vm.structureTypeLabel} ／ ${vm.buildStateLabel}`;
+
+    const specBox = document.createElement('div');
+    specBox.className = 'detail-spec-list';
+    if (vm.buildState === 'building') {
+      specBox.appendChild(buildDetailSpecRow('建設状況', `建設中（素材 ${vm.investedCount} / ${vm.completeMinMaterials}個）`));
+      specBox.appendChild(buildDetailSpecRow('完成予定', vm.plannedTypeLabel));
+    } else {
+      specBox.appendChild(buildDetailSpecRow('耐久', `Lv${vm.durabilityTier}（${vm.durability.current} / ${vm.durability.max}・${vm.durability.conditionLabel}）`));
+      if (vm.sleep) {
+        specBox.appendChild(buildDetailSpecRow('睡眠回復', `${vm.sleep.turns}T × +${vm.sleep.gainPerTurn}（計+${vm.sleep.totalGain}）`));
+      }
+      if (vm.protections && vm.protections.labels.length) {
+        specBox.appendChild(buildDetailSpecRow('保護効果', vm.protections.labels.join('・')));
+      }
+      if (vm.climbable) {
+        specBox.appendChild(buildDetailSpecRow('足場効果', '1段登れる足場'));
+      }
+      if (vm.investedCount > 0) {
+        specBox.appendChild(buildDetailSpecRow('投入素材数', `${vm.investedCount} / ${vm.maxInvestedMaterials}個`));
+      }
+    }
+    bodyEl.appendChild(specBox);
+
+    if (vm.intent) {
+      const intentBox = document.createElement('div');
+      intentBox.className = 'detail-section-box';
+      const t = document.createElement('div');
+      t.className = 'detail-section-title';
+      t.textContent = '📝 つくったねらい';
+      const p = document.createElement('div');
+      p.className = 'dex-card-intent';
+      p.textContent = vm.intent;
+      intentBox.appendChild(t);
+      intentBox.appendChild(p);
+      bodyEl.appendChild(intentBox);
+    }
+
+    const mats = summarizeDexMaterials(vm.materials);
+    if (mats.length) {
+      const matBox = document.createElement('div');
+      matBox.className = 'detail-section-box';
+      const t = document.createElement('div');
+      t.className = 'detail-section-title';
+      t.textContent = '🧱 使った素材';
+      matBox.appendChild(t);
+      const row = document.createElement('div');
+      row.className = 'dex-mat-row';
+      mats.forEach(m => {
+        const chip = document.createElement('span');
+        chip.className = 'dex-mat-chip';
+        chip.textContent = `${m.icon}${m.label}×${m.count}`;
+        row.appendChild(chip);
+      });
+      matBox.appendChild(row);
+      bodyEl.appendChild(matBox);
+    }
+    return;
+  }
+
+  // kind === 'item'
+  if (iconEl) {
+    iconEl.textContent = vm.icon || '📦';
+    iconEl.style.borderColor = vm.color || '#94a3b8';
+  }
+  if (titleEl) titleEl.textContent = vm.name;
+  if (subEl) {
+    const qtyTxt = (vm.count !== null && vm.count !== undefined) ? ` ／ 所持 ×${vm.count}` : '';
+    subEl.textContent = `${vm.categoryLabel}${qtyTxt}`;
+  }
+
+  const specBox = document.createElement('div');
+  specBox.className = 'detail-spec-list';
+  if (vm.recovery) {
+    specBox.appendChild(buildDetailSpecRow('回復効果', `${vm.recovery.targetLabel} +${vm.recovery.amount}`));
+  }
+  if (vm.mobility) {
+    specBox.appendChild(buildDetailSpecRow('移動性能', `1ターン最大 ${vm.mobility.maxStep}歩（${vm.mobility.label}）`));
+  }
+  if (vm.wear) {
+    specBox.appendChild(buildDetailSpecRow('保護効果', vm.wear.protectionLabels.join('・')));
+    specBox.appendChild(buildDetailSpecRow('消耗ペース', `${vm.wear.usesPerDurability}回ごとに耐久-1`));
+  }
+  if (Array.isArray(vm.toolTagLabels) && vm.toolTagLabels.length) {
+    specBox.appendChild(buildDetailSpecRow('道具の働き', vm.toolTagLabels.join('・')));
+  }
+  if (vm.durability) {
+    if (vm.durability.hasDurability) {
+      specBox.appendChild(buildDetailSpecRow('耐久', `${vm.durability.current} / ${vm.durability.max}（${vm.durability.conditionLabel}）`));
+    } else if (vm.durability.infinite && vm.durability.conditionLabel) {
+      specBox.appendChild(buildDetailSpecRow('耐久', vm.durability.conditionLabel));
+    }
+  }
+  if (vm.expiryDays) {
+    specBox.appendChild(buildDetailSpecRow('消費期限', `${vm.expiryDays}日`));
+  }
+  if (specBox.children.length) bodyEl.appendChild(specBox);
+
+  if (vm.intent) {
+    const intentBox = document.createElement('div');
+    intentBox.className = 'detail-section-box';
+    const t = document.createElement('div');
+    t.className = 'detail-section-title';
+    t.textContent = '📝 つくったねらい';
+    const p = document.createElement('div');
+    p.className = 'dex-card-intent';
+    p.textContent = vm.intent;
+    intentBox.appendChild(t);
+    intentBox.appendChild(p);
+    bodyEl.appendChild(intentBox);
+  }
+
+  const mats = summarizeDexMaterials(vm.materials);
+  if (mats.length) {
+    const matBox = document.createElement('div');
+    matBox.className = 'detail-section-box';
+    const t = document.createElement('div');
+    t.className = 'detail-section-title';
+    t.textContent = '🧱 使った素材';
+    matBox.appendChild(t);
+    const row = document.createElement('div');
+    row.className = 'dex-mat-row';
+    mats.forEach(m => {
+      const chip = document.createElement('span');
+      chip.className = 'dex-mat-chip';
+      chip.textContent = `${m.icon}${m.label}×${m.count}`;
+      row.appendChild(chip);
+    });
+    matBox.appendChild(row);
+    bodyEl.appendChild(matBox);
+  }
+}
+
+function openDetailModal(kind, payload) {
+  const k = String(kind || '').trim().toLowerCase();
+  if (k !== 'item' && k !== 'structure' && k !== 'nature') return null;
+
+  let vm = null;
+  if (k === 'item') vm = getItemDetailViewModel(payload);
+  else if (k === 'structure') vm = getStructureDetailViewModel(payload);
+  else if (k === 'nature') vm = getNatureDetailViewModel(payload);
+
+  if (!vm) return null;
+
+  detailModalState = { open: true, kind: k, viewModel: vm };
+  renderDetailModalContent(k, vm);
+
+  if (typeof document !== 'undefined' && document) {
+    const el = document.getElementById('modal-detail');
+    if (el) {
+      el.style.display = 'flex';
+      el.classList.add('active');
+    }
+  }
+  return vm;
+}
+
+window.openDetailModal = openDetailModal;
+window.closeDetailModal = closeDetailModal;
+window.isDetailModalOpen = isDetailModalOpen;
+window.getLastDetailModalState = getLastDetailModalState;
+
 function renderNatureDexCard(vm) {
   const card = document.createElement('div');
-  card.className = 'dex-card' + (vm.masked ? ' masked' : '');
+  card.className = 'dex-card clickable' + (vm.masked ? ' masked' : '');
+  const openNatureDetail = (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    openDetailModal('nature', vm.id || vm.typeId);
+  };
+  card.onclick = openNatureDetail;
 
   const thumb = document.createElement('div');
   thumb.className = 'dex-thumb';
@@ -4502,6 +4857,15 @@ function renderNatureDexCard(vm) {
   nameEl.className = 'dex-card-name';
   nameEl.textContent = vm.code ? `[${vm.code}] ${vm.name}` : vm.name;
   topRow.appendChild(nameEl);
+
+  const detBtn = document.createElement('button');
+  detBtn.type = 'button';
+  detBtn.className = 'dex-detail-btn';
+  detBtn.title = 'くわしく見る';
+  detBtn.setAttribute('aria-label', 'くわしく見る');
+  detBtn.textContent = '🔍';
+  detBtn.onclick = openNatureDetail;
+  topRow.appendChild(detBtn);
   body.appendChild(topRow);
 
   const badgeRow = document.createElement('div');
@@ -4599,7 +4963,12 @@ function renderInventionDexModal() {
 
   filteredInventions.forEach(entry => {
     const card = document.createElement('div');
-    card.className = 'dex-card';
+    card.className = 'dex-card clickable';
+    const openEntryDetail = (e) => {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      openDetailModal(entry.category === 'build' ? 'structure' : 'item', entry);
+    };
+    card.onclick = openEntryDetail;
 
     const thumb = document.createElement('div');
     thumb.className = 'dex-thumb';
@@ -4622,12 +4991,23 @@ function renderInventionDexModal() {
     nameEl.textContent = entry.code ? `[${entry.code}] ${entry.name}` : entry.name;
     topRow.appendChild(nameEl);
 
+    const topActions = document.createElement('div');
+    topActions.className = 'dex-top-actions';
     if (entry.runId && entry.runId !== currentRun) {
       const carryTag = document.createElement('span');
       carryTag.className = 'dex-carry-tag';
       carryTag.textContent = '別周回';
-      topRow.appendChild(carryTag);
+      topActions.appendChild(carryTag);
     }
+    const detBtn = document.createElement('button');
+    detBtn.type = 'button';
+    detBtn.className = 'dex-detail-btn';
+    detBtn.title = 'くわしく見る';
+    detBtn.setAttribute('aria-label', 'くわしく見る');
+    detBtn.textContent = '🔍';
+    detBtn.onclick = openEntryDetail;
+    topActions.appendChild(detBtn);
+    topRow.appendChild(topActions);
     body.appendChild(topRow);
 
     const badgeRow = document.createElement('div');
@@ -4900,6 +5280,7 @@ window.isTitleScreenOpen = isTitleScreenOpen;
 
 function closeAllOpenModalsForTitle() {
   if (typeof closeFanMenu === 'function') closeFanMenu();
+  if (typeof closeDetailModal === 'function') closeDetailModal();
   if (typeof cancelBagAcquireModalAnimation === 'function') {
     cancelBagAcquireModalAnimation(true);
   }
