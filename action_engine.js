@@ -6022,6 +6022,29 @@
         { x: 12, y: 0, z: 6 }
       ]),
       design: Object.freeze({ style: 'seabird', color: '#f8fafc', accentColor: '#f59e0b', scale: 0.78 })
+    }),
+    hostile_shadow: Object.freeze({
+      kind: 'hostile_shadow',
+      faction: 'hostile',
+      name: 'かげの生き物',
+      icon: '👾',
+      categoryLabel: '夜の生き物',
+      habitatLabel: '夜の島の平地',
+      summaryText: '暗くなった島に現れる、黒紫色の影のような生き物。',
+      behaviorHint: '近づきすぎると危ない。石などを投げたり、近くで追い払うと退去する',
+      visionIdleText: 'じっとこちらを見ている',
+      visionWanderText: 'こちらへ近づいてくる',
+      visionAlertText: '低くうなって身構えている',
+      visionFleeText: 'ひるんで後ずさっている',
+      giftItemIds: Object.freeze([]),
+      maxHp: 2,
+      spawnCandidates: Object.freeze([
+        { x: -7, y: 0, z: -3 },
+        { x: 9, y: 0, z: -6 },
+        { x: -8, y: 0, z: -7 },
+        { x: 10, y: 0, z: 3 }
+      ]),
+      design: Object.freeze({ style: 'hostile', color: '#3b0764', accentColor: '#dc2626', scale: 0.96 })
     })
   });
 
@@ -6030,7 +6053,10 @@
     'critter_squirrel',
     'critter_seabird'
   ]);
-  const ENTITY_PEACEFUL_MAX_COUNT = 3; // 最大4体枠のうち3体を住人・生き物に使用（残り1枠はStep 11-3敵対用に温存）
+  const ENTITY_PEACEFUL_MAX_COUNT = 3; // 最大4体枠のうち3体を住人・生き物に使用
+  const HOSTILE_SAFE_START_DAYS = 5;   // 1〜5日目は序盤保護で敵対不発
+  const HOSTILE_MAX_COUNT = 1;         // 敵対は同時最大1体まで
+  const HOSTILE_ATTACK_COOLDOWN_TURNS = 3;
 
   const ENTITY_STEP_DIRS_4 = Object.freeze([
     { dx: 1, dz: 0 },
@@ -6077,10 +6103,14 @@
     const spec = getEntitySpec(ent);
     const st = String(ent.state || 'idle');
     if (spec) {
+      if (st === 'alert') return spec.visionAlertText || '身構えている';
+      if (st === 'flee') return spec.visionFleeText || 'ひるんで後ずさっている';
       if (st === 'friendly') return spec.visionFriendlyText || 'うれしそうにしている';
       if (st === 'wander') return spec.visionWanderText || '歩いている';
       return spec.visionIdleText || 'そこにいる';
     }
+    if (st === 'alert') return '身構えている';
+    if (st === 'flee') return 'ひるんで後ずさっている';
     if (st === 'friendly') return 'うれしそうにしている';
     if (st === 'wander') return '歩いている';
     return 'そこにいる';
@@ -6353,37 +6383,469 @@
     };
   }
 
+  // Step 11-3：敵対キャラ（hostile_shadow）出現/退去・詰み防止4重ガード・追い払い/投げ撃退ヘルパー
+  function isHostileEntitiesEnabledSafe() {
+    if (typeof window !== 'undefined' && typeof window.getHostileEntitiesEnabled === 'function') {
+      return Boolean(window.getHostileEntitiesEnabled());
+    }
+    return true;
+  }
+
+  function isHazardPresentNow() {
+    const hz = (typeof window !== 'undefined' && typeof window.getHazardState === 'function')
+      ? window.getHazardState()
+      : null;
+    return Boolean(hz && (hz.phase === 'omen' || hz.phase === 'active'));
+  }
+
+  function getEntityTimePhaseIdxSafe(stepOverride = null) {
+    const step = Number.isFinite(Number(stepOverride))
+      ? Math.max(0, Math.floor(Number(stepOverride)))
+      : ((typeof TIME_STEP !== 'undefined' && Number.isFinite(TIME_STEP)) ? Math.max(0, Math.floor(TIME_STEP)) : 0);
+    if (typeof getTimePeriodInfo === 'function') {
+      return Number(getTimePeriodInfo(step).phaseIdx);
+    }
+    return step < 5 ? 0 : (step < 10 ? 1 : (step < 13 ? 2 : (step < 18 ? 3 : 4)));
+  }
+
+  function isPlayerSafeFromHostile(isSleeping = false, posOverride = null) {
+    if (isSleeping) return true;
+    if (isHazardPresentNow()) return true;
+    const VW = window.VoxelWorld;
+    const pos = posOverride || getRobotPos();
+    if (!VW || !pos) return true;
+    // 室内は安全
+    const insideBld = (!AE.state || !AE.state.inWater) && VW.getBuildingAt ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) return true;
+    // 完成済み shelter / hut そばは安全（雨よけ判定と同じ基準）
+    if (typeof getRainShelterContext === 'function') {
+      const sh = getRainShelterContext(pos);
+      if (sh && sh.sheltered) return true;
+    }
+    return false;
+  }
+
+  function findNearbyHostileEntities(posOverride = null) {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.findAdjacentEntities8 !== 'function') return [];
+    if (AE.state && (AE.state.inWater || AE.state.carriedChest)) return [];
+    const pos = posOverride || getRobotPos();
+    if (!pos) return [];
+    const insideBld = VW.getBuildingAt ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) return [];
+    return VW.findAdjacentEntities8(pos.x, pos.y, pos.z)
+      .filter(e => e && e.faction === 'hostile');
+  }
+
+  function canRepelNearbyHostile(posOverride = null) {
+    return findNearbyHostileEntities(posOverride).length > 0;
+  }
+
+  function removeAllHostileEntitiesInternal() {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getEntities !== 'function' || typeof VW.removeEntity !== 'function') return 0;
+    const hostiles = VW.getEntities().filter(e => e && e.faction === 'hostile');
+    let removed = 0;
+    for (let i = 0; i < hostiles.length; i++) {
+      if (VW.removeEntity(hostiles[i].id)) removed++;
+    }
+    return removed;
+  }
+
+  function spawnHostileEntityNow(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getEntities !== 'function' || typeof VW.addEntity !== 'function') return null;
+    const force = Boolean(o.force);
+    const day = Number.isFinite(Number(o.day)) ? Math.max(1, Math.floor(Number(o.day))) : getCurrentGameDaySafe();
+    if (!force) {
+      if (day <= HOSTILE_SAFE_START_DAYS) return null;
+      if (!isHostileEntitiesEnabledSafe()) return null;
+      if (isHazardPresentNow()) return null;
+      const phaseIdx = getEntityTimePhaseIdxSafe(o.timeStep);
+      if (phaseIdx < 3) return null;
+      const defeatedDay = Number(AE.state && AE.state.hostileDefeatedDay) || 0;
+      if (defeatedDay === day) return null;
+    }
+    const list = VW.getEntities();
+    const maxTotal = Math.max(1, Number(VW.CONST && VW.CONST.MAX_ACTIVE_ENTITIES) || 4);
+    if (list.length >= maxTotal) return null;
+    if (list.filter(e => e && e.faction === 'hostile').length >= HOSTILE_MAX_COUNT) return null;
+
+    const spec = ENTITY_CATALOG.hostile_shadow;
+    if (!spec) return null;
+    const pPos = getRobotPos();
+    const isFarEnoughFromPlayer = (x, z) => {
+      if (!pPos) return true;
+      return Math.max(Math.abs(x - pPos.x), Math.abs(z - pPos.z)) >= (force ? 2 : 3);
+    };
+
+    let cell = null;
+    if (Number.isFinite(Number(o.x)) && Number.isFinite(Number(o.z))) {
+      const cx = Math.round(Number(o.x));
+      const cy = Number.isFinite(Number(o.y)) ? Math.round(Number(o.y)) : 0;
+      const cz = Math.round(Number(o.z));
+      if (canEntityOccupyCell(cx, cy, cz)) cell = { x: cx, y: cy, z: cz };
+    }
+    if (!cell) {
+      const cands = Array.isArray(spec.spawnCandidates) ? spec.spawnCandidates : [];
+      for (let i = 0; i < cands.length; i++) {
+        const c = cands[i];
+        if (!c) continue;
+        if (isFarEnoughFromPlayer(c.x, c.z) && canEntityOccupyCell(c.x, c.y, c.z)) {
+          cell = { x: c.x, y: c.y, z: c.z };
+          break;
+        }
+      }
+    }
+    if (!cell) {
+      for (let x = -9; x <= 13; x += 2) {
+        for (let z = -9; z <= 13; z += 2) {
+          if (isFarEnoughFromPlayer(x, z) && canEntityOccupyCell(x, 0, z)) {
+            cell = { x, y: 0, z };
+            break;
+          }
+        }
+        if (cell) break;
+      }
+    }
+    if (!cell) return null;
+
+    return VW.addEntity({
+      id: 'ent_hostile_shadow',
+      kind: spec.kind,
+      faction: 'hostile',
+      name: spec.name,
+      icon: spec.icon,
+      x: cell.x,
+      y: cell.y,
+      z: cell.z,
+      rotY: 0,
+      hp: spec.maxHp || 2,
+      maxHp: spec.maxHp || 2,
+      affinity: -2,
+      state: 'idle',
+      cooldown: 1, // 出現直後の即攻撃を防ぐ安全猶予
+      discovered: false,
+      lastInteractDay: 0,
+      spawnDay: day,
+      design: Object.assign({}, spec.design)
+    });
+  }
+
+  function findStepAwayCell(ent, fromX, fromZ) {
+    if (!ent) return null;
+    const curDist = Math.abs(ent.x - fromX) + Math.abs(ent.z - fromZ);
+    let best = null;
+    let bestDist = curDist;
+    for (let d = 0; d < ENTITY_STEP_DIRS_4.length; d++) {
+      const dir = ENTITY_STEP_DIRS_4[d];
+      const nx = Math.round(ent.x) + dir.dx;
+      const ny = Math.round(ent.y);
+      const nz = Math.round(ent.z) + dir.dz;
+      if (!canEntityOccupyCell(nx, ny, nz, ent.id)) continue;
+      const dist = Math.abs(nx - fromX) + Math.abs(nz - fromZ);
+      if (dist > bestDist) {
+        bestDist = dist;
+        best = { x: nx, y: ny, z: nz, dx: dir.dx, dz: dir.dz };
+      }
+    }
+    return best;
+  }
+
+  function runHostileRepelInteract(ent, pos, stats) {
+    const VW = window.VoxelWorld;
+    if (!ent || !VW) return null;
+    const curDay = getCurrentGameDaySafe();
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, ent.x, ent.z, 1));
+    }
+    markEntityDiscovered(ent);
+    const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(ent, true) : (ent.name || 'かげの生き物');
+    const nextHp = Math.max(0, (Number(ent.hp) || 1) - 1);
+    if (nextHp <= 0) {
+      VW.removeEntity(ent.id);
+      if (AE.state) AE.state.hostileDefeatedDay = curDay;
+      if (normalizeGoalKey(AE.state.currentGoalTarget) === normalizeGoalKey(ent.code || ent.name)) {
+        clearCurrentGoal();
+      }
+      saveState();
+      return {
+        ok: true,
+        fulfillmentGain: 1,
+        motionHint: 'wave',
+        repelledEntityId: ent.id,
+        defeatedHostile: true,
+        actionLabel: `✨ ${eLbl}を追い払った`,
+        physicalResult: `${eLbl}を力強く追い払うと、すっと暗がりへ去っていった`
+      };
+    }
+
+    const retreat = findStepAwayCell(ent, pos.x, pos.z);
+    const patch = {
+      hp: nextHp,
+      state: 'flee',
+      cooldown: Math.max(2, Number(ent.cooldown) || 0),
+      discovered: true
+    };
+    if (retreat) {
+      patch.x = retreat.x;
+      patch.y = retreat.y;
+      patch.z = retreat.z;
+      patch.rotY = Math.atan2(retreat.dx, retreat.dz);
+    }
+    VW.updateEntity(ent.id, patch);
+    saveState();
+    return {
+      ok: true,
+      fulfillmentGain: 0,
+      motionHint: 'wave',
+      repelledEntityId: ent.id,
+      defeatedHostile: false,
+      actionLabel: `✋ ${eLbl}を追い払おうとした`,
+      physicalResult: retreat
+        ? `${eLbl}に向かって身ぶりで追い払うと、ひるんで1歩うしろへ下がった`
+        : `${eLbl}に向かって身ぶりで追い払うと、少しひるんだ様子を見せた`
+    };
+  }
+
+  function runEntityThrowHit(ent, itemId, pos, stats, useDir, thrownObtainedDay) {
+    const VW = window.VoxelWorld;
+    if (!ent || !itemId || !VW) return null;
+    const curDay = getCurrentGameDaySafe();
+    const itemName = formatItemName(itemId, false);
+    const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(ent, true) : (ent.name || 'いきもの');
+    removeBagItem(itemId, 1);
+    markEntityDiscovered(ent);
+
+    // 敵対キャラへの命中：ダメージ→0以下で撃退＆同日再出現防止
+    if (ent.faction === 'hostile') {
+      const isHeavyThrow = (itemId === 'stone' || itemId === 'coconut' || itemId === 'driftwood' || hasTag(itemId, '硬い'));
+      const dmg = isHeavyThrow ? 2 : 1;
+      const nextHp = Math.max(0, (Number(ent.hp) || 1) - dmg);
+      if (nextHp <= 0) {
+        const dropX = ent.x, dropY = ent.y, dropZ = ent.z;
+        VW.removeEntity(ent.id);
+        if (AE.state) AE.state.hostileDefeatedDay = curDay;
+        if (itemId !== 'soil' && VW.inBounds(dropX, dropY, dropZ) && !VW.isSolid(dropX, dropY, dropZ)) {
+          VW.addItem(itemId, dropX, dropY, dropZ, 1, thrownObtainedDay !== null ? { obtainedDay: thrownObtainedDay } : null);
+        }
+        saveState();
+        return {
+          ok: true,
+          fulfillmentGain: 1,
+          motionHint: 'throw',
+          hitEntityId: ent.id,
+          defeatedHostile: true,
+          actionLabel: `🎯 ${itemName}を投げて${eLbl}を追い払った`,
+          physicalResult: `${useDir.rel}へ${itemName}を投げると${eLbl}に当たり、驚いて暗がりへ去っていった`
+        };
+      }
+      const retreat = findStepAwayCell(ent, pos.x, pos.z);
+      const patch = {
+        hp: nextHp,
+        state: 'flee',
+        cooldown: Math.max(2, Number(ent.cooldown) || 0),
+        discovered: true
+      };
+      if (retreat) {
+        patch.x = retreat.x;
+        patch.y = retreat.y;
+        patch.z = retreat.z;
+        patch.rotY = Math.atan2(retreat.dx, retreat.dz);
+      }
+      VW.updateEntity(ent.id, patch);
+      if (itemId !== 'soil' && VW.inBounds(pos.x, pos.y, pos.z)) {
+        VW.addItem(itemId, pos.x, pos.y, pos.z, 1, thrownObtainedDay !== null ? { obtainedDay: thrownObtainedDay } : null);
+      }
+      saveState();
+      return {
+        ok: true,
+        fulfillmentGain: 0,
+        motionHint: 'throw',
+        hitEntityId: ent.id,
+        defeatedHostile: false,
+        actionLabel: `🎯 ${itemName}が${eLbl}に当たった`,
+        physicalResult: `${useDir.rel}へ${itemName}を投げると${eLbl}に当たり、大きくひるんだ`
+      };
+    }
+
+    // 友好/中立キャラへの誤爆：消滅・ダメージ扱いにせず驚いて1歩距離を取るのみ
+    const retreat = findStepAwayCell(ent, pos.x, pos.z);
+    const patch = {
+      affinity: Math.max(-5, (Number(ent.affinity) || 0) - 1),
+      state: 'flee',
+      discovered: true
+    };
+    if (retreat) {
+      patch.x = retreat.x;
+      patch.y = retreat.y;
+      patch.z = retreat.z;
+      patch.rotY = Math.atan2(retreat.dx, retreat.dz);
+    }
+    VW.updateEntity(ent.id, patch);
+    if (itemId !== 'soil' && VW.inBounds(pos.x, pos.y, pos.z)) {
+      VW.addItem(itemId, pos.x, pos.y, pos.z, 1, thrownObtainedDay !== null ? { obtainedDay: thrownObtainedDay } : null);
+    }
+    saveState();
+    return {
+      ok: true,
+      fulfillmentGain: 0,
+      motionHint: 'throw',
+      hitEntityId: ent.id,
+      defeatedHostile: false,
+      actionLabel: `🎯 ${itemName}が${eLbl}の近くへ飛んだ`,
+      physicalResult: `${useDir.rel}へ投げた${itemName}に${eLbl}がびっくりして少し距離を取った`
+    };
+  }
+
   function stepEntitiesTurn(ctx = null) {
     const o = (ctx && typeof ctx === 'object') ? ctx : {};
     const VW = window.VoxelWorld;
-    const list = (VW && typeof VW.getEntities === 'function') ? VW.getEntities().slice() : [];
     const isSleeping = Boolean(o.isSleeping);
     const isZeroTurn = Boolean(o.isZeroTurn);
     if (isZeroTurn) {
+      const curList = (VW && typeof VW.getEntities === 'function') ? VW.getEntities() : [];
       return {
         ran: false,
         skippedZeroTurn: true,
         isSleeping,
         movedCount: 0,
-        total: list.length,
+        hostileSpawned: false,
+        hostileDespawnedCount: 0,
+        hostileAttackCount: 0,
+        total: curList.length,
         events: []
       };
     }
 
+    const day = Number.isFinite(Number(o.day)) ? Math.max(1, Math.floor(Number(o.day))) : getCurrentGameDaySafe();
+    const phaseIdx = getEntityTimePhaseIdxSafe(o.timeStep);
+    let hostileDespawnedCount = 0;
+    let hostileSpawned = false;
+
+    // Step 11-3：敵対キャラ退去条件（設定OFF・災害発生/予兆中・朝時間帯）
+    if (!isHostileEntitiesEnabledSafe() || isHazardPresentNow() || phaseIdx === 0) {
+      hostileDespawnedCount = removeAllHostileEntitiesInternal();
+    } else if (phaseIdx >= 3 && !Boolean(o.skipHostileAutoSpawn)) {
+      const spawned = spawnHostileEntityNow({ day, timeStep: o.timeStep, force: false });
+      if (spawned) hostileSpawned = true;
+    }
+
+    const list = (VW && typeof VW.getEntities === 'function') ? VW.getEntities().slice() : [];
     const randFn = (typeof o.randFn === 'function') ? o.randFn : Math.random;
     let movedCount = 0;
+    let hostileAttackCount = 0;
     const events = [];
     const pPos = (typeof getRobotPos === 'function')
       ? getRobotPos()
       : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : null);
     const pStats = (typeof getBodyStats === 'function') ? getBodyStats() : null;
     const pEyeY = pPos ? (pPos.y + (pStats ? pStats.eyeOffset : 0.7)) : 0.7;
+    const playerSafeFromHostile = isPlayerSafeFromHostile(isSleeping, pPos);
 
     for (let i = 0; i < list.length; i++) {
       const ent = list[i];
       if (!ent || !ent.id) continue;
-      const nextCooldown = Math.max(0, (Number(ent.cooldown) || 0) - 1);
+      const curCooldown = Math.max(0, Number(ent.cooldown) || 0);
+      const nextCooldown = Math.max(0, curCooldown - 1);
 
+      // 敵対キャラの行動（詰み防止4重ガード厳守）
+      if (ent.faction === 'hostile') {
+        let curEnt = ent;
+        if (playerSafeFromHostile || !pPos) {
+          // 睡眠中・災害中・完成済みshelter/hutそば・室内では一切攻撃せず安全待機
+          const updated = VW.updateEntity(ent.id, {
+            state: 'idle',
+            cooldown: nextCooldown
+          });
+          if (updated) curEnt = updated;
+          events.push({ id: curEnt.id, code: curEnt.code, action: 'safe_wait', x: curEnt.x, y: curEnt.y, z: curEnt.z });
+        } else {
+          const cheb = Math.max(Math.abs(ent.x - pPos.x), Math.abs(ent.z - pPos.z));
+          const sameY = Math.abs(ent.y - pPos.y) <= 1;
+          if (cheb <= 1 && sameY && curCooldown <= 0) {
+            // 隣接＆クールダウン0：妨害攻撃（元気-1 ＋ 体力15安全フロア経由ダメージ）
+            let healthLoss = 0;
+            let energyLoss = 0;
+            if (typeof life !== 'undefined' && life) {
+              if (Number.isFinite(Number(life.energy)) && life.energy > 0) {
+                life.energy = Math.max(0, Math.round(life.energy - 1));
+                energyLoss = 1;
+              }
+              if (Number.isFinite(Number(life.health))) {
+                healthLoss = computeHazardSafeHealthDamage(life.health, 5, 4);
+                if (healthLoss > 0) {
+                  life.health = Math.max(15, Math.round(life.health - healthLoss));
+                }
+              }
+            }
+            const rotToPlayer = Math.atan2(pPos.x - ent.x, pPos.z - ent.z);
+            const updated = VW.updateEntity(ent.id, {
+              rotY: rotToPlayer,
+              state: 'alert',
+              cooldown: HOSTILE_ATTACK_COOLDOWN_TURNS
+            });
+            if (updated) curEnt = updated;
+            hostileAttackCount++;
+            events.push({
+              id: curEnt.id, code: curEnt.code, action: 'hostile_attack',
+              healthLoss, energyLoss, x: curEnt.x, y: curEnt.y, z: curEnt.z
+            });
+            if (typeof DIARY_LOGS !== 'undefined' && Array.isArray(DIARY_LOGS)) {
+              const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(curEnt, true) : curEnt.name;
+              DIARY_LOGS.push(`⚠️ ${day}日目：${eLbl}にぶつかられて少し体力を消耗した`);
+            }
+          } else if (cheb > 1 && cheb <= 8) {
+            // 主人公へ近づく1歩を探索
+            let bestStep = null;
+            let bestDist = Math.abs(ent.x - pPos.x) + Math.abs(ent.z - pPos.z);
+            for (let d = 0; d < ENTITY_STEP_DIRS_4.length; d++) {
+              const dir = ENTITY_STEP_DIRS_4[d];
+              const nx = Math.round(ent.x) + dir.dx;
+              const ny = Math.round(ent.y);
+              const nz = Math.round(ent.z) + dir.dz;
+              if (!canEntityOccupyCell(nx, ny, nz, ent.id)) continue;
+              const dist = Math.abs(nx - pPos.x) + Math.abs(nz - pPos.z);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestStep = { x: nx, y: ny, z: nz, dx: dir.dx, dz: dir.dz };
+              }
+            }
+            if (bestStep) {
+              const updated = VW.updateEntity(ent.id, {
+                x: bestStep.x, y: bestStep.y, z: bestStep.z,
+                rotY: Math.atan2(bestStep.dx, bestStep.dz),
+                state: 'wander',
+                cooldown: nextCooldown
+              });
+              if (updated) {
+                curEnt = updated;
+                movedCount++;
+                events.push({ id: updated.id, code: updated.code, action: 'approach', x: updated.x, y: updated.y, z: updated.z });
+              }
+            } else {
+              const updated = VW.updateEntity(ent.id, { state: 'alert', cooldown: nextCooldown });
+              if (updated) curEnt = updated;
+              events.push({ id: curEnt.id, code: curEnt.code, action: 'idle', x: curEnt.x, y: curEnt.y, z: curEnt.z });
+            }
+          } else {
+            const updated = VW.updateEntity(ent.id, { state: 'idle', cooldown: nextCooldown });
+            if (updated) curEnt = updated;
+            events.push({ id: curEnt.id, code: curEnt.code, action: 'idle', x: curEnt.x, y: curEnt.y, z: curEnt.z });
+          }
+        }
+        if (pPos && curEnt && !curEnt.discovered) {
+          const cheb = Math.max(Math.abs(curEnt.x - pPos.x), Math.abs(curEnt.z - pPos.z));
+          const sameY = Math.abs(curEnt.y - pPos.y) <= 1;
+          const inVis = (cheb <= 1 && sameY)
+            || (pStats && isTargetInVision(pPos, pEyeY, { x: curEnt.x, y: curEnt.y, z: curEnt.z }, pStats, 'entity'));
+          if (inVis) markEntityDiscovered(curEnt);
+        }
+        continue;
+      }
+
+      // 住人・生き物の通常自律行動
       const candidates = [];
       for (let d = 0; d < ENTITY_STEP_DIRS_4.length; d++) {
         const dir = ENTITY_STEP_DIRS_4[d];
@@ -6442,7 +6904,10 @@
       skippedZeroTurn: false,
       isSleeping,
       movedCount,
-      total: list.length,
+      hostileSpawned,
+      hostileDespawnedCount,
+      hostileAttackCount,
+      total: (VW && typeof VW.getEntities === 'function') ? VW.getEntities().length : 0,
       events
     };
   }
@@ -10243,6 +10708,33 @@
             options: entOpts.slice(0, 5)
           });
         }
+      }
+    }
+
+    // Step 11-3：周囲8マスに敵対キャラがいるときの既存コマンド相乗り選択肢（ネタバレゼロ・3色監査整合）
+    if (!isEmergency) {
+      const nearbyHostiles = findNearbyHostileEntities(pos);
+      if (nearbyHostiles.length > 0) {
+        const hEnt = nearbyHostiles[0];
+        const hLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(hEnt, true) : hEnt.name;
+        const hRect = VW.getFootprintRect(hEnt.x, hEnt.z, 1);
+        const hRel = worldVecToRelativeDir(hRect.centerWX - selfRect.centerWX, hRect.centerWZ - selfRect.centerWZ, rotY);
+        const throwableId = findFirstBagItemByTag('投げられる');
+        const hOpts = [
+          `①${hLbl}を追い払う(interact / dir:${hRel} / target:${hLbl})`
+        ];
+        if (canWalkOrSwimAny) {
+          hOpts.push('②距離を取って移動する(move)');
+        }
+        if (throwableId && canThrowAny) {
+          const tName = formatItemName(throwableId, false);
+          hOpts.push(`③${hRel}へ${tName}を投げる(throw / dir:${hRel} / target:${tName})`);
+        }
+        hOpts.push('④まわりを見わたす(posture / target:観察)');
+        sets.unshift({
+          subject: `${hLbl}がすぐそばにいる`,
+          options: hOpts.slice(0, 5)
+        });
       }
     }
 
@@ -14158,8 +14650,29 @@
       if (fishResDirect) return fishResDirect;
     }
 
-    // Step 11-2：動く住人・生き物への interact（話す・なでる）。自然物名/湧き水名の明示指定時は自然物を優先する
+    // Step 11-2 / 11-3：動く住人・生き物・敵対キャラへの interact（話す・なでる・追い払う）。自然物名/湧き水名の明示指定時は自然物を優先する
     if (!AE.state.inWater && !explicitSpringTarget && !hasExplicitNatureName(targetRawStr)) {
+      const adjHostiles = findNearbyHostileEntities(pos);
+      if (adjHostiles.length > 0) {
+        let matchedHostile = null;
+        if (targetRawStr && targetRawStr !== 'なし') {
+          const byTarget = (typeof VW.findEntityByTarget === 'function') ? VW.findEntityByTarget(targetRawStr) : null;
+          if (byTarget && adjHostiles.some(e => e.id === byTarget.id)) matchedHostile = byTarget;
+        }
+        if (!matchedHostile && dir && (dir.dx !== 0 || dir.dz !== 0)) {
+          const atDir = (typeof VW.getEntityAt === 'function')
+            ? VW.getEntityAt(pos.x + Math.sign(dir.dx), pos.y, pos.z + Math.sign(dir.dz))
+            : null;
+          if (atDir && adjHostiles.some(e => e.id === atDir.id)) matchedHostile = atDir;
+        }
+        if (!matchedHostile && (!targetRawStr || targetRawStr === 'なし' || hasExplicitEntityName(targetRawStr))) {
+          matchedHostile = adjHostiles[0];
+        }
+        if (matchedHostile) {
+          return runHostileRepelInteract(matchedHostile, pos, stats);
+        }
+      }
+
       const adjEnts = findNearbyInteractableEntities(pos);
       if (adjEnts.length > 0) {
         let matchedEnt = null;
@@ -17047,6 +17560,24 @@
           const tx = pos.x + useDir.dx * step, tz = pos.z + useDir.dz * step;
           if (!VW.isLandXZ(tx, tz) && !VW.isSeaXZ(tx, tz)) break;
           if (VW.isLandXZ(tx, tz) && VW.isSolid(tx, pos.y, tz)) break;
+          // Step 11-3：飛距離ループ上で他キャラへ命中したら着地処理を止めてヒット処理を行う
+          if (VW.isLandXZ(tx, tz) && typeof VW.getEntityAt === 'function') {
+            const hitEnt = VW.getEntityAt(tx, pos.y, tz);
+            if (hitEnt) {
+              let hitObtainedDay = null;
+              if (getItemExpiryDays(itemId) > 0 && Array.isArray(AE.state.bag)) {
+                for (let bi = AE.state.bag.length - 1; bi >= 0; bi--) {
+                  if (AE.state.bag[bi] && AE.state.bag[bi].id === itemId && AE.state.bag[bi].count > 0) {
+                    hitObtainedDay = Number.isFinite(Number(AE.state.bag[bi].obtainedDay))
+                      ? Number(AE.state.bag[bi].obtainedDay)
+                      : getCurrentGameDaySafe();
+                    break;
+                  }
+                }
+              }
+              return runEntityThrowHit(hitEnt, itemId, pos, stats, useDir, hitObtainedDay);
+            }
+          }
           lx = tx; lz = tz;
           landedCandidates.push({ x: tx, z: tz });
         }
@@ -19005,6 +19536,12 @@
         canInteract = true;
         interactDetail = '木の板を読む可';
         interactImp = true;
+      } else if (canRepelNearbyHostile(pos)) {
+        const hEnt0 = findNearbyHostileEntities(pos)[0];
+        const hLbl = (hEnt0 && typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(hEnt0, true) : 'かげの生き物';
+        canInteract = true;
+        interactDetail = `${hLbl}を追い払える`;
+        interactImp = false;
       } else if (canInteractWithNearbyEntity(pos)) {
         const ent0 = findNearbyInteractableEntities(pos)[0];
         const eLbl = (ent0 && typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(ent0, true) : 'いきもの';
@@ -20063,6 +20600,10 @@
   AE.ensureInitialEntities = ensureInitialEntities;
   AE.findNearbyInteractableEntities = findNearbyInteractableEntities;
   AE.canInteractWithNearbyEntity = canInteractWithNearbyEntity;
+  AE.spawnHostileEntityNow = spawnHostileEntityNow;
+  AE.findNearbyHostileEntities = findNearbyHostileEntities;
+  AE.canRepelNearbyHostile = canRepelNearbyHostile;
+  AE.isPlayerSafeFromHostile = isPlayerSafeFromHostile;
 
   AE.getMoveLimits = getMoveLimits;
   AE.MOVE_TIER_TABLE = MOVE_TIER_TABLE;

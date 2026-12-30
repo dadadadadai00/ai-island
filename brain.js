@@ -752,6 +752,84 @@ window.toggleHazardEnabled = function(flag) {
   }
 };
 
+// Step 11-3：敵対キャラ ON/OFF 独立設定（WORLD_SAVE_KEY / タイムマシン非干渉・OFF時は敵対を即時退去）
+const HOSTILE_ENTITIES_ENABLED_STORAGE_KEY = window.HOSTILE_ENTITIES_ENABLED_STORAGE_KEY = 'ai_hostile_entities_enabled_v1';
+
+function normalizeHostileEntitiesEnabledFlag(raw) {
+  if (raw === false || raw === 0) return false;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === '0' || s === 'false' || s === 'off' || s === 'no') return false;
+    if (s === '1' || s === 'true' || s === 'on' || s === 'yes') return true;
+  }
+  return true;
+}
+
+function getHostileEntitiesEnabled() {
+  try {
+    const raw = safeStorage.getItem(HOSTILE_ENTITIES_ENABLED_STORAGE_KEY);
+    if (raw === null || raw === undefined || raw === '') return true;
+    return normalizeHostileEntitiesEnabledFlag(raw);
+  } catch (e) {
+    return true;
+  }
+}
+window.getHostileEntitiesEnabled = getHostileEntitiesEnabled;
+
+function syncHostileEntitiesToggleUI() {
+  const enabled = getHostileEntitiesEnabled();
+  const chk = (typeof document !== 'undefined' && document) ? document.getElementById('setting-hostile-entities-toggle') : null;
+  if (chk) chk.checked = enabled;
+  const lbl = (typeof document !== 'undefined' && document) ? document.getElementById('hostile-entities-toggle-label') : null;
+  if (lbl) lbl.innerText = enabled ? '👾 敵対キャラ ON（6日目以降・夜）' : '👾 敵対キャラ OFF（出現なし）';
+}
+window.syncHostileEntitiesToggleUI = syncHostileEntitiesToggleUI;
+
+function removeAllHostileEntitiesNow() {
+  const VW = window.VoxelWorld;
+  if (!VW || typeof VW.getEntities !== 'function' || typeof VW.removeEntity !== 'function') return 0;
+  const hostiles = VW.getEntities().filter(e => e && e.faction === 'hostile');
+  let removed = 0;
+  for (let i = 0; i < hostiles.length; i++) {
+    if (VW.removeEntity(hostiles[i].id)) removed++;
+  }
+  if (removed > 0 && typeof window !== 'undefined' && typeof window.syncEntitiesVisual === 'function') {
+    try { window.syncEntitiesVisual(); } catch (e) {}
+  }
+  return removed;
+}
+window.removeAllHostileEntitiesNow = removeAllHostileEntitiesNow;
+
+function setHostileEntitiesEnabled(flag) {
+  const safe = normalizeHostileEntitiesEnabledFlag(flag);
+  try {
+    safeStorage.setItem(HOSTILE_ENTITIES_ENABLED_STORAGE_KEY, safe ? '1' : '0');
+  } catch (e) {}
+  if (!safe) {
+    removeAllHostileEntitiesNow();
+  }
+  syncHostileEntitiesToggleUI();
+  if (typeof updateEnvironmentAndUI === 'function') {
+    updateEnvironmentAndUI();
+  } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
+    window.updateEnvironmentAndUI();
+  }
+  return safe;
+}
+window.setHostileEntitiesEnabled = setHostileEntitiesEnabled;
+
+function toggleHostileEntitiesEnabled(flag) {
+  const enabled = setHostileEntitiesEnabled(flag);
+  if (!enabled && typeof saveWorldState === 'function') {
+    saveWorldState();
+  }
+  if (typeof showToast === 'function') {
+    showToast(enabled ? '👾 敵対キャラ ON（6日目以降・夜）' : '👾 敵対キャラ OFF（今いる敵対キャラも退去させました）');
+  }
+  return enabled;
+}
+window.toggleHostileEntitiesEnabled = toggleHostileEntitiesEnabled;
+
 function createDefaultHazardState() {
   return {
     kind: null,
@@ -4110,6 +4188,7 @@ function openModal(id) {
     syncCompassRingToggleUI();
     syncClockDisplayToggleUI();
     syncHazardEnabledToggleUI();
+    syncHostileEntitiesToggleUI();
     syncZoneFeatureToggleUI();
     if (window.IslandAudio && typeof window.IslandAudio.syncUI === 'function') {
       window.IslandAudio.syncUI();

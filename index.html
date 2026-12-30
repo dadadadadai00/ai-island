@@ -961,6 +961,17 @@
 
         <div class="range-toggle-card">
           <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="hostile-entities-toggle-label">👾 敵対キャラ ON（6日目以降・夜）</div>
+            <div class="comm-toggle-sub">OFFにすると敵対キャラは出現せず、今いる敵対キャラもすぐ退去します</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-hostile-entities-toggle" checked onchange="if(window.toggleHostileEntitiesEnabled){window.toggleHostileEntitiesEnabled(this.checked);}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="range-toggle-card">
+          <div class="comm-toggle-text">
             <div class="comm-toggle-title" id="bgm-toggle-label">🎵 BGM ON（音量 50%）</div>
             <div class="comm-toggle-sub">島の環境BGMをON/OFF（セーブ初期化とは独立保存）</div>
           </div>

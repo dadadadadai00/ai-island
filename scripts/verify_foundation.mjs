@@ -4631,6 +4631,236 @@ test('住人・生き物登場時の ai_input.js ネタバレゼロ＆3色監査
 });
 
 // ----------------------------------------------------------------------------
+// [25] Step 11-3: 敵対キャラ1種・詰み防止4重ガード・throw/interact撃退・独立設定トグル
+// ----------------------------------------------------------------------------
+console.log('\n[25] Step 11-3: 敵対キャラ1種・詰み防止4重ガード・throw/interact撃退・独立設定トグル');
+
+test('1〜5日目序盤保護・6日目以降夜出現・朝/災害退去・最大1体＆総数4体上限・ai_hostile_entities_enabled_v1独立保存＆OFF即退去', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  const saveKey = 'ais_island_voxel_save_v4';
+  VW.resetToDefault();
+  AE.resetState(); // 住人1＋生き物2＝3体
+
+  // 独立保存キー：未設定・不正値フォールバックは true
+  ctx.safeStorage.removeItem('ai_hostile_entities_enabled_v1');
+  assert.equal(ctx.getHostileEntitiesEnabled(), true, '既定 true');
+  ctx.safeStorage.setItem('ai_hostile_entities_enabled_v1', 'invalid_xyz');
+  assert.equal(ctx.getHostileEntitiesEnabled(), true, '不正値は true フォールバック');
+
+  // 1〜5日目（夜でも）序盤保護により不発
+  lex.GAME_DAY = 5;
+  lex.TIME_STEP = 15; // 夜
+  const earlyStep = AE.stepEntitiesTurn({ day: 5, timeStep: 15 });
+  assert.equal(earlyStep.hostileSpawned, false, '5日目までは序盤保護で不発');
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 0);
+
+  // 6日目・昼は不発、6日目・夜で最大1体（総数4体上限）出現
+  lex.GAME_DAY = 6;
+  lex.TIME_STEP = 7; // 昼
+  assert.equal(AE.stepEntitiesTurn({ day: 6, timeStep: 7 }).hostileSpawned, false, '昼は不発');
+  lex.TIME_STEP = 15; // 夜
+  const nightStep = AE.stepEntitiesTurn({ day: 6, timeStep: 15 });
+  assert.equal(nightStep.hostileSpawned, true, '6日目・夜に敵対1体出現');
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 1, '敵対は最大1体');
+  assert.equal(VW.getEntities().length, 4, '平和3＋敵対1＝総数4体上限');
+
+  // 朝時間帯（step=1）移行で自動退去
+  const morningStep = AE.stepEntitiesTurn({ day: 7, timeStep: 1 });
+  assert.equal(morningStep.hostileDespawnedCount, 1, '朝時間帯で敵対が安全退去');
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 0);
+
+  // 災害発生中になったときも自動退去
+  AE.spawnHostileEntityNow({ force: true, day: 7 });
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 1);
+  ctx.setHazardState({ kind: 'quake', scale: 2, phase: 'active', remainingTurns: 2 });
+  const hzStep = AE.stepEntitiesTurn({ day: 7, timeStep: 16 });
+  assert.equal(hzStep.hostileDespawnedCount, 1, '災害発生中で敵対が安全退去');
+  ctx.clearHazardState({ resetAll: true });
+
+  // OFF切替で即時安全退去＆WORLD_SAVE_KEY・タイムマシン非干渉
+  AE.spawnHostileEntityNow({ force: true, day: 7 });
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 1);
+  assert.equal(ctx.setHostileEntitiesEnabled(false), false);
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 0, 'OFF切替で敵対を即時退去');
+  assert.equal(ctx.saveWorldState(), true);
+  const savedRaw = JSON.parse(ctx.safeStorage.getItem(saveKey));
+  assert.equal('hostileEntitiesEnabled' in savedRaw, false, 'WORLD_SAVE_KEY へ非混入');
+  ctx.AICommCore.clearTimeMachine();
+  assert.equal(ctx.getHostileEntitiesEnabled(), false, 'タイムマシン操作でも設定不変');
+  ctx.setHostileEntitiesEnabled(true);
+});
+
+test('詰み防止ガード：睡眠中・災害中・完成済み shelter/hut そばの攻撃抑止、体力15フロア（20→15/12→12）、攻撃クールダウン', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  ctx.setHostileEntitiesEnabled(true);
+
+  lex.GAME_DAY = 6;
+  lex.TIME_STEP = 16; // 夜
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  AE.state.inWater = false;
+  VW.addEntity({
+    id: 'ent_hostile_shadow', code: 'E1', kind: 'hostile_shadow', faction: 'hostile',
+    name: 'かげの生き物', x: 2, y: 0, z: 1, hp: 2, maxHp: 2, cooldown: 0
+  });
+
+  // 1) 睡眠中は攻撃抑止
+  lex.life.health = 50;
+  lex.life.energy = 80;
+  const rSleep = AE.stepEntitiesTurn({ day: 6, timeStep: 16, isSleeping: true });
+  assert.equal(rSleep.hostileAttackCount, 0, '睡眠中は攻撃ゼロ');
+  assert.equal(lex.life.health, 50);
+
+  // 2) 完成済み shelter そばでは攻撃抑止
+  VW.addStructure({ id: 'st_safe_sh', code: 'S1', name: 'かこい', type: 'shelter', structureType: 'shelter', buildState: 'built', x: 1, y: 0, z: 2, durability: 40, maxDurability: 40 });
+  const rShelter = AE.stepEntitiesTurn({ day: 6, timeStep: 16, isSleeping: false });
+  assert.equal(rShelter.hostileAttackCount, 0, '完成済み shelter そばでは攻撃ゼロ');
+  assert.equal(lex.life.health, 50);
+  VW.removeStructure('st_safe_sh');
+
+  // 3) 平常屋外・隣接＆cooldown=0：体力20→15安全フロア止まり＆攻撃クールダウン設定で次ターン連打なし
+  lex.life.health = 20;
+  lex.life.energy = 80;
+  VW.updateEntity('ent_hostile_shadow', { cooldown: 0 });
+  const rAtk1 = AE.stepEntitiesTurn({ day: 6, timeStep: 16, isSleeping: false });
+  assert.equal(rAtk1.hostileAttackCount, 1, '平常屋外隣接で1回妨害攻撃');
+  assert.equal(lex.life.health, 15, '体力20→15安全フロアで止まる');
+  assert.equal(lex.life.energy, 79, '元気-1');
+  assert.ok(VW.getEntityAt(2, 0, 1).cooldown >= 2, '攻撃後にクールダウンが設定される');
+
+  // 次ターンはクールダウン中のため連続殴りなし
+  const rAtkCd = AE.stepEntitiesTurn({ day: 6, timeStep: 17, isSleeping: false });
+  assert.equal(rAtkCd.hostileAttackCount, 0, 'クールダウン中は連続攻撃しない');
+
+  // 4) 体力12（すでに15未満）のときは敵対攻撃で0ダメージ（12不変）
+  lex.life.health = 12;
+  VW.updateEntity('ent_hostile_shadow', { cooldown: 0 });
+  const rLow = AE.stepEntitiesTurn({ day: 6, timeStep: 18, isSleeping: false });
+  assert.equal(rLow.hostileAttackCount, 1);
+  assert.equal(lex.life.health, 12, '体力12は15安全フロアにより0ダメージ（12不変）');
+});
+
+test('既存コマンド相乗り：throw撃退＆同日再出現防止、友好誤爆非消滅、interact追い払い撃退、place敵対拒否（素材未消費）', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  ctx.setHostileEntitiesEnabled(true);
+  lex.GAME_DAY = 6;
+  lex.TIME_STEP = 16;
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  lex.ROBOT.rotY = Math.PI; // 北向き（前 = z-1）
+  AE.state.inWater = false;
+
+  // 1) place：敵対キャラへの手渡しは安全失敗＆素材未消費
+  VW.addEntity({ id: 'ent_hostile_shadow', code: 'E1', kind: 'hostile_shadow', faction: 'hostile', name: 'かげの生き物', x: 2, y: 0, z: 1, hp: 2, maxHp: 2 });
+  AE.addBagItem('apple', 1);
+  const placeFail = AE.executeAction({ action: 'place', dir: '前', n: 1, target: 'リンゴ', lifeObj: lex.life });
+  assert.equal(placeFail.ok, false, '敵対キャラへの手渡しは拒否');
+  assert.equal(AE.countBagItem('apple'), 1, '素材は未消費のまま');
+
+  // 2) interact：手持ち不要の追い払い（hp 2→1→0 で撃退＆同日再出現防止）
+  const rep1 = AE.executeAction({ action: 'interact', dir: '前', n: 1, target: 'かげの生き物', lifeObj: lex.life });
+  assert.equal(rep1.ok, true);
+  assert.equal(rep1.defeatedHostile, false);
+  const hAfter1 = VW.getEntities().find(e => e.id === 'ent_hostile_shadow');
+  assert.ok(hAfter1 && hAfter1.hp === 1, '追い払い1回目で hp-1');
+  // 隣へ戻して2回目の追い払いで撃退
+  VW.updateEntity('ent_hostile_shadow', { x: 2, y: 0, z: 1 });
+  const rep2 = AE.executeAction({ action: 'interact', dir: '前', n: 1, target: 'かげの生き物', lifeObj: lex.life });
+  assert.equal(rep2.ok, true);
+  assert.equal(rep2.defeatedHostile, true, '追い払い2回目で撃退');
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 0);
+  // 同日再出現防止
+  assert.equal(AE.spawnHostileEntityNow({ day: 6, timeStep: 17, force: false }), null, '同日撃退済みは再出現しない');
+
+  // 3) throw：石を投げて遠距離（2マス先）の敵対キャラを一撃撃退
+  AE.state.hostileDefeatedDay = 0;
+  VW.addEntity({ id: 'ent_hostile_shadow', code: 'E1', kind: 'hostile_shadow', faction: 'hostile', name: 'かげの生き物', x: 2, y: 0, z: 0, hp: 2, maxHp: 2 });
+  AE.addBagItem('stone', 1);
+  const thRes = AE.executeAction({ action: 'throw', dir: '前', n: 1, target: '石', lifeObj: lex.life });
+  assert.equal(thRes.ok, true);
+  assert.equal(thRes.defeatedHostile, true, '石投げ命中で敵対キャラを撃退');
+  assert.equal(VW.getEntities().filter(e => e.faction === 'hostile').length, 0);
+
+  // 4) throw：友好キャラへの誤爆は消滅させず驚いて距離を取るのみ
+  VW.addEntity({ id: 'ent_res', code: 'E2', kind: 'resident_traveler', faction: 'friendly', name: 'たびの住人', x: 2, y: 0, z: 1, hp: 3, maxHp: 3, affinity: 2 });
+  AE.addBagItem('branch', 1);
+  const thFriendly = AE.executeAction({ action: 'throw', dir: '前', n: 1, target: '枝', lifeObj: lex.life });
+  assert.equal(thFriendly.ok, true);
+  assert.equal(thFriendly.defeatedHostile, false);
+  const resAfter = VW.getEntities().find(e => e.id === 'ent_res');
+  assert.ok(resAfter, '友好キャラは消滅しない');
+  assert.equal(resAfter.affinity, 1, '驚いて好感度が1だけ下がる');
+});
+
+await asyncTest('図鑑＆🔍詳細：hostile_shadow 未発見伏せ→発見解放・タイムマシン巻き戻し整合', async () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  ctx.AICommCore.clearTimeMachine();
+  ctx.safeStorage.removeItem('ai_island_invention_dex_v1');
+
+  // 未発見時は完全伏せ表示
+  const masked = ctx.getEntityDetailViewModel('hostile_shadow');
+  assert.ok(masked && masked.masked === true && masked.name === '？？？' && masked.summaryText === 'まだ出会っていません');
+
+  // 敵対を配置して1ターン実行（発見＆hp/位置同期）→ 巻き戻しで元状態へ復元
+  lex.GAME_DAY = 6;
+  lex.TIME_STEP = 16;
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  lex.ROBOT.rotY = Math.PI;
+  VW.addEntity({ id: 'ent_hostile_shadow', code: 'E1', kind: 'hostile_shadow', faction: 'hostile', name: 'かげの生き物', x: 2, y: 0, z: 1, hp: 2, maxHp: 2, discovered: false, cooldown: 2 });
+  const tRes = await ctx.AICommCore.executeTurnDecision({ action: 'interact', dir: '前', n: 1, target: 'かげの生き物' }, { recordTimeMachine: true });
+  assert.equal(tRes.ok, true);
+  const revealed = ctx.getEntityDetailViewModel('hostile_shadow');
+  assert.equal(revealed.masked, false);
+  assert.equal(revealed.name, 'かげの生き物');
+
+  const rew = ctx.AICommCore.rewindOneTurn();
+  assert.equal(Boolean(rew && rew.ok), true);
+  const rewEnt = VW.getEntityAt(2, 0, 1);
+  assert.ok(rewEnt && rewEnt.hp === 2, 'タイムマシン巻き戻しで敵対キャラの位置と hp=2 が完全復元');
+});
+
+test('敵対キャラ登場・隣接状態での ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  lex.GAME_DAY = 6;
+  lex.TIME_STEP = 16;
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  lex.ROBOT.rotY = Math.PI;
+  AE.state.inWater = false;
+  VW.addEntity({ id: 'ent_hostile_shadow', code: 'E1', kind: 'hostile_shadow', faction: 'hostile', name: 'かげの生き物', x: 2, y: 0, z: 1, hp: 2, maxHp: 2, state: 'alert', cooldown: 2 });
+  AE.addBagItem('stone', 1);
+
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  assert.equal(prompt.includes('かげの生き物'), true, '自然な日本語名で視界に出る');
+  const forbidden = [
+    'hostile', 'hostile_shadow', 'maxHp', 'HP', 'hp', 'cooldown', 'クールダウン',
+    'ダメージ', '6日目', '投げると撃退', '安全フロア', '15未満'
+  ];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" を露出しないこと`);
+  }
+  const audit = AE.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, '敵対キャラ隣接時の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, '敵対キャラ隣接時の 🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);
