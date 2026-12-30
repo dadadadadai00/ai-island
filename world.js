@@ -1909,7 +1909,8 @@ function updateCelestialVisualAnimation(t) {
 // ============================================================================
 // 【単一ボクセル描画メッシュ＆行動範囲・デバッグ可視化】
 // ============================================================================
-const MAX_SUB_INSTANCES = 24000;
+const MAX_SUB_INSTANCES = 31250;
+const voxelWorkMatrix = new THREE.Matrix4();
 const subCubeGeo = new THREE.BoxGeometry(0.202, 0.202, 0.202);
 const opaqueSubMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
 const opaqueSubMesh = new THREE.InstancedMesh(subCubeGeo, opaqueSubMat, MAX_SUB_INSTANCES);
@@ -4484,12 +4485,12 @@ function rebuildTerrainAndItems() {
     opaqueSubMesh.setColorAt(subIdx, tempColor);
     translucentSubMesh.setColorAt(subIdx, tempColor);
 
-    const fullMat = new THREE.Matrix4().makeTranslation(wx, wy, wz);
-    opaqueSubMesh.setMatrixAt(subIdx, fullMat);
+    voxelWorkMatrix.makeTranslation(wx, wy, wz);
+    opaqueSubMesh.setMatrixAt(subIdx, voxelWorkMatrix);
     translucentSubMesh.setMatrixAt(subIdx, zeroMatrix);
 
     const isOuterWall = (x === MIN_X || x === MAX_X || z === MIN_Z || z === MAX_Z);
-    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, isOuterWall, fullMat, mode: 'opaque', baseR, baseG, baseB });
+    subVoxelsMeta.push({ idx: subIdx, x, y, z, wx, wy, wz, id, isOuterWall, mode: 'opaque', baseR, baseG, baseB });
     subIdx++;
   });
 
@@ -6149,11 +6150,12 @@ function syncCameraButtonsUI() {
 function setVoxelRenderMode(sv, nextMode) {
   if (sv.mode === nextMode) return false;
   sv.mode = nextMode;
+  voxelWorkMatrix.makeTranslation(sv.wx, sv.wy, sv.wz);
   if (nextMode === 'translucent') {
     opaqueSubMesh.setMatrixAt(sv.idx, zeroMatrix);
-    translucentSubMesh.setMatrixAt(sv.idx, sv.fullMat);
+    translucentSubMesh.setMatrixAt(sv.idx, voxelWorkMatrix);
   } else {
-    opaqueSubMesh.setMatrixAt(sv.idx, sv.fullMat);
+    opaqueSubMesh.setMatrixAt(sv.idx, voxelWorkMatrix);
     translucentSubMesh.setMatrixAt(sv.idx, zeroMatrix);
   }
   return true;
@@ -6276,7 +6278,10 @@ function updateAllCamerasTransform() {
     syncInteriorRoomVisual(false, null);
     syncRobotVisibility(activeStep, activeStep ? Math.min(1, activeStep.elapsed / Math.max(0.04, activeStep.duration)) : 1);
     statusPanel.classList.remove('sky-hidden');
-    const fixedDist = 14.8, centerTargetY = 0.8;
+    const titleOpenForGround = Boolean(typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen());
+    const robotWY = (robotGroup && robotGroup.position && Number.isFinite(robotGroup.position.y)) ? robotGroup.position.y : 0;
+    const highTargetOffset = (!titleOpenForGround && robotWY >= 1.6) ? Math.min(3.6, (robotWY - 1.2) * 0.85) : 0;
+    const fixedDist = 14.8, centerTargetY = 0.8 + highTargetOffset;
     outerGroundCam.position.set(
       fixedDist * Math.sin(camPhi) * Math.sin(camTheta),
       centerTargetY + fixedDist * Math.cos(camPhi),
