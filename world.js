@@ -2176,11 +2176,33 @@ function createEntityVisualMesh(ent) {
     body.position.y = 0.055;
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.09, 0.095), accentMat);
     head.position.y = 0.15;
+    const hatBrim = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.016, 0.135), mainMat);
+    hatBrim.position.y = 0.20;
+    const hatTop = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.04, 0.085), mainMat);
+    hatTop.position.y = 0.225;
     const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.016, 0.01), eyeMat);
     eyeL.position.set(-0.022, 0.155, 0.048);
     const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.016, 0.01), eyeMat);
     eyeR.position.set(0.022, 0.155, 0.048);
-    grp.add(body, head, eyeL, eyeR);
+    grp.add(body, head, hatBrim, hatTop, eyeL, eyeR);
+  } else if (style === 'seabird') {
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 8), mainMat);
+    body.scale.set(0.95, 0.85, 1.25);
+    body.position.y = 0.065;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), mainMat);
+    head.position.set(0, 0.12, 0.048);
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.042, 5), accentMat);
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.118, 0.095);
+    const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.045, 0.085), mainMat);
+    wingL.position.set(-0.058, 0.072, -0.005);
+    const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.045, 0.085), mainMat);
+    wingR.position.set(0.058, 0.072, -0.005);
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.01), eyeMat);
+    eyeL.position.set(-0.024, 0.128, 0.068);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.01), eyeMat);
+    eyeR.position.set(0.024, 0.128, 0.068);
+    grp.add(body, head, beak, wingL, wingR, eyeL, eyeR);
   } else if (style === 'hostile') {
     const cloak = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.15, 6), mainMat);
     cloak.position.y = 0.08;
@@ -2192,16 +2214,24 @@ function createEntityVisualMesh(ent) {
     eyeR.position.set(0.02, 0.158, 0.044);
     grp.add(cloak, core, eyeL, eyeR);
   } else {
-    // critter / box 共通軽量プリミティブ
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.075, 0.115), mainMat);
-    torso.position.y = 0.042;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.07, 0.075), accentMat);
-    head.position.set(0, 0.09, 0.04);
+    // critter（しまリス等：茶系丸ボディ＋大きめ尻尾＋耳）
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), mainMat);
+    torso.scale.set(0.95, 0.88, 1.18);
+    torso.position.y = 0.05;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.066, 0.072), accentMat);
+    head.position.set(0, 0.095, 0.042);
+    const earL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.024, 0.014), mainMat);
+    earL.position.set(-0.024, 0.135, 0.036);
+    const earR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.024, 0.014), mainMat);
+    earR.position.set(0.024, 0.135, 0.036);
+    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), mainMat);
+    tail.scale.set(0.75, 1.35, 0.85);
+    tail.position.set(0, 0.095, -0.075);
     const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.01), eyeMat);
-    eyeL.position.set(-0.018, 0.095, 0.078);
+    eyeL.position.set(-0.018, 0.10, 0.078);
     const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 0.01), eyeMat);
-    eyeR.position.set(0.018, 0.095, 0.078);
-    grp.add(torso, head, eyeL, eyeR);
+    eyeR.position.set(0.018, 0.10, 0.078);
+    grp.add(torso, head, earL, earR, tail, eyeL, eyeR);
   }
 
   grp.scale.set(scale, scale, scale);
@@ -6007,13 +6037,35 @@ function tryHumanTapWorldAction(clientX, clientY) {
 
   let tapInfo = null;
   const objHits = facilityRaycaster.intersectObjects(
-    [natureObjectsGroup, aiStructuresGroup, itemGroup, placedSpringsGroup],
+    [entitiesGroup, natureObjectsGroup, aiStructuresGroup, itemGroup, placedSpringsGroup],
     true
   );
   if (objHits.length > 0) {
     const h = objHits[0];
     const v = toVoxel(h.point);
-    if (isDescendantOf(h.object, natureObjectsGroup)) {
+    if (isDescendantOf(h.object, entitiesGroup)) {
+      const entList = (typeof VW.getEntities === 'function') ? VW.getEntities() : [];
+      let best = null;
+      let curObj = h.object;
+      while (curObj && curObj !== entitiesGroup) {
+        if (curObj.userData && curObj.userData.entityId) {
+          best = entList.find(e => e && e.id === curObj.userData.entityId) || null;
+          if (best) break;
+        }
+        curObj = curObj.parent;
+      }
+      if (!best && entList.length) {
+        let bestD = 999;
+        entList.forEach(e => {
+          if (!e) return;
+          const d = Math.hypot((e.x - v.x), (e.z - v.z));
+          if (d < bestD && d <= 1.8) { bestD = d; best = e; }
+        });
+      }
+      if (best) {
+        tapInfo = { kind: 'entity', x: best.x, y: best.y, z: best.z, targetCode: best.code || '', targetName: best.name || '' };
+      }
+    } else if (isDescendantOf(h.object, natureObjectsGroup)) {
       const natList = (typeof VW.getNatureObjects === 'function') ? VW.getNatureObjects() : (Array.isArray(VW.natureObjects) ? VW.natureObjects : []);
       let best = (typeof VW.getNatureObjectAt === 'function') ? VW.getNatureObjectAt(v.x, v.y, v.z) : null;
       if (!best && natList.length) {

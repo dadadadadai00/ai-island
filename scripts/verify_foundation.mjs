@@ -4307,9 +4307,10 @@ await asyncTest('exportState/importState 永続化・旧セーブ欠損/破損�
   assert.equal(VW.getEntities()[0].z, -2);
   assert.equal(VW.getEntities()[0].cooldown, 2, 'タイムマシン巻き戻しで座標と cooldown が完全復元');
 
-  // 4) resetGameDirectly({ skipReload: true }) で空配列初期化
+  // 4) resetGameDirectly({ skipReload: true }) でテスト用エンティティが消え、初期3体（住人1＋生き物2）へ初期化される
   ctx.resetGameDirectly({ skipReload: true });
-  assert.equal(VW.getEntities().length, 0, 'resetGameDirectly({ skipReload: true }) で entities が初期化される');
+  assert.equal(VW.getEntities().some(e => e.id === 'ent_tm'), false, 'テスト用エンティティは初期化で消去される');
+  assert.equal(VW.getEntities().length, 3, 'resetGameDirectly({ skipReload: true }) で初期3体（住人1＋生き物2）へ初期化される');
 });
 
 test('双方向衝突ガード（主人公の進入＆着地ブロック・斜め脇通過許可・canEntityOccupyCell の全障害物ブロック）', () => {
@@ -4390,10 +4391,10 @@ await asyncTest('ターン同期整合（通常1T・人間操作1T・睡眠ス�
   assert.equal(rSleepAuto.ok, true);
   assert.equal(VW.getEntities()[0].cooldown, 6, '睡眠スキップ1ターンで1回発火');
 
-  // 5) 日跨ぎ syncEntitiesOnNewDay の同日冪等性（自動スポーン0体）
+  // 5) 日跨ぎ syncEntitiesOnNewDay の同日冪等性（不足分を3体上限まで安全補充）
   const d1 = AE.runDailyWorldUpdate({ day: 2, prevDay: 1, deltaDays: 1, source: 'turn' });
   assert.equal(d1.entitiesSynced, true, '2日目初回は同期実行');
-  assert.equal(d1.entitySyncRes.spawnedCount, 0, 'Step 11-1 は自動スポーン0体');
+  assert.ok(d1.entitySyncRes.spawnedCount >= 0 && VW.getEntities().length <= 3, '日跨ぎ同期は平和枠3体上限を守る');
   const d2 = AE.runDailyWorldUpdate({ day: 2, prevDay: 1, deltaDays: 1, source: 'turn' });
   assert.equal(d2.entitiesSynced, false, '同日2回目は冪等スキップ');
   assert.equal(d2.entitySyncRes.skippedIdempotent, true);
@@ -4420,6 +4421,213 @@ test('Step 11-1 エンティティ配置時の VISION_RANGE(entity)・ai_input.j
   const audit = AE.getCommandAuditData();
   assert.equal(audit.counts.red, 0, 'Step 11-1 後の 🔴0 維持');
   assert.equal(audit.counts.yellow, 0, 'Step 11-1 後の 🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
+// [24] Step 11-2: 住人1・生き物2の実稼働・コマンド相乗り・人間操作・図鑑/🔍詳細
+// ----------------------------------------------------------------------------
+console.log('\n[24] Step 11-2: 住人1・生き物2実稼働・interact/place/play相乗り・人間操作・図鑑/🔍詳細');
+
+test('初期＆日跨ぎスポーン（住人1＋生き物2・計3体上限・保護座標非侵入・同日冪等）と自律安全移動', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  VW.resetToDefault();
+  AE.resetState();
+
+  const ents = VW.getEntities();
+  assert.equal(ents.length, 3, '初期スポーンで住人1＋生き物2の計3体が出現');
+  const kinds = new Set(ents.map(e => e.kind));
+  assert.equal(kinds.has('resident_traveler'), true);
+  assert.equal(kinds.has('critter_squirrel'), true);
+  assert.equal(kinds.has('critter_seabird'), true);
+
+  // 主人公初期座標(2,0,2)周辺・湧き水(6,0,0)周辺・自然物・海へ侵入しないこと
+  for (const e of ents) {
+    assert.equal(Math.abs(e.x - 2) <= 1 && Math.abs(e.z - 2) <= 1, false, `${e.name} は主人公初期周辺に湧かない`);
+    assert.equal(Math.abs(e.x - 6) <= 1 && Math.abs(e.z - 0) <= 1, false, `${e.name} は湧き水周辺に湧かない`);
+    assert.equal(VW.isLandXZ(e.x, e.z), true, `${e.name} は陸地上に湧く`);
+    assert.equal(VW.isSolid(e.x, e.y, e.z), false, `${e.name} は地形ブロックと重ならない`);
+  }
+
+  // 1体退去させたあと日跨ぎで不足分1体だけ補充され、同日2回目は冪等スキップ
+  VW.removeEntity('ent_critter_seabird');
+  assert.equal(VW.getEntities().length, 2);
+  const sync1 = AE.syncEntitiesOnNewDay({ day: 3 });
+  assert.equal(sync1.ran, true);
+  assert.equal(sync1.spawnedCount, 1, '不足1体だけ補充');
+  assert.equal(VW.getEntities().length, 3);
+  const sync2 = AE.syncEntitiesOnNewDay({ day: 3 });
+  assert.equal(sync2.ran, false);
+  assert.equal(sync2.skippedIdempotent, true);
+
+  // 自律移動（forceMove=true）で安全に1歩動き、主人公座標には入らない
+  const stepRes = AE.stepEntitiesTurn({ forceMove: true, randFn: () => 0.1 });
+  assert.equal(stepRes.ran, true);
+  assert.ok(stepRes.movedCount >= 1, '自律移動で1体以上が安全移動する');
+  assert.equal(VW.getEntityAt(2, 0, 2), null, '主人公座標へめり込まない');
+});
+
+test('既存コマンド相乗り：interact（話す/なでる・自然物明示優先）、place（手渡し・1日1回お礼上限）、play（一緒に遊ぶ）', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+
+  // 主人公を (4,0,4)（りんごの木 (5,0,4) の西隣）に置き、北隣 (4,0,3) にたびの住人を配置
+  lex.ROBOT.pos = { x: 4, y: 0, z: 4 };
+  lex.ROBOT.rotY = Math.PI; // 北向き（前 = z-1 = (4,0,3)）
+  AE.state.inWater = false;
+  VW.addEntity({
+    id: 'ent_resident_traveler', code: 'E1', kind: 'resident_traveler', faction: 'friendly',
+    name: 'たびの住人', icon: '🧑', x: 4, y: 0, z: 3, affinity: 0, discovered: false, lastInteractDay: 0
+  });
+
+  // 1) 自然物明示指定（target:りんごの木）は他キャラに横取りされず自然物優先
+  const natRes = AE.executeAction({ action: 'interact', dir: '右', n: 1, target: 'りんごの木', lifeObj: lex.life });
+  assert.equal(natRes.ok, true);
+  assert.equal(Boolean(natRes.interactedEntityId), false, '自然物明示指定時は自然物が優先される');
+
+  // 2) interact で住人と話す（発見・好感度+1）
+  const talkRes = AE.executeAction({ action: 'interact', dir: '前', n: 1, target: 'たびの住人', lifeObj: lex.life });
+  assert.equal(talkRes.ok, true);
+  assert.equal(talkRes.interactedEntityId, 'ent_resident_traveler');
+  const afterTalk = VW.getEntityAt(4, 0, 3);
+  assert.equal(afterTalk.discovered, true);
+  assert.equal(afterTalk.affinity, 1);
+
+  // 3) place で手渡し（同日初回はお礼1個あり・2回目はお礼重複なし）
+  AE.addBagItem('apple', 2);
+  const gift1 = AE.executeAction({ action: 'place', dir: '前', n: 1, target: 'リンゴ', lifeObj: lex.life });
+  assert.equal(gift1.ok, true);
+  assert.equal(gift1.giftedEntityId, 'ent_resident_traveler');
+  assert.ok(gift1.thanksGiftId, '同日初回はお礼アイテムあり');
+  assert.equal(VW.getEntityAt(4, 0, 3).affinity, 2);
+
+  const gift2 = AE.executeAction({ action: 'place', dir: '前', n: 1, target: 'リンゴ', lifeObj: lex.life });
+  assert.equal(gift2.ok, true);
+  assert.equal(gift2.giftedEntityId, 'ent_resident_traveler');
+  assert.equal(gift2.thanksGiftId, null, '同日2回目はお礼重複なし（無限稼ぎ防止）');
+
+  // 4) play で一緒に遊ぶ
+  const playRes = AE.executeAction({ action: 'play', dir: 'なし', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(playRes.ok, true);
+  assert.equal(playRes.playedEntityId, 'ent_resident_traveler');
+  assert.equal(playRes.actionLabel.includes('一緒に遊んだ'), true);
+});
+
+test('人間操作連携：resolveHumanAutoDir 隣接他キャラ補完・resolveHumanTapDecision kind="entity" 隣接interact/遠距離move', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  lex.ROBOT.rotY = Math.PI; // 北向き（右 = x+1）
+  VW.addEntity({
+    id: 'ent_critter_squirrel', code: 'E1', kind: 'critter_squirrel', faction: 'neutral',
+    name: 'しまリス', x: 3, y: 0, z: 2
+  });
+
+  // 隣接するしまリス（右隣）を resolveHumanAutoDir('interact') が自動補完すること
+  const autoDir = ctx.resolveHumanAutoDir('interact', 'なし');
+  assert.equal(autoDir, '右', '隣接他キャラの方向（右）を自動補完');
+
+  // 3Dタップ：隣接エンティティは interact、遠距離エンティティは接近 move
+  const nearDec = ctx.resolveHumanTapDecision(
+    { kind: 'entity', x: 3, y: 0, z: 2, targetCode: 'E1', targetName: 'しまリス' },
+    { isHuman: true, pos: { x: 2, y: 0, z: 2 }, rotY: Math.PI, walkMaxStep: 5, sleepTurnsLeft: 0, isLocked: false }
+  );
+  assert.ok(nearDec);
+  assert.equal(nearDec.action, 'interact');
+  assert.equal(nearDec.dir, '右');
+
+  const farDec = ctx.resolveHumanTapDecision(
+    { kind: 'entity', x: 2, y: 0, z: -4, targetCode: 'E1', targetName: 'しまリス' },
+    { isHuman: true, pos: { x: 2, y: 0, z: 2 }, rotY: Math.PI, walkMaxStep: 5, sleepTurnsLeft: 0, isLocked: false }
+  );
+  assert.ok(farDec);
+  assert.equal(farDec.action, 'move');
+  assert.equal(farDec.dir, '前');
+  assert.equal(farDec.n, 5, 'walkMaxStep=5 でクランプされる');
+});
+
+test('図鑑＆🔍詳細：getEntityDetailViewModel 未発見伏せ→発見解放・openDetailModal("entity")＆親モーダル復帰・dex v1互換', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  VW.resetToDefault();
+  ctx.safeStorage.removeItem('ai_island_invention_dex_v1');
+
+  // 未発見時は完全伏せ表示
+  const maskedVm = ctx.getEntityDetailViewModel('critter_seabird');
+  assert.ok(maskedVm);
+  assert.equal(maskedVm.discovered, false);
+  assert.equal(maskedVm.masked, true);
+  assert.equal(maskedVm.name, '？？？');
+  assert.equal(maskedVm.summaryText, 'まだ出会っていません');
+
+  // 発見記録（dex v1 互換維持）→ 解放
+  assert.equal(ctx.recordEntityDiscoveredToDex('critter_seabird'), true);
+  const rawDex = JSON.parse(ctx.safeStorage.getItem('ai_island_invention_dex_v1'));
+  assert.equal(rawDex.version, 1, 'dex v1 スキーマ維持');
+  assert.equal(Array.isArray(rawDex.items), true);
+  assert.equal(rawDex.discoveredEntities.includes('critter_seabird'), true);
+
+  const revealedVm = ctx.getEntityDetailViewModel('critter_seabird');
+  assert.equal(revealedVm.discovered, true);
+  assert.equal(revealedVm.masked, false);
+  assert.equal(revealedVm.name, 'うみどり');
+
+  // 親モーダル（#modal-diary）を開いたまま openDetailModal('entity') を開閉しても親が閉じず復帰する
+  ctx.openInventionDexModal();
+  assert.equal(ctx.switchInventionDexTab('entity'), 'entity');
+  const diaryEl = ctx.document.getElementById('modal-diary');
+  const detVm = ctx.openDetailModal('entity', 'critter_seabird');
+  assert.ok(detVm && detVm.name === 'うみどり');
+  assert.equal(ctx.isDetailModalOpen(), true);
+  assert.equal(diaryEl.classList.contains('active'), true, '親モーダルは閉じない');
+  ctx.closeDetailModal();
+  assert.equal(ctx.isDetailModalOpen(), false);
+  assert.equal(diaryEl.classList.contains('active'), true, '詳細を閉じても親モーダルへ復帰');
+  ctx.closeModal('modal-diary');
+});
+
+test('住人・生き物登場時の ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  lex.ROBOT.pos = { x: 2, y: 0, z: 2 };
+  lex.ROBOT.rotY = Math.PI;
+  AE.state.inWater = false;
+
+  // 隣接にたびの住人、少し先にしまリスを配置
+  VW.addEntity({
+    id: 'ent_resident_traveler', code: 'E1', kind: 'resident_traveler', faction: 'friendly',
+    name: 'たびの住人', icon: '🧑', x: 2, y: 0, z: 1, hp: 3, maxHp: 3, affinity: 2, state: 'friendly'
+  });
+  VW.addEntity({
+    id: 'ent_critter_squirrel', code: 'E2', kind: 'critter_squirrel', faction: 'neutral',
+    name: 'しまリス', icon: '🐿️', x: 2, y: 0, z: 6, hp: 2, maxHp: 2, affinity: 0, state: 'wander'
+  });
+  AE.addBagItem('apple', 1);
+
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  assert.equal(prompt.includes('たびの住人'), true, '隣接住人が自然な日本語で視界に出る');
+  assert.equal(prompt.includes('しまリス'), true, '遠くの生き物が自然な日本語で視界に出る');
+  const forbidden = [
+    'friendly', 'neutral', 'hostile', 'resident_traveler', 'critter_squirrel', 'critter_seabird',
+    'affinity', '好感度', 'maxHp', 'HP', 'お礼', 'プレゼントすると', '1日1回'
+  ];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" を露出しないこと`);
+  }
+
+  const audit = AE.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, '住人・生き物隣接時の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, '住人・生き物隣接時の 🟡0 維持');
 });
 
 // ----------------------------------------------------------------------------
