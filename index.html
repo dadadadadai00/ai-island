@@ -128,6 +128,18 @@
     .btn-think:disabled { opacity: 0.6; pointer-events: none; }
     #toast { position: fixed; top: 136px; left: 50%; transform: translateX(-50%); background: rgba(15,23,42,0.92); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: bold; opacity: 0; pointer-events: none; transition: opacity 0.3s; z-index: 100; white-space: nowrap; }
 
+    #native-compass-hud { position: fixed; top: 142px; left: 10px; z-index: 11; display: none; flex-direction: column; align-items: flex-start; gap: 4px; max-width: calc(100vw - 74px); pointer-events: none; }
+    #native-compass-badge { pointer-events: auto; border: 1.5px solid #38bdf8; background: rgba(15,23,42,0.84); color: #f0f9ff; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 800; line-height: 1.25; box-shadow: 0 2px 8px rgba(0,0,0,0.25); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #native-compass-badge:active { transform: scale(0.96); }
+    #native-compass-badge.is-paused { border-color: #94a3b8; background: rgba(30,41,59,0.78); color: #cbd5e1; }
+    #native-compass-badge.is-fallback { border-color: #64748b; background: rgba(15,23,42,0.72); color: #cbd5e1; font-size: 10px; }
+    #native-compass-badge.is-snapped { border-color: #34d399; box-shadow: 0 0 0 2px rgba(52,211,153,0.28), 0 2px 8px rgba(0,0,0,0.25); }
+    #native-compass-cal-chip { display: none; pointer-events: none; background: rgba(120,53,15,0.9); color: #fef3c7; border: 1px solid #f59e0b; border-radius: 8px; padding: 3px 8px; font-size: 9.5px; font-weight: 800; line-height: 1.35; box-shadow: 0 2px 6px rgba(0,0,0,0.22); max-width: 100%; }
+    .sky-sensor-status-line { margin-top: 5px; font-size: 10.5px; font-weight: 800; border-radius: 8px; padding: 5px 8px; line-height: 1.35; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; }
+    .sky-sensor-status-line.is-connected { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
+    .sky-sensor-status-line.is-warn { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+    .sky-sensor-status-line.is-fallback { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+
     .modal-overlay { position: fixed; inset: 0; width: 100%; height: 100dvh; background: rgba(15,23,42,0.75); z-index: 50; display: none; justify-content: center; align-items: center; padding: 12px 0; }
     .modal-overlay.active { display: flex; }
     .modal-content { background: #fff; width: 94%; max-width: 416px; max-height: calc(100dvh - 28px); border-radius: 18px; padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 28px rgba(0,0,0,0.35); position: relative; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; }
@@ -603,6 +615,12 @@
   </div>
 </div>
 
+<!-- Step 10-D：Tier 5 実方位ミニバッジ＆低精度8の字補正チップ（非干渉・Tier 5選択時のみ表示） -->
+<div id="native-compass-hud" aria-live="polite">
+  <button type="button" id="native-compass-badge" onclick="if(window.toggleNativeCompassCameraTracking){window.toggleNativeCompassCameraTracking();}">🌐 センサー未接続（Tier 4相当）</button>
+  <div id="native-compass-cal-chip">⚠️ 方位精度が低めです（スマホを8の字にゆっくり動かしてください）</div>
+</div>
+
 <div id="side-icon-column">
   <div class="side-circle-btn" id="diary-btn" title="日記帳">📖</div>
   <div class="side-circle-btn" id="cam-ground-btn" title="外カメラ（地上・全体固定）">🌌</div>
@@ -902,8 +920,9 @@
             <option value="2">Tier 2：シンプル太陽・月の24時間軌道</option>
             <option value="3">Tier 3：朝焼け・夕焼けグラデ空</option>
             <option value="4">Tier 4：リアル空（季節高度差＆星座）</option>
-            <option value="5">Tier 5：現実時刻・センサー（将来枠／現在Tier 4相当）</option>
+            <option value="5">Tier 5：実機コンパス連動（AndroidCompass）</option>
           </select>
+          <div id="sky-tier5-sensor-status" class="sky-sensor-status-line" style="display:none;"></div>
         </div>
 
         <div class="range-toggle-card">
