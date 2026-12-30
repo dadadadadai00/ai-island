@@ -18747,6 +18747,529 @@
     return out.join('\n');
   }
 
+  // ==========================================================================
+  // 【Step 10-C1：人間UI専用・単一窓口詳細ViewModel（ネタバレゼロ・読み取り専用）】
+  // ※ ai_input.js からは一切参照しない。回復量・耐久・歩数上限・成長段階等は
+  //    既存テーブル／単一窓口から動的参照し、生数値の手書きハードコードを防ぐ。
+  // ==========================================================================
+  const DETAIL_TOOL_TAG_LABELS = Object.freeze({
+    [TOOL_TAGS.REACH]: '高所採取',
+    [TOOL_TAGS.FISH]:  '海釣り',
+    [TOOL_TAGS.CUT]:   '切断',
+    [TOOL_TAGS.SMASH]: '粉砕',
+    [TOOL_TAGS.DIG]:   '掘削',
+    [TOOL_TAGS.SCOOP]: 'すくう'
+  });
+  const DETAIL_WEAR_PROTECTION_LABELS = Object.freeze({
+    rain: '雨よけ',
+    cold: '防寒',
+    heat: '日よけ',
+    wind: '風よけ'
+  });
+  const DETAIL_STRUCTURE_TYPE_LABELS = Object.freeze({
+    bed: '寝床',
+    shelter: '囲い',
+    hut: '小屋',
+    step: '足場',
+    marker: '目印'
+  });
+  const DETAIL_ACCESS_MODE_LABELS = Object.freeze({
+    walk: '歩いて行ける',
+    flight: '空を飛んで行く',
+    boat: '船で行く'
+  });
+
+  function getItemDetailViewModel(itemOrId) {
+    if (!itemOrId) return null;
+    const isObj = (typeof itemOrId === 'object');
+    // 図鑑エントリ（sourceId 持ち）と持ち物スロット・文字列IDを統一正規化
+    const rawId = isObj
+      ? String(itemOrId.id || itemOrId.sourceId || '').trim()
+      : String(itemOrId || '').trim();
+    if (!rawId) return null;
+
+    const craftedRec = resolveCraftedRecord(isObj ? itemOrId : rawId)
+      || findCraftedItemRecord(rawId)
+      || null;
+    const merged = isObj ? Object.assign({}, craftedRec || {}, itemOrId, { id: rawId }) : (craftedRec ? Object.assign({}, craftedRec, { id: rawId }) : null);
+
+    const isDexEntry = Boolean(isObj && !itemOrId.id && itemOrId.sourceId && itemOrId.category);
+    const isCrafted = Boolean(
+      (merged && (merged.isCrafted || merged.crafted || merged.craftKind))
+      || craftedRec
+      || /^craft_\d+$/i.test(rawId)
+      || (isDexEntry && (itemOrId.category === 'tool' || itemOrId.category === 'food'))
+    );
+    let craftKind = null;
+    if (isCrafted) {
+      if ((merged && merged.craftKind === 'food') || (isDexEntry && itemOrId.category === 'food')) {
+        craftKind = 'food';
+      } else {
+        craftKind = 'tool';
+      }
+    }
+
+    const rawEquipSlot = merged && typeof merged.equipSlot === 'string'
+      ? merged.equipSlot.trim().toLowerCase()
+      : '';
+    const equipSlot = (rawEquipSlot && EQUIPMENT_SLOTS[rawEquipSlot]) ? rawEquipSlot : null;
+    const equipSlotLabel = equipSlot ? EQUIPMENT_SLOTS[equipSlot].label : '';
+
+    // 名前解決（動的クラフト名 → 固定アイテム名）
+    const name = (merged && merged.name && String(merged.name).trim())
+      ? String(merged.name).trim()
+      : formatItemName(rawId, merged || undefined);
+
+    // 回復スペック（単一窓口 resolveFoodRecoverySpec / CONST.WATER_BOTTLE_RECOVERY から動的取得）
+    let recovery = null;
+    const foodSpec = resolveFoodRecoverySpec(merged || rawId);
+    if (foodSpec && Number.isFinite(foodSpec.amount) && foodSpec.amount > 0) {
+      recovery = {
+        fullGauge: Boolean(foodSpec.fullGauge),
+        tier: Number.isFinite(foodSpec.tier) ? foodSpec.tier : 0,
+        amount: foodSpec.amount,
+        targetLabel: foodSpec.fullGauge ? '5ゲージ各' : '空腹'
+      };
+    } else if (rawId === 'water_bottle') {
+      recovery = {
+        fullGauge: false,
+        tier: 0,
+        amount: CONST.WATER_BOTTLE_RECOVERY,
+        targetLabel: '水分'
+      };
+    }
+
+    // 移動装備スペック（MOVE_TIER_TABLE 単一参照）
+    let mobility = null;
+    if (equipSlot === 'mobility') {
+      const rawMt = Number(merged && merged.moveTier);
+      const tier = (Number.isInteger(rawMt) && MOVE_TIER_TABLE[rawMt]) ? rawMt : 2;
+      const spec = MOVE_TIER_TABLE[tier] || MOVE_TIER_TABLE[2];
+      mobility = {
+        tier: spec.tier,
+        maxStep: spec.maxStep,
+        label: spec.label
+      };
+    }
+
+    // 防具・衣服（wear）スペック（WEAR_PROTECTION_KEYS / WEAR_USES_PER_DURABILITY 単一参照）
+    let wear = null;
+    if (equipSlot === 'wear') {
+      const rawWt = Number(merged && merged.wearTier);
+      const tier = (Number.isInteger(rawWt) && rawWt >= 1 && rawWt <= 5) ? rawWt : 2;
+      const protections = normalizeWearProtections(merged && merged.wearProtections);
+      const effectiveProtections = protections.length ? protections : ['cold', 'rain'];
+      const useCount = getRecordedWearUseCount(rawId, merged && merged.wearUseCount);
+      wear = {
+        tier,
+        protections: effectiveProtections,
+        protectionLabels: effectiveProtections.map(k => DETAIL_WEAR_PROTECTION_LABELS[k] || k),
+        usesPerDurability: WEAR_USES_PER_DURABILITY,
+        useCount
+      };
+    }
+
+    // 道具タグ（getItemToolTags 単一参照）
+    const toolTags = (craftKind === 'food' || equipSlot)
+      ? []
+      : getItemToolTags(merged || rawId).slice();
+    const toolTagLabels = toolTags.map(t => DETAIL_TOOL_TAG_LABELS[t] || t);
+
+    // 耐久ポリシー＆現在状態（getItemDurabilityPolicy / getItemDurabilityState 単一参照）
+    const policyTarget = merged
+      ? Object.assign({}, merged, { isCrafted, craftKind, equipSlot })
+      : rawId;
+    const policy = getItemDurabilityPolicy(policyTarget);
+    let durability = {
+      hasDurability: Boolean(policy && policy.hasDurability),
+      infinite: Boolean(!policy || policy.infinite),
+      current: null,
+      max: null,
+      conditionTier: null,
+      conditionLabel: (!policy || policy.infinite) ? '壊れない' : null,
+      isBroken: false,
+      usesPerDurability: equipSlot === 'wear' ? WEAR_USES_PER_DURABILITY : null
+    };
+    if (policy && policy.hasDurability) {
+      const dState = getItemDurabilityState(merged || { durability: policy.maxDurability });
+      durability = {
+        hasDurability: true,
+        infinite: false,
+        current: dState.durability,
+        max: policy.maxDurability,
+        conditionTier: dState.conditionTier,
+        conditionLabel: dState.label,
+        isBroken: Boolean(dState.isBroken),
+        usesPerDurability: equipSlot === 'wear' ? WEAR_USES_PER_DURABILITY : null
+      };
+    }
+
+    // 消費期限日数（getItemExpiryDays 単一参照）
+    const rawExpiry = getItemExpiryDays(merged || rawId);
+    const expiryDays = (Number.isFinite(rawExpiry) && rawExpiry > 0) ? Math.floor(rawExpiry) : null;
+
+    // 分類決定
+    let category = 'item';
+    let categoryLabel = 'アイテム';
+    if (equipSlot === 'mobility') {
+      category = 'mobility';
+      categoryLabel = '移動装備';
+    } else if (equipSlot === 'wear') {
+      category = 'wear';
+      categoryLabel = '防具・衣服';
+    } else if (craftKind === 'food' || (recovery && recovery.targetLabel !== '水分')) {
+      category = 'food';
+      categoryLabel = isCrafted ? '手作り料理' : '食料';
+    } else if (rawId === 'water_bottle') {
+      category = 'drink';
+      categoryLabel = '飲み物';
+    } else if (craftKind === 'tool' || toolTags.length > 0 || rawId === 'fishing_rod') {
+      category = 'tool';
+      categoryLabel = isCrafted ? '手作り道具' : '道具';
+    } else if (CRAFT_MATERIAL_PROPS[rawId]) {
+      category = 'material';
+      categoryLabel = '素材';
+    }
+
+    const materials = Array.isArray(merged && merged.materials) ? merged.materials.slice() : [];
+    const baseTags = isCrafted
+      ? (craftKind === 'food' ? CRAFTED_FOOD_BASE_TAGS.slice() : CRAFTED_TOOL_BASE_TAGS.slice())
+      : (Array.isArray(ITEM_TAGS[rawId]) ? ITEM_TAGS[rawId].slice() : []);
+    const materialProps = Array.isArray(CRAFT_MATERIAL_PROPS[rawId]) ? CRAFT_MATERIAL_PROPS[rawId].slice() : [];
+
+    return {
+      kind: 'item',
+      id: rawId,
+      name,
+      category,
+      categoryLabel,
+      isCrafted,
+      craftKind,
+      equipSlot,
+      equipSlotLabel,
+      icon: equipSlot ? getEquipSlotIcon(equipSlot) : null,
+      intent: (merged && typeof merged.intent === 'string') ? merged.intent : '',
+      color: (merged && merged.design && merged.design.color) || (merged && merged.color) || null,
+      shape: (merged && merged.design && merged.design.shape) || (merged && merged.shape) || null,
+      toolTags,
+      toolTagLabels,
+      durability,
+      mobility,
+      wear,
+      recovery,
+      expiryDays,
+      materials,
+      tags: baseTags,
+      materialProps,
+      count: (isObj && Number.isFinite(Number(itemOrId.count))) ? Math.max(0, Math.floor(Number(itemOrId.count))) : null
+    };
+  }
+
+  function getStructureDetailViewModel(structOrDexEntry) {
+    if (!structOrDexEntry) return null;
+    const VW = window.VoxelWorld;
+    let src = null;
+    let isFromDexOnly = false;
+
+    if (typeof structOrDexEntry === 'string') {
+      if (VW && typeof VW.findStructureByTarget === 'function') {
+        src = VW.findStructureByTarget(structOrDexEntry);
+      }
+      if (!src) return null;
+    } else if (typeof structOrDexEntry === 'object') {
+      src = structOrDexEntry;
+      // 図鑑エントリ（sourceId あり・x/z 座標なし）の場合は、同周回の現物があれば現物の最新耐久を参照
+      if (src.category === 'build' && src.sourceId && src.x === undefined) {
+        const live = (VW && typeof VW.findStructureByTarget === 'function')
+          ? VW.findStructureByTarget(src.sourceId)
+          : null;
+        if (live) {
+          src = Object.assign({}, src, live);
+        } else {
+          isFromDexOnly = true;
+        }
+      }
+    } else {
+      return null;
+    }
+
+    const rawType = String(src.structureType || src.type || 'marker').trim().toLowerCase();
+    const structureType = BUILD_ALLOWED_STYLES.includes(rawType) ? rawType : 'marker';
+    const rawPlanned = String(src.plannedType || structureType).trim().toLowerCase();
+    const plannedType = BUILD_ALLOWED_STYLES.includes(rawPlanned) ? rawPlanned : structureType;
+    const buildState = (String(src.buildState || '').trim().toLowerCase() === 'building') ? 'building' : 'built';
+    const isBuilding = (buildState === 'building');
+
+    const name = (src.name && String(src.name).trim())
+      ? String(src.name).trim()
+      : (BUILD_STYLE_DEFAULT_NAMES[structureType] || '建築物');
+
+    const rawDurTier = Math.floor(Number(src.durabilityTier) || 1);
+    const durabilityTier = isBuilding ? 0 : Math.max(1, Math.min(5, rawDurTier));
+    const durSpec = (!isBuilding && STRUCTURE_DURABILITY_TABLE[durabilityTier])
+      ? STRUCTURE_DURABILITY_TABLE[durabilityTier]
+      : null;
+
+    // 現物・図鑑共通で getStructureConditionState から状態・耐久を動的取得
+    const cond = isBuilding
+      ? { durability: 0, maxDurability: 0, conditionTier: 0, label: '建設中', isFunctional: false, isDarkened: false }
+      : getStructureConditionState(Object.assign({}, src, {
+          buildState: 'built',
+          durabilityTier,
+          maxDurability: Number.isFinite(Number(src.maxDurability)) && Number(src.maxDurability) > 0
+            ? Math.floor(Number(src.maxDurability))
+            : (durSpec ? durSpec.maxDurability : STRUCTURE_DURABILITY_TABLE[1].maxDurability)
+        }));
+
+    // 睡眠スペック（SLEEP_TIER_TABLE 単一参照）
+    const rawSleepTier = Math.floor(Number(src.sleepTier) || 0);
+    let sleep = null;
+    if (!isBuilding && rawSleepTier >= 2 && SLEEP_TIER_TABLE[rawSleepTier]) {
+      const sp = SLEEP_TIER_TABLE[rawSleepTier];
+      sleep = {
+        tier: sp.tier,
+        turns: sp.turns,
+        gainPerTurn: sp.gainPerTurn,
+        totalGain: sp.turns * sp.gainPerTurn
+      };
+    }
+
+    // 保護効果（getRain/Cold/Heat/WindShelterContext と同一条件：完成済み＆機能中＆shelter/hut）
+    const hasShelterCover = Boolean(!isBuilding && cond.isFunctional && (structureType === 'shelter' || structureType === 'hut'));
+    const protKeys = hasShelterCover ? ['rain', 'cold', 'heat', 'wind'] : [];
+    const protections = {
+      rain: hasShelterCover,
+      cold: hasShelterCover,
+      heat: hasShelterCover,
+      wind: hasShelterCover,
+      keys: protKeys,
+      labels: protKeys.map(k => DETAIL_WEAR_PROTECTION_LABELS[k] || k)
+    };
+
+    const materials = Array.isArray(src.investedMaterials) && src.investedMaterials.length
+      ? src.investedMaterials.slice()
+      : (Array.isArray(src.materials) ? src.materials.slice() : []);
+
+    return {
+      kind: 'structure',
+      id: String(src.id || src.sourceId || ''),
+      code: String(src.code || ''),
+      name,
+      structureType,
+      structureTypeLabel: DETAIL_STRUCTURE_TYPE_LABELS[structureType] || '目印',
+      plannedType,
+      plannedTypeLabel: DETAIL_STRUCTURE_TYPE_LABELS[plannedType] || '目印',
+      buildState,
+      buildStateLabel: isBuilding ? '建設中' : '完成',
+      isFromDexOnly,
+      durabilityTier,
+      durability: {
+        current: isBuilding ? 0 : cond.durability,
+        max: isBuilding ? 0 : cond.maxDurability,
+        conditionTier: cond.conditionTier,
+        conditionLabel: cond.label,
+        isFunctional: Boolean(cond.isFunctional),
+        isDarkened: Boolean(cond.isDarkened)
+      },
+      sleep,
+      protections,
+      climbable: Boolean(!isBuilding && cond.isFunctional && (src.climbable || structureType === 'step')),
+      materials,
+      investedCount: materials.length,
+      completeMinMaterials: BUILD_COMPLETE_MIN_MATERIALS,
+      maxInvestedMaterials: BUILD_MAX_INVESTED_MATERIALS,
+      intent: typeof src.intent === 'string' ? src.intent : '',
+      color: (src.design && src.design.color) || src.color || null
+    };
+  }
+
+  function getNatureDetailViewModel(natureObjOrTypeId, opts = null) {
+    if (!natureObjOrTypeId) return null;
+    const VW = window.VoxelWorld;
+    if (!VW) return null;
+
+    const allObjs = (typeof VW.getNatureObjects === 'function') ? VW.getNatureObjects().filter(Boolean) : [];
+    let obj = null;
+    let spec = null;
+
+    if (typeof natureObjOrTypeId === 'object') {
+      obj = natureObjOrTypeId;
+      spec = (typeof VW.getNatureSpec === 'function') ? VW.getNatureSpec(obj) : null;
+    } else {
+      const q = String(natureObjOrTypeId || '').trim();
+      const qLow = q.toLowerCase();
+      const qUp = q.toUpperCase();
+      obj = allObjs.find(o => o && (
+        String(o.id || '').toLowerCase() === qLow
+        || String(o.typeId || '').toLowerCase() === qLow
+        || String(o.code || '').toUpperCase() === qUp
+      )) || null;
+      spec = (typeof VW.getNatureSpec === 'function')
+        ? (VW.getNatureSpec(obj || qLow) || null)
+        : null;
+    }
+    if (!spec) return null;
+
+    const typeId = String((obj && obj.typeId) || spec.typeId || '').trim().toLowerCase();
+    const id = String((obj && obj.id) || typeId);
+    const code = String((obj && obj.code) || '');
+
+    // getDiscoverySummary() と完全同一の発見判定
+    const discovered = Boolean(
+      (obj && isTargetRecognized(`nature:${obj.id}`))
+      || isKindRecognized(`nature:${typeId}`)
+    );
+
+    // 未発見時はネタバレゼロで名前・効果・残実・周期を伏せた安全モデルを返却
+    if (!discovered) {
+      return {
+        kind: 'nature',
+        id,
+        code,
+        typeId,
+        discovered: false,
+        masked: true,
+        name: '？？？',
+        icon: '❓',
+        category: '未発見',
+        summaryText: 'まだ見つけていません',
+        accessMode: null,
+        accessModeLabel: '？？？',
+        growth: null,
+        harvest: null,
+        effects: [],
+        searchDrops: []
+      };
+    }
+
+    const accessMode = (typeof VW.getNatureAccessMode === 'function')
+      ? VW.getNatureAccessMode(obj || spec)
+      : (spec.accessMode || 'walk');
+    const accessModeLabel = DETAIL_ACCESS_MODE_LABELS[accessMode] || accessMode;
+
+    // 植物育成段階（getPlantGrowthState 単一参照）
+    const growthRaw = getPlantGrowthState(obj || { typeId }, opts);
+    const growth = growthRaw ? {
+      stage: growthRaw.stage,
+      maxStage: 5,
+      key: growthRaw.key,
+      label: growthRaw.label
+    } : null;
+
+    // 果樹収穫スペック（NATURE_CATALOG.harvest ＋ GATHER_RULE_TABLE 単一参照）
+    let harvest = null;
+    if (spec.harvest) {
+      const cal = getCurrentCalendarSafe();
+      const month = (opts && Number.isFinite(Number(opts.month)))
+        ? Math.max(1, Math.min(12, Math.floor(Number(opts.month))))
+        : cal.month;
+      const harv = spec.harvest;
+      const boostMonths = Array.isArray(harv.boostMonths) ? harv.boostMonths.slice() : [];
+      const inBoost = boostMonths.includes(month);
+      const normalQty = Math.max(1, Math.floor(Number(harv.normalQty) || 1));
+      const boostQty = Math.max(normalQty, Math.floor(Number(harv.boostQty) || normalQty));
+      const maxStock = inBoost ? boostQty : normalQty;
+      const stockCount = obj ? Math.max(0, Math.floor(Number(obj.stockCount) || 0)) : maxStock;
+      const gatherRule = GATHER_RULE_TABLE[typeId] || null;
+      const requiredTags = (gatherRule && Array.isArray(gatherRule.requiredTags))
+        ? gatherRule.requiredTags.slice()
+        : [];
+      harvest = {
+        itemId: harv.itemId,
+        itemName: formatItemName(harv.itemId),
+        stockCount,
+        maxStock,
+        normalQty,
+        boostQty,
+        boostMonths,
+        inBoost,
+        intervalDays: Math.max(1, Math.floor(Number(harv.normalIntervalDays) || 5)),
+        requiredTags,
+        requiredTagLabels: requiredTags.map(t => DETAIL_TOOL_TAG_LABELS[t] || t)
+      };
+    }
+
+    // 周囲探索ドロップ一覧（NATURE_CATALOG.searchAround 単一参照）
+    const searchDrops = [];
+    if (spec.searchAround) {
+      const sa = spec.searchAround;
+      if (Array.isArray(sa.dropPool) && sa.dropPool.length) {
+        sa.dropPool.forEach(d => {
+          if (d && d.itemId) {
+            searchDrops.push({ itemId: d.itemId, itemName: formatItemName(d.itemId) });
+          }
+        });
+      } else if (sa.itemId) {
+        searchDrops.push({ itemId: sa.itemId, itemName: formatItemName(sa.itemId) });
+      }
+      if (Array.isArray(sa.seasonalItemRules)) {
+        sa.seasonalItemRules.forEach(sr => {
+          if (sr && sr.itemId && !searchDrops.some(x => x.itemId === sr.itemId)) {
+            searchDrops.push({ itemId: sr.itemId, itemName: formatItemName(sr.itemId), seasonal: true });
+          }
+        });
+      }
+    }
+
+    // 効果一覧をカタログ定義から動的生成
+    const effects = [];
+    if (harvest) {
+      const reqTxt = harvest.requiredTagLabels.length
+        ? `（要：${harvest.requiredTagLabels.join('・')}道具）`
+        : '（素手OK）';
+      effects.push(`${harvest.itemName}を収穫できる${reqTxt}`);
+    }
+    if (spec.observe && spec.observe.recovery) {
+      const eGain = Number(spec.observe.recovery.energy) || 0;
+      const fGain = Number(spec.observe.recovery.fulfillment) || 0;
+      const monthsTxt = Array.isArray(spec.observe.bloomMonths) && spec.observe.bloomMonths.length
+        ? `${spec.observe.bloomMonths[0]}〜${spec.observe.bloomMonths[spec.observe.bloomMonths.length - 1]}月満開時：`
+        : '';
+      effects.push(`${monthsTxt}近くで眺めると元気+${eGain}・充実+${fGain}（1日1回）`);
+    }
+    if (spec.observe && spec.observe.dropItemId) {
+      effects.push(`幹を調べると${formatItemName(spec.observe.dropItemId)}を取得（1日${spec.observe.dailyLimit || 1}回）`);
+    }
+    if (spec.hotSpring && spec.hotSpring.recovery) {
+      const eGain = Number(spec.hotSpring.recovery.energy) || 0;
+      const fGain = Number(spec.hotSpring.recovery.fulfillment) || 0;
+      effects.push(`温まると元気+${eGain}・充実+${fGain}（1日${spec.hotSpring.dailyLimit || 1}回）／周囲8マスで防寒効果`);
+    }
+    if (searchDrops.length) {
+      const dropNames = searchDrops.map(d => d.itemName).join('・');
+      effects.push(`周囲を調べると${dropNames}が見つかることがある（1日${(spec.searchAround && spec.searchAround.dailyLimit) || 1}回）`);
+    }
+    if (spec.cutWood && spec.cutWood.itemId) {
+      effects.push(`切断道具で${formatItemName(spec.cutWood.itemId)}を切り出せる（1日${spec.cutWood.dailyLimit || 1}回）`);
+    }
+    if (!effects.length && accessMode === 'flight') {
+      effects.push('上空に浮かぶため、地上から見つけて観察できる');
+    }
+
+    return {
+      kind: 'nature',
+      id,
+      code,
+      typeId,
+      discovered: true,
+      masked: false,
+      name: spec.name,
+      icon: spec.icon || '🌿',
+      category: spec.category || '自然',
+      summaryText: effects[0] || `${spec.name}（${accessModeLabel}）`,
+      accessMode,
+      accessModeLabel,
+      growth,
+      harvest,
+      effects,
+      searchDrops
+    };
+  }
+
+  AE.getItemDetailViewModel = getItemDetailViewModel;
+  AE.getStructureDetailViewModel = getStructureDetailViewModel;
+  AE.getNatureDetailViewModel = getNatureDetailViewModel;
+
   AE.getMoveLimits = getMoveLimits;
   AE.MOVE_TIER_TABLE = MOVE_TIER_TABLE;
   AE.EQUIPMENT_SLOTS = EQUIPMENT_SLOTS;

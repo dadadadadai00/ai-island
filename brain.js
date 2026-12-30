@@ -2732,6 +2732,11 @@ const facilityFlashState = {
 };
 
 function isModalVisibleById(id) {
+  if (id === 'modal-dex') {
+    const diaryEl = document.getElementById('modal-diary');
+    const isDiaryOpen = Boolean(diaryEl && (diaryEl.classList.contains('active') || diaryEl.style.display === 'flex'));
+    return Boolean(isDiaryOpen && currentDiaryMainTab === 'dex');
+  }
   const el = document.getElementById(id);
   return Boolean(el && (el.classList.contains('active') || el.style.display === 'flex'));
 }
@@ -3586,11 +3591,11 @@ function openStorageModal() {
 window.openStorageModal = openStorageModal;
 
 // ============================================================================
-// 📖 日記帳（2タブ：レポート / 今の状態）＆基本表現モーダル
+// 📖 日記帳（3タブ：レポート / 今の状態 / 図鑑）＆基本表現モーダル
 // ============================================================================
 function switchDiaryMainTab(tabKey) {
-  currentDiaryMainTab = (tabKey === 'status') ? 'status' : 'report';
-  ['report', 'status'].forEach(k => {
+  currentDiaryMainTab = (tabKey === 'status' || tabKey === 'dex') ? tabKey : 'report';
+  ['report', 'status', 'dex'].forEach(k => {
     const btn = document.getElementById(`tab-diary-${k}`);
     const panel = document.getElementById(`diary-tab-panel-${k}`);
     if (btn) btn.classList.toggle('active', k === currentDiaryMainTab);
@@ -3599,8 +3604,10 @@ function switchDiaryMainTab(tabKey) {
   const body = document.getElementById('diary-scroll-body');
   if (body) body.scrollTop = 0;
   renderDiaryModal();
+  return currentDiaryMainTab;
 }
 window.switchDiaryMainTab = switchDiaryMainTab;
+window.getCurrentDiaryMainTab = () => currentDiaryMainTab;
 
 function formatMemoryLineForUI(item) {
   if (!item) return '';
@@ -3700,10 +3707,13 @@ function closeFanMenu() {
 }
 
 function openModal(id) {
+  if (id === 'modal-dex') {
+    currentDiaryMainTab = 'dex';
+    return openModal('modal-diary');
+  }
   if (typeof activePointers !== 'undefined') activePointers.clear();
   if (typeof isDragging !== 'undefined') isDragging = false;
   if (id === 'modal-diary') switchDiaryMainTab(currentDiaryMainTab || 'report');
-  if (id === 'modal-dex') renderInventionDexModal();
   if (id === 'modal-wish') renderWishModal();
   if (id === 'modal-bag') renderRobotBagModal();
   if (id === 'modal-exchange') renderExchangeModal();
@@ -3739,14 +3749,15 @@ function openModal(id) {
     if (mc) mc.scrollTop = 0;
     const dBody = document.getElementById('diary-scroll-body');
     if (id === 'modal-diary' && dBody) dBody.scrollTop = 0;
-    const dexBody = document.getElementById('dex-scroll-body');
-    if (id === 'modal-dex' && dexBody) dexBody.scrollTop = 0;
     const wishBody = document.getElementById('wish-scroll-body');
     if (id === 'modal-wish' && wishBody) wishBody.scrollTop = 0;
   }
 }
 
 function closeModal(id) {
+  if (id === 'modal-dex') {
+    return closeModal('modal-diary');
+  }
   if (id === 'modal-chest') clearChestAutoCloseTimer();
   if (id === 'modal-bag') cancelBagAcquireModalAnimation(false);
   if (id === 'modal-exchange') clearExchangeFlash();
@@ -3858,6 +3869,9 @@ function renderDiaryModal() {
     ].join('');
   }
   renderBagGridInto(document.getElementById('bag-grid'), getActiveTransferAudit());
+  if (currentDiaryMainTab === 'dex' && typeof renderInventionDexModal === 'function') {
+    renderInventionDexModal();
+  }
 }
 
 function saveSettings() {
@@ -4038,6 +4052,20 @@ function sanitizeInventionDexEntry(raw) {
   const toolTags = (rawCat === 'tool') ? sanitizeDexStringArray(raw.toolTags, 6, 20) : [];
   const materials = sanitizeDexStringArray(raw.materials, 12, 32);
 
+  // Step 10-C1：移動装備・防具/衣服メタ（任意・旧v1エントリ後方互換）
+  const rawEquipSlot = (rawCat === 'tool' && typeof raw.equipSlot === 'string')
+    ? raw.equipSlot.trim().toLowerCase()
+    : '';
+  const equipSlot = (rawEquipSlot === 'mobility' || rawEquipSlot === 'wear') ? rawEquipSlot : '';
+  const rawMoveTier = Math.floor(Number(raw.moveTier) || 0);
+  const moveTier = (equipSlot === 'mobility' && rawMoveTier >= 2 && rawMoveTier <= 5) ? rawMoveTier : 0;
+  const rawWearTier = Math.floor(Number(raw.wearTier) || 0);
+  const wearTier = (equipSlot === 'wear' && rawWearTier >= 1 && rawWearTier <= 5) ? rawWearTier : 0;
+  const allowedWearProt = new Set(['rain', 'cold', 'heat', 'wind']);
+  const wearProtections = (equipSlot === 'wear' && Array.isArray(raw.wearProtections))
+    ? Array.from(new Set(raw.wearProtections.map(p => String(p || '').trim().toLowerCase()).filter(p => allowedWearProt.has(p))))
+    : [];
+
   const createdDay = Math.max(1, Math.floor(Number(raw.createdDay) || 1));
   const updatedDay = Math.max(createdDay, Math.floor(Number(raw.updatedDay) || createdDay));
   const nowFallback = Date.now();
@@ -4048,7 +4076,7 @@ function sanitizeInventionDexEntry(raw) {
     ? Math.floor(Number(raw.updatedAt))
     : createdAt;
 
-  return {
+  const normalized = {
     key,
     runId,
     category: rawCat,
@@ -4072,6 +4100,15 @@ function sanitizeInventionDexEntry(raw) {
     createdAt,
     updatedAt
   };
+  if (equipSlot) {
+    normalized.equipSlot = equipSlot;
+    if (equipSlot === 'mobility' && moveTier > 0) normalized.moveTier = moveTier;
+    if (equipSlot === 'wear') {
+      if (wearTier > 0) normalized.wearTier = wearTier;
+      if (wearProtections.length) normalized.wearProtections = wearProtections;
+    }
+  }
+  return normalized;
 }
 
 function loadInventionDexEntries() {
@@ -4127,6 +4164,9 @@ function recordInventionToDex(input = {}) {
     const sourceId = String((rec && rec.id) || res.craftedItemId || '').trim();
     if (!sourceId) return null;
     const isFood = (rec && rec.craftKind === 'food') || res.craftedKind === 'food';
+    const equipSlot = (!isFood && ((rec && rec.equipSlot) || res.craftedEquipSlot))
+      ? String((rec && rec.equipSlot) || res.craftedEquipSlot).trim().toLowerCase()
+      : '';
     candidate = {
       key: `${runId}:craft:${sourceId}`,
       runId,
@@ -4139,6 +4179,12 @@ function recordInventionToDex(input = {}) {
       shape: isFood ? 'food' : ((rec && rec.design && rec.design.shape) || 'tool'),
       recoveryTier: isFood ? ((rec && rec.recoveryTier) || res.craftedRecoveryTier || 1) : 0,
       toolTags: isFood ? [] : ((rec && Array.isArray(rec.toolTags)) ? rec.toolTags : (Array.isArray(res.craftedToolTags) ? res.craftedToolTags : [])),
+      equipSlot,
+      moveTier: (equipSlot === 'mobility') ? ((rec && rec.moveTier) || res.craftedMoveTier || 0) : 0,
+      wearTier: (equipSlot === 'wear') ? ((rec && rec.wearTier) || res.craftedWearTier || 0) : 0,
+      wearProtections: (equipSlot === 'wear')
+        ? ((rec && Array.isArray(rec.wearProtections)) ? rec.wearProtections : (Array.isArray(res.craftedWearProtections) ? res.craftedWearProtections : []))
+        : [],
       materials: (rec && Array.isArray(rec.materials)) ? rec.materials : [],
       createdDay: (rec && rec.craftedDay) || dayNow,
       updatedDay: dayNow
@@ -4206,6 +4252,7 @@ function recordInventionToDex(input = {}) {
 }
 window.recordInventionToDex = recordInventionToDex;
 window.loadInventionDexEntries = loadInventionDexEntries;
+window.sanitizeInventionDexEntry = sanitizeInventionDexEntry;
 
 function summarizeDexMaterials(materials) {
   const counts = Object.create(null);
@@ -4336,56 +4383,191 @@ function buildDexMiniSvg(entry) {
     + `</svg>`;
 }
 
+// Step 10-C1：人間UI専用・単一詳細ViewModel窓口（ActionEngine単一窓口の薄いラッパー）
+function getItemDetailViewModel(itemOrId) {
+  const AE = window.ActionEngine;
+  if (!AE || typeof AE.getItemDetailViewModel !== 'function') return null;
+  const vm = AE.getItemDetailViewModel(itemOrId);
+  if (!vm) return null;
+  if (!vm.icon) {
+    const info = BAG_ICON_MAP[vm.id] || null;
+    if (info && info.icon) vm.icon = info.icon;
+  }
+  return vm;
+}
+function getStructureDetailViewModel(structOrDexEntry) {
+  const AE = window.ActionEngine;
+  if (!AE || typeof AE.getStructureDetailViewModel !== 'function') return null;
+  return AE.getStructureDetailViewModel(structOrDexEntry);
+}
+function getNatureDetailViewModel(natureObjOrTypeId, opts = null) {
+  const AE = window.ActionEngine;
+  if (!AE || typeof AE.getNatureDetailViewModel !== 'function') return null;
+  return AE.getNatureDetailViewModel(natureObjOrTypeId, opts);
+}
+window.getItemDetailViewModel = getItemDetailViewModel;
+window.getStructureDetailViewModel = getStructureDetailViewModel;
+window.getNatureDetailViewModel = getNatureDetailViewModel;
+
+function getNatureDexViewModels() {
+  const VW = window.VoxelWorld;
+  const AE = window.ActionEngine;
+  if (!VW || !AE || typeof AE.getNatureDetailViewModel !== 'function') return [];
+  const objs = (typeof VW.getNatureObjects === 'function') ? VW.getNatureObjects().filter(Boolean) : [];
+  if (objs.length) {
+    return objs.map(o => AE.getNatureDetailViewModel(o)).filter(Boolean);
+  }
+  const cat = VW.NATURE_CATALOG || {};
+  return Object.keys(cat).map(k => AE.getNatureDetailViewModel(k)).filter(Boolean);
+}
+
 function buildDexStatusBadges(entry) {
   const badges = [];
   if (entry.category === 'build') {
-    const typeLabel = DEX_STRUCT_TYPE_LABELS[entry.structureType] || '目印';
-    if (entry.buildState === 'building') {
-      const matCnt = Array.isArray(entry.materials) ? entry.materials.length : 0;
-      badges.push({ text: `建設中（素材${matCnt}個）`, cls: 'dex-badge building' });
-      const planLabel = DEX_STRUCT_TYPE_LABELS[entry.plannedType] || typeLabel;
-      badges.push({ text: `予定：${planLabel}`, cls: 'dex-badge neutral' });
-    } else {
-      badges.push({ text: `完成 Lv${entry.durabilityTier || 1}`, cls: 'dex-badge built' });
-      badges.push({ text: typeLabel, cls: 'dex-badge type' });
-      if (entry.sleepTier >= 2) {
-        badges.push({ text: `睡眠 Lv${entry.sleepTier}`, cls: 'dex-badge accent' });
-      } else if (entry.climbable) {
-        badges.push({ text: '登れる足場', cls: 'dex-badge accent' });
+    const vm = getStructureDetailViewModel(entry);
+    if (vm) {
+      if (vm.buildState === 'building') {
+        badges.push({ text: `建設中（素材${vm.investedCount}/${vm.completeMinMaterials}）`, cls: 'dex-badge building' });
+        badges.push({ text: `予定：${vm.plannedTypeLabel}`, cls: 'dex-badge neutral' });
+      } else {
+        badges.push({ text: `完成 Lv${vm.durabilityTier}（耐久${vm.durability.max}）`, cls: 'dex-badge built' });
+        badges.push({ text: vm.structureTypeLabel, cls: 'dex-badge type' });
+        if (vm.sleep) {
+          badges.push({ text: `睡眠 ${vm.sleep.turns}T×+${vm.sleep.gainPerTurn}`, cls: 'dex-badge accent' });
+        } else if (vm.climbable) {
+          badges.push({ text: '登れる足場', cls: 'dex-badge accent' });
+        }
+        if (vm.protections && vm.protections.labels.length) {
+          badges.push({ text: vm.protections.labels.join('・'), cls: 'dex-badge nature' });
+        }
       }
+      return badges;
     }
-  } else if (entry.category === 'food') {
-    badges.push({ text: `回復 Lv${entry.recoveryTier || 1}`, cls: 'dex-badge food' });
+    const typeLabel = DEX_STRUCT_TYPE_LABELS[entry.structureType] || '目印';
+    badges.push({ text: typeLabel, cls: 'dex-badge type' });
+    return badges;
+  }
+
+  const vm = getItemDetailViewModel(entry);
+  if (entry.category === 'food') {
+    if (vm && vm.recovery) {
+      badges.push({ text: `${vm.recovery.targetLabel}+${vm.recovery.amount}`, cls: 'dex-badge food' });
+    } else {
+      badges.push({ text: '回復料理', cls: 'dex-badge food' });
+    }
+    if (vm && vm.expiryDays) {
+      badges.push({ text: `消費期限 ${vm.expiryDays}日`, cls: 'dex-badge neutral' });
+    }
+    return badges;
+  }
+
+  if (vm && vm.equipSlot === 'mobility' && vm.mobility) {
+    badges.push({ text: '👟 移動装備', cls: 'dex-badge tool' });
+    badges.push({ text: `最大${vm.mobility.maxStep}歩`, cls: 'dex-badge accent' });
+  } else if (vm && vm.equipSlot === 'wear' && vm.wear) {
+    badges.push({ text: '🧥 防具・衣服', cls: 'dex-badge tool' });
+    vm.wear.protectionLabels.forEach(lbl => {
+      badges.push({ text: lbl, cls: 'dex-badge nature' });
+    });
   } else {
     badges.push({ text: '道具', cls: 'dex-badge tool' });
-    (Array.isArray(entry.toolTags) ? entry.toolTags : []).forEach(tag => {
-      badges.push({ text: DEX_TOOL_TAG_LABELS[tag] || tag, cls: 'dex-badge accent' });
+    const tagLabels = (vm && Array.isArray(vm.toolTagLabels) && vm.toolTagLabels.length)
+      ? vm.toolTagLabels
+      : (Array.isArray(entry.toolTags) ? entry.toolTags.map(t => DEX_TOOL_TAG_LABELS[t] || t) : []);
+    tagLabels.forEach(lbl => {
+      badges.push({ text: lbl, cls: 'dex-badge accent' });
     });
   }
+  if (vm && vm.durability && vm.durability.hasDurability) {
+    badges.push({ text: `耐久 ${vm.durability.max}`, cls: 'dex-badge neutral' });
+  }
   return badges;
+}
+
+function renderNatureDexCard(vm) {
+  const card = document.createElement('div');
+  card.className = 'dex-card' + (vm.masked ? ' masked' : '');
+
+  const thumb = document.createElement('div');
+  thumb.className = 'dex-thumb';
+  thumb.style.borderColor = vm.masked ? '#cbd5e1' : '#34d399';
+  thumb.textContent = vm.icon || (vm.masked ? '❓' : '🌿');
+
+  const body = document.createElement('div');
+  body.className = 'dex-card-body';
+
+  const topRow = document.createElement('div');
+  topRow.className = 'dex-card-top';
+  const nameEl = document.createElement('div');
+  nameEl.className = 'dex-card-name';
+  nameEl.textContent = vm.code ? `[${vm.code}] ${vm.name}` : vm.name;
+  topRow.appendChild(nameEl);
+  body.appendChild(topRow);
+
+  const badgeRow = document.createElement('div');
+  badgeRow.className = 'dex-badge-row';
+  const addBadge = (text, cls) => {
+    const sp = document.createElement('span');
+    sp.className = cls;
+    sp.textContent = text;
+    badgeRow.appendChild(sp);
+  };
+
+  if (vm.masked) {
+    addBadge('未発見', 'dex-badge neutral');
+  } else {
+    addBadge(vm.category || '自然', 'dex-badge nature');
+    if (vm.accessModeLabel) addBadge(vm.accessModeLabel, 'dex-badge neutral');
+    if (vm.growth) addBadge(`成長 ${vm.growth.stage}/${vm.growth.maxStage}（${vm.growth.label}）`, 'dex-badge built');
+    if (vm.harvest) addBadge(`実 ${vm.harvest.stockCount}/${vm.harvest.maxStock}個`, 'dex-badge food');
+  }
+  body.appendChild(badgeRow);
+
+  const descEl = document.createElement('div');
+  descEl.className = 'dex-card-intent';
+  descEl.textContent = vm.masked
+    ? vm.summaryText
+    : (vm.effects && vm.effects.length ? vm.effects.join(' ／ ') : vm.summaryText);
+  body.appendChild(descEl);
+
+  card.appendChild(thumb);
+  card.appendChild(body);
+  return card;
 }
 
 function renderInventionDexModal() {
   const listEl = document.getElementById('dex-card-list');
   const countEl = document.getElementById('dex-total-badge');
+  const natureBadgeEl = document.getElementById('dex-nature-badge');
   const clearBtn = document.getElementById('dex-clear-btn');
   if (!listEl) return;
 
   const allEntries = loadInventionDexEntries();
+  const natureVms = getNatureDexViewModels();
+  const natureDiscovered = natureVms.filter(v => v && v.discovered).length;
   const buildCount = allEntries.filter(e => e.category === 'build').length;
   const toolCount = allEntries.filter(e => e.category === 'tool').length;
   const foodCount = allEntries.filter(e => e.category === 'food').length;
 
+  if (natureBadgeEl) {
+    natureBadgeEl.textContent = `自然 ${natureDiscovered} / ${natureVms.length}`;
+  }
   if (countEl) {
-    countEl.textContent = `${allEntries.length} / ${INVENTION_DEX_MAX_ITEMS}件`;
+    countEl.textContent = `発明 ${allEntries.length} / ${INVENTION_DEX_MAX_ITEMS}件`;
   }
   if (clearBtn) {
     clearBtn.disabled = allEntries.length === 0;
   }
 
-  const tabCounts = { all: allEntries.length, build: buildCount, tool: toolCount, food: foodCount };
-  const tabLabels = { all: 'すべて', build: '建築図面', tool: '道具', food: '回復' };
-  ['all', 'build', 'tool', 'food'].forEach(tab => {
+  const tabCounts = {
+    all: natureVms.length + allEntries.length,
+    nature: natureVms.length,
+    build: buildCount,
+    tool: toolCount,
+    food: foodCount
+  };
+  const tabLabels = { all: 'すべて', nature: '自然', build: '建築', tool: '道具・装備', food: '回復' };
+  ['all', 'nature', 'build', 'tool', 'food'].forEach(tab => {
     const btn = document.getElementById(`tab-dex-${tab}`);
     if (btn) {
       btn.classList.toggle('active', tab === currentInventionDexTab);
@@ -4393,17 +4575,21 @@ function renderInventionDexModal() {
     }
   });
 
-  const filtered = (currentInventionDexTab === 'all')
-    ? allEntries
-    : allEntries.filter(e => e.category === currentInventionDexTab);
+  const showNature = (currentInventionDexTab === 'all' || currentInventionDexTab === 'nature');
+  const filteredInventions = (currentInventionDexTab === 'nature')
+    ? []
+    : ((currentInventionDexTab === 'all')
+      ? allEntries
+      : allEntries.filter(e => e.category === currentInventionDexTab));
 
   listEl.innerHTML = '';
 
-  if (!filtered.length) {
+  const hasAny = (showNature && natureVms.length > 0) || filteredInventions.length > 0;
+  if (!hasAny) {
     const empty = document.createElement('div');
     empty.className = 'dex-empty-box';
     empty.textContent = allEntries.length === 0
-      ? 'まだ記録がありません。AIが道具・回復アイテムの作成や建築を行うと、自動で図鑑に保存されます（島を初期化しても残ります）。'
+      ? 'まだ記録がありません。AIやプレイヤーが道具・装備・料理の作成や建築を行うと、自動で図鑑に保存されます（島を初期化しても残ります）。'
       : 'この分類にはまだ記録がありません。';
     listEl.appendChild(empty);
     return;
@@ -4411,7 +4597,7 @@ function renderInventionDexModal() {
 
   const currentRun = ensureIslandRunId();
 
-  filtered.forEach(entry => {
+  filteredInventions.forEach(entry => {
     const card = document.createElement('div');
     card.className = 'dex-card';
 
@@ -4489,14 +4675,21 @@ function renderInventionDexModal() {
     card.appendChild(body);
     listEl.appendChild(card);
   });
+
+  if (showNature) {
+    natureVms.forEach(vm => {
+      listEl.appendChild(renderNatureDexCard(vm));
+    });
+  }
 }
 window.renderInventionDexModal = renderInventionDexModal;
 
 function switchInventionDexTab(tabName) {
-  currentInventionDexTab = ['all', 'build', 'tool', 'food'].includes(tabName) ? tabName : 'all';
+  currentInventionDexTab = ['all', 'nature', 'build', 'tool', 'food'].includes(tabName) ? tabName : 'all';
   renderInventionDexModal();
-  const scrollBody = document.getElementById('dex-scroll-body');
+  const scrollBody = document.getElementById('diary-scroll-body');
   if (scrollBody) scrollBody.scrollTop = 0;
+  return currentInventionDexTab;
 }
 window.switchInventionDexTab = switchInventionDexTab;
 
@@ -4505,7 +4698,8 @@ function openInventionDexModal() {
   if (typeof cancelBagAcquireModalAnimation === 'function') {
     cancelBagAcquireModalAnimation(true);
   }
-  openModal('modal-dex');
+  currentDiaryMainTab = 'dex';
+  openModal('modal-diary');
 }
 window.openInventionDexModal = openInventionDexModal;
 

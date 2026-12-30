@@ -3433,6 +3433,365 @@ test('BGM切替・フォールバック後の ai_input.js ネタバレゼロ＆3
   ctx.IslandAudio.pauseForBackground();
 });
 
+// ============================================================================
+// [20] Step 10-C1: 日記帳3タブ統合・装備メタ後方互換・3種単一詳細ViewModel
+// ============================================================================
+console.log('\n[20] Step 10-C1: 日記帳3タブ統合・装備メタ後方互換・3種単一詳細ViewModel');
+
+test('日記帳3タブ切替・openInventionDexModal/modal-dex互換・index.html ID重複ゼロ・dex v1装備メタ後方互換', () => {
+  resetSandboxWorld(ctx);
+
+  // 1) index.html に旧 #modal-dex が残っておらず、要素ID重複がゼロであること
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+  assert.equal(html.includes('id="modal-dex"'), false, '旧 #modal-dex DOM は整理済み');
+  assert.equal(html.includes('id="tab-diary-dex"'), true, '日記帳3タブ目の #tab-diary-dex が存在');
+  assert.equal(html.includes('id="diary-tab-panel-dex"'), true, '#diary-tab-panel-dex が存在');
+  const idMatches = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+  const dupIds = idMatches.filter((id, idx) => idMatches.indexOf(id) !== idx);
+  assert.deepEqual(dupIds, [], `index.html に重複IDがないこと (dups=${dupIds.join(',')})`);
+
+  // 2) openInventionDexModal / openModal('modal-dex') / closeModal('modal-dex') 互換リダイレクト
+  ctx.switchDiaryMainTab('report');
+  assert.equal(ctx.getCurrentDiaryMainTab(), 'report');
+  ctx.openInventionDexModal();
+  assert.equal(ctx.getCurrentDiaryMainTab(), 'dex', 'openInventionDexModal は日記帳の dex タブを開く');
+  assert.equal(ctx.isModalVisibleById('modal-diary'), true, '#modal-diary が表示状態');
+  assert.equal(ctx.isModalVisibleById('modal-dex'), true, 'isModalVisibleById("modal-dex") が互換 true');
+
+  ctx.closeModal('modal-dex');
+  assert.equal(ctx.isModalVisibleById('modal-diary'), false, 'closeModal("modal-dex") で日記帳が閉じる');
+
+  ctx.switchDiaryMainTab('status');
+  assert.equal(ctx.getCurrentDiaryMainTab(), 'status');
+  ctx.openModal('modal-dex');
+  assert.equal(ctx.getCurrentDiaryMainTab(), 'dex', 'openModal("modal-dex") は日記帳の dex タブへ委譲');
+  assert.equal(ctx.isModalVisibleById('modal-diary'), true);
+  ctx.closeModal('modal-diary');
+
+  // 3) ai_island_invention_dex_v1 形式非破壊 ＋ mobility / wear 装備メタ後方互換
+  ctx.safeStorage.setItem('ai_island_invention_dex_v1', JSON.stringify({
+    version: 1,
+    items: [
+      {
+        key: 'run_old:craft:craft_1',
+        runId: 'run_old',
+        category: 'tool',
+        sourceId: 'craft_1',
+        name: '旧式つりざお',
+        intent: '魚を釣る',
+        color: '#2563eb',
+        shape: 'rod',
+        toolTags: ['fish', 'reach'],
+        materials: ['branch', 'fiber'],
+        createdDay: 2,
+        updatedDay: 2,
+        createdAt: 1000,
+        updatedAt: 1000
+      }
+    ]
+  }));
+  const loadedOld = ctx.loadInventionDexEntries();
+  assert.equal(loadedOld.length, 1, '旧v1エントリが破損せず読み込める');
+  assert.equal(loadedOld[0].name, '旧式つりざお');
+  assert.equal(loadedOld[0].equipSlot, undefined, '旧エントリに装備スロットがない場合は余計なキーを生やさない');
+
+  // mobility / wear を新規記録して永続化・再読込できること
+  const mobRec = ctx.recordInventionToDex({
+    action: 'craft',
+    day: 3,
+    actionRes: {
+      ok: true,
+      craftedRecord: {
+        id: 'craft_mob_1',
+        name: 'はやぶさ草鞋',
+        intent: '速く歩く',
+        craftKind: 'tool',
+        equipSlot: 'mobility',
+        moveTier: 3,
+        materials: ['fiber', 'grass', 'large_leaf'],
+        design: { color: '#10b981', shape: 'tool' },
+        craftedDay: 3
+      }
+    }
+  });
+  assert.equal(mobRec.equipSlot, 'mobility');
+  assert.equal(mobRec.moveTier, 3);
+
+  const wearRec = ctx.recordInventionToDex({
+    action: 'craft',
+    day: 4,
+    actionRes: {
+      ok: true,
+      craftedRecord: {
+        id: 'craft_wear_1',
+        name: '葉っぱマント',
+        intent: '雨と寒さを防ぐ',
+        craftKind: 'tool',
+        equipSlot: 'wear',
+        wearTier: 3,
+        wearProtections: ['rain', 'cold', 'wind'],
+        materials: ['large_leaf', 'fiber', 'grass'],
+        design: { color: '#059669', shape: 'tool' },
+        craftedDay: 4
+      }
+    }
+  });
+  assert.equal(wearRec.equipSlot, 'wear');
+  assert.equal(wearRec.wearTier, 3);
+  assert.deepEqual(Array.from(wearRec.wearProtections), ['rain', 'cold', 'wind']);
+
+  const rawSaved = JSON.parse(ctx.safeStorage.getItem('ai_island_invention_dex_v1'));
+  assert.equal(rawSaved.version, 1, 'ai_island_invention_dex_v1 の version: 1 を非破壊維持');
+  assert.equal(rawSaved.items.length, 3, '旧1件＋新2件がすべて保持される');
+  assert.equal(ctx.switchInventionDexTab('nature'), 'nature', '自然サブタブへ切替可能');
+  assert.equal(ctx.switchInventionDexTab('all'), 'all', 'すべてサブタブへ復帰可能');
+});
+
+test('getItemDetailViewModel が固定アイテム・釣り竿・クラフト道具・移動/wear装備・料理の単一窓口値と完全一致', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  // 1) 固定アイテム：リンゴ（RECOVERY_TIER_TABLE[2] 動的参照）
+  const vmApple = ctx.getItemDetailViewModel('apple');
+  assert.equal(vmApple.id, 'apple');
+  assert.equal(vmApple.recovery.fullGauge, true);
+  assert.equal(vmApple.recovery.amount, AE.RECOVERY_TIER_TABLE[2].amount);
+  assert.equal(vmApple.durability.infinite, true);
+
+  // 2) 固定アイテム：魚（消費期限1日・回復Tier2）
+  const vmFish = ctx.getItemDetailViewModel('fish');
+  assert.equal(vmFish.recovery.amount, AE.RECOVERY_TIER_TABLE[2].amount);
+  assert.equal(vmFish.expiryDays, AE.CONST.ITEM_EXPIRY_DAYS.fish);
+
+  // 3) 固定アイテム：釣り竿（FISHING_ROD_DURABILITY === 0 で非消耗ポリシー）
+  const vmRod = ctx.getItemDetailViewModel('fishing_rod');
+  assert.equal(vmRod.durability.hasDurability, false);
+  assert.equal(vmRod.durability.infinite, true);
+  assert.ok(vmRod.toolTags.includes('fish') && vmRod.toolTags.includes('reach'));
+
+  // 4) クラフト道具（耐久5・ITEM_DURABILITY_TABLE 一致）
+  const vmCraftTool = ctx.getItemDetailViewModel({
+    id: 'craft_101',
+    name: '石おの',
+    isCrafted: true,
+    craftKind: 'tool',
+    toolTags: ['cut'],
+    durability: 3,
+    materials: ['stone', 'branch']
+  });
+  assert.equal(vmCraftTool.durability.hasDurability, true);
+  assert.equal(vmCraftTool.durability.current, 3);
+  assert.equal(vmCraftTool.durability.max, AE.getItemDurabilityPolicy({ isCrafted: true, craftKind: 'tool' }).maxDurability);
+  assert.equal(vmCraftTool.durability.conditionLabel, AE.ITEM_DURABILITY_TABLE[3].label);
+  assert.deepEqual(Array.from(vmCraftTool.toolTags), ['cut']);
+
+  // 5) 移動装備 Tier2 / Tier3（MOVE_TIER_TABLE 一致）
+  const vmMob2 = ctx.getItemDetailViewModel({
+    id: 'craft_102',
+    name: '草のわらじ',
+    isCrafted: true,
+    craftKind: 'tool',
+    equipSlot: 'mobility',
+    moveTier: 2,
+    durability: 5
+  });
+  assert.equal(vmMob2.category, 'mobility');
+  assert.equal(vmMob2.mobility.maxStep, AE.MOVE_TIER_TABLE[2].maxStep);
+
+  const vmMob3 = ctx.getItemDetailViewModel({
+    id: 'craft_103',
+    name: '丈夫なブーツ',
+    isCrafted: true,
+    craftKind: 'tool',
+    equipSlot: 'mobility',
+    moveTier: 3,
+    durability: 4
+  });
+  assert.equal(vmMob3.mobility.maxStep, AE.MOVE_TIER_TABLE[3].maxStep);
+  assert.equal(vmMob3.durability.conditionLabel, AE.ITEM_DURABILITY_TABLE[4].label);
+
+  // 6) wear 装備（保護対象＆WEAR_USES_PER_DURABILITY 一致）
+  const vmWear = ctx.getItemDetailViewModel({
+    id: 'craft_104',
+    name: 'あたたかマント',
+    isCrafted: true,
+    craftKind: 'tool',
+    equipSlot: 'wear',
+    wearTier: 3,
+    wearProtections: ['rain', 'cold', 'wind'],
+    durability: 2
+  });
+  assert.equal(vmWear.category, 'wear');
+  assert.deepEqual(Array.from(vmWear.wear.protections), ['rain', 'cold', 'wind']);
+  assert.equal(vmWear.wear.usesPerDurability, AE.WEAR_USES_PER_DURABILITY);
+  assert.equal(vmWear.durability.usesPerDurability, AE.WEAR_USES_PER_DURABILITY);
+  assert.equal(vmWear.durability.current, 2);
+
+  // 7) 動的料理（RECOVERY_TIER_TABLE[4]・消費期限1日・非耐久）
+  const vmFood = ctx.getItemDetailViewModel({
+    id: 'craft_105',
+    name: '特製フルーツ盛り',
+    isCrafted: true,
+    craftKind: 'food',
+    recoveryTier: 4,
+    materials: ['apple', 'coconut', 'fish']
+  });
+  assert.equal(vmFood.category, 'food');
+  assert.equal(vmFood.recovery.tier, 4);
+  assert.equal(vmFood.recovery.amount, AE.RECOVERY_TIER_TABLE[4].amount);
+  assert.equal(vmFood.expiryDays, AE.getItemExpiryDays({ isCrafted: true, craftKind: 'food' }));
+  assert.equal(vmFood.durability.hasDurability, false);
+});
+
+test('getStructureDetailViewModel が建設中・完成Lv1〜5・睡眠・保護・機能停止・図鑑入力と完全一致', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+
+  // 1) 建設中
+  const vmBuilding = ctx.getStructureDetailViewModel({
+    id: 's_b1',
+    code: 'S1',
+    name: 'たてかけ小屋',
+    structureType: 'marker',
+    plannedType: 'hut',
+    buildState: 'building',
+    materials: ['branch', 'stone']
+  });
+  assert.equal(vmBuilding.buildState, 'building');
+  assert.equal(vmBuilding.durabilityTier, 0);
+  assert.equal(vmBuilding.durability.isFunctional, false);
+  assert.equal(vmBuilding.sleep, null);
+  assert.equal(vmBuilding.protections.rain, false);
+  assert.equal(vmBuilding.investedCount, 2);
+  assert.equal(vmBuilding.completeMinMaterials, AE.BUILD_COMPLETE_MIN_MATERIALS);
+
+  // 2) 完成小屋 Lv4（睡眠Tier4・雨/寒/暑/風よけ・STRUCTURE_DURABILITY_TABLE[4] 一致）
+  const vmHut = ctx.getStructureDetailViewModel({
+    id: 's_b2',
+    code: 'S2',
+    name: '大きな小屋',
+    structureType: 'hut',
+    buildState: 'built',
+    durabilityTier: 4,
+    durability: 70,
+    sleepTier: 4,
+    investedMaterials: ['wood', 'wood', 'stone', 'stone', 'large_leaf', 'large_leaf', 'fiber', 'fiber', 'clay']
+  });
+  assert.equal(vmHut.durability.max, AE.STRUCTURE_DURABILITY_TABLE[4].maxDurability);
+  assert.equal(vmHut.durability.current, 70);
+  assert.equal(vmHut.durability.isFunctional, true);
+  assert.equal(vmHut.sleep.turns, AE.SLEEP_TIER_TABLE[4].turns);
+  assert.equal(vmHut.sleep.gainPerTurn, AE.SLEEP_TIER_TABLE[4].gainPerTurn);
+  assert.equal(vmHut.sleep.totalGain, AE.SLEEP_TIER_TABLE[4].turns * AE.SLEEP_TIER_TABLE[4].gainPerTurn);
+  assert.equal(vmHut.protections.rain, true);
+  assert.equal(vmHut.protections.cold, true);
+  assert.equal(vmHut.protections.heat, true);
+  assert.equal(vmHut.protections.wind, true);
+
+  // 3) 機能停止（durability: 0）時は保護・登れるフラグが false
+  const vmDisabled = ctx.getStructureDetailViewModel({
+    id: 's_b3',
+    code: 'S3',
+    name: '傷んだ囲い',
+    structureType: 'shelter',
+    buildState: 'built',
+    durabilityTier: 2,
+    durability: 0,
+    sleepTier: 3
+  });
+  assert.equal(vmDisabled.durability.isFunctional, false);
+  assert.equal(vmDisabled.durability.isDarkened, true);
+  assert.equal(vmDisabled.durability.conditionLabel, AE.STRUCTURE_CONDITION_TABLE[0].label);
+  assert.equal(vmDisabled.protections.rain, false);
+  assert.equal(vmDisabled.protections.cold, false);
+
+  // 4) 図鑑記録入力（dexEntry：x座標なし・現物なし）でも単一テーブルから正しく復元
+  const vmDexStep = ctx.getStructureDetailViewModel({
+    category: 'build',
+    sourceId: 's_dex_only',
+    code: 'S9',
+    name: '高台のあしば',
+    structureType: 'step',
+    buildState: 'built',
+    durabilityTier: 3,
+    sleepTier: 0,
+    climbable: true,
+    materials: ['wood', 'stone', 'branch', 'stone', 'wood']
+  });
+  assert.equal(vmDexStep.isFromDexOnly, true);
+  assert.equal(vmDexStep.climbable, true);
+  assert.equal(vmDexStep.durability.max, AE.STRUCTURE_DURABILITY_TABLE[3].maxDurability);
+  assert.equal(vmDexStep.protections.rain, false);
+});
+
+test('getNatureDetailViewModel が自然物10種・未発見伏せ表示・発見後の成長段階1〜5＆残実＆効果と完全一致', () => {
+  resetSandboxWorld(ctx);
+  const AE = ctx.ActionEngine;
+  const VW = ctx.VoxelWorld;
+  const objs = VW.getNatureObjects().filter(Boolean);
+  assert.equal(objs.length, 10, '稼働中の自然物は10種');
+
+  // 1) 未発見時：全10種が伏せ表示（名前・効果・残実・成長段階を露出しない）
+  const appleObj = objs.find(o => o.typeId === 'apple_tree');
+  const vmHidden = ctx.getNatureDetailViewModel(appleObj);
+  assert.equal(vmHidden.discovered, false);
+  assert.equal(vmHidden.masked, true);
+  assert.equal(vmHidden.name, '？？？');
+  assert.equal(vmHidden.summaryText, 'まだ見つけていません');
+  assert.equal(vmHidden.growth, null);
+  assert.equal(vmHidden.harvest, null);
+  assert.deepEqual(Array.from(vmHidden.effects), []);
+
+  // 2) 発見後：りんごの木の成長段階・残実・秋ブーストが getPlantGrowthState / NATURE_CATALOG と一致
+  AE.state.recognizedTargets[`nature:${appleObj.id}`] = true;
+  const vmAppleFound = ctx.getNatureDetailViewModel(appleObj, { month: 10 });
+  const expectedGrowth = AE.getPlantGrowthState(appleObj, { month: 10 });
+  assert.equal(vmAppleFound.discovered, true);
+  assert.equal(vmAppleFound.masked, false);
+  assert.equal(vmAppleFound.name, VW.NATURE_CATALOG.apple_tree.name);
+  assert.equal(vmAppleFound.growth.stage, expectedGrowth.stage);
+  assert.equal(vmAppleFound.growth.label, expectedGrowth.label);
+  assert.equal(vmAppleFound.harvest.itemId, 'apple');
+  assert.equal(vmAppleFound.harvest.stockCount, appleObj.stockCount);
+  assert.equal(vmAppleFound.harvest.inBoost, true);
+  assert.equal(vmAppleFound.harvest.maxStock, VW.NATURE_CATALOG.apple_tree.harvest.boostQty);
+
+  // 3) 発見後：浮かぶ岩（accessMode: 'flight'）・温泉の源泉（非植物 growth === null・防寒効果あり）
+  const floatObj = objs.find(o => o.typeId === 'floating_rock');
+  const hotObj = objs.find(o => o.typeId === 'hot_spring');
+  AE.state.recognizedTargets[`nature:${floatObj.id}`] = true;
+  AE.state.recognizedTargets[`nature:${hotObj.id}`] = true;
+  const vmFloat = ctx.getNatureDetailViewModel(floatObj);
+  assert.equal(vmFloat.accessMode, 'flight');
+  assert.equal(vmFloat.growth, null);
+  const vmHot = ctx.getNatureDetailViewModel(hotObj);
+  assert.equal(vmHot.growth, null);
+  assert.ok(vmHot.effects.some(e => e.includes('防寒')), '温泉の源泉の効果に防寒が含まれる');
+});
+
+test('日記帳図鑑タブ・ViewModel利用後の ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  ctx.openInventionDexModal();
+  ctx.switchInventionDexTab('nature');
+  ctx.getItemDetailViewModel('apple');
+  ctx.getStructureDetailViewModel({ id: 's_x', structureType: 'hut', buildState: 'built', durabilityTier: 3, sleepTier: 4 });
+  ctx.getNatureDetailViewModel('apple_tree');
+  ctx.closeModal('modal-diary');
+
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = [
+    'getItemDetailViewModel', 'getStructureDetailViewModel', 'getNatureDetailViewModel',
+    'ai_island_invention_dex_v1', 'RECOVERY_TIER_TABLE', 'MOVE_TIER_TABLE', 'PLANT_GROWTH_STAGE_TABLE',
+    'まだ見つけていません', '防寒効果', '元気+50', '5ゲージ各'
+  ];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" 非露出`);
+  }
+  const audit = ctx.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'Step 10-C1 後の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, 'Step 10-C1 後の 🟡0 維持');
+});
+
 // ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
