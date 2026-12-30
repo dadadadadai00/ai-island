@@ -3276,6 +3276,164 @@ test('タイトル開閉後の ai_input.js ネタバレゼロ＆3色監査 🔴0
 });
 
 // ----------------------------------------------------------------------------
+// 19. Step 10-B2: BGM単一窓口（IslandAudio）・独立保存・フォールバック・背景停止
+// ----------------------------------------------------------------------------
+console.log('\n[19] Step 10-B2: BGM単一窓口（IslandAudio）・独立保存・フォールバック・背景停止');
+
+test('ai_bgm_enabled_v1 / ai_bgm_volume_v1 の保存・不正値フォールバック・島セーブ＆初期化非干渉', () => {
+  resetSandboxWorld(ctx);
+  const audio = ctx.IslandAudio;
+  assert.ok(audio, 'window.IslandAudio が公開されていること');
+  assert.equal(audio.BGM_SOURCE_PATH, 'assets/bgm/island_main.mp3', '差し替え予定パスが一致');
+
+  // 不正値フォールバック
+  vm.runInContext(`
+    safeStorage.setItem('ai_bgm_enabled_v1', 'invalid_flag');
+    safeStorage.setItem('ai_bgm_volume_v1', '999');
+  `, ctx);
+  audio.reloadSettingsFromStorage();
+  assert.equal(audio.getBgmEnabled(), true, 'enabled 不正値は true へフォールバック');
+  assert.equal(audio.getBgmVolume(), 50, 'volume 範囲外(999)は 50 へフォールバック');
+
+  vm.runInContext(`safeStorage.setItem('ai_bgm_volume_v1', '-10');`, ctx);
+  audio.reloadSettingsFromStorage();
+  assert.equal(audio.getBgmVolume(), 50, 'volume 負数は 50 へフォールバック');
+
+  vm.runInContext(`safeStorage.setItem('ai_bgm_volume_v1', 'NaN');`, ctx);
+  audio.reloadSettingsFromStorage();
+  assert.equal(audio.getBgmVolume(), 50, 'volume NaN は 50 へフォールバック');
+
+  // 正常保存と島セーブ・初期化非干渉
+  audio.setBgmEnabled(false);
+  audio.setBgmVolume(35);
+  assert.equal(audio.getBgmEnabled(), false);
+  assert.equal(audio.getBgmVolume(), 35);
+
+  vm.runInContext('saveWorldState();', ctx);
+  const rawSave = vm.runInContext('safeStorage.getItem(WORLD_SAVE_KEY)', ctx);
+  assert.equal(rawSave.includes('ai_bgm_enabled_v1'), false, 'WORLD_SAVE_KEY へ BGM キー非混入');
+  assert.equal(rawSave.includes('ai_bgm_volume_v1'), false, 'WORLD_SAVE_KEY へ BGM 音量非混入');
+
+  ctx.resetGameDirectly({ skipReload: true });
+  audio.reloadSettingsFromStorage();
+  assert.equal(audio.getBgmEnabled(), false, '島初期化後も BGM OFF 設定を維持');
+  assert.equal(audio.getBgmVolume(), 35, '島初期化後も BGM 音量設定を維持');
+
+  // 後片付け
+  audio.setBgmEnabled(true);
+  audio.setBgmVolume(50);
+});
+
+test('起動直後は自動再生禁止・ユーザー操作起点で解禁・音量0/OFFで無音・playSe安全ノーオペ', () => {
+  const freshCtx = createHeadlessSandbox();
+  const audio = freshCtx.IslandAudio;
+  const stInit = audio.getAudioStatus();
+  assert.equal(stInit.unlocked, false, '起動直後は unlocked === false');
+  assert.equal(stInit.isPlaying, false, '起動直後は自動再生しない');
+
+  // タイトルから「つづきから」操作で解禁
+  freshCtx.continueGameFromTitle();
+  const stUnlocked = audio.getAudioStatus();
+  assert.equal(stUnlocked.unlocked, true, 'タイトル操作で unlocked === true');
+  assert.equal(stUnlocked.isPlaying, true, 'BGM ON かつ音量>0 なら再生状態');
+
+  // 音量0で停止・無音維持
+  audio.setBgmVolume(0, { fromUser: true });
+  assert.equal(audio.getAudioStatus().isPlaying, false, '音量0で再生停止');
+
+  // 音量を戻せば再開、OFFで停止
+  audio.setBgmVolume(40, { fromUser: true });
+  assert.equal(audio.getAudioStatus().isPlaying, true, '音量復帰で再生再開');
+  audio.setBgmEnabled(false, { fromUser: true });
+  assert.equal(audio.getAudioStatus().isPlaying, false, 'OFFで再生停止');
+
+  // 将来効果音窓口の安全ノーオペ
+  const seRes = audio.playSe('tap');
+  assert.equal(seRes.noop, true, 'playSe は例外を投げず安全ノーオペ');
+
+  // タイマー掃除
+  audio.pauseForBackground();
+});
+
+await asyncTest('Audio.play() reject 時に例外停止せず1回で Web Audio フォールバックし二重再生しない', async () => {
+  const freshCtx = createHeadlessSandbox();
+  let audioCtorCalls = 0;
+  let playCalls = 0;
+  freshCtx.Audio = function MockRejectAudio(src) {
+    audioCtorCalls += 1;
+    this.src = src;
+    this.loop = false;
+    this.volume = 1;
+    this.pause = () => {};
+    this.play = () => {
+      playCalls += 1;
+      return Promise.reject(new Error('NotAllowedError'));
+    };
+  };
+
+  const audio = freshCtx.IslandAudio;
+  audio.unlockAndSync();
+  await new Promise((r) => setTimeout(r, 15));
+
+  const st1 = audio.getAudioStatus();
+  assert.equal(st1.fileFailed, true, 'play() reject を検知して fileFailed === true');
+  assert.equal(st1.mode, 'synth', '1回で Web Audio フォールバック(synth)へ移行');
+  assert.equal(st1.isPlaying, true, 'フォールバック後も再生状態を維持');
+  assert.equal(audioCtorCalls, 1, 'Audio 生成は1回のみ（無限リトライしない）');
+  assert.equal(playCalls, 1, 'play() 呼び出しも1回のみ');
+
+  // トグル連打・タイトル往復でも Audio 再生成せず二重再生しない
+  audio.toggleBgmMute(); // OFF
+  audio.toggleBgmMute(); // ON
+  freshCtx.openTitleScreen();
+  freshCtx.continueGameFromTitle();
+  assert.equal(audioCtorCalls, 1, '連打・タイトル往復後も Audio を再生成しない');
+  assert.equal(audio.getAudioStatus().mode, 'synth', 'フォールバックモードを維持');
+
+  audio.pauseForBackground();
+});
+
+test('バックグラウンド一時停止＆可視復帰（解禁済み＋ON時のみ再開・OFF/未解禁時は再開しない）', () => {
+  const freshCtx = createHeadlessSandbox();
+  const audio = freshCtx.IslandAudio;
+
+  // 未解禁のまま pause -> resume しても再生されない
+  audio.pauseForBackground();
+  audio.resumeFromBackground();
+  assert.equal(audio.getAudioStatus().isPlaying, false, '未解禁時は復帰しても自動再生しない');
+
+  // 解禁＋ON で再生 → バックグラウンドで停止 → 復帰で再開
+  audio.unlockAndSync();
+  assert.equal(audio.getAudioStatus().isPlaying, true);
+  audio.pauseForBackground();
+  assert.equal(audio.getAudioStatus().isPlaying, false, 'バックグラウンド遷移で即停止');
+  assert.equal(audio.getAudioStatus().backgroundPaused, true);
+  audio.resumeFromBackground();
+  assert.equal(audio.getAudioStatus().isPlaying, true, '可視復帰で安全に再開');
+
+  // OFF 時は復帰しても再開しない
+  audio.setBgmEnabled(false, { fromUser: true });
+  audio.pauseForBackground();
+  audio.resumeFromBackground();
+  assert.equal(audio.getAudioStatus().isPlaying, false, 'BGM OFF 時は復帰しても再開しない');
+});
+
+test('BGM切替・フォールバック後の ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  ctx.IslandAudio.toggleBgmMute();
+  ctx.IslandAudio.toggleBgmMute();
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = ['IslandAudio', 'ai_bgm_enabled_v1', 'ai_bgm_volume_v1', 'island_main.mp3', 'BGM'];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" 非露出`);
+  }
+  const audit = ctx.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'BGM操作後の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, 'BGM操作後の 🟡0 維持');
+  ctx.IslandAudio.pauseForBackground();
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

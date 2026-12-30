@@ -489,6 +489,29 @@
       border: 1.5px solid rgba(203, 213, 225, 0.95);
       box-shadow: 0 4px 14px rgba(15, 23, 42, 0.3);
     }
+    /* Step 10-B2：タイトル画面右上＆プレイ中上部バーのBGMミニミュートボタン */
+    #btn-title-bgm {
+      position: absolute;
+      top: max(14px, env(safe-area-inset-top));
+      right: max(14px, env(safe-area-inset-right));
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(226, 232, 240, 0.72);
+      background: rgba(15, 23, 42, 0.62);
+      color: #ffffff;
+      font-size: 18px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+    }
+    #btn-title-bgm.bgm-muted { opacity: 0.72; }
+    .btn-icon.bgm-muted { opacity: 0.68; }
+    .bgm-vol-row { display: flex; align-items: center; gap: 8px; }
+    .bgm-vol-row input[type="range"] { flex: 1; accent-color: #2563eb; cursor: pointer; }
+    .bgm-vol-val { min-width: 38px; text-align: right; font-size: 11px; font-weight: 900; color: #1e40af; }
   </style>
 </head>
 <body class="title-screen-open">
@@ -497,6 +520,7 @@
 
 <!-- Step 10-B1：タイトル画面オーバーレイ（.modal-overlay 非付与・下部親指ゾーン） -->
 <div id="title-screen-overlay" class="active" role="dialog" aria-label="タイトル画面">
+  <button type="button" id="btn-title-bgm" aria-label="BGM切替" title="BGM ON（タップでミュート）" onclick="if(window.IslandAudio){window.IslandAudio.toggleBgmMute();}">🔊</button>
   <div class="title-hero-zone">
     <span class="title-badge-pill">🏝️ 自律思考ボクセル箱庭</span>
     <div id="title-screen-main-title">箱庭AI（AIs-Island）</div>
@@ -543,6 +567,7 @@
       <div class="badge badge-time" id="ui-time">☀️ 朝 1/25</div>
     </div>
     <div class="status-right-group">
+      <button type="button" class="btn-icon" id="btn-bgm-mini" aria-label="BGM切替" title="BGM ON（タップでミュート）" onclick="if(window.IslandAudio){window.IslandAudio.toggleBgmMute();}">🔊</button>
       <button class="btn-icon" id="btn-settings" aria-label="設定">⚙️</button>
     </div>
   </div>
@@ -868,6 +893,25 @@
             <input type="checkbox" id="setting-hazard-enabled-toggle" checked onchange="if(window.toggleHazardEnabled){window.toggleHazardEnabled(this.checked);}">
             <span class="toggle-slider"></span>
           </label>
+        </div>
+
+        <div class="range-toggle-card">
+          <div class="comm-toggle-text">
+            <div class="comm-toggle-title" id="bgm-toggle-label">🎵 BGM ON（音量 50%）</div>
+            <div class="comm-toggle-sub">島の環境BGMをON/OFF（セーブ初期化とは独立保存）</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="setting-bgm-enabled-toggle" checked onchange="if(window.IslandAudio){window.IslandAudio.setBgmEnabled(this.checked, { fromUser: true });}">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-label">🔊 BGM音量（0〜100%・即反映）</label>
+          <div class="bgm-vol-row">
+            <input type="range" id="setting-bgm-volume" min="0" max="100" step="5" value="50" oninput="if(window.IslandAudio){window.IslandAudio.setBgmVolume(this.value, { fromUser: true });}">
+            <span class="bgm-vol-val" id="setting-bgm-volume-val">50%</span>
+          </div>
         </div>
 
         <div class="setting-group">

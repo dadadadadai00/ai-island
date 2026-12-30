@@ -3718,6 +3718,9 @@ function openModal(id) {
     syncClockDisplayToggleUI();
     syncHazardEnabledToggleUI();
     syncZoneFeatureToggleUI();
+    if (window.IslandAudio && typeof window.IslandAudio.syncUI === 'function') {
+      window.IslandAudio.syncUI();
+    }
     syncRangeOverlayToggleUI();
     syncTransferAuditToggleUI();
     const phys = getBodyPhysiqueState();
@@ -4807,6 +4810,9 @@ function closeTitleScreen(opts = {}) {
 window.closeTitleScreen = closeTitleScreen;
 
 function continueGameFromTitle() {
+  if (window.IslandAudio && typeof window.IslandAudio.unlockAndSync === 'function') {
+    window.IslandAudio.unlockAndSync();
+  }
   return closeTitleScreen({ flushWarning: true });
 }
 window.continueGameFromTitle = continueGameFromTitle;
@@ -4822,8 +4828,14 @@ function startNewGameFromTitle(opts = {}) {
       if (!ok) return { ok: false, cancelled: true };
     }
     resetGameDirectly({ skipReload: true });
+    if (window.IslandAudio && typeof window.IslandAudio.unlockAndSync === 'function') {
+      window.IslandAudio.unlockAndSync();
+    }
     closeTitleScreen({ flushWarning: false });
     return { ok: true, reset: true, open: false };
+  }
+  if (window.IslandAudio && typeof window.IslandAudio.unlockAndSync === 'function') {
+    window.IslandAudio.unlockAndSync();
   }
   closeTitleScreen({ flushWarning: true });
   return { ok: true, reset: false, open: false };
@@ -4831,3 +4843,399 @@ function startNewGameFromTitle(opts = {}) {
 window.startNewGameFromTitle = startNewGameFromTitle;
 
 syncTitleScreenUI();
+
+// ============================================================================
+// Step 10-B2：BGM単一窓口（IslandAudio）・独立保存・自動再生制限＆フォールバック
+// ・WORLD_SAVE_KEY / タイムマシン / resetGameDirectly() と完全独立
+// ・起動直後は絶対に自動再生せず、ユーザー操作を起点に unlockAndSync() で解禁
+// ・音源未配置 / play() reject 時は無限リトライせず1回で軽量 Web Audio 環境音へ移行
+// ============================================================================
+(function initIslandAudioManager() {
+  const BGM_ENABLED_STORAGE_KEY = 'ai_bgm_enabled_v1';
+  const BGM_VOLUME_STORAGE_KEY = 'ai_bgm_volume_v1';
+  const BGM_SOURCE_PATH = 'assets/bgm/island_main.mp3';
+  const DEFAULT_BGM_ENABLED = true;
+  const DEFAULT_BGM_VOLUME = 50;
+
+  // やさしいペンタトニック環境メロディ（Hz：C4, D4, E4, G4, A4, C5, D5, E5）
+  const SYNTH_MELODY_HZ = [261.63, 329.63, 392.00, 329.63, 293.66, 392.00, 440.00, 392.00, 523.25, 440.00, 392.00, 329.63];
+
+  function parseBgmEnabled(raw) {
+    if (raw === null || raw === undefined || raw === '') return DEFAULT_BGM_ENABLED;
+    const s = String(raw).trim().toLowerCase();
+    if (s === '1' || s === 'true') return true;
+    if (s === '0' || s === 'false') return false;
+    return DEFAULT_BGM_ENABLED;
+  }
+
+  function normalizeBgmVolume(val) {
+    if (val === null || val === undefined || val === '') return DEFAULT_BGM_VOLUME;
+    if (typeof val === 'boolean') return DEFAULT_BGM_VOLUME;
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0 || n > 100) return DEFAULT_BGM_VOLUME;
+    return Math.round(n);
+  }
+
+  let bgmEnabled = parseBgmEnabled(safeStorage.getItem(BGM_ENABLED_STORAGE_KEY));
+  let bgmVolume = normalizeBgmVolume(safeStorage.getItem(BGM_VOLUME_STORAGE_KEY));
+  let unlocked = false;
+  let backgroundPaused = false;
+  let isPlaying = false;
+  let mode = 'idle'; // 'idle' | 'file' | 'synth'
+  let fileFailed = false;
+  let htmlAudio = null;
+  let audioCtx = null;
+  let masterGain = null;
+  let synthTimerId = null;
+  let synthStepIdx = 0;
+  let playbackSeq = 0;
+
+  function shouldPlayNow() {
+    return Boolean(unlocked && !backgroundPaused && bgmEnabled && bgmVolume > 0);
+  }
+
+  function stopHtmlAudioOnly() {
+    if (!htmlAudio) return;
+    try {
+      if (typeof htmlAudio.pause === 'function') htmlAudio.pause();
+    } catch (e) {}
+  }
+
+  function stopSynthOnly() {
+    if (synthTimerId !== null) {
+      try { clearInterval(synthTimerId); } catch (e) {}
+      synthTimerId = null;
+    }
+    if (masterGain && audioCtx && audioCtx.currentTime !== undefined) {
+      try {
+        masterGain.gain.setValueAtTime(0, audioCtx.currentTime);
+      } catch (e) {}
+    }
+    if (audioCtx && typeof audioCtx.suspend === 'function' && audioCtx.state === 'running') {
+      try {
+        const p = audioCtx.suspend();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) {}
+    }
+  }
+
+  function stopAllPlayback() {
+    playbackSeq += 1;
+    stopHtmlAudioOnly();
+    stopSynthOnly();
+    isPlaying = false;
+    mode = 'idle';
+  }
+
+  function applyLiveVolume() {
+    const vol01 = Math.max(0, Math.min(1, bgmVolume / 100));
+    if (htmlAudio) {
+      try { htmlAudio.volume = vol01; } catch (e) {}
+    }
+    if (masterGain && audioCtx) {
+      try {
+        const target = vol01 * 0.22;
+        if (masterGain.gain && typeof masterGain.gain.setTargetAtTime === 'function') {
+          masterGain.gain.setTargetAtTime(target, audioCtx.currentTime || 0, 0.04);
+        } else if (masterGain.gain && typeof masterGain.gain.setValueAtTime === 'function') {
+          masterGain.gain.setValueAtTime(target, audioCtx.currentTime || 0);
+        } else if (masterGain.gain) {
+          masterGain.gain.value = target;
+        }
+      } catch (e) {}
+    }
+  }
+
+  function playOneSynthNote() {
+    if (!shouldPlayNow() || mode !== 'synth' || !audioCtx || !masterGain) return;
+    try {
+      const now = Number(audioCtx.currentTime) || 0;
+      const freq = SYNTH_MELODY_HZ[synthStepIdx % SYNTH_MELODY_HZ.length];
+      synthStepIdx = (synthStepIdx + 1) % SYNTH_MELODY_HZ.length;
+
+      const osc = audioCtx.createOscillator();
+      const env = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.65, now + 0.08);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 1.25);
+
+      osc.connect(env);
+      env.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + 1.3);
+    } catch (e) {}
+  }
+
+  function startSynthFallback() {
+    if (!shouldPlayNow()) {
+      stopAllPlayback();
+      return false;
+    }
+    stopHtmlAudioOnly();
+    if (mode === 'synth' && isPlaying) {
+      applyLiveVolume();
+      return true;
+    }
+    const AudioCtxCtor = (typeof window !== 'undefined')
+      ? (window.AudioContext || window.webkitAudioContext || null)
+      : null;
+
+    mode = 'synth';
+    isPlaying = true;
+
+    if (!AudioCtxCtor) {
+      // AudioContext 非対応環境（Nodeテスト等）でも例外を投げず安全にフォールバック状態を維持
+      return true;
+    }
+    try {
+      if (!audioCtx) {
+        audioCtx = new AudioCtxCtor();
+        masterGain = audioCtx.createGain();
+        masterGain.connect(audioCtx.destination);
+      }
+      if (typeof audioCtx.resume === 'function' && audioCtx.state === 'suspended') {
+        const rp = audioCtx.resume();
+        if (rp && typeof rp.catch === 'function') rp.catch(() => {});
+      }
+      applyLiveVolume();
+      if (synthTimerId === null) {
+        playOneSynthNote();
+        synthTimerId = setInterval(() => {
+          if (!shouldPlayNow() || mode !== 'synth') {
+            stopSynthOnly();
+            return;
+          }
+          playOneSynthNote();
+        }, 1400);
+      }
+      return true;
+    } catch (e) {
+      stopSynthOnly();
+      mode = 'synth';
+      isPlaying = true;
+      return true;
+    }
+  }
+
+  function handleHtmlAudioFailure(seq) {
+    fileFailed = true;
+    stopHtmlAudioOnly();
+    if (seq !== playbackSeq) return;
+    if (shouldPlayNow()) {
+      startSynthFallback();
+      syncUI();
+    } else {
+      isPlaying = false;
+      mode = 'idle';
+      syncUI();
+    }
+  }
+
+  function startFileOrFallback() {
+    if (!shouldPlayNow()) {
+      stopAllPlayback();
+      return false;
+    }
+    if (fileFailed) {
+      return startSynthFallback();
+    }
+    if (mode === 'file' && isPlaying && htmlAudio) {
+      applyLiveVolume();
+      return true;
+    }
+    const AudioCtor = (typeof Audio === 'function')
+      ? Audio
+      : ((typeof window !== 'undefined' && typeof window.Audio === 'function') ? window.Audio : null);
+    if (!AudioCtor) {
+      fileFailed = true;
+      return startSynthFallback();
+    }
+
+    stopSynthOnly();
+    const mySeq = ++playbackSeq;
+    try {
+      if (!htmlAudio) {
+        htmlAudio = new AudioCtor(BGM_SOURCE_PATH);
+        htmlAudio.loop = true;
+        htmlAudio.preload = 'none';
+        htmlAudio.onerror = () => { handleHtmlAudioFailure(mySeq); };
+      }
+      applyLiveVolume();
+      mode = 'file';
+      isPlaying = true;
+      const playRet = (typeof htmlAudio.play === 'function') ? htmlAudio.play() : null;
+      if (playRet && typeof playRet.then === 'function') {
+        playRet.catch(() => { handleHtmlAudioFailure(mySeq); });
+      }
+      return true;
+    } catch (e) {
+      handleHtmlAudioFailure(mySeq);
+      return isPlaying;
+    }
+  }
+
+  function syncPlayback() {
+    if (!shouldPlayNow()) {
+      stopAllPlayback();
+      syncUI();
+      return false;
+    }
+    const ok = startFileOrFallback();
+    syncUI();
+    return ok;
+  }
+
+  function syncUI() {
+    if (typeof document === 'undefined') return;
+    const isAudible = Boolean(bgmEnabled && bgmVolume > 0);
+    const icon = isAudible ? '🔊' : '🔇';
+    const labelText = isAudible ? `🎵 BGM ON（音量 ${bgmVolume}%）` : '🔇 BGM OFF（ミュート中）';
+
+    const miniBtn = document.getElementById('btn-bgm-mini');
+    if (miniBtn) {
+      miniBtn.textContent = icon;
+      miniBtn.title = isAudible ? 'BGM ON（タップでミュート）' : 'BGM OFF（タップでON）';
+      if (miniBtn.classList) miniBtn.classList.toggle('bgm-muted', !isAudible);
+    }
+    const titleBtn = document.getElementById('btn-title-bgm');
+    if (titleBtn) {
+      titleBtn.textContent = icon;
+      titleBtn.title = isAudible ? 'BGM ON（タップでミュート）' : 'BGM OFF（タップでON）';
+      if (titleBtn.classList) titleBtn.classList.toggle('bgm-muted', !isAudible);
+    }
+    const chk = document.getElementById('setting-bgm-enabled-toggle');
+    if (chk) chk.checked = Boolean(bgmEnabled);
+    const lbl = document.getElementById('bgm-toggle-label');
+    if (lbl) lbl.textContent = labelText;
+    const slider = document.getElementById('setting-bgm-volume');
+    if (slider) slider.value = String(bgmVolume);
+    const volVal = document.getElementById('setting-bgm-volume-val');
+    if (volVal) volVal.textContent = `${bgmVolume}%`;
+  }
+
+  function getBgmEnabled() {
+    return Boolean(bgmEnabled);
+  }
+
+  function setBgmEnabled(flag, opts = {}) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    bgmEnabled = Boolean(flag);
+    safeStorage.setItem(BGM_ENABLED_STORAGE_KEY, bgmEnabled ? '1' : '0');
+    if (o.fromUser) unlocked = true;
+    syncPlayback();
+    return bgmEnabled;
+  }
+
+  function getBgmVolume() {
+    return bgmVolume;
+  }
+
+  function setBgmVolume(vol, opts = {}) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    bgmVolume = normalizeBgmVolume(vol);
+    safeStorage.setItem(BGM_VOLUME_STORAGE_KEY, String(bgmVolume));
+    if (o.fromUser) unlocked = true;
+    if (bgmVolume === 0) {
+      stopAllPlayback();
+      syncUI();
+    } else {
+      syncPlayback();
+    }
+    return bgmVolume;
+  }
+
+  function toggleBgmMute() {
+    unlocked = true;
+    if (bgmEnabled && bgmVolume === 0) {
+      bgmVolume = DEFAULT_BGM_VOLUME;
+      safeStorage.setItem(BGM_VOLUME_STORAGE_KEY, String(bgmVolume));
+      bgmEnabled = true;
+    } else {
+      bgmEnabled = !bgmEnabled;
+    }
+    safeStorage.setItem(BGM_ENABLED_STORAGE_KEY, bgmEnabled ? '1' : '0');
+    syncPlayback();
+    return bgmEnabled;
+  }
+
+  function unlockAndSync() {
+    unlocked = true;
+    backgroundPaused = (typeof document !== 'undefined' && Boolean(document.hidden));
+    syncPlayback();
+    return getAudioStatus();
+  }
+
+  function pauseForBackground() {
+    backgroundPaused = true;
+    stopAllPlayback();
+    syncUI();
+    return getAudioStatus();
+  }
+
+  function resumeFromBackground() {
+    backgroundPaused = false;
+    if (shouldPlayNow()) {
+      syncPlayback();
+    } else {
+      syncUI();
+    }
+    return getAudioStatus();
+  }
+
+  function getAudioStatus() {
+    return {
+      unlocked,
+      enabled: bgmEnabled,
+      volume: bgmVolume,
+      isPlaying,
+      mode,
+      backgroundPaused,
+      fileFailed,
+      sourcePath: BGM_SOURCE_PATH
+    };
+  }
+
+  function playSe(key) {
+    return { ok: false, noop: true, key: String(key || '') };
+  }
+
+  function reloadSettingsFromStorage() {
+    bgmEnabled = parseBgmEnabled(safeStorage.getItem(BGM_ENABLED_STORAGE_KEY));
+    bgmVolume = normalizeBgmVolume(safeStorage.getItem(BGM_VOLUME_STORAGE_KEY));
+    syncPlayback();
+    return getAudioStatus();
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) pauseForBackground();
+      else resumeFromBackground();
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => { pauseForBackground(); });
+  }
+
+  const audioApi = Object.freeze({
+    BGM_SOURCE_PATH,
+    BGM_ENABLED_STORAGE_KEY,
+    BGM_VOLUME_STORAGE_KEY,
+    getBgmEnabled,
+    setBgmEnabled,
+    getBgmVolume,
+    setBgmVolume,
+    toggleBgmMute,
+    unlockAndSync,
+    pauseForBackground,
+    resumeFromBackground,
+    getAudioStatus,
+    playSe,
+    syncUI,
+    reloadSettingsFromStorage
+  });
+  window.IslandAudio = audioApi;
+  syncUI();
+})();
