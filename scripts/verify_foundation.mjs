@@ -5025,6 +5025,138 @@ test('[N7]浮かぶ岩を除く自然物の真下ブロックが掘削ガード�
 });
 
 // ----------------------------------------------------------------------------
+// 27. PR #86: タイトル画面パステル系ボクセルロボット風＆手描き調デザイン
+// ----------------------------------------------------------------------------
+console.log('\n[27] PR #86: タイトル画面パステル系ボクセルロボット風＆手描き調デザイン');
+
+test('タイトル画面の必須要素ID存在・ゼロ依存・ミニSVGロボットのtextContent上書き耐性配置', () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+  const requiredIds = [
+    'title-screen-overlay',
+    'btn-title-bgm',
+    'title-voxel-mascot',
+    'title-screen-badge',
+    'title-screen-main-title',
+    'title-screen-subtitle',
+    'title-save-notice',
+    'btn-title-continue',
+    'btn-title-newgame'
+  ];
+  for (const id of requiredIds) {
+    const matches = html.match(new RegExp(`id="${id}"`, 'g')) || [];
+    assert.equal(matches.length, 1, `index.html に id="${id}" が1つだけ存在すること（実測: ${matches.length}）`);
+  }
+
+  // タイトル画面HTMLブロックを切り出してゼロ依存・構造を検証
+  const overlayStart = html.indexOf('<div id="title-screen-overlay"');
+  const overlayEnd = html.indexOf('<!-- 上部パネル：基本6ゲージ', overlayStart);
+  assert.ok(overlayStart > 0 && overlayEnd > overlayStart, 'タイトル画面ブロックが抽出できること');
+  const overlayHtml = html.slice(overlayStart, overlayEnd);
+
+  assert.equal(/<img\b/i.test(overlayHtml), false, 'タイトル画面HTMLに外部/画像imgタグを使わないこと');
+  assert.equal(/https?:\/\//i.test(overlayHtml.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')), false, 'タイトル画面HTMLに外部URL参照がないこと');
+  assert.equal(/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(html), false, '外部フォント読み込みを追加していないこと');
+
+  // ミニSVGロボットが .textContent 上書き対象要素の内側ではなく外側（兄弟）に配置されていること
+  const textContentTargets = [
+    'title-screen-badge',
+    'title-screen-main-title',
+    'title-screen-subtitle',
+    'title-save-notice',
+    'btn-title-continue',
+    'btn-title-newgame',
+    'btn-title-bgm'
+  ];
+  for (const tid of textContentTargets) {
+    const m = overlayHtml.match(new RegExp(`id="${tid}"[^>]*>([\\s\\S]*?)<\\/(?:span|div|button)>`));
+    assert.ok(m, `要素 #${tid} が正しく閉じられていること`);
+    assert.equal(m[1].includes('<svg') || m[1].includes('<span') || m[1].includes('<div'), false, `#${tid} の内側に装飾DOMを入れないこと（textContent上書き耐性）`);
+  }
+  assert.equal(overlayHtml.includes('class="title-voxel-robot-svg"'), true, '軽量インラインSVGボクセルロボットが含まれること');
+  assert.equal(html.includes('@media (max-height: 680px)'), true, '狭画面(360x640)対応メディアクエリがあること');
+  assert.equal(html.includes('@media (prefers-reduced-motion: reduce)'), true, 'prefers-reduced-motion 対応があること');
+});
+
+test('TITLE_SCREEN_CONFIG.badgeText 含む6項目同期・セーブ有無での主/副ボタン切替・BGM同期・ネタバレゼロ＆3色監査 🔴0/🟡0', () => {
+  resetSandboxWorld(ctx);
+  const cfg = ctx.TITLE_SCREEN_CONFIG;
+  assert.ok(cfg && cfg.badgeText && cfg.title && cfg.subtitle && cfg.continueLabel && cfg.newGameLabel && cfg.newGameConfirmText, 'TITLE_SCREEN_CONFIG の全6キーが定義されていること');
+
+  // 仮DOMを用意して syncTitleScreenUI() と IslandAudio の同期を検証
+  const makeMockEl = () => {
+    const classes = new Set();
+    return {
+      textContent: '',
+      title: '',
+      style: {},
+      classList: {
+        toggle: (cls, force) => {
+          if (force === undefined) {
+            if (classes.has(cls)) { classes.delete(cls); return false; }
+            classes.add(cls); return true;
+          }
+          if (force) classes.add(cls); else classes.delete(cls);
+          return Boolean(force);
+        },
+        contains: (cls) => classes.has(cls),
+        add: (cls) => classes.add(cls),
+        remove: (cls) => classes.delete(cls)
+      }
+    };
+  };
+  const mockEls = {
+    'title-screen-overlay': makeMockEl(),
+    'title-screen-badge': makeMockEl(),
+    'title-screen-main-title': makeMockEl(),
+    'title-screen-subtitle': makeMockEl(),
+    'title-save-notice': makeMockEl(),
+    'btn-title-continue': makeMockEl(),
+    'btn-title-newgame': makeMockEl(),
+    'btn-title-bgm': makeMockEl()
+  };
+  const origGetById = ctx.document.getElementById;
+  ctx.document.getElementById = (id) => mockEls[id] || origGetById.call(ctx.document, id);
+  try {
+    // 1) セーブなし：はじめから主ボタン・つづきから非表示・badgeText同期
+    vm.runInContext('safeStorage.removeItem(WORLD_SAVE_KEY);', ctx);
+    ctx.openTitleScreen();
+    assert.equal(mockEls['title-screen-badge'].textContent, cfg.badgeText, 'badgeText が #title-screen-badge へ同期される');
+    assert.equal(mockEls['title-screen-main-title'].textContent, cfg.title, 'title が同期される');
+    assert.equal(mockEls['title-screen-subtitle'].textContent, cfg.subtitle, 'subtitle が同期される');
+    assert.equal(mockEls['btn-title-continue'].style.display, 'none', 'セーブなし時はつづきから非表示');
+    assert.equal(mockEls['btn-title-newgame'].classList.contains('title-btn-primary'), true, 'セーブなし時ははじめからが主ボタン');
+    assert.equal(mockEls['btn-title-newgame'].classList.contains('title-btn-sub'), false);
+
+    // 2) セーブあり：つづきから表示＋サマリー・はじめから副ボタン
+    vm.runInContext('GAME_DAY = 4; TIME_STEP = 6; saveWorldState();', ctx);
+    ctx.syncTitleScreenUI();
+    assert.equal(mockEls['btn-title-continue'].style.display, 'flex', 'セーブあり時はつづきから表示');
+    assert.equal(mockEls['btn-title-continue'].textContent.includes('4日目'), true, 'つづきからに日数サマリーが含まれる');
+    assert.equal(mockEls['btn-title-newgame'].classList.contains('title-btn-primary'), false);
+    assert.equal(mockEls['btn-title-newgame'].classList.contains('title-btn-sub'), true, 'セーブあり時ははじめからが副ボタン');
+
+    // 3) 右上 #btn-title-bgm のミュート切替同期
+    ctx.IslandAudio.setBgmEnabled(true);
+    assert.equal(mockEls['btn-title-bgm'].textContent, '🔊');
+    assert.equal(mockEls['btn-title-bgm'].classList.contains('bgm-muted'), false);
+    ctx.IslandAudio.toggleBgmMute();
+    assert.equal(mockEls['btn-title-bgm'].textContent, '🔇');
+    assert.equal(mockEls['btn-title-bgm'].classList.contains('bgm-muted'), true);
+    ctx.IslandAudio.setBgmEnabled(true);
+  } finally {
+    ctx.document.getElementById = origGetById;
+    ctx.closeTitleScreen({ flushWarning: false });
+  }
+
+  // 4) ネタバレゼロ＆3色監査 🔴0/🟡0 維持
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  assert.equal(prompt.includes('title-voxel-mascot') || prompt.includes('badgeText'), false, 'AIプロンプトへタイトル装飾情報を露出しない');
+  const audit = ctx.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, '🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, '🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);
