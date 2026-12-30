@@ -1168,14 +1168,305 @@ const SKY_VISUAL_TIER_TABLE = window.SKY_VISUAL_TIER_TABLE = Object.freeze({
   5: Object.freeze({
     tier: 5,
     key: 'realtime_sensor',
-    label: 'Tier 5：現実時刻・センサー（将来枠／現在Tier 4相当）',
-    shortLabel: '現実時刻枠（現在Tier 4相当）',
+    label: 'Tier 5：実機コンパス連動（AndroidCompass）',
+    shortLabel: '実機コンパス連動',
     renderMode: 'realistic',
-    active: false,
-    fallbackTier: 4,
-    isRealtimePlaceholder: true
+    active: true,
+    fallbackTier: 4
   })
 });
+
+// ============================================================================
+// Step 10-D：AndroidCompass 本接続（単一受け口・ポーリング＆プッシュ両対応・純粋関数）
+// ============================================================================
+const NATIVE_COMPASS_POLL_INTERVAL_MS = 100;
+const NATIVE_COMPASS_DEADBAND_DEG = 1.5;
+
+function normalizeCompassHeadingDeg(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const norm = ((n % 360) + 360) % 360;
+  return norm === 360 || Object.is(norm, -0) ? 0 : norm;
+}
+
+function shortestCompassAngleDiffDeg(targetDeg, currentDeg) {
+  const t = normalizeCompassHeadingDeg(targetDeg);
+  const c = normalizeCompassHeadingDeg(currentDeg);
+  if (t === null || c === null) return 0;
+  let diff = (t - c) % 360;
+  if (diff > 180) diff -= 360;
+  if (diff < -180) diff += 360;
+  return Object.is(diff, -0) ? 0 : diff;
+}
+
+function stepSmoothedCompassHeadingDeg(currentDeg, targetDeg, opts = null) {
+  const target = normalizeCompassHeadingDeg(targetDeg);
+  if (target === null) return normalizeCompassHeadingDeg(currentDeg);
+  const current = normalizeCompassHeadingDeg(currentDeg);
+  if (current === null) return target;
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const deadband = Number.isFinite(Number(o.deadbandDeg)) ? Math.max(0, Number(o.deadbandDeg)) : NATIVE_COMPASS_DEADBAND_DEG;
+  const dt = Number.isFinite(Number(o.dtSec)) ? Math.min(0.1, Math.max(0.004, Number(o.dtSec))) : 0.016;
+  const smoothRate = Number.isFinite(Number(o.smoothRate)) ? Math.max(0.5, Number(o.smoothRate)) : 8.5;
+  const maxStep = Number.isFinite(Number(o.maxStepDeg)) ? Math.max(1, Number(o.maxStepDeg)) : 40;
+
+  const diff = shortestCompassAngleDiffDeg(target, current);
+  if (Math.abs(diff) < deadband) return current;
+  const clampedDiff = Math.max(-maxStep, Math.min(maxStep, diff));
+  const alpha = 1 - Math.exp(-smoothRate * dt);
+  return normalizeCompassHeadingDeg(current + clampedDiff * alpha);
+}
+
+function compassAzimuthDegToCamTheta(azDeg) {
+  const norm = normalizeCompassHeadingDeg(azDeg);
+  if (norm === null) return 0;
+  const rad = -(norm * Math.PI) / 180;
+  return Object.is(rad, -0) ? 0 : rad;
+}
+
+function formatCompassDirectionLabel(azDeg, useFourCardinals = false) {
+  const norm = normalizeCompassHeadingDeg(azDeg);
+  if (norm === null) return '—';
+  if (useFourCardinals) {
+    const dirs4 = ['北', '東', '南', '西'];
+    return dirs4[Math.round(norm / 90) % 4];
+  }
+  const dirs8 = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
+  return dirs8[Math.round(norm / 45) % 8];
+}
+
+function createDefaultNativeCompassState() {
+  return {
+    connected: false,
+    source: 'none',
+    rawHeading: null,
+    kidHeading: null,
+    kidSnapped: false,
+    isUpright: false,
+    accuracy: null,
+    lowAccuracy: false,
+    gps: {
+      available: false,
+      lat: null,
+      lon: null
+    },
+    updatedAt: 0
+  };
+}
+
+let nativeCompassState = createDefaultNativeCompassState();
+let nativeCompassPollTimerId = null;
+
+function isAndroidCompassBridgeAvailable() {
+  return Boolean(
+    typeof window !== 'undefined'
+    && window.AndroidCompass
+    && typeof window.AndroidCompass.getSensorJson === 'function'
+  );
+}
+
+function getNativeCompassState() {
+  return {
+    connected: Boolean(nativeCompassState.connected),
+    bridgeAvailable: isAndroidCompassBridgeAvailable(),
+    pollingActive: nativeCompassPollTimerId !== null,
+    source: nativeCompassState.source,
+    rawHeading: nativeCompassState.rawHeading,
+    kidHeading: nativeCompassState.kidHeading,
+    kidSnapped: Boolean(nativeCompassState.kidSnapped),
+    isUpright: Boolean(nativeCompassState.isUpright),
+    accuracy: nativeCompassState.accuracy,
+    lowAccuracy: Boolean(nativeCompassState.lowAccuracy),
+    gps: {
+      available: Boolean(nativeCompassState.gps && nativeCompassState.gps.available),
+      lat: nativeCompassState.gps ? nativeCompassState.gps.lat : null,
+      lon: nativeCompassState.gps ? nativeCompassState.gps.lon : null
+    },
+    updatedAt: nativeCompassState.updatedAt
+  };
+}
+
+function syncNativeCompassSettingsStatusUI() {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+  const el = document.getElementById('sky-tier5-sensor-status');
+  if (!el) return;
+  const tier = getSkyVisualTier();
+  const st = getNativeCompassState();
+  if (tier !== 5) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = 'block';
+  if (!st.connected) {
+    el.className = 'sky-sensor-status-line is-fallback';
+    el.textContent = '🌐 センサー未接続（通常ブラウザ：Tier 4相当で表示中）';
+    return;
+  }
+  const accLabels = ['要補正(0)', '低(1)', '中(2)', '高(3)'];
+  const accText = (st.accuracy !== null && accLabels[st.accuracy]) ? accLabels[st.accuracy] : '—';
+  const gpsText = st.gps.available ? 'GPS取得済' : 'GPS未取得';
+  const postureText = st.isUpright ? '立て持ち' : '寝かせ持ち';
+  const dirText = formatCompassDirectionLabel(st.kidSnapped ? st.kidHeading : st.rawHeading, st.kidSnapped);
+  const degText = (st.rawHeading !== null) ? `${Math.round(st.rawHeading)}°` : '—';
+  el.className = st.lowAccuracy ? 'sky-sensor-status-line is-warn' : 'sky-sensor-status-line is-connected';
+  el.textContent = `🧭 接続済：${dirText} ${degText}｜${postureText}｜精度:${accText}｜${gpsText}`;
+}
+
+function notifyNativeCompassUiUpdated() {
+  syncNativeCompassSettingsStatusUI();
+  if (typeof window !== 'undefined' && typeof window.syncNativeCompassHudUI === 'function') {
+    window.syncNativeCompassHudUI();
+  }
+}
+
+function setNativeCompassHeading(payload, opts = null) {
+  let data = payload;
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    if (!trimmed) return false;
+    try {
+      data = JSON.parse(trimmed);
+    } catch (e) {
+      return false;
+    }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+
+  const rawP = normalizeCompassHeadingDeg(
+    data.p !== undefined ? data.p : (data.rawHeading !== undefined ? data.rawHeading : data.heading)
+  );
+  const rawK = normalizeCompassHeadingDeg(
+    data.k !== undefined ? data.k : data.kidHeading
+  );
+  if (rawP === null && rawK === null) return false;
+
+  const nextRaw = rawP !== null ? rawP : rawK;
+  const nextKid = rawK !== null ? rawK : nextRaw;
+  const nextKs = (data.ks !== undefined)
+    ? (data.ks === 1 || data.ks === true || data.ks === '1')
+    : (data.kidSnapped !== undefined ? Boolean(data.kidSnapped) : false);
+  const nextUp = (data.up !== undefined)
+    ? (data.up === 1 || data.up === true || data.up === '1')
+    : (data.isUpright !== undefined ? Boolean(data.isUpright) : false);
+
+  let nextAcc = nativeCompassState.accuracy;
+  const accRaw = (data.acc !== undefined) ? data.acc : data.accuracy;
+  if (accRaw !== undefined && accRaw !== null && accRaw !== '') {
+    const accNum = Number(accRaw);
+    if (Number.isFinite(accNum)) {
+      nextAcc = Math.max(0, Math.min(3, Math.round(accNum)));
+    }
+  }
+  const nextLowAcc = (nextAcc !== null && nextAcc <= 1);
+
+  let nextGps = {
+    available: Boolean(nativeCompassState.gps && nativeCompassState.gps.available),
+    lat: nativeCompassState.gps ? nativeCompassState.gps.lat : null,
+    lon: nativeCompassState.gps ? nativeCompassState.gps.lon : null
+  };
+  if (data.gps !== undefined) {
+    const gpsOn = (data.gps === 1 || data.gps === true || data.gps === '1');
+    const latNum = Number(data.lat);
+    const lonNum = Number(data.lon);
+    if (gpsOn && Number.isFinite(latNum) && Number.isFinite(lonNum) && latNum >= -90 && latNum <= 90 && lonNum >= -180 && lonNum <= 180) {
+      nextGps = {
+        available: true,
+        lat: Number(latNum.toFixed(5)),
+        lon: Number(lonNum.toFixed(5))
+      };
+    } else if (!gpsOn) {
+      nextGps = { available: false, lat: null, lon: null };
+    }
+  }
+
+  const wasConnected = nativeCompassState.connected;
+  nativeCompassState = {
+    connected: true,
+    source: (opts && typeof opts.source === 'string' && opts.source) ? opts.source : 'push',
+    rawHeading: nextRaw,
+    kidHeading: nextKid,
+    kidSnapped: nextKs,
+    isUpright: nextUp,
+    accuracy: nextAcc,
+    lowAccuracy: nextLowAcc,
+    gps: nextGps,
+    updatedAt: Date.now()
+  };
+
+  notifyNativeCompassUiUpdated();
+  if (!wasConnected && getSkyVisualTier() === 5) {
+    if (typeof updateEnvironmentAndUI === 'function') {
+      updateEnvironmentAndUI();
+    } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
+      window.updateEnvironmentAndUI();
+    }
+  }
+  return true;
+}
+
+function pollNativeCompassOnce() {
+  if (!isAndroidCompassBridgeAvailable()) return false;
+  try {
+    const raw = window.AndroidCompass.getSensorJson();
+    if (raw === null || raw === undefined || raw === '') return false;
+    return setNativeCompassHeading(raw, { source: 'android_bridge' });
+  } catch (e) {
+    return false;
+  }
+}
+
+function stopNativeCompassPolling() {
+  if (nativeCompassPollTimerId !== null) {
+    clearInterval(nativeCompassPollTimerId);
+    nativeCompassPollTimerId = null;
+  }
+  return false;
+}
+
+function syncNativeCompassPollingLifecycle() {
+  const tier = getSkyVisualTier();
+  const isHidden = Boolean(typeof document !== 'undefined' && document.hidden === true);
+  if (tier !== 5 || isHidden || !isAndroidCompassBridgeAvailable()) {
+    stopNativeCompassPolling();
+    notifyNativeCompassUiUpdated();
+    return false;
+  }
+  if (nativeCompassPollTimerId !== null) {
+    notifyNativeCompassUiUpdated();
+    return true;
+  }
+  pollNativeCompassOnce();
+  nativeCompassPollTimerId = setInterval(() => {
+    if (getSkyVisualTier() !== 5 || (typeof document !== 'undefined' && document.hidden === true) || !isAndroidCompassBridgeAvailable()) {
+      stopNativeCompassPolling();
+      notifyNativeCompassUiUpdated();
+      return;
+    }
+    pollNativeCompassOnce();
+  }, NATIVE_COMPASS_POLL_INTERVAL_MS);
+  notifyNativeCompassUiUpdated();
+  return true;
+}
+
+function resetNativeCompassState() {
+  stopNativeCompassPolling();
+  nativeCompassState = createDefaultNativeCompassState();
+  notifyNativeCompassUiUpdated();
+  return getNativeCompassState();
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopNativeCompassPolling();
+    else syncNativeCompassPollingLifecycle();
+  });
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    stopNativeCompassPolling();
+  });
+}
 
 function normalizeSkyVisualTier(raw) {
   if (raw === null || raw === undefined || raw === '') return 1;
@@ -1193,8 +1484,8 @@ function getSkyVisualTier() {
 
 function syncSkyVisualTierSelectUI() {
   const sel = document.getElementById('setting-sky-visual-tier');
-  if (!sel) return;
-  sel.value = String(getSkyVisualTier());
+  if (sel) sel.value = String(getSkyVisualTier());
+  syncNativeCompassSettingsStatusUI();
 }
 
 function setSkyVisualTier(tier) {
@@ -1203,6 +1494,7 @@ function setSkyVisualTier(tier) {
     safeStorage.setItem(SKY_VISUAL_TIER_STORAGE_KEY, String(chosen));
   }
   syncSkyVisualTierSelectUI();
+  syncNativeCompassPollingLifecycle();
   if (typeof updateEnvironmentAndUI === 'function') {
     updateEnvironmentAndUI();
   } else if (typeof window !== 'undefined' && typeof window.updateEnvironmentAndUI === 'function') {
@@ -1394,9 +1686,14 @@ function getSkyVisualState(opts = null) {
   const hasTierOverride = Boolean(o && o.visualTier !== undefined && o.visualTier !== null && o.visualTier !== '');
   const visualTier = hasTierOverride ? normalizeSkyVisualTier(o.visualTier) : getSkyVisualTier();
   const tierInfo = SKY_VISUAL_TIER_TABLE[visualTier] || SKY_VISUAL_TIER_TABLE[1];
-  const effectiveTier = tierInfo.active ? tierInfo.tier : (tierInfo.fallbackTier || 4);
+  const nativeCompass = getNativeCompassState();
+  const sensorConnected = Boolean(nativeCompass && nativeCompass.connected);
+  const isRealtimeTier = (visualTier === 5);
+  const isRealtimeFallback = Boolean(isRealtimeTier && !sensorConnected);
+  const effectiveTier = isRealtimeTier
+    ? (sensorConnected ? 5 : (tierInfo.fallbackTier || 4))
+    : (tierInfo.active ? tierInfo.tier : (tierInfo.fallbackTier || 4));
   const renderMode = tierInfo.renderMode || (effectiveTier === 1 ? 'toon' : 'orbital');
-  const isRealtimeFallback = Boolean(tierInfo.isRealtimePlaceholder);
 
   const compassRingEnabled = (o && o.compassRingEnabled !== undefined)
     ? normalizeBooleanToggleFlag(o.compassRingEnabled)
@@ -1535,6 +1832,8 @@ function getSkyVisualState(opts = null) {
     visualTier,
     effectiveTier,
     isRealtimeFallback,
+    sensorConnected,
+    nativeCompass,
     tierKey: tierInfo.key,
     tierLabel: tierInfo.label,
     tierShortLabel: tierInfo.shortLabel,
@@ -1609,6 +1908,19 @@ window.getClockDisplayEnabled = getClockDisplayEnabled;
 window.setClockDisplayEnabled = setClockDisplayEnabled;
 window.syncClockDisplayToggleUI = syncClockDisplayToggleUI;
 window.getSkyVisualState = getSkyVisualState;
+window.normalizeCompassHeadingDeg = normalizeCompassHeadingDeg;
+window.shortestCompassAngleDiffDeg = shortestCompassAngleDiffDeg;
+window.stepSmoothedCompassHeadingDeg = stepSmoothedCompassHeadingDeg;
+window.compassAzimuthDegToCamTheta = compassAzimuthDegToCamTheta;
+window.formatCompassDirectionLabel = formatCompassDirectionLabel;
+window.isAndroidCompassBridgeAvailable = isAndroidCompassBridgeAvailable;
+window.setNativeCompassHeading = setNativeCompassHeading;
+window.getNativeCompassState = getNativeCompassState;
+window.pollNativeCompassOnce = pollNativeCompassOnce;
+window.stopNativeCompassPolling = stopNativeCompassPolling;
+window.syncNativeCompassPollingLifecycle = syncNativeCompassPollingLifecycle;
+window.resetNativeCompassState = resetNativeCompassState;
+window.syncNativeCompassSettingsStatusUI = syncNativeCompassSettingsStatusUI;
 
 function getExpressionSpec(key) {
   return DEFAULT_EXPRESSIONS.find(e => e.key === key) || DEFAULT_EXPRESSIONS[0];
@@ -3961,6 +4273,7 @@ function saveSettings() {
   if (skyTierSel) {
     safeStorage.setItem(SKY_VISUAL_TIER_STORAGE_KEY, String(normalizeSkyVisualTier(skyTierSel.value)));
     syncSkyVisualTierSelectUI();
+    syncNativeCompassPollingLifecycle();
   }
   const compassChk = document.getElementById('setting-compass-ring-toggle');
   if (compassChk) {

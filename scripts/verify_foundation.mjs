@@ -269,6 +269,12 @@ function resetSandboxWorld(ctx) {
     if (typeof window.closeTitleScreen === 'function') {
       window.closeTitleScreen({ flushWarning: false });
     }
+    if (typeof window.resetNativeCompassState === 'function') {
+      window.resetNativeCompassState();
+    }
+    if (typeof window !== 'undefined' && 'AndroidCompass' in window) {
+      delete window.AndroidCompass;
+    }
   `, ctx);
 }
 
@@ -1414,7 +1420,7 @@ test('SKY_VISUAL_TIER_TABLE(1〜5)・ai_sky_visual_tier_v1 保存/フォール�
   assert.equal(table[3].active, true);
   assert.equal(table[4].renderMode, 'realistic');
   assert.equal(table[4].active, true);
-  assert.equal(table[5].active, false);
+  assert.equal(table[5].active, true);
   assert.equal(table[5].fallbackTier, 4);
   assert.equal(table[5].renderMode, 'realistic');
 
@@ -3986,6 +3992,212 @@ test('人間操作モード持ち物行動シート非破壊（🔍くわしく�
   const audit = ctx.ActionEngine.getCommandAuditData();
   assert.equal(audit.counts.red, 0, 'Step 10-C2 後の 🔴0 維持');
   assert.equal(audit.counts.yellow, 0, 'Step 10-C2 後の 🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
+// [22] Step 10-D: AndroidCompass 本接続（Tier 5 実センサー実稼働）
+// ----------------------------------------------------------------------------
+console.log('\n[22] Step 10-D: AndroidCompass 本接続（Tier 5 実センサー実稼働）');
+
+test('AndroidCompass.getSensorJson() 模擬JSON読取・破損JSON/空文字/例外耐性＆既存状態非破壊', () => {
+  resetSandboxWorld(ctx);
+
+  // 正常JSON読取
+  ctx.AndroidCompass = {
+    getSensorJson() {
+      return JSON.stringify({
+        p: 92.5,
+        k: 90,
+        ks: 1,
+        up: 1,
+        acc: 3,
+        lat: 35.681236,
+        lon: 139.767125,
+        gps: 1
+      });
+    }
+  };
+  assert.equal(ctx.pollNativeCompassOnce(), true, '正常JSONの読取が true を返すこと');
+  const st1 = ctx.getNativeCompassState();
+  assert.equal(st1.connected, true);
+  assert.equal(st1.bridgeAvailable, true);
+  assert.equal(st1.source, 'android_bridge');
+  assert.equal(st1.rawHeading, 92.5);
+  assert.equal(st1.kidHeading, 90);
+  assert.equal(st1.kidSnapped, true);
+  assert.equal(st1.isUpright, true);
+  assert.equal(st1.accuracy, 3);
+  assert.equal(st1.lowAccuracy, false);
+  assert.equal(st1.gps.available, true);
+  assert.ok(Math.abs(st1.gps.lat - 35.68124) < 0.0001);
+  assert.ok(Math.abs(st1.gps.lon - 139.76713) < 0.0001);
+
+  // 破損JSON・空文字・非有限数・例外送出でもクラッシュせず既存状態を維持する
+  const brokenCases = [
+    () => '{broken json',
+    () => '',
+    () => null,
+    () => JSON.stringify({ p: 'NaN', k: null }),
+    () => { throw new Error('sensor failure'); }
+  ];
+  for (const fn of brokenCases) {
+    ctx.AndroidCompass = { getSensorJson: fn };
+    assert.equal(ctx.pollNativeCompassOnce(), false, '異常ケースは例外を出さず false を返すこと');
+    const stAfter = ctx.getNativeCompassState();
+    assert.equal(stAfter.connected, true, '異常入力で既存接続状態が壊れないこと');
+    assert.equal(stAfter.rawHeading, 92.5, '異常入力で既存の生方位が壊れないこと');
+    assert.equal(stAfter.gps.available, true, '異常入力で既存GPS状態が壊れないこと');
+  }
+});
+
+test('setNativeCompassHeading 直接注入・角度正規化・最短角度差(359°↔1°)・デッドバンド補間・azDeg→camTheta一致', () => {
+  resetSandboxWorld(ctx);
+
+  // 文字列・オブジェクト両対応、負角・360°超正規化
+  assert.equal(ctx.setNativeCompassHeading('{"p": -30, "k": 390, "ks": 0, "up": 0, "acc": 2, "gps": 0}'), true);
+  let st = ctx.getNativeCompassState();
+  assert.equal(st.rawHeading, 330, '-30° は 330° へ正規化されること');
+  assert.equal(st.kidHeading, 30, '390° は 30° へ正規化されること');
+  assert.equal(st.gps.available, false);
+
+  assert.equal(ctx.setNativeCompassHeading({ p: 720, k: 0, ks: 1, up: 1, acc: 3 }), true);
+  st = ctx.getNativeCompassState();
+  assert.equal(st.rawHeading, 0, '720° は 0° へ正規化されること');
+  assert.equal(st.kidSnapped, true);
+  assert.equal(st.isUpright, true);
+
+  // 不正ペイロードは false で無視
+  assert.equal(ctx.setNativeCompassHeading(null), false);
+  assert.equal(ctx.setNativeCompassHeading([1, 2, 3]), false);
+  assert.equal(ctx.setNativeCompassHeading('{bad'), false);
+  assert.equal(ctx.getNativeCompassState().rawHeading, 0);
+
+  // 最短角度差（359°↔1°境界で逆回転しない）
+  assert.equal(ctx.shortestCompassAngleDiffDeg(1, 359), 2, '359° → 1° は +2°');
+  assert.equal(ctx.shortestCompassAngleDiffDeg(359, 1), -2, '1° → 359° は -2°');
+  assert.equal(ctx.shortestCompassAngleDiffDeg(90, 0), 90);
+  assert.equal(ctx.shortestCompassAngleDiffDeg(270, 0), -90);
+
+  // デッドバンド補間（1.5°未満は維持、境界跨ぎは最短方向へ進む）
+  assert.equal(ctx.stepSmoothedCompassHeadingDeg(100, 101.2, { deadbandDeg: 1.5, dtSec: 0.016 }), 100, 'デッドバンド内は動かさない');
+  const steppedWrap = ctx.stepSmoothedCompassHeadingDeg(359, 5, { deadbandDeg: 1.5, dtSec: 0.05 });
+  assert.ok(steppedWrap > 359 || steppedWrap <= 5, `359°→5° は北(0°)経由で最短補間されること (got=${steppedWrap})`);
+
+  // azDeg → camTheta（北=0°, 東=90°, 南=180°, 西=270° が ISLAND_CARDINAL_AXES と一致）
+  const eps = 1e-6;
+  assert.ok(Math.abs(ctx.compassAzimuthDegToCamTheta(0) - 0) < eps, '北(0°) → camTheta = 0');
+  assert.ok(Math.abs(ctx.compassAzimuthDegToCamTheta(90) - (-Math.PI / 2)) < eps, '東(90°) → camTheta = -π/2');
+  assert.ok(Math.abs(ctx.compassAzimuthDegToCamTheta(180) - (-Math.PI)) < eps, '南(180°) → camTheta = -π');
+  assert.ok(Math.abs(ctx.compassAzimuthDegToCamTheta(270) - (-3 * Math.PI / 2)) < eps, '西(270°) → camTheta = -3π/2');
+});
+
+test('通常ブラウザ非存在フォールバック(Tier 4相当) vs センサー接続(Tier 5実稼働)＆acc<=1低精度フラグ復帰', () => {
+  resetSandboxWorld(ctx);
+
+  // AndroidCompass 未定義・未接続で Tier 5 を選択 → エラーゼロで Tier 4 相当フォールバック
+  ctx.setSkyVisualTier(5);
+  const stFallback = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 5 });
+  assert.equal(stFallback.visualTier, 5);
+  assert.equal(stFallback.effectiveTier, 4, '未接続時は effectiveTier = 4');
+  assert.equal(stFallback.isRealtimeFallback, true, '未接続時は isRealtimeFallback = true');
+  assert.equal(stFallback.sensorConnected, false);
+
+  // 低精度(acc=1)でセンサー接続 → effectiveTier = 5、lowAccuracy = true
+  ctx.setNativeCompassHeading({ p: 180, k: 180, ks: 1, up: 1, acc: 1, gps: 0 });
+  const stLow = ctx.getSkyVisualState({ step: 6, weatherKey: 'sunny', visualTier: 5 });
+  assert.equal(stLow.effectiveTier, 5, '接続時は effectiveTier = 5');
+  assert.equal(stLow.isRealtimeFallback, false, '接続時は isRealtimeFallback = false');
+  assert.equal(stLow.sensorConnected, true);
+  assert.equal(stLow.nativeCompass.accuracy, 1);
+  assert.equal(stLow.nativeCompass.lowAccuracy, true, 'acc <= 1 で lowAccuracy = true');
+
+  // acc=0 でも lowAccuracy = true
+  ctx.setNativeCompassHeading({ p: 182, k: 180, ks: 1, up: 1, acc: 0 });
+  assert.equal(ctx.getNativeCompassState().lowAccuracy, true, 'acc === 0 で lowAccuracy = true');
+
+  // acc=2 復帰で lowAccuracy = false
+  ctx.setNativeCompassHeading({ p: 182, k: 180, ks: 1, up: 1, acc: 2 });
+  assert.equal(ctx.getNativeCompassState().lowAccuracy, false, 'acc >= 2 で lowAccuracy = false に復帰');
+
+  ctx.setSkyVisualTier(1);
+});
+
+test('ポーリングのTier 5限定稼働・Tier 4切替/hidden停止＆WORLD_SAVE_KEY/時計/ROBOT.rotY/コンパスリング非干渉', () => {
+  resetSandboxWorld(ctx);
+  const lex = getLex(ctx);
+  lex.GAME_DAY = 4;
+  lex.TIME_STEP = 8;
+  lex.ROBOT.rotY = 1.25;
+  ctx.setCompassRingEnabled(false);
+
+  const worldSaveKey = vm.runInContext('WORLD_SAVE_KEY', ctx);
+  ctx.saveWorldState();
+  const worldSaveBefore = ctx.safeStorage.getItem(worldSaveKey);
+
+  // AndroidCompass モックを配置しても Tier 1〜4 ではポーリング起動しない
+  ctx.AndroidCompass = {
+    getSensorJson() {
+      return JSON.stringify({ p: 45, k: 45, ks: 0, up: 1, acc: 3, lat: 35.68, lon: 139.77, gps: 1 });
+    }
+  };
+  ctx.setSkyVisualTier(4);
+  assert.equal(ctx.getNativeCompassState().pollingActive, false, 'Tier 4 ではポーリングを起動しない');
+
+  // Tier 5 へ切り替えるとポーリング開始＆即時初回読取
+  ctx.setSkyVisualTier(5);
+  assert.equal(ctx.getNativeCompassState().pollingActive, true, 'Tier 5 かつブリッジありでポーリング起動');
+  assert.equal(ctx.getNativeCompassState().connected, true);
+
+  // hidden（バックグラウンド）時はポーリング停止、可視復帰かつ Tier 5 で再開
+  ctx.document.hidden = true;
+  ctx.syncNativeCompassPollingLifecycle();
+  assert.equal(ctx.getNativeCompassState().pollingActive, false, 'document.hidden=true でポーリング停止');
+  ctx.document.hidden = false;
+  ctx.syncNativeCompassPollingLifecycle();
+  assert.equal(ctx.getNativeCompassState().pollingActive, true, '可視復帰＋Tier 5 でポーリング再開');
+
+  // Tier 4 へ戻すとポーリング即停止
+  ctx.setSkyVisualTier(4);
+  assert.equal(ctx.getNativeCompassState().pollingActive, false, 'Tier 4 切替でポーリング停止');
+
+  // 島セーブ・ゲーム時計・キャラ物理向き・既存3Dコンパスリング設定へ非干渉
+  assert.equal(ctx.safeStorage.getItem(worldSaveKey), worldSaveBefore, 'WORLD_SAVE_KEY が書き換わらないこと');
+  assert.equal(lex.GAME_DAY, 4, 'GAME_DAY が変わらないこと');
+  assert.equal(lex.TIME_STEP, 8, 'TIME_STEP が変わらないこと');
+  assert.equal(lex.ROBOT.rotY, 1.25, 'ROBOT.rotY が書き換わらないこと');
+  assert.equal(ctx.getCompassRingEnabled(), false, 'ai_compass_ring_enabled_v1 を勝手に上書きしないこと');
+
+  ctx.setSkyVisualTier(1);
+});
+
+test('Tier 5 接続・GPS取得済み・低精度状態での ai_input.js ネタバレゼロ＆3色監査 🔴0・🟡0 維持', () => {
+  resetSandboxWorld(ctx);
+  ctx.setSkyVisualTier(5);
+  ctx.setNativeCompassHeading({
+    p: 274.3,
+    k: 270,
+    ks: 1,
+    up: 1,
+    acc: 1,
+    lat: 35.68123,
+    lon: 139.76712,
+    gps: 1
+  });
+
+  const prompt = ctx.AI_SYS.input.buildUserPrompt(null, null);
+  const forbidden = [
+    'AndroidCompass', 'setNativeCompassHeading', 'getNativeCompassState',
+    'Tier 5', 'Tier5', '実機コンパス', 'センサー', '方位角',
+    '東西南北', '磁北', '274.3', '35.68', '139.76', 'GPS', '8の字', '地磁気精度'
+  ];
+  for (const f of forbidden) {
+    assert.equal(prompt.includes(f), false, `AIプロンプトへ "${f}" を一切露出しないこと`);
+  }
+  const audit = ctx.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, 'Step 10-D 接続後の 🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, 'Step 10-D 接続後の 🟡0 維持');
+
+  ctx.setSkyVisualTier(1);
 });
 
 // ----------------------------------------------------------------------------

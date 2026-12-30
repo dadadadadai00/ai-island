@@ -6442,6 +6442,9 @@ function updateEnvironmentAndUI() {
   const weatherBtn = document.getElementById('debug-pad-weather-btn');
   if (weatherBtn) weatherBtn.textContent = `${wInf.icon}${wInf.label}`;
 
+  if (typeof window.syncNativeCompassHudUI === 'function') {
+    window.syncNativeCompassHudUI();
+  }
   updateDebugManualPadStatus();
   if (!isWalkingSteps && !deferRangeVisualUntilArrival) {
     updateReachableRangeVisual(false);
@@ -7661,6 +7664,9 @@ window.addEventListener('pointermove', e => {
     const lim = getCamPhiLimits(manualCameraMode);
     camPhi = Math.max(lim.min, Math.min(lim.max, camPhi + dy * 0.0085));
   }
+  if (typeof pauseNativeCompassCameraTrackingByDrag === 'function') {
+    pauseNativeCompassCameraTrackingByDrag();
+  }
   cameraDirty = true;
 }, { passive: true });
 
@@ -7707,6 +7713,128 @@ domElem.addEventListener('wheel', e => {
   cameraDirty = true;
 }, { passive: true });
 
+// Step 10-D：Tier 5 実機コンパス連動（カメラ滑らか追従・ドラッグ自動一時停止・ミニ方位バッジ同期）
+let nativeCompassCameraTracking = true;
+let nativeCompassSmoothedDeg = null;
+
+function syncNativeCompassHudUI() {
+  const hud = document.getElementById('native-compass-hud');
+  const badge = document.getElementById('native-compass-badge');
+  const calChip = document.getElementById('native-compass-cal-chip');
+  if (!hud || !badge) return;
+
+  const tier = (typeof window.getSkyVisualTier === 'function') ? window.getSkyVisualTier() : 1;
+  const titleOpen = Boolean(typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen());
+  const isUnderground = (typeof manualCameraMode !== 'undefined' && manualCameraMode === 'underground');
+
+  if (tier !== 5 || titleOpen || isUnderground) {
+    hud.style.display = 'none';
+    if (calChip) calChip.style.display = 'none';
+    return;
+  }
+
+  hud.style.display = 'flex';
+  const st = (typeof window.getNativeCompassState === 'function') ? window.getNativeCompassState() : null;
+  if (!st || !st.connected) {
+    badge.className = 'is-fallback';
+    badge.textContent = '🌐 センサー未接続（Tier 4相当）';
+    if (calChip) calChip.style.display = 'none';
+    return;
+  }
+
+  const dispDeg = (st.kidSnapped && st.kidHeading !== null) ? st.kidHeading : st.rawHeading;
+  const dirLabel = (typeof window.formatCompassDirectionLabel === 'function')
+    ? window.formatCompassDirectionLabel(dispDeg, st.kidSnapped)
+    : '—';
+  const dirPart = st.kidSnapped ? `【${dirLabel}】` : dirLabel;
+  const degText = (st.rawHeading !== null) ? `${Math.round(st.rawHeading)}°` : '—';
+  const postureTag = st.isUpright ? '立て持ち' : '寝かせ持ち';
+  const modeTag = nativeCompassCameraTracking ? '' : '｜手動中';
+  badge.textContent = `🧭 ${dirPart} ${degText}｜${postureTag}${modeTag}`;
+  if (!nativeCompassCameraTracking) {
+    badge.className = 'is-paused';
+  } else if (st.kidSnapped) {
+    badge.className = 'is-snapped';
+  } else {
+    badge.className = '';
+  }
+
+  if (calChip) {
+    calChip.style.display = st.lowAccuracy ? 'block' : 'none';
+  }
+}
+window.syncNativeCompassHudUI = syncNativeCompassHudUI;
+
+function pauseNativeCompassCameraTrackingByDrag() {
+  if (!nativeCompassCameraTracking) return;
+  const tier = (typeof window.getSkyVisualTier === 'function') ? window.getSkyVisualTier() : 1;
+  if (tier !== 5) return;
+  const st = (typeof window.getNativeCompassState === 'function') ? window.getNativeCompassState() : null;
+  if (!st || !st.connected) return;
+  nativeCompassCameraTracking = false;
+  syncNativeCompassHudUI();
+}
+
+window.toggleNativeCompassCameraTracking = function() {
+  const st = (typeof window.getNativeCompassState === 'function') ? window.getNativeCompassState() : null;
+  if (!st || !st.connected) {
+    if (typeof showToast === 'function') {
+      showToast('🌐 センサー未接続（Tier 4相当で表示中）');
+    }
+    return false;
+  }
+  nativeCompassCameraTracking = !nativeCompassCameraTracking;
+  if (nativeCompassCameraTracking) {
+    nativeCompassSmoothedDeg = null;
+    cameraDirty = true;
+    if (typeof showToast === 'function') showToast('🧭 実方位カメラ追従 ON');
+  } else {
+    if (typeof showToast === 'function') showToast('✋ 実方位カメラ追従 一時停止（手動回転）');
+  }
+  syncNativeCompassHudUI();
+  return nativeCompassCameraTracking;
+};
+
+function updateNativeCompassCameraTracking(dt, titleOpenNow) {
+  if (titleOpenNow) return;
+  const tier = (typeof window.getSkyVisualTier === 'function') ? window.getSkyVisualTier() : 1;
+  if (tier !== 5) {
+    nativeCompassSmoothedDeg = null;
+    return;
+  }
+  if (manualCameraMode === 'underground' || isDragging || !nativeCompassCameraTracking) return;
+  const st = (typeof window.getNativeCompassState === 'function') ? window.getNativeCompassState() : null;
+  if (!st || !st.connected || st.rawHeading === null) return;
+  if (typeof window.stepSmoothedCompassHeadingDeg !== 'function' || typeof window.compassAzimuthDegToCamTheta !== 'function') return;
+
+  const nextDeg = window.stepSmoothedCompassHeadingDeg(nativeCompassSmoothedDeg, st.rawHeading, {
+    dtSec: dt,
+    deadbandDeg: 1.5
+  });
+  if (nextDeg === null) return;
+
+  const moved = (nativeCompassSmoothedDeg === null)
+    || Math.abs(window.shortestCompassAngleDiffDeg(nextDeg, nativeCompassSmoothedDeg)) > 0.01;
+  nativeCompassSmoothedDeg = nextDeg;
+
+  if (manualCameraMode === 'robot') {
+    // キャラ視点では ROBOT.rotY を一切書き換えず fpvYawOffset のみで実方位へ視線連動する
+    const azRad = (nextDeg * Math.PI) / 180;
+    const baseLookYaw = (typeof robotGroup !== 'undefined' && robotGroup) ? robotGroup.rotation.y : (ROBOT.rotY || 0);
+    const targetOffset = (Math.PI - azRad) - baseLookYaw;
+    if (moved || Math.abs(fpvYawOffset - targetOffset) > 0.0008) {
+      fpvYawOffset = targetOffset;
+      cameraDirty = true;
+    }
+  } else {
+    const targetTheta = window.compassAzimuthDegToCamTheta(nextDeg);
+    if (moved || Math.abs(camTheta - targetTheta) > 0.0008) {
+      camTheta = targetTheta;
+      cameraDirty = true;
+    }
+  }
+}
+
 // Step 10-B1：タイトル画面表示中の3D背景緩やか旋回と、閉じた瞬間の通常カメラ復帰
 let titleCameraSavedState = null;
 let titleCameraAngle = camTheta;
@@ -7740,6 +7868,7 @@ window.onTitleScreenStateChange = function(isOpen) {
     updateAllCamerasTransform();
     cameraDirty = false;
   }
+  syncNativeCompassHudUI();
 };
 
 const fanWrapper = document.getElementById('fan-menu-wrapper');
@@ -7762,6 +7891,7 @@ if (typeof window.syncSkyVisualTierSelectUI === 'function') window.syncSkyVisual
 if (typeof window.syncCompassRingToggleUI === 'function') window.syncCompassRingToggleUI();
 if (typeof window.syncClockDisplayToggleUI === 'function') window.syncClockDisplayToggleUI();
 if (typeof window.syncControlModeSelectUI === 'function') window.syncControlModeSelectUI();
+if (typeof window.syncNativeCompassPollingLifecycle === 'function') window.syncNativeCompassPollingLifecycle();
 
 ensureCameraModeModalUI();
 ensureDebugSettingsUI();
@@ -7783,6 +7913,7 @@ if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()
 } else if (typeof window.flushPendingSaveWarningToast === 'function') {
   window.flushPendingSaveWarningToast();
 }
+syncNativeCompassHudUI();
 
 const clock = new THREE.Clock();
 let prevAnimElapsed = 0;
@@ -7803,6 +7934,9 @@ function animate() {
   updateCelestialVisualAnimation(t);
 
   const titleOpenNow = (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen());
+  if (!titleOpenNow) {
+    updateNativeCompassCameraTracking(dt, false);
+  }
   if (titleOpenNow) {
     titleCameraAngle += dt * 0.14;
     const titleDist = 15.2;
