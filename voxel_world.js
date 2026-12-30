@@ -1002,7 +1002,7 @@
   // Step 11-1：動く住人・生き物・敵対キャラの共通レイヤー（地形 grid 非改変・最大4体・E1〜E4重複禁止）
   const ENTITY_ALLOWED_FACTIONS = Object.freeze(['friendly', 'neutral', 'hostile']);
   const ENTITY_ALLOWED_STATES = Object.freeze(['idle', 'wander', 'friendly', 'alert', 'flee']);
-  const ENTITY_ALLOWED_STYLES = Object.freeze(['resident', 'critter', 'hostile', 'box']);
+  const ENTITY_ALLOWED_STYLES = Object.freeze(['resident', 'critter', 'seabird', 'hostile', 'box']);
 
   function normalizeEntityHexColor(rawColor, fallback) {
     const s = String(rawColor || '').trim();

@@ -2777,7 +2777,7 @@
       return VW.hasLineOfSight(pos.x, eyeY, pos.z, target.x, target.y + 0.5, target.z, wRank, 1);
     }
 
-    if (kind === 'item') {
+    if (kind === 'item' || kind === 'entity') {
       const dist = getStepDistXZ(pos.x, pos.z, wRank, target.x, target.z, 1);
       if (dist > maxRange) return false;
       if (dist <= 1 && Math.abs(target.y - pos.y) <= hRank + 1) return true;
@@ -5952,10 +5952,85 @@
     };
   }
 
-  // Step 11-1：動く住人・生き物・敵対キャラ共通土台（自動スポーン0体・双方向衝突・ターン＆日跨ぎ同期の器）
+  // Step 11-1 / 11-2：動く住人・生き物・敵対キャラ共通土台＋住人1種・生き物2種実稼働（残り1枠は Step 11-3 敵対用に温存）
   const ENTITY_CATALOG = Object.freeze({
-    // Step 11-2（住人・生き物）および Step 11-3（敵対キャラ）で実定義を登録する共通カタログ枠
+    resident_traveler: Object.freeze({
+      kind: 'resident_traveler',
+      faction: 'friendly',
+      name: 'たびの住人',
+      icon: '🧑',
+      categoryLabel: '住人',
+      habitatLabel: '島の平地',
+      summaryText: '島をのんびり散歩している旅の住人。',
+      behaviorHint: '話しかけたり、持ち物を渡したり、一緒に遊ぶと仲良くなれる',
+      visionIdleText: 'のんびり辺りを見ている',
+      visionWanderText: 'のんびり歩いている',
+      visionFriendlyText: 'うれしそうに手をふっている',
+      giftItemIds: Object.freeze(['branch', 'stone', 'apple']),
+      preferredFoodBonus: true,
+      maxHp: 3,
+      spawnCandidates: Object.freeze([
+        { x: 7, y: 0, z: -3 },
+        { x: 8, y: 0, z: -3 },
+        { x: 7, y: 0, z: -2 },
+        { x: 9, y: 0, z: -2 }
+      ]),
+      design: Object.freeze({ style: 'resident', color: '#38bdf8', accentColor: '#fef08a', scale: 0.94 })
+    }),
+    critter_squirrel: Object.freeze({
+      kind: 'critter_squirrel',
+      faction: 'neutral',
+      name: 'しまリス',
+      icon: '🐿️',
+      categoryLabel: '生き物',
+      habitatLabel: '木や草地のそば',
+      summaryText: '大きな尻尾をふりながら島をきょろきょろ歩く小さなリス。',
+      behaviorHint: 'そっとなでたり、木の実や食べ物を渡したり、一緒に遊ぶと懐いてくれる',
+      visionIdleText: 'きょろきょろしている',
+      visionWanderText: 'ちょこちょこ歩いている',
+      visionFriendlyText: 'しっぽをふって近づいてくる',
+      giftItemIds: Object.freeze(['branch', 'grass', 'apple']),
+      preferredFoodBonus: true,
+      maxHp: 2,
+      spawnCandidates: Object.freeze([
+        { x: -8, y: 0, z: 4 },
+        { x: -8, y: 0, z: 5 },
+        { x: -7, y: 0, z: 4 },
+        { x: -7, y: 0, z: 5 }
+      ]),
+      design: Object.freeze({ style: 'critter', color: '#b45309', accentColor: '#fde68a', scale: 0.72 })
+    }),
+    critter_seabird: Object.freeze({
+      kind: 'critter_seabird',
+      faction: 'neutral',
+      name: 'うみどり',
+      icon: '🕊️',
+      categoryLabel: '生き物',
+      habitatLabel: '海辺ちかくの平地',
+      summaryText: '潮風のふく海際を歩く白い海鳥。',
+      behaviorHint: 'そっとなでたり、魚や食べ物を渡したり、一緒に遊ぶと懐いてくれる',
+      visionIdleText: '羽をやすめている',
+      visionWanderText: '海辺のほうを歩いている',
+      visionFriendlyText: '羽をひらいてうれしそうにしている',
+      giftItemIds: Object.freeze(['stone', 'driftwood', 'grass']),
+      preferredFoodBonus: true,
+      maxHp: 2,
+      spawnCandidates: Object.freeze([
+        { x: 12, y: 0, z: 7 },
+        { x: 12, y: 0, z: 8 },
+        { x: 11, y: 0, z: 7 },
+        { x: 12, y: 0, z: 6 }
+      ]),
+      design: Object.freeze({ style: 'seabird', color: '#f8fafc', accentColor: '#f59e0b', scale: 0.78 })
+    })
   });
+
+  const ENTITY_AUTO_SPAWN_KINDS = Object.freeze([
+    'resident_traveler',
+    'critter_squirrel',
+    'critter_seabird'
+  ]);
+  const ENTITY_PEACEFUL_MAX_COUNT = 3; // 最大4体枠のうち3体を住人・生き物に使用（残り1枠はStep 11-3敵対用に温存）
 
   const ENTITY_STEP_DIRS_4 = Object.freeze([
     { dx: 1, dz: 0 },
@@ -5963,6 +6038,53 @@
     { dx: 0, dz: 1 },
     { dx: 0, dz: -1 }
   ]);
+
+  function getEntitySpec(kindOrObj) {
+    if (!kindOrObj) return null;
+    const key = (typeof kindOrObj === 'string') ? kindOrObj.trim() : String(kindOrObj.kind || '').trim();
+    return (key && ENTITY_CATALOG[key]) ? ENTITY_CATALOG[key] : null;
+  }
+
+  function markEntityDiscovered(ent) {
+    if (!ent || !ent.id) return false;
+    const VW = window.VoxelWorld;
+    let changed = false;
+    if (!ent.discovered) {
+      if (VW && typeof VW.updateEntity === 'function') {
+        VW.updateEntity(ent.id, { discovered: true });
+      } else {
+        ent.discovered = true;
+      }
+      changed = true;
+    }
+    if (AE.state) {
+      if (!AE.state.recognizedKinds || typeof AE.state.recognizedKinds !== 'object') {
+        AE.state.recognizedKinds = {};
+      }
+      if (ent.kind && !AE.state.recognizedKinds[`entity:${ent.kind}`]) {
+        AE.state.recognizedKinds[`entity:${ent.kind}`] = true;
+        changed = true;
+      }
+    }
+    if (ent.kind && typeof window !== 'undefined' && typeof window.recordEntityDiscoveredToDex === 'function') {
+      try { window.recordEntityDiscoveredToDex(ent.kind); } catch (e) {}
+    }
+    return changed;
+  }
+
+  function describeEntityStateForVision(ent) {
+    if (!ent) return 'そこにいる';
+    const spec = getEntitySpec(ent);
+    const st = String(ent.state || 'idle');
+    if (spec) {
+      if (st === 'friendly') return spec.visionFriendlyText || 'うれしそうにしている';
+      if (st === 'wander') return spec.visionWanderText || '歩いている';
+      return spec.visionIdleText || 'そこにいる';
+    }
+    if (st === 'friendly') return 'うれしそうにしている';
+    if (st === 'wander') return '歩いている';
+    return 'そこにいる';
+  }
 
   function canEntityOccupyCell(x, y, z, ignoreEntityId = null) {
     const VW = window.VoxelWorld;
@@ -6010,6 +6132,227 @@
     return true;
   }
 
+  function findSafeEntitySpawnCell(spec) {
+    if (!spec) return null;
+    const isProtectedStartOrSpring = (x, y, z) => {
+      if (Math.abs(x - 2) <= 1 && Math.abs(z - 2) <= 1 && y === 0) return true; // 主人公初期座標周辺
+      if (Math.abs(x - 6) <= 1 && Math.abs(z - 0) <= 1 && y === 0) return true; // 湧き水周辺
+      return false;
+    };
+    const cands = Array.isArray(spec.spawnCandidates) ? spec.spawnCandidates : [];
+    for (let i = 0; i < cands.length; i++) {
+      const c = cands[i];
+      if (!c) continue;
+      if (!isProtectedStartOrSpring(c.x, c.y, c.z) && canEntityOccupyCell(c.x, c.y, c.z)) {
+        return { x: c.x, y: c.y, z: c.z };
+      }
+    }
+    // フォールバック：島の平地から安全な空きマスを1か所探索
+    for (let x = -9; x <= 13; x += 2) {
+      for (let z = -9; z <= 13; z += 2) {
+        if (!isProtectedStartOrSpring(x, 0, z) && canEntityOccupyCell(x, 0, z)) {
+          return { x, y: 0, z };
+        }
+      }
+    }
+    return null;
+  }
+
+  function spawnMissingPeacefulEntities(day = 1) {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.getEntities !== 'function' || typeof VW.addEntity !== 'function') {
+      return { spawnedCount: 0, spawned: [] };
+    }
+    const safeDay = Math.max(1, Math.floor(Number(day) || 1));
+    const spawned = [];
+    for (let i = 0; i < ENTITY_AUTO_SPAWN_KINDS.length; i++) {
+      const curList = VW.getEntities();
+      const peacefulCount = curList.filter(e => e && (e.faction === 'friendly' || e.faction === 'neutral')).length;
+      if (peacefulCount >= ENTITY_PEACEFUL_MAX_COUNT) break;
+      const kind = ENTITY_AUTO_SPAWN_KINDS[i];
+      if (curList.some(e => e && e.kind === kind)) continue;
+      const spec = ENTITY_CATALOG[kind];
+      if (!spec) continue;
+      const cell = findSafeEntitySpawnCell(spec);
+      if (!cell) continue;
+      const added = VW.addEntity({
+        id: `ent_${kind}`,
+        kind: spec.kind,
+        faction: spec.faction,
+        name: spec.name,
+        icon: spec.icon,
+        x: cell.x,
+        y: cell.y,
+        z: cell.z,
+        rotY: 0,
+        hp: spec.maxHp || 3,
+        maxHp: spec.maxHp || 3,
+        affinity: 0,
+        state: 'idle',
+        cooldown: 0,
+        discovered: false,
+        lastInteractDay: 0,
+        spawnDay: safeDay,
+        design: Object.assign({}, spec.design)
+      });
+      if (added) spawned.push(added);
+    }
+    return { spawnedCount: spawned.length, spawned };
+  }
+
+  function ensureInitialEntities(opts = null) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const day = Number.isFinite(Number(o.day)) ? Math.max(1, Math.floor(Number(o.day))) : getCurrentGameDaySafe();
+    const res = spawnMissingPeacefulEntities(day);
+    if (AE.state && !Number(AE.state.lastEntityDailySyncDay)) {
+      AE.state.lastEntityDailySyncDay = day;
+    }
+    return res;
+  }
+
+  function findNearbyInteractableEntities(posOverride = null) {
+    const VW = window.VoxelWorld;
+    if (!VW || typeof VW.findAdjacentEntities8 !== 'function') return [];
+    if (AE.state && (AE.state.inWater || AE.state.carriedChest)) return [];
+    const pos = posOverride || getRobotPos();
+    if (!pos) return [];
+    const insideBld = VW.getBuildingAt ? VW.getBuildingAt(pos.x, pos.y, pos.z) : null;
+    if (insideBld) return [];
+    return VW.findAdjacentEntities8(pos.x, pos.y, pos.z)
+      .filter(e => e && (e.faction === 'friendly' || e.faction === 'neutral'));
+  }
+
+  function canInteractWithNearbyEntity(posOverride = null) {
+    return findNearbyInteractableEntities(posOverride).length > 0;
+  }
+
+  function hasExplicitEntityName(rawTarget) {
+    const s = String(rawTarget || '').trim();
+    if (!s) return false;
+    const VW = window.VoxelWorld;
+    if (VW && typeof VW.findEntityByTarget === 'function' && VW.findEntityByTarget(s)) return true;
+    const low = s.toLowerCase();
+    return Object.keys(ENTITY_CATALOG).some(k => {
+      const sp = ENTITY_CATALOG[k];
+      return sp && sp.name && low.includes(String(sp.name).toLowerCase());
+    });
+  }
+
+  function runEntityInteract(ent, pos, stats, dir, baseRotY) {
+    const VW = window.VoxelWorld;
+    if (!ent || !VW) return null;
+    const curDay = getCurrentGameDaySafe();
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, ent.x, ent.z, 1));
+    }
+    const rotToPlayer = Math.atan2(pos.x - ent.x, pos.z - ent.z);
+    const prevAffinity = Number(ent.affinity) || 0;
+    const canGainAffinity = Number(ent.lastTalkDay || 0) !== curDay;
+    const nextAffinity = canGainAffinity ? Math.min(5, prevAffinity + 1) : prevAffinity;
+    const firstMeet = !ent.discovered;
+    markEntityDiscovered(ent);
+    const updated = VW.updateEntity(ent.id, {
+      rotY: rotToPlayer,
+      affinity: nextAffinity,
+      state: 'friendly',
+      discovered: true
+    }) || ent;
+    updated.lastTalkDay = curDay;
+
+    const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(updated, true) : updated.name;
+    const isResident = updated.faction === 'friendly';
+    let physText = '';
+    if (isResident) {
+      physText = firstMeet
+        ? `${eLbl}に話しかけると、にこやかにあいさつを返してくれた`
+        : `${eLbl}と穏やかに言葉を交わした`;
+    } else if (updated.kind === 'critter_squirrel') {
+      physText = firstMeet
+        ? `${eLbl}にそっと手をのばしてなでると、しっぽを小さくふってくれた`
+        : `${eLbl}をそっとなでると、うれしそうにすり寄ってきた`;
+    } else {
+      physText = firstMeet
+        ? `${eLbl}にそっと近づいてなでると、おだやかに羽をたたんでくれた`
+        : `${eLbl}をそっとなでると、気持ちよさそうに目を細めた`;
+    }
+    if (normalizeGoalKey(AE.state.currentGoalTarget) === normalizeGoalKey(updated.code || updated.name)) {
+      clearCurrentGoal();
+    }
+    saveState();
+    return {
+      ok: true,
+      fulfillmentGain: 0,
+      motionHint: firstMeet ? 'joy' : 'wave',
+      interactedEntityId: updated.id,
+      actionLabel: `${updated.icon || '🐾'} ${eLbl}${isResident ? 'と話した' : 'をなでた'}`,
+      physicalResult: physText
+    };
+  }
+
+  function runEntityGiftPlace(ent, itemId, pos, stats, baseRotY) {
+    const VW = window.VoxelWorld;
+    if (!ent || !itemId || !VW) return null;
+    const curDay = getCurrentGameDaySafe();
+    if (typeof ROBOT !== 'undefined' && ROBOT) {
+      ROBOT.rotY = snapRotTo8Dir(VW.getAngleBetween(pos.x, pos.z, stats.wRank, ent.x, ent.z, 1));
+    }
+    const rotToPlayer = Math.atan2(pos.x - ent.x, pos.z - ent.z);
+    const itemName = formatItemName(itemId, false);
+    const removed = removeBagItem(itemId, 1);
+    if (removed <= 0) {
+      saveState();
+      return {
+        ok: false,
+        motionHint: 'idle',
+        actionLabel: `🎁 ${itemName}を持っていなかった`,
+        physicalResult: `持ち物に${itemName}がないため渡せなかった`
+      };
+    }
+
+    const prevAffinity = Number(ent.affinity) || 0;
+    const nextAffinity = Math.min(5, prevAffinity + 1);
+    const canGiveThanksGift = (Number(ent.lastInteractDay || 0) !== curDay);
+    markEntityDiscovered(ent);
+    const updated = VW.updateEntity(ent.id, {
+      rotY: rotToPlayer,
+      affinity: nextAffinity,
+      state: 'friendly',
+      discovered: true,
+      lastInteractDay: canGiveThanksGift ? curDay : (Number(ent.lastInteractDay) || 0)
+    }) || ent;
+
+    const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(updated, true) : updated.name;
+    let giftNote = '';
+    let thanksGiftId = null;
+    if (canGiveThanksGift) {
+      const spec = getEntitySpec(updated);
+      const pool = (spec && Array.isArray(spec.giftItemIds) && spec.giftItemIds.length)
+        ? spec.giftItemIds
+        : ['branch', 'stone'];
+      thanksGiftId = pool[(curDay + Math.abs(updated.x + updated.z)) % pool.length];
+      const giftName = formatItemName(thanksGiftId, false);
+      const added = addBagItem(thanksGiftId, 1, curDay);
+      if (added > 0) {
+        giftNote = `。お礼に${giftName}を1個くれた`;
+      } else {
+        // リュック満杯時は主人公の足元へ安全ドロップ
+        VW.addItem(thanksGiftId, pos.x, pos.y, pos.z, 1, { obtainedDay: curDay });
+        giftNote = `。お礼に${giftName}を1個足元へ置いてくれた`;
+      }
+    }
+
+    saveState();
+    return {
+      ok: true,
+      fulfillmentGain: 1,
+      motionHint: 'joy',
+      giftedEntityId: updated.id,
+      thanksGiftId,
+      actionLabel: `🎁 ${eLbl}に${itemName}を渡した`,
+      physicalResult: `${eLbl}に${itemName}をそっと手渡すと、とてもうれしそうにしてくれた${giftNote}`
+    };
+  }
+
   function stepEntitiesTurn(ctx = null) {
     const o = (ctx && typeof ctx === 'object') ? ctx : {};
     const VW = window.VoxelWorld;
@@ -6030,13 +6373,17 @@
     const randFn = (typeof o.randFn === 'function') ? o.randFn : Math.random;
     let movedCount = 0;
     const events = [];
+    const pPos = (typeof getRobotPos === 'function')
+      ? getRobotPos()
+      : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : null);
+    const pStats = (typeof getBodyStats === 'function') ? getBodyStats() : null;
+    const pEyeY = pPos ? (pPos.y + (pStats ? pStats.eyeOffset : 0.7)) : 0.7;
 
     for (let i = 0; i < list.length; i++) {
       const ent = list[i];
       if (!ent || !ent.id) continue;
       const nextCooldown = Math.max(0, (Number(ent.cooldown) || 0) - 1);
 
-      // Step 11-1：登録済みテスト用エンティティの基本1歩安全移動または待機
       const candidates = [];
       for (let d = 0; d < ENTITY_STEP_DIRS_4.length; d++) {
         const dir = ENTITY_STEP_DIRS_4[d];
@@ -6050,6 +6397,7 @@
 
       const roll = Number(randFn());
       const shouldMove = candidates.length > 0 && (Boolean(o.forceMove) || (Number.isFinite(roll) ? roll < 0.65 : true));
+      let curEnt = ent;
       if (shouldMove) {
         const pickRoll = Number(randFn());
         const pickIdx = Number.isFinite(pickRoll)
@@ -6066,15 +6414,26 @@
           cooldown: nextCooldown
         });
         if (updated) {
+          curEnt = updated;
           movedCount++;
           events.push({ id: updated.id, code: updated.code, action: 'move', x: updated.x, y: updated.y, z: updated.z });
         }
       } else {
-        VW.updateEntity(ent.id, {
-          state: 'idle',
+        const updated = VW.updateEntity(ent.id, {
+          state: ent.state === 'friendly' ? 'friendly' : 'idle',
           cooldown: nextCooldown
         });
-        events.push({ id: ent.id, code: ent.code, action: 'idle', x: ent.x, y: ent.y, z: ent.z });
+        if (updated) curEnt = updated;
+        events.push({ id: curEnt.id, code: curEnt.code, action: 'idle', x: curEnt.x, y: curEnt.y, z: curEnt.z });
+      }
+
+      // 主人公の視界内または隣接に入ったら自動で discovered = true へマーク
+      if (pPos && curEnt && !curEnt.discovered) {
+        const cheb = Math.max(Math.abs(curEnt.x - pPos.x), Math.abs(curEnt.z - pPos.z));
+        const sameY = Math.abs(curEnt.y - pPos.y) <= 1;
+        const inVis = (cheb <= 1 && sameY)
+          || (pStats && isTargetInVision(pPos, pEyeY, { x: curEnt.x, y: curEnt.y, z: curEnt.z }, pStats, 'entity'));
+        if (inVis) markEntityDiscovered(curEnt);
       }
     }
 
@@ -6108,12 +6467,12 @@
     }
 
     if (AE.state) AE.state.lastEntityDailySyncDay = day;
-    // Step 11-1：土台のみのため自動スポーンは0体（Step 11-2/11-3で種別ごとの出現ロジックを接続）
+    const spawnRes = spawnMissingPeacefulEntities(day);
     return {
       ran: true,
       skippedIdempotent: false,
       day,
-      spawnedCount: 0,
+      spawnedCount: spawnRes.spawnedCount,
       removedCount: 0,
       notes: []
     };
@@ -6918,6 +7277,7 @@
 
   function resetState() {
     AE.state = createDefaultActionState();
+    ensureInitialEntities({ day: 1 });
     saveState();
   }
 
@@ -9850,6 +10210,42 @@
       }
     }
 
+    // Step 11-2：周囲8マスに友好/中立の住人・生き物がいるときの既存コマンド相乗り選択肢（ネタバレゼロ・3色監査整合）
+    if (!isEmergency) {
+      const nearbyEnts = findNearbyInteractableEntities(pos);
+      if (nearbyEnts.length > 0) {
+        const ent0 = nearbyEnts[0];
+        const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(ent0, true) : ent0.name;
+        const eRect = VW.getFootprintRect(ent0.x, ent0.z, 1);
+        const eRel = worldVecToRelativeDir(eRect.centerWX - selfRect.centerWX, eRect.centerWZ - selfRect.centerWZ, rotY);
+        const isRes = ent0.faction === 'friendly';
+        const firstGiftItemId = (AE.state && Array.isArray(AE.state.bag))
+          ? ((AE.state.bag.find(s => s && s.id && Number(s.count) > 0) || {}).id || '')
+          : '';
+        const entOpts = [
+          `①${eLbl}${isRes ? 'に話しかける' : 'をそっとなでる'}(interact / dir:${eRel} / target:${eLbl})`
+        ];
+        if (firstGiftItemId && !isUtilityIndoor) {
+          const gName = formatItemName(firstGiftItemId, false);
+          entOpts.push(`②${eLbl}に${gName}を手渡す(place / dir:${eRel} / target:${gName})`);
+        }
+        if (!isUtilityIndoor) {
+          entOpts.push(`${entOpts.length === 1 ? '②' : '③'}${eLbl}と一緒に遊ぶ(play)`);
+        }
+        if (canWalkOrSwimAny) {
+          entOpts.push(`④別の場所へ移動する(move)`);
+        }
+        entOpts.push('⑤まわりを見わたす(posture / target:観察)');
+        const hasEntOpt = sets.some(s => s && s.subject && String(s.subject).includes(ent0.name));
+        if (!hasEntOpt) {
+          sets.unshift({
+            subject: `${eLbl}がすぐそばにいる`,
+            options: entOpts.slice(0, 5)
+          });
+        }
+      }
+    }
+
     return sets.slice(0, 2);
   }
 
@@ -10534,6 +10930,31 @@
         }
       });
       landDirs.slice(0, 3).forEach(ld => pushDistant(ld.text, ld.dist, 3));
+    }
+
+    // Step 11-2：動く住人・生き物の視界描写（ネタバレゼロ：見た目と行動の自然な日本語のみ）
+    if (VW && typeof VW.getEntities === 'function') {
+      const entList = VW.getEntities();
+      for (let ei = 0; ei < entList.length; ei++) {
+        const ent = entList[ei];
+        if (!ent) continue;
+        const dXZ = Math.max(Math.abs(ent.x - pos.x), Math.abs(ent.z - pos.z));
+        const dyEnt = ent.y - pos.y;
+        const eRect = VW.getFootprintRect(ent.x, ent.z, 1);
+        const relEnt = worldVecToRelativeDir(eRect.centerWX - selfRect.centerWX, eRect.centerWZ - selfRect.centerWZ, rotY);
+        const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(ent, true) : (ent.name || 'いきもの');
+        const stateDesc = describeEntityStateForVision(ent);
+        if (dXZ <= 1 && Math.abs(dyEnt) <= 1) {
+          markEntityDiscovered(ent);
+          const heightNote = dyEnt === 0 ? '' : (dyEnt > 0 ? '・少し上' : '・少し下');
+          reachable.push(`${relEnt}(隣${heightNote}):${eLbl}（${stateDesc}）`);
+        } else if (isTargetInVision(pos, eyeY, { x: ent.x, y: ent.y, z: ent.z }, stats, 'entity')) {
+          const wasDiscovered = Boolean(ent.discovered);
+          markEntityDiscovered(ent);
+          const distLabel = dXZ <= 4 ? '近く' : `${dXZ}歩ほど先`;
+          pushDistant(`${relEnt}(${distLabel}):${eLbl}（${stateDesc}）`, dXZ, wasDiscovered ? 2 : 1);
+        }
+      }
     }
 
     distantEntries.sort((a, b) => (a.priority - b.priority) || (a.dist - b.dist) || (a.seq - b.seq));
@@ -13736,6 +14157,35 @@
       const fishResDirect = runSeaFishingInteract(pos, stats, targetRaw, dir, baseRotY);
       if (fishResDirect) return fishResDirect;
     }
+
+    // Step 11-2：動く住人・生き物への interact（話す・なでる）。自然物名/湧き水名の明示指定時は自然物を優先する
+    if (!AE.state.inWater && !explicitSpringTarget && !hasExplicitNatureName(targetRawStr)) {
+      const adjEnts = findNearbyInteractableEntities(pos);
+      if (adjEnts.length > 0) {
+        let matchedEnt = null;
+        if (targetRawStr && targetRawStr !== 'なし') {
+          const byTarget = (typeof VW.findEntityByTarget === 'function') ? VW.findEntityByTarget(targetRawStr) : null;
+          if (byTarget && adjEnts.some(e => e.id === byTarget.id)) {
+            matchedEnt = byTarget;
+          }
+        }
+        if (!matchedEnt && dir && (dir.dx !== 0 || dir.dz !== 0)) {
+          const atDir = (typeof VW.getEntityAt === 'function')
+            ? VW.getEntityAt(pos.x + Math.sign(dir.dx), pos.y, pos.z + Math.sign(dir.dz))
+            : null;
+          if (atDir && adjEnts.some(e => e.id === atDir.id)) {
+            matchedEnt = atDir;
+          }
+        }
+        if (!matchedEnt && (!targetRawStr || targetRawStr === 'なし' || hasExplicitEntityName(targetRawStr))) {
+          matchedEnt = adjEnts[0];
+        }
+        if (matchedEnt) {
+          return runEntityInteract(matchedEnt, pos, stats, dir, baseRotY);
+        }
+      }
+    }
+
     if (!AE.state.inWater && !(nearSpring && explicitSpringTarget)) {
       const natureRes = runNatureInteract(pos, stats, targetRaw, dir, baseRotY, lifeObj);
       if (natureRes) return natureRes;
@@ -15979,6 +16429,36 @@
       const useDir = (dx === 0 && dz === 0 && dir.dy === 0) ? relativeDirToWorldDir('前', baseRotY) : dir;
       const tx = pos.x + useDir.dx, ty = pos.y + (useDir.dy || 0), tz = pos.z + useDir.dz;
 
+      // Step 11-2：指定方向の隣に友好/中立キャラがいる場合は地面に置かず「手渡し」として処理する
+      if (!AE.state.inWater && !insideBldNow && ty === pos.y && typeof VW.getEntityAt === 'function') {
+        const targetEnt = VW.getEntityAt(tx, ty, tz);
+        if (targetEnt) {
+          if (targetEnt.faction === 'friendly' || targetEnt.faction === 'neutral') {
+            let giftItemId = resolveItemAlias(target);
+            if (!giftItemId && AE.state && Array.isArray(AE.state.bag)) {
+              const firstSlot = AE.state.bag.find(s => s && s.id && Number(s.count) > 0);
+              if (firstSlot) giftItemId = firstSlot.id;
+            }
+            if (!giftItemId || countBagItem(giftItemId) <= 0) {
+              saveState();
+              return {
+                ok: false, motionHint: 'idle',
+                actionLabel: '🎁 渡せる持ち物がなかった',
+                physicalResult: '渡せる持ち物を持っていなかった'
+              };
+            }
+            return runEntityGiftPlace(targetEnt, giftItemId, pos, stats, baseRotY);
+          }
+          const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(targetEnt, true) : (targetEnt.name || 'いきもの');
+          saveState();
+          return {
+            ok: false, motionHint: 'idle',
+            actionLabel: `🚫 ${eLbl}には渡せなかった`,
+            physicalResult: `${eLbl}は警戒していて受け取らなかった`
+          };
+        }
+      }
+
       if (!AE.state.inWater && VW.getChestAt) {
         const standingChestP = getStandingOnChest(pos);
         const overheadChestP = getOverheadChest(pos);
@@ -17089,6 +17569,29 @@
 
     // 11. play
     if (action === 'play') {
+      const nearbyEnts = findNearbyInteractableEntities(pos);
+      if (nearbyEnts.length > 0) {
+        const ent = nearbyEnts[0];
+        const curDay = getCurrentGameDaySafe();
+        const canGainAff = Number(ent.lastPlayDay || 0) !== curDay;
+        const nextAff = canGainAff ? Math.min(5, (Number(ent.affinity) || 0) + 1) : (Number(ent.affinity) || 0);
+        markEntityDiscovered(ent);
+        const updated = VW.updateEntity(ent.id, {
+          rotY: Math.atan2(pos.x - ent.x, pos.z - ent.z),
+          affinity: nextAff,
+          state: 'friendly',
+          discovered: true
+        }) || ent;
+        updated.lastPlayDay = curDay;
+        const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(updated, true) : updated.name;
+        saveState();
+        return {
+          ok: true, fulfillmentGain: CONST.PLAY_FULFILLMENT_RECOVERY, motionHint: 'play',
+          playedEntityId: updated.id,
+          actionLabel: `🎵 ${eLbl}と一緒に遊んだ`,
+          physicalResult: `${eLbl}と一緒に遊んで、お互いに楽しい時間を過ごした`
+        };
+      }
       saveState();
       return {
         ok: true, fulfillmentGain: CONST.PLAY_FULFILLMENT_RECOVERY, motionHint: 'play',
@@ -18502,6 +19005,12 @@
         canInteract = true;
         interactDetail = '木の板を読む可';
         interactImp = true;
+      } else if (canInteractWithNearbyEntity(pos)) {
+        const ent0 = findNearbyInteractableEntities(pos)[0];
+        const eLbl = (ent0 && typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(ent0, true) : 'いきもの';
+        canInteract = true;
+        interactDetail = `${eLbl}と話せる・なでられる`;
+        interactImp = false;
       } else if (canSearchBeachHere(pos)) {
         canInteract = true;
         interactDetail = '海辺の波打ち際を調べられる';
@@ -19466,9 +19975,94 @@
     };
   }
 
+  // Step 11-2：人間UI専用 住人・生き物詳細ViewModel（未発見時は完全伏せ表示・ai_input.js非参照）
+  function getEntityDetailViewModel(entityOrKind, opts = null) {
+    if (!entityOrKind) return null;
+    const VW = window.VoxelWorld;
+    const allEnts = (VW && typeof VW.getEntities === 'function') ? VW.getEntities().filter(Boolean) : [];
+    let ent = null;
+    let spec = null;
+
+    if (typeof entityOrKind === 'object') {
+      ent = entityOrKind;
+      spec = getEntitySpec(ent);
+    } else {
+      const q = String(entityOrKind || '').trim();
+      const qLow = q.toLowerCase();
+      const qUp = q.toUpperCase();
+      ent = allEnts.find(e => e && (
+        String(e.id || '').toLowerCase() === qLow
+        || String(e.kind || '').toLowerCase() === qLow
+        || String(e.code || '').toUpperCase() === qUp
+      )) || null;
+      spec = getEntitySpec(ent || qLow);
+    }
+    if (!spec && !ent) return null;
+
+    const entityKind = String((ent && ent.kind) || (spec && spec.kind) || '').trim();
+    const id = String((ent && ent.id) || `ent_${entityKind}`);
+    const code = String((ent && ent.code) || '');
+    const dexDiscovered = (typeof window !== 'undefined' && typeof window.isEntityKindDiscoveredInDex === 'function')
+      ? Boolean(window.isEntityKindDiscoveredInDex(entityKind))
+      : false;
+    const discovered = Boolean(
+      (ent && ent.discovered)
+      || (entityKind && isKindRecognized(`entity:${entityKind}`))
+      || dexDiscovered
+    );
+
+    if (!discovered) {
+      return {
+        kind: 'entity',
+        id,
+        code,
+        entityKind,
+        discovered: false,
+        masked: true,
+        name: '？？？',
+        icon: '❓',
+        category: '未発見',
+        habitatLabel: '',
+        summaryText: 'まだ出会っていません',
+        behaviorHint: '',
+        stateText: '',
+        giftItemNames: [],
+        color: '#94a3b8'
+      };
+    }
+
+    const giftItemNames = (spec && Array.isArray(spec.giftItemIds))
+      ? spec.giftItemIds.map(iid => formatItemName(iid, false))
+      : [];
+    const color = (ent && ent.design && ent.design.color) || (spec && spec.design && spec.design.color) || '#38bdf8';
+
+    return {
+      kind: 'entity',
+      id,
+      code,
+      entityKind,
+      discovered: true,
+      masked: false,
+      name: (spec && spec.name) || (ent && ent.name) || 'いきもの',
+      icon: (spec && spec.icon) || (ent && ent.icon) || '🐾',
+      category: (spec && spec.categoryLabel) || '生き物',
+      habitatLabel: (spec && spec.habitatLabel) || '島の平地',
+      summaryText: (spec && spec.summaryText) || '島で暮らしている。',
+      behaviorHint: (spec && spec.behaviorHint) || '近くで関わってみよう',
+      stateText: ent ? describeEntityStateForVision(ent) : ((spec && spec.visionIdleText) || '島のどこかにいる'),
+      giftItemNames,
+      color
+    };
+  }
+
   AE.getItemDetailViewModel = getItemDetailViewModel;
   AE.getStructureDetailViewModel = getStructureDetailViewModel;
   AE.getNatureDetailViewModel = getNatureDetailViewModel;
+  AE.getEntityDetailViewModel = getEntityDetailViewModel;
+  AE.getEntitySpec = getEntitySpec;
+  AE.ensureInitialEntities = ensureInitialEntities;
+  AE.findNearbyInteractableEntities = findNearbyInteractableEntities;
+  AE.canInteractWithNearbyEntity = canInteractWithNearbyEntity;
 
   AE.getMoveLimits = getMoveLimits;
   AE.MOVE_TIER_TABLE = MOVE_TIER_TABLE;

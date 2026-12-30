@@ -1060,8 +1060,8 @@
     const s = String(rawTarget || '').trim();
     if (!s || s === 'なし' || s.toLowerCase() === 'none') return false;
     if (/降り|おり|外|出る|出口|観察|すべて|全部|取り出|預け|立ち|しゃが|座り|ジャンプ|周囲|地面|足元/.test(s)) return false;
-    if (/\[?(?:B|F|H|V|C|N|S)\d+\]?/i.test(s)) return true;
-    if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板|りんごの木|リンゴの木|ヤシの木|桜の木|杉の木|岩|温泉の源泉|温泉|源泉|おんせん|げんせん|hot_spring|野花のしげみ|野花|のばな|しげみ|wildflower_patch|潮だまり|しおだまり|tide_pool|見晴らしの切り株|切り株|きりかぶ|hilltop_stump/i.test(s)) return true;
+    if (/\[?(?:B|F|H|V|C|N|S|E)\d+\]?/i.test(s)) return true;
+    if (/建物|交換所|保管庫|自分の家|気球|宝箱|湧き水|木の板|看板|りんごの木|リンゴの木|ヤシの木|桜の木|杉の木|岩|温泉の源泉|温泉|源泉|おんせん|げんせん|hot_spring|野花のしげみ|野花|のばな|しげみ|wildflower_patch|潮だまり|しおだまり|tide_pool|見晴らしの切り株|切り株|きりかぶ|hilltop_stump|たびの住人|しまリス|うみどり/i.test(s)) return true;
     return false;
   }
 

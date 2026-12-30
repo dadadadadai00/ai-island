@@ -870,6 +870,7 @@
         const rel = HUMAN_REL_DIRS_PRIORITY[i];
         const d = relDirToOffsetXZ(rel);
         const tx = px + d.dx, tz = pz + d.dz;
+        if (typeof VW.getEntityAt === 'function' && VW.getEntityAt(tx, py, tz)) return rel;
         if (typeof VW.getNatureObjectAt === 'function' && VW.getNatureObjectAt(tx, py, tz)) return rel;
         if (typeof VW.getStructureAt === 'function' && VW.getStructureAt(tx, py, tz)) return rel;
         if (hasSpringAtCell(VW, tx, py, tz)) return rel;
@@ -1333,7 +1334,7 @@
       return { action: 'move', dir: relDir, n: clampedSteps, target: '湧き水' };
     }
 
-    if (kind === 'nature' || kind === 'structure') {
+    if (kind === 'nature' || kind === 'structure' || kind === 'entity') {
       if (chebDist <= 1 && sameY) {
         return { action: 'interact', dir: relDir, n: 1, target: targetRef };
       }
