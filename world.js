@@ -2169,7 +2169,7 @@ function createEntityVisualMesh(ent) {
 
   const mainMat = new THREE.MeshLambertMaterial({ color: mainHex });
   const accentMat = new THREE.MeshLambertMaterial({ color: accentHex });
-  const eyeMat = new THREE.MeshLambertMaterial({ color: style === 'hostile' ? 0xfef08a : 0x1e293b });
+  const eyeMat = new THREE.MeshLambertMaterial({ color: style === 'hostile' ? 0xef4444 : 0x1e293b });
 
   if (style === 'resident') {
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.08), mainMat);
@@ -2204,15 +2204,20 @@ function createEntityVisualMesh(ent) {
     eyeR.position.set(0.024, 0.128, 0.068);
     grp.add(body, head, beak, wingL, wingR, eyeL, eyeR);
   } else if (style === 'hostile') {
-    const cloak = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.15, 6), mainMat);
-    cloak.position.y = 0.08;
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), accentMat);
-    core.position.y = 0.155;
-    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.01), eyeMat);
-    eyeL.position.set(-0.02, 0.158, 0.044);
-    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.014, 0.01), eyeMat);
-    eyeR.position.set(0.02, 0.158, 0.044);
-    grp.add(cloak, core, eyeL, eyeR);
+    // かげの生き物：黒紫シルエット＋赤い目＋影のツノ（既存プリミティブ流用・新規ライトなし）
+    const cloak = new THREE.Mesh(new THREE.ConeGeometry(0.078, 0.16, 6), mainMat);
+    cloak.position.y = 0.085;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), mainMat);
+    head.position.y = 0.16;
+    const hornL = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.045, 5), mainMat);
+    hornL.position.set(-0.028, 0.21, 0);
+    const hornR = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.045, 5), mainMat);
+    hornR.position.set(0.028, 0.21, 0);
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.019, 0.015, 0.012), eyeMat);
+    eyeL.position.set(-0.02, 0.165, 0.048);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.019, 0.015, 0.012), eyeMat);
+    eyeR.position.set(0.02, 0.165, 0.048);
+    grp.add(cloak, head, hornL, hornR, eyeL, eyeR);
   } else {
     // critter（しまリス等：茶系丸ボディ＋大きめ尻尾＋耳）
     const torso = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), mainMat);
@@ -7377,6 +7382,16 @@ function applyDebugQuickState(presetId) {
   } else if (presetId === 'hazard_clear') {
     if (typeof window.clearHazardState === 'function') window.clearHazardState();
     msg = '✨ 災害状態を解除して平常へ戻しました';
+  } else if (presetId === 'hostile_spawn') {
+    if (AE && typeof AE.spawnHostileEntityNow === 'function') {
+      const sp = AE.spawnHostileEntityNow({ force: true });
+      if (typeof syncEntitiesVisual === 'function') syncEntitiesVisual();
+      msg = sp ? `👾 ${sp.name}（検証用）を出現させました` : '👾 すでに出現中か空きマスがありません';
+    }
+  } else if (presetId === 'hostile_clear') {
+    const cnt = (typeof window.removeAllHostileEntitiesNow === 'function') ? window.removeAllHostileEntitiesNow() : 0;
+    if (typeof syncEntitiesVisual === 'function') syncEntitiesVisual();
+    msg = cnt > 0 ? '✨ 敵対キャラを解除しました' : '✨ 敵対キャラはいませんでした';
   }
 
   if (typeof window.syncWorldAfterMutation === 'function') {
@@ -7669,6 +7684,13 @@ function ensureDebugManualPadUI() {
   hazardRow.appendChild(mkBtn('🌋噴火', '#991b1b', () => applyDebugQuickState('hazard_eruption')));
   hazardRow.appendChild(mkBtn('✨解除', '#475569', () => applyDebugQuickState('hazard_clear')));
   pad.appendChild(hazardRow);
+
+  // Step 11-3：敵対キャラ検証ショートカット（2列配置・スマホ幅対応）
+  const hostileRow = document.createElement('div');
+  hostileRow.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin-bottom:5px;';
+  hostileRow.appendChild(mkBtn('👾敵出現', '#6b21a8', () => applyDebugQuickState('hostile_spawn')));
+  hostileRow.appendChild(mkBtn('✨敵解除', '#475569', () => applyDebugQuickState('hostile_clear')));
+  pad.appendChild(hostileRow);
 
   const histRow = document.createElement('div');
   histRow.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.35);';
