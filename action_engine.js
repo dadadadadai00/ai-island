@@ -569,6 +569,7 @@
     spring:    25,
     sign:      25,
     item:      18,
+    entity:    18,
     sea:       14,
     distantLimit: 12
   });
@@ -582,6 +583,7 @@
     spring:    14,
     sign:      14,
     item:      10,
+    entity:    10,
     sea:       10
   });
   const LATE_NIGHT_VISION_RANGE = Object.freeze({
@@ -592,6 +594,7 @@
     spring:    9,
     sign:      9,
     item:      6,
+    entity:    6,
     sea:       7
   });
 
@@ -615,7 +618,7 @@
       : null;
     if (hz && hz.kind === 'eruption' && hz.phase === 'active') {
       const ashPenalty = hz.scale >= 4 ? 4 : (hz.scale >= 3 ? 3 : 2);
-      const minSafe = (kind === 'item' || kind === 'sea') ? 4 : 5;
+      const minSafe = (kind === 'item' || kind === 'entity' || kind === 'sea') ? 4 : 5;
       return Math.max(minSafe, baseRange - ashPenalty);
     }
     return baseRange;
@@ -5949,6 +5952,173 @@
     };
   }
 
+  // Step 11-1：動く住人・生き物・敵対キャラ共通土台（自動スポーン0体・双方向衝突・ターン＆日跨ぎ同期の器）
+  const ENTITY_CATALOG = Object.freeze({
+    // Step 11-2（住人・生き物）および Step 11-3（敵対キャラ）で実定義を登録する共通カタログ枠
+  });
+
+  const ENTITY_STEP_DIRS_4 = Object.freeze([
+    { dx: 1, dz: 0 },
+    { dx: -1, dz: 0 },
+    { dx: 0, dz: 1 },
+    { dx: 0, dz: -1 }
+  ]);
+
+  function canEntityOccupyCell(x, y, z, ignoreEntityId = null) {
+    const VW = window.VoxelWorld;
+    if (!VW) return false;
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    if (!VW.inBounds || !VW.inBounds(ix, iy, iz)) return false;
+    if (!VW.isLandXZ || !VW.isLandXZ(ix, iz)) return false;
+    if (VW.isSeaXZ && VW.isSeaXZ(ix, iz)) return false;
+    if (VW.isWaterfallXZ && VW.isWaterfallXZ(ix, iz)) return false;
+
+    // 主人公現在座標との重複禁止
+    const pPos = (typeof getRobotPos === 'function')
+      ? getRobotPos()
+      : ((typeof ROBOT !== 'undefined' && ROBOT && ROBOT.pos) ? ROBOT.pos : null);
+    if (pPos && Math.round(pPos.x) === ix && Math.round(pPos.y) === iy && Math.round(pPos.z) === iz) {
+      return false;
+    }
+
+    // 他の他キャラとの重複禁止
+    if (typeof VW.getEntityAt === 'function' && VW.getEntityAt(ix, iy, iz, ignoreEntityId)) {
+      return false;
+    }
+
+    // 固体ブロック・自然物・建築物・湧き水・建物・宝箱の占有マス禁止
+    if (VW.isSolid && VW.isSolid(ix, iy, iz)) return false;
+    if (isNaturalSpringBlockAt(ix, iy, iz)) return false;
+    if (VW.getNatureObjectAt && VW.getNatureObjectAt(ix, iy, iz)) return false;
+    if (VW.getStructureAt && VW.getStructureAt(ix, iy, iz)) return false;
+    if (VW.isBuilding && VW.isBuilding(ix, iy, iz)) return false;
+    if (VW.isChestBlock && VW.isChestBlock(ix, iy, iz)) return false;
+
+    // 足元の床確認（空中・底抜け・自然物/湧き水/登れない建築/建物/宝箱の上を禁止）
+    const belowY = iy - 1;
+    if (!VW.inBounds(ix, belowY, iz)) return false;
+    if (!VW.isSolid || !VW.isSolid(ix, belowY, iz)) return false;
+    if (isNaturalSpringBlockAt(ix, belowY, iz)) return false;
+    if (VW.isNatureBlock && VW.isNatureBlock(ix, belowY, iz)) return false;
+    if (VW.isBuilding && VW.isBuilding(ix, belowY, iz)) return false;
+    if (VW.isChestBlock && VW.isChestBlock(ix, belowY, iz)) return false;
+    if (VW.isSignBlock && VW.isSignBlock(ix, belowY, iz)) return false;
+    if (VW.isStructureBlock && VW.isStructureBlock(ix, belowY, iz)) {
+      const stBelow = VW.getStructureAt ? VW.getStructureAt(ix, belowY, iz) : null;
+      if (!isStructureFunctional(stBelow) || !stBelow.climbable) return false;
+    }
+    return true;
+  }
+
+  function stepEntitiesTurn(ctx = null) {
+    const o = (ctx && typeof ctx === 'object') ? ctx : {};
+    const VW = window.VoxelWorld;
+    const list = (VW && typeof VW.getEntities === 'function') ? VW.getEntities().slice() : [];
+    const isSleeping = Boolean(o.isSleeping);
+    const isZeroTurn = Boolean(o.isZeroTurn);
+    if (isZeroTurn) {
+      return {
+        ran: false,
+        skippedZeroTurn: true,
+        isSleeping,
+        movedCount: 0,
+        total: list.length,
+        events: []
+      };
+    }
+
+    const randFn = (typeof o.randFn === 'function') ? o.randFn : Math.random;
+    let movedCount = 0;
+    const events = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const ent = list[i];
+      if (!ent || !ent.id) continue;
+      const nextCooldown = Math.max(0, (Number(ent.cooldown) || 0) - 1);
+
+      // Step 11-1：登録済みテスト用エンティティの基本1歩安全移動または待機
+      const candidates = [];
+      for (let d = 0; d < ENTITY_STEP_DIRS_4.length; d++) {
+        const dir = ENTITY_STEP_DIRS_4[d];
+        const nx = Math.round(ent.x) + dir.dx;
+        const ny = Math.round(ent.y);
+        const nz = Math.round(ent.z) + dir.dz;
+        if (canEntityOccupyCell(nx, ny, nz, ent.id)) {
+          candidates.push({ x: nx, y: ny, z: nz, dx: dir.dx, dz: dir.dz });
+        }
+      }
+
+      const roll = Number(randFn());
+      const shouldMove = candidates.length > 0 && (Boolean(o.forceMove) || (Number.isFinite(roll) ? roll < 0.65 : true));
+      if (shouldMove) {
+        const pickRoll = Number(randFn());
+        const pickIdx = Number.isFinite(pickRoll)
+          ? Math.max(0, Math.min(candidates.length - 1, Math.floor(Math.abs(pickRoll) * candidates.length) % candidates.length))
+          : 0;
+        const dest = candidates[pickIdx];
+        const rotY = Math.atan2(dest.dx, dest.dz);
+        const updated = VW.updateEntity(ent.id, {
+          x: dest.x,
+          y: dest.y,
+          z: dest.z,
+          rotY,
+          state: 'wander',
+          cooldown: nextCooldown
+        });
+        if (updated) {
+          movedCount++;
+          events.push({ id: updated.id, code: updated.code, action: 'move', x: updated.x, y: updated.y, z: updated.z });
+        }
+      } else {
+        VW.updateEntity(ent.id, {
+          state: 'idle',
+          cooldown: nextCooldown
+        });
+        events.push({ id: ent.id, code: ent.code, action: 'idle', x: ent.x, y: ent.y, z: ent.z });
+      }
+    }
+
+    return {
+      ran: true,
+      skippedZeroTurn: false,
+      isSleeping,
+      movedCount,
+      total: list.length,
+      events
+    };
+  }
+
+  function syncEntitiesOnNewDay(ctx = null) {
+    const o = (ctx && typeof ctx === 'object') ? ctx : {};
+    const day = Number.isFinite(Number(o.day)) ? Math.max(1, Math.floor(Number(o.day))) : getCurrentGameDaySafe();
+    const forceSync = Boolean(o.forceSync);
+    const lastDay = (AE.state && Number.isFinite(Number(AE.state.lastEntityDailySyncDay)))
+      ? Math.max(0, Math.floor(Number(AE.state.lastEntityDailySyncDay)))
+      : 0;
+
+    if (!forceSync && lastDay === day) {
+      return {
+        ran: false,
+        skippedIdempotent: true,
+        day,
+        spawnedCount: 0,
+        removedCount: 0,
+        notes: []
+      };
+    }
+
+    if (AE.state) AE.state.lastEntityDailySyncDay = day;
+    // Step 11-1：土台のみのため自動スポーンは0体（Step 11-2/11-3で種別ごとの出現ロジックを接続）
+    return {
+      ran: true,
+      skippedIdempotent: false,
+      day,
+      spawnedCount: 0,
+      removedCount: 0,
+      notes: []
+    };
+  }
+
   function runDailyWorldUpdate(opts = null) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     const hasNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -6032,6 +6202,17 @@
       }
     }
 
+    // Step 11-1：日跨ぎエンティティ同期（同日冪等・Step 11-1 は自動スポーン0体）
+    const entitySyncRes = syncEntitiesOnNewDay({
+      day,
+      prevDay,
+      deltaDays,
+      weatherKey,
+      source,
+      forceSync: Boolean(o.forceEntitySync)
+    });
+    const entitiesSynced = Boolean(entitySyncRes && entitySyncRes.ran);
+
     const hookCtx = {
       day,
       prevDay,
@@ -6051,7 +6232,9 @@
       weatheringRes,
       weatheringNotes,
       hazardRollRes,
-      hazardNotes
+      hazardNotes,
+      entitiesSynced,
+      entitySyncRes
     };
     const hookResults = [];
     for (let i = 0; i < dailyWorldUpdateHooks.length; i++) {
@@ -6085,6 +6268,8 @@
       weatheringNotes,
       hazardRollRes,
       hazardNotes,
+      entitiesSynced,
+      entitySyncRes,
       hookResults
     };
   }
@@ -10698,6 +10883,13 @@
     if (isNaturalSpringBlockAt(nextX, curY, nextZ)) {
       return { ok: false, reason: '目の前に湧き水があって進めなかった' };
     }
+    if (typeof VW.getEntityAt === 'function') {
+      const entFront = VW.getEntityAt(nextX, curY, nextZ);
+      if (entFront) {
+        const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(entFront, true) : (entFront.name || 'いきもの');
+        return { ok: false, reason: `目の前に${eLbl}がいて進めなかった` };
+      }
+    }
     if (VW.isBuilding(nextX, curY, nextZ)) {
       const bld = VW.getBuildingAt(nextX, curY, nextZ);
       const bName = bld ? getBuildingDisplayInfo(bld).name : '建物';
@@ -10791,6 +10983,13 @@
     if (isNaturalSpringBlockAt(nextX, destY - 1, nextZ)) {
       return { ok: false, reason: '湧き水の上には乗れなかった' };
     }
+    if (typeof VW.getEntityAt === 'function') {
+      const entLand = VW.getEntityAt(nextX, destY, nextZ) || VW.getEntityAt(nextX, destY - 1, nextZ);
+      if (entLand) {
+        const eLbl = (typeof VW.formatEntityLabel === 'function') ? VW.formatEntityLabel(entLand, true) : (entLand.name || 'いきもの');
+        return { ok: false, reason: `${eLbl}がいる場所には乗れなかった` };
+      }
+    }
 
     const diffSub = destY - curY;
     if (diffSub > maxClimbUp) {
@@ -10871,6 +11070,7 @@
         if (!isStructureFunctional(stLand) || !stLand.climbable) break;
       }
       if (isNaturalSpringBlockAt(tx, landY - 1, tz)) break;
+      if (typeof VW.getEntityAt === 'function' && (VW.getEntityAt(tx, landY, tz) || VW.getEntityAt(tx, landY - 1, tz))) break;
 
       const clear = VW.getCeilingClearance(tx, landY, tz, stats.wRank);
       let nextPosture = (curPosture === 'swim' || curPosture === 'dive' || curPosture === 'sit') ? 'stand' : curPosture;
@@ -19451,4 +19651,8 @@
   AE.accumulateHiddenAbilityForAction = accumulateHiddenAbilityForAction;
   AE.handleStageClearAdvance = handleStageClearAdvance;
   AE.handleGameOverReset = handleGameOverReset;
+  AE.ENTITY_CATALOG = ENTITY_CATALOG;
+  AE.canEntityOccupyCell = canEntityOccupyCell;
+  AE.stepEntitiesTurn = stepEntitiesTurn;
+  AE.syncEntitiesOnNewDay = syncEntitiesOnNewDay;
 })();

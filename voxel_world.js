@@ -24,6 +24,7 @@
     SEA_MIN_X: -18, SEA_MAX_X: 22,
     SEA_MIN_Z: -18, SEA_MAX_Z: 22,
     SEA_SURFACE_Y: -2,
+    MAX_ACTIVE_ENTITIES: 4, // 同時登場エンティティ上限（軽量3D・過密防止）
     BLOCK: {
       AIR:        0,
       GRASS_TOP:  1,  // 地下1段目(y=-1)
@@ -778,6 +779,7 @@
   VW.naturalSprings = createDefaultNaturalSprings();
   VW.natureObjects = createDefaultNatureObjects();
   VW.structures = [];
+  VW.entities = [];
 
   const STRUCTURE_DEFAULT_NAMES = Object.freeze({
     bed: 'ねどこ',
@@ -995,6 +997,244 @@
       }
     }
     return removed || null;
+  }
+
+  // Step 11-1：動く住人・生き物・敵対キャラの共通レイヤー（地形 grid 非改変・最大4体・E1〜E4重複禁止）
+  const ENTITY_ALLOWED_FACTIONS = Object.freeze(['friendly', 'neutral', 'hostile']);
+  const ENTITY_ALLOWED_STATES = Object.freeze(['idle', 'wander', 'friendly', 'alert', 'flee']);
+  const ENTITY_ALLOWED_STYLES = Object.freeze(['resident', 'critter', 'hostile', 'box']);
+
+  function normalizeEntityHexColor(rawColor, fallback) {
+    const s = String(rawColor || '').trim();
+    return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
+  }
+
+  function pickAvailableEntityCode(preferredCode, usedCodes) {
+    const maxN = Math.max(1, Number(CONST.MAX_ACTIVE_ENTITIES) || 4);
+    const pref = String(preferredCode || '').trim().toUpperCase();
+    const prefMatch = pref.match(/^E([1-9]\d*)$/);
+    if (prefMatch) {
+      const n = Number(prefMatch[1]);
+      if (n >= 1 && n <= maxN && (!usedCodes || !usedCodes.has(pref))) {
+        return pref;
+      }
+    }
+    for (let i = 1; i <= maxN; i++) {
+      const cand = `E${i}`;
+      if (!usedCodes || !usedCodes.has(cand)) return cand;
+    }
+    return null;
+  }
+
+  function sanitizeEntityEntry(raw, idx = 0, usedCodes = null, usedIds = null) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawFaction = String(raw.faction || 'neutral').trim().toLowerCase();
+    const faction = ENTITY_ALLOWED_FACTIONS.includes(rawFaction) ? rawFaction : 'neutral';
+    const rawState = String(raw.state || 'idle').trim().toLowerCase();
+    const state = ENTITY_ALLOWED_STATES.includes(rawState) ? rawState : 'idle';
+    const code = pickAvailableEntityCode(raw.code || `E${idx + 1}`, usedCodes);
+    if (!code) return null;
+
+    let id = String(raw.id || '').trim().slice(0, 48);
+    if (!id) id = `ent_${code.toLowerCase()}_${idx + 1}`;
+    if (usedIds && usedIds.has(id)) {
+      let suffix = 2;
+      while (usedIds.has(`${id}_${suffix}`)) suffix++;
+      id = `${id}_${suffix}`;
+    }
+
+    const kind = String(raw.kind || 'unknown_entity').trim().slice(0, 32) || 'unknown_entity';
+    const name = String(raw.name || 'いきもの').trim().slice(0, 16) || 'いきもの';
+    const icon = String(raw.icon || (faction === 'friendly' ? '🧑' : (faction === 'hostile' ? '👻' : '🐾'))).trim().slice(0, 4) || '🐾';
+
+    const x = Number.isFinite(Number(raw.x)) ? Math.round(Number(raw.x)) : 0;
+    const y = Number.isFinite(Number(raw.y)) ? Math.round(Number(raw.y)) : 0;
+    const z = Number.isFinite(Number(raw.z)) ? Math.round(Number(raw.z)) : 0;
+    const rotY = Number.isFinite(Number(raw.rotY)) ? Number(raw.rotY) : 0;
+
+    const maxHp = Math.max(1, Math.min(20, Math.floor(Number.isFinite(Number(raw.maxHp)) ? Number(raw.maxHp) : 3)));
+    const hpRaw = Number.isFinite(Number(raw.hp)) ? Math.floor(Number(raw.hp)) : maxHp;
+    const hp = Math.max(0, Math.min(maxHp, hpRaw));
+    const affinityRaw = Number.isFinite(Number(raw.affinity)) ? Math.round(Number(raw.affinity)) : 0;
+    const affinity = Math.max(-5, Math.min(5, affinityRaw));
+    const cooldown = Math.max(0, Math.min(99, Math.floor(Number(raw.cooldown) || 0)));
+    const discovered = Boolean(raw.discovered);
+    const lastInteractDay = Math.max(0, Math.floor(Number(raw.lastInteractDay) || 0));
+    const spawnDay = Math.max(1, Math.floor(Number(raw.spawnDay) || 1));
+
+    const defaultStyle = faction === 'friendly' ? 'resident' : (faction === 'hostile' ? 'hostile' : 'critter');
+    const defaultColor = faction === 'friendly' ? '#38bdf8' : (faction === 'hostile' ? '#7c3aed' : '#f59e0b');
+    const defaultAccent = faction === 'friendly' ? '#fef08a' : (faction === 'hostile' ? '#ef4444' : '#fde68a');
+    const rawDesign = (raw.design && typeof raw.design === 'object') ? raw.design : {};
+    const rawStyle = String(rawDesign.style || defaultStyle).trim().toLowerCase();
+    const style = ENTITY_ALLOWED_STYLES.includes(rawStyle) ? rawStyle : defaultStyle;
+    const scaleRaw = Number(rawDesign.scale);
+    const scale = Number.isFinite(scaleRaw) ? Math.max(0.55, Math.min(1.25, scaleRaw)) : (faction === 'neutral' ? 0.72 : 0.92);
+
+    if (usedCodes) usedCodes.add(code);
+    if (usedIds) usedIds.add(id);
+
+    return {
+      id,
+      code,
+      kind,
+      faction,
+      name,
+      icon,
+      x,
+      y,
+      z,
+      rotY,
+      hp,
+      maxHp,
+      affinity,
+      state,
+      cooldown,
+      discovered,
+      lastInteractDay,
+      spawnDay,
+      design: {
+        style,
+        color: normalizeEntityHexColor(rawDesign.color, defaultColor),
+        accentColor: normalizeEntityHexColor(rawDesign.accentColor, defaultAccent),
+        scale
+      }
+    };
+  }
+
+  function getEntities() {
+    return Array.isArray(VW.entities) ? VW.entities : [];
+  }
+
+  function getEntityAt(x, y, z, ignoreId = null) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const ignoreKey = ignoreId ? String(ignoreId).trim() : '';
+    const list = getEntities();
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e) continue;
+      if (ignoreKey && (e.id === ignoreKey || String(e.code || '').toUpperCase() === ignoreKey.toUpperCase())) continue;
+      if (Math.round(e.x) === ix && Math.round(e.y) === iy && Math.round(e.z) === iz) return e;
+    }
+    return null;
+  }
+
+  function findAdjacentEntities8(x, y, z) {
+    const ix = Math.round(x), iy = Math.round(y), iz = Math.round(z);
+    const list = getEntities();
+    const hits = [];
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e) continue;
+      if (Math.round(e.y) !== iy) continue;
+      const dx = Math.abs(Math.round(e.x) - ix);
+      const dz = Math.abs(Math.round(e.z) - iz);
+      if (dx <= 1 && dz <= 1 && (dx !== 0 || dz !== 0)) {
+        hits.push(e);
+      }
+    }
+    return hits;
+  }
+
+  function formatEntityLabel(obj, withCode = true) {
+    if (!obj) return 'いきもの';
+    const name = String(obj.name || 'いきもの').trim() || 'いきもの';
+    const code = String(obj.code || '').trim().toUpperCase();
+    return (withCode && code) ? `[${code}]${name}` : name;
+  }
+
+  function findEntityByTarget(rawTarget) {
+    const s = String(rawTarget || '').trim();
+    if (!s) return null;
+    const list = getEntities();
+    if (!list.length) return null;
+    const upper = s.toUpperCase();
+    const codeMatch = upper.match(/\[?(E[1-9]\d*)\]?/);
+    if (codeMatch) {
+      const hitByCode = list.find(e => e && String(e.code || '').toUpperCase() === codeMatch[1]);
+      if (hitByCode) return hitByCode;
+    }
+    const low = s.toLowerCase();
+    const exactHit = list.find(e => {
+      if (!e) return false;
+      const idLow = String(e.id || '').toLowerCase();
+      const nameLow = String(e.name || '').toLowerCase();
+      const lblLow = formatEntityLabel(e, true).toLowerCase();
+      return low === idLow || low === nameLow || low === lblLow;
+    });
+    if (exactHit) return exactHit;
+
+    let best = null;
+    let bestLen = 0;
+    list.forEach(e => {
+      if (!e) return;
+      const name = String(e.name || '').trim();
+      if (!name) return;
+      const nameLow = name.toLowerCase();
+      if (low.includes(nameLow) && nameLow.length > bestLen) {
+        best = e;
+        bestLen = nameLow.length;
+      }
+    });
+    return best;
+  }
+
+  function addEntity(entry) {
+    if (!Array.isArray(VW.entities)) VW.entities = [];
+    const maxN = Math.max(1, Number(CONST.MAX_ACTIVE_ENTITIES) || 4);
+    if (VW.entities.length >= maxN) return null;
+    const usedCodes = new Set(VW.entities.map(e => e && String(e.code || '').toUpperCase()).filter(Boolean));
+    const usedIds = new Set(VW.entities.map(e => e && String(e.id || '')).filter(Boolean));
+    const safe = sanitizeEntityEntry(entry, VW.entities.length, usedCodes, usedIds);
+    if (!safe || !inBounds(safe.x, safe.y, safe.z)) return null;
+    if (getEntityAt(safe.x, safe.y, safe.z)) return null;
+    VW.entities.push(safe);
+    return safe;
+  }
+
+  function updateEntity(idOrCode, patch) {
+    if (!Array.isArray(VW.entities) || !patch || typeof patch !== 'object') return null;
+    const key = String(idOrCode || '').trim();
+    if (!key) return null;
+    const upper = key.toUpperCase();
+    const idx = VW.entities.findIndex(e => e && (e.id === key || String(e.code || '').toUpperCase() === upper));
+    if (idx < 0) return null;
+    const cur = VW.entities[idx];
+    const nextX = Number.isFinite(Number(patch.x)) ? Math.round(Number(patch.x)) : cur.x;
+    const nextY = Number.isFinite(Number(patch.y)) ? Math.round(Number(patch.y)) : cur.y;
+    const nextZ = Number.isFinite(Number(patch.z)) ? Math.round(Number(patch.z)) : cur.z;
+    if (!inBounds(nextX, nextY, nextZ)) return null;
+    if ((nextX !== cur.x || nextY !== cur.y || nextZ !== cur.z) && getEntityAt(nextX, nextY, nextZ, cur.id)) {
+      return null;
+    }
+    const merged = Object.assign({}, cur, patch, {
+      id: cur.id,
+      code: cur.code,
+      x: nextX,
+      y: nextY,
+      z: nextZ,
+      design: Object.assign({}, cur.design || {}, (patch.design && typeof patch.design === 'object') ? patch.design : {})
+    });
+    const safe = sanitizeEntityEntry(merged, idx);
+    if (!safe) return null;
+    VW.entities[idx] = safe;
+    return safe;
+  }
+
+  function removeEntity(idOrCode) {
+    if (!Array.isArray(VW.entities)) return null;
+    const key = String(idOrCode || '').trim();
+    if (!key) return null;
+    const upper = key.toUpperCase();
+    const idx = VW.entities.findIndex(e => e && (e.id === key || String(e.code || '').toUpperCase() === upper));
+    if (idx < 0) return null;
+    return VW.entities.splice(idx, 1)[0] || null;
+  }
+
+  function clearEntities() {
+    const prevCount = Array.isArray(VW.entities) ? VW.entities.length : 0;
+    VW.entities = [];
+    return prevCount;
   }
 
   function isNaturalSpringAt(x, y, z) {
@@ -2321,6 +2561,7 @@
     VW.naturalSprings = createDefaultNaturalSprings();
     VW.natureObjects = createDefaultNatureObjects();
     VW.structures = [];
+    VW.entities = [];
 
     if (isLegacyFacilitiesEnabled()) {
       set(SIGN_SPOT.x, SIGN_SPOT.y, SIGN_SPOT.z, B.SIGN);
@@ -2380,7 +2621,8 @@
       chests: JSON.parse(JSON.stringify(VW.chests || [])),
       naturalSprings: JSON.parse(JSON.stringify(VW.naturalSprings || [])),
       natureObjects: JSON.parse(JSON.stringify(VW.natureObjects || [])),
-      structures: JSON.parse(JSON.stringify(VW.structures || []))
+      structures: JSON.parse(JSON.stringify(VW.structures || [])),
+      entities: JSON.parse(JSON.stringify(VW.entities || []))
     };
   }
 
@@ -2569,6 +2811,25 @@
       VW.structures = [];
     }
 
+    if (Array.isArray(saved.entities)) {
+      const maxEnt = Math.max(1, Number(CONST.MAX_ACTIVE_ENTITIES) || 4);
+      const usedCodes = new Set();
+      const usedIds = new Set();
+      const usedCells = new Set();
+      const restoredEntities = [];
+      for (let i = 0; i < saved.entities.length && restoredEntities.length < maxEnt; i++) {
+        const safe = sanitizeEntityEntry(saved.entities[i], i, usedCodes, usedIds);
+        if (!safe || !inBounds(safe.x, safe.y, safe.z)) continue;
+        const cellKey = `${safe.x},${safe.y},${safe.z}`;
+        if (usedCells.has(cellKey)) continue;
+        usedCells.add(cellKey);
+        restoredEntities.push(safe);
+      }
+      VW.entities = restoredEntities;
+    } else {
+      VW.entities = [];
+    }
+
     enforceStaticStructures();
     settleGravityStructures();
     checkAndCollapseSprings();
@@ -2603,6 +2864,16 @@
   VW.updateStructure = updateStructure;
   VW.removeStructure = removeStructure;
   VW.isStructureBlock = isStructureBlock;
+  VW.sanitizeEntityEntry = sanitizeEntityEntry;
+  VW.getEntities = getEntities;
+  VW.getEntityAt = getEntityAt;
+  VW.findAdjacentEntities8 = findAdjacentEntities8;
+  VW.formatEntityLabel = formatEntityLabel;
+  VW.findEntityByTarget = findEntityByTarget;
+  VW.addEntity = addEntity;
+  VW.updateEntity = updateEntity;
+  VW.removeEntity = removeEntity;
+  VW.clearEntities = clearEntities;
   VW.getItemMeta = getItemMeta;
   VW.formatItemLabel = formatItemLabel;
   VW.getBuildingUnvisitedCode = getBuildingUnvisitedCode;
@@ -2678,6 +2949,7 @@
   VW.getVitalFacilities = getVitalFacilities;
   VW.enforceStaticStructures = enforceStaticStructures;
   VW.resetToDefault = resetToDefault;
+  VW.initWorld = resetToDefault;
   VW.forEachExposedVoxel = forEachExposedVoxel;
   VW.exportState = exportState;
   VW.importState = importState;
