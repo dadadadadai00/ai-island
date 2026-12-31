@@ -5157,6 +5157,116 @@ test('TITLE_SCREEN_CONFIG.badgeText 含む6項目同期・セーブ有無での�
 });
 
 // ----------------------------------------------------------------------------
+// 28. PR #87: AI行動＆選択肢ガード（空中対象の誤誘導・経路なしmove除外・interact湧き水フォールバック厳密化）
+// ----------------------------------------------------------------------------
+console.log('\n[28] PR #87: AI行動＆選択肢ガード');
+
+test('①到達不能な空中対象[N7]の再pointで「次はmove」案内・目標設定が出ず、目標選択肢セットも出ない（二重防御）', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  lex.ROBOT.pos = { x: 4, y: 0, z: -3 };
+  lex.ROBOT.rotY = 0;
+  AE.state.currentGoalTarget = '';
+  const origLos = VW.hasLineOfSight;
+  VW.hasLineOfSight = () => true; // 視線判定は本テストの対象外（見えている前提）
+  try {
+  // 1回目（初見） → 2回目（再point）
+  const r1 = AE.executeAction({ action: 'point', dir: 'なし', n: 1, target: '[N7]', lifeObj: lex.life });
+  const r2 = AE.executeAction({ action: 'point', dir: 'なし', n: 1, target: '[N7]', lifeObj: lex.life });
+  [r1, r2].forEach((r, i) => {
+    assert.equal(String(r.physicalResult || '').includes('次はmoveで近づいて'), false, `point ${i + 1}回目に誤誘導文言を出さない: ${r.physicalResult}`);
+  });
+  assert.equal(String(AE.state.currentGoalTarget || '').includes('N7'), false, '到達不能なflight対象を目標に設定しない');
+  // 旧セーブ・AI自発指定を想定し、目標を強制設定しても目標選択肢セットが出ないこと
+  AE.state.currentGoalTarget = '[N7]';
+  const sets = AE.getContextualOptionSets();
+  assert.equal(sets.some(st => String(st.subject).includes('目標の')), false, '歩行不可のflight目標では目標選択肢セットを出さない');
+  AE.state.currentGoalTarget = '';
+  } finally { VW.hasLineOfSight = origLos; }
+});
+
+test('②経路なし（1歩も近づけない）の目標に move / target:X を出さず、digが①へ繰り上がらない', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  const B = VW.CONST.BLOCK;
+  VW.resetToDefault();
+  // [N1] (5,0,4) の周囲（Chebyshev距離2のリング）を高さ7の壁で囲み、徒歩で近づけなくする
+  for (let x = 3; x <= 7; x++) {
+    for (let z = 2; z <= 6; z++) {
+      if (Math.max(Math.abs(x - 5), Math.abs(z - 4)) !== 2) continue;
+      for (let y = 0; y <= 6; y++) VW.set(x, y, z, B.LOOSE_SOIL);
+    }
+  }
+  lex.ROBOT.pos = { x: 2, y: 0, z: 4 };
+  lex.ROBOT.rotY = 0;
+  AE.state.currentGoalTarget = '[N1]';
+  const origLos2 = VW.hasLineOfSight;
+  VW.hasLineOfSight = () => true; // 壁越しでも目標は覚えている前提（視線判定は対象外）
+  try {
+  const sets = AE.getContextualOptionSets();
+  const goalSet = sets.find(st => String(st.subject).includes('目標の'));
+  assert.ok(goalSet, '目標選択肢セットは出る');
+  const opts = goalSet.options.map(String);
+  assert.equal(opts.some(o => o.includes('move / target:')), false, '経路なしなら move / target:X は出さない');
+  assert.equal(opts.some(o => o.includes('(move)')), true, '通常の別の場所へのmoveは残す');
+  assert.equal(opts[0].includes('dig'), false, 'digが①へ繰り上がらない');
+  // 近づける通常状況では従来どおり move / target:X が出る
+  lex.ROBOT.pos = { x: 1, y: 0, z: 8 };
+  for (let x = 3; x <= 7; x++) for (let z = 2; z <= 6; z++) {
+    if (Math.max(Math.abs(x - 5), Math.abs(z - 4)) === 2) for (let y = 0; y <= 6; y++) VW.set(x, y, z, B.AIR);
+  }
+  const sets2 = AE.getContextualOptionSets();
+  const goalSet2 = sets2.find(st => String(st.subject).includes('目標の'));
+  assert.ok(goalSet2 && goalSet2.options.some(o => String(o).includes('move / target:')), '経路があれば move / target:X を出す');
+  AE.state.currentGoalTarget = '';
+  } finally { VW.hasLineOfSight = origLos2; }
+});
+
+test('③interactのtarget不一致・dir不一致では湧き水を飲まず、正規の湧き水interactは成功する', () => {
+  resetSandboxWorld(ctx);
+  const VW = ctx.VoxelWorld;
+  const AE = ctx.ActionEngine;
+  const lex = getLex(ctx);
+  VW.resetToDefault();
+  // 湧き水(6,0,0)のすぐ西(5,0,0)・+X向き（前=湧き水側）
+  const setup = () => {
+    lex.ROBOT.pos = { x: 5, y: 0, z: 0 };
+    lex.ROBOT.rotY = Math.PI / 2;
+    lex.life.thirst = 40;
+  };
+  // (a) target不一致（未隣接の[N1]りんごの木）
+  setup();
+  const ra = AE.executeAction({ action: 'interact', dir: '前', n: 1, target: '[N1] りんごの木', lifeObj: lex.life });
+  assert.equal(ra.ok, false, 'target不一致は失敗');
+  assert.equal(Boolean(ra.thirstGain), false, 'target不一致では水を飲まない');
+  // (b) targetなし・dir不一致（湧き水と逆方向）
+  setup();
+  const rb = AE.executeAction({ action: 'interact', dir: '後', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(rb.ok, false, 'dir不一致は失敗');
+  assert.equal(Boolean(rb.thirstGain), false, 'dir不一致では水を飲まない');
+  assert.equal(/湧き水|東|西|南|北|\d+,\d+/.test(String(rb.physicalResult) + String(ra.physicalResult)), false, '失敗文言が湧き水の存在や方角・座標を漏らさない');
+  // (c) 正規：湧き水を明示
+  setup();
+  const rc = AE.executeAction({ action: 'interact', dir: '前', n: 1, target: '湧き水', lifeObj: lex.life });
+  assert.equal(rc.ok, true, '湧き水明示のinteractは成功');
+  assert.ok(rc.thirstGain > 0, '湧き水を飲んで水分が回復する');
+  // (d) 正規：target/dirとも省略
+  setup();
+  const rd = AE.executeAction({ action: 'interact', dir: 'なし', n: 1, target: 'なし', lifeObj: lex.life });
+  assert.equal(rd.ok, true, 'target/dir省略のinteractは従来どおり湧き水で成功');
+  assert.ok(rd.thirstGain > 0, 'target/dir省略でも湧き水で水分回復');
+  // ネタバレゼロ＆3色監査
+  const audit = AE.getCommandAuditData();
+  assert.equal(audit.counts.red, 0, '🔴0 維持');
+  assert.equal(audit.counts.yellow, 0, '🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);
