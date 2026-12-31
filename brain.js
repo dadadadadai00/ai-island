@@ -5792,6 +5792,7 @@ syncTransferAuditToggleUI();
 // Step 10-B1：タイトル画面オーバーレイ・セーブ有無判定・安全導線の単一窓口
 // ============================================================================
 const TITLE_SCREEN_CONFIG = Object.freeze({
+  badgeText: '🏝️ 自律思考ボクセル箱庭',
   title: '箱庭AI（AIs-Island）',
   subtitle: '小さな島で芽生える、自律思考の箱庭',
   continueLabel: '▶ つづきから',
@@ -5886,6 +5887,8 @@ function syncTitleScreenUI() {
     if (overlay.classList) overlay.classList.toggle('active', isOpen);
     if (overlay.style) overlay.style.display = isOpen ? 'flex' : 'none';
   }
+  const badgeEl = document.getElementById('title-screen-badge');
+  if (badgeEl && TITLE_SCREEN_CONFIG.badgeText) badgeEl.textContent = TITLE_SCREEN_CONFIG.badgeText;
   const titleEl = document.getElementById('title-screen-main-title');
   if (titleEl) titleEl.textContent = TITLE_SCREEN_CONFIG.title;
   const subEl = document.getElementById('title-screen-subtitle');
