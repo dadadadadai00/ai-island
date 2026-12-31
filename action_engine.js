@@ -10057,7 +10057,9 @@
       if (hasActiveGoal && sets.length < 2) {
         const distGoalObj = resolveMoveTargetGoal(curGoalTargetRaw, pos, stats);
         const goalCoord = getGoalBodyCoord(distGoalObj);
-        if (distGoalObj && goalCoord && !isGoalReachedAt(pos.x, pos.y, pos.z, null, distGoalObj, stats)) {
+        // 二重防御：歩行で届かない空中対象（気球未使用時）は目標選択肢セット自体を出さない
+        const goalWalkBlocked = Boolean(distGoalObj && !getMoveGoalAccessStatus(distGoalObj).ok);
+        if (!goalWalkBlocked && distGoalObj && goalCoord && !isGoalReachedAt(pos.x, pos.y, pos.z, null, distGoalObj, stats)) {
           const gDisp = distGoalObj.label || distGoalObj.name || curGoalTargetRaw;
           const gCode = (distGoalObj.building ? (getBuildingDisplayInfo(distGoalObj.building).code || distGoalObj.building.code)
             : (distGoalObj.chest ? distGoalObj.chest.code
@@ -10069,17 +10071,30 @@
           const digGoalRel = diggableRel || diggableAnyRel;
           const goalOpts = [];
           const pushGoalOpt = (t) => { if (t && !goalOpts.includes(t)) goalOpts.push(t); };
-          if (canWalkOrSwimAny && getMoveGoalAccessStatus(distGoalObj).ok) {
-            pushGoalOpt(`${gDisp}へ歩いて近づく(move / target:${gCode})`);
+          // 実際に1歩でも近づける経路があるときだけ move / target:X を出す（実行側 findTargetMovePath と同一判定）
+          let goalApproachable = false;
+          if (canWalkOrSwimAny) {
+            const approachMax = AE.state.inWater ? Math.min(3, lims.walkMaxStep) : lims.walkMaxStep;
+            const approachPath = findTargetMovePath(pos, curPostureNow, inWaterNow, distGoalObj, approachMax, stats);
+            goalApproachable = Boolean(approachPath && approachPath.steps.length > 0);
           }
-          if (digGoalRel) {
-            pushGoalOpt(`周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${digGoalRel})`);
+          if (goalApproachable) {
+            pushGoalOpt(`${gDisp}へ歩いて近づく(move / target:${gCode})`);
+            if (digGoalRel) {
+              pushGoalOpt(`周囲8マス・斜め下の(土)を掘る(dig / 例:dir:${digGoalRel})`);
+            } else {
+              pushGoalOpt('別の方向へ移動して探索する(move)');
+            }
           } else if (canWalkOrSwimAny) {
-            pushGoalOpt('別の方向へ移動して探索する(move)');
+            // 近づけないときは、掘って近づくような誤誘導を避けるため通常の移動を先頭にし、digは後ろへ下げる
+            pushGoalOpt('別の場所へ移動する(move)');
           }
           pushGoalOpt('まわりを見わたす(posture / target:観察)');
           pushGoalOpt('気ままに遊ぶ(play)');
           pushGoalOpt(makeRestOrAlt(true, false, hasRestInSets()));
+          if (!goalApproachable && digGoalRel) {
+            pushGoalOpt(`周囲の土を掘る(dig / 例:dir:${digGoalRel})`);
+          }
           pushGoalOpt('その場に座って落ち着く(posture / target:座り)');
           pushGoalOpt('その場でジャンプして周囲を確かめる(posture / target:ジャンプ)');
           sets.push({
@@ -13654,7 +13669,10 @@
       }
 
       const pickedTargetCode = picked.code ? `[${picked.code}]` : picked.label;
-      const goalPolicy = applyPointGoalPolicy(incomingGoal, incomingGoalTarget, pickedTargetCode, picked.label);
+      // 歩行で届かない空中対象は目標に設定しない（近づけない対象への誤誘導防止）
+      const goalPolicy = picked.walkUnreachable
+        ? { keptPrevGoal: false }
+        : applyPointGoalPolicy(incomingGoal, incomingGoalTarget, pickedTargetCode, picked.label);
 
       const firstDiscovery = consumeFirstSuccessReaction('discovery', picked.key || picked.kindKey || picked.id);
       scanVisibleVoxelsToMemory(pos, stats);
@@ -13689,12 +13707,17 @@
         if (insideBld && insideBld.id === 'balloon') insideBld.facingYaw = yawK;
       }
       let keptPrevGoalKnown = false;
+      const knownGoalWalkBlocked = Boolean(knownGoal && !getMoveGoalAccessStatus(knownGoal).ok);
       if (knownGoal) {
         const gCode = (knownGoal.building ? (getBuildingDisplayInfo(knownGoal.building).code || knownGoal.building.code)
           : (knownGoal.chest ? knownGoal.chest.code : (knownGoal.code || ''))) || raw;
         const gToken = gCode.startsWith('[') ? gCode : (/^[A-Z]\d+$/i.test(gCode) ? `[${gCode}]` : gCode);
-        const goalPolicyK = applyPointGoalPolicy(incomingGoal, incomingGoalTarget, gToken, knownLabel);
-        keptPrevGoalKnown = Boolean(goalPolicyK.keptPrevGoal);
+        if (knownGoalWalkBlocked) {
+          keptPrevGoalKnown = false;
+        } else {
+          const goalPolicyK = applyPointGoalPolicy(incomingGoal, incomingGoalTarget, gToken, knownLabel);
+          keptPrevGoalKnown = Boolean(goalPolicyK.keptPrevGoal);
+        }
       }
       scanVisibleVoxelsToMemory(pos, stats);
       saveState();
@@ -13709,6 +13732,13 @@
           physicalResult: keptPrevGoalKnown
             ? `${knownLabel}の方を向いて確認した（${balloonHint}）`
             : `${knownLabel}の方を向いて目標に定めた（${balloonHint}）`
+        };
+      }
+      if (knownGoalWalkBlocked) {
+        return {
+          ok: true, fulfillmentGain: 0, motionHint: 'look_far',
+          actionLabel: `👀 ${knownLabel}の方を確認した`,
+          physicalResult: `${knownLabel}は空の高いところに浮かんでいて、歩いては届かなさそうだと確認した`
         };
       }
       return {
@@ -14797,6 +14827,29 @@
     }
 
     if (nearSpring) {
+      // 湧き水へのフォールバックは「target が空/水系/湧き水明示」かつ「dir が空/湧き水の向きと一致」のときだけ許可
+      const sprTargetOk = Boolean(
+        !targetRawStr || targetRawStr === 'なし' || explicitSpringTarget
+        || /水|water/i.test(targetRawStr)
+      );
+      let sprDirOk = true;
+      if (dir && dir.rel && dir.rel !== 'なし' && (dir.dx !== 0 || dir.dz !== 0 || dir.dy !== 0)) {
+        const sRect = VW.getFootprintRect(nearSpring.x, nearSpring.z, 1);
+        const mRect = VW.getFootprintRect(pos.x, pos.z, stats.wRank);
+        const sprRel = worldVecToRelativeDir(sRect.centerWX - mRect.centerWX, sRect.centerWZ - mRect.centerWZ, baseRotY);
+        sprDirOk = (dir.rel === sprRel) || (nearSpring.x === pos.x && nearSpring.z === pos.z);
+      }
+      if (!sprTargetOk || !sprDirOk) {
+        saveState();
+        const askName = (targetRawStr && targetRawStr !== 'なし') ? targetRawStr : '';
+        return {
+          ok: false, motionHint: 'look',
+          actionLabel: '🔍 指定した方向には調べられるものがなかった',
+          physicalResult: askName
+            ? `${askName}は手が届く距離になかった。目の前には調べられるものがなかった`
+            : '指定した方向には調べられるものがなかった'
+        };
+      }
       return executeActionCore({ action: 'drink', dir: '前', n: 1, target: '湧き水', lifeObj, skipGoalSwitch: true });
     }
 
