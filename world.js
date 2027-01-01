@@ -1273,9 +1273,27 @@ function clampCamPhiForCurrentMode() {
   }
 }
 
+// 描画プロファイル（世界ロジック・セーブとは完全分離。描画層だけが参照する）
+// mobile_eco：スマホ既定（dpr上限1.5・影OFF・30fps上限）／pc_rich：将来のPC接続用
+const RENDER_PROFILES = window.RENDER_PROFILES = Object.freeze({
+  mobile_eco: Object.freeze({ key: 'mobile_eco', maxDpr: 1.5, shadows: false, maxFps: 30 }),
+  pc_rich:    Object.freeze({ key: 'pc_rich',    maxDpr: 2,   shadows: false, maxFps: 60 })
+});
+let activeRenderProfile = RENDER_PROFILES.mobile_eco;
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, activeRenderProfile.maxDpr));
+renderer.shadowMap.enabled = Boolean(activeRenderProfile.shadows);
+window.setRenderProfile = function (key) {
+  const p = RENDER_PROFILES[String(key || '')];
+  if (!p) return false;
+  activeRenderProfile = p;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, p.maxDpr));
+  renderer.shadowMap.enabled = Boolean(p.shadows);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  return true;
+};
+window.getRenderProfileKey = function () { return activeRenderProfile.key; };
 container.appendChild(renderer.domElement);
 
 // ============================================================================
@@ -8114,8 +8132,25 @@ syncNativeCompassHudUI();
 const clock = new THREE.Clock();
 let prevAnimElapsed = 0;
 
+let lastRenderedAtMs = 0;
+// フレーム間引き：非表示時は停止。カメラ操作・タイトル・災害演出中は上限を解除。それ以外はプロファイル上限。
+function shouldSkipFrameForProfile() {
+  if (typeof document !== 'undefined' && document.hidden) return true;
+  const maxFps = Number(activeRenderProfile && activeRenderProfile.maxFps) || 60;
+  if (maxFps >= 60) return false;
+  if (cameraDirty || isDragging) return false;
+  if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return false;
+  const hz = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
+  if (hz && hz.kind && hz.phase && hz.phase !== 'none' && hz.phase !== 'idle') return false;
+  const nowMs = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+  if (nowMs - lastRenderedAtMs < (1000 / maxFps) - 2) return true;
+  return false;
+}
+
 function animate() {
   requestAnimationFrame(animate);
+  if (shouldSkipFrameForProfile()) return;
+  lastRenderedAtMs = (typeof performance !== 'undefined') ? performance.now() : Date.now();
   const t = clock.getElapsedTime();
   const dt = Math.min(0.05, Math.max(0, t - prevAnimElapsed));
   prevAnimElapsed = t;
