@@ -68,7 +68,37 @@
   }
 
   function isActionLocked() {
-    return Boolean(isTurnBusy || pendingReplayTimerId || stageClearTimerId || gameOverTimerId);
+    return Boolean(isTurnBusy || pendingReplayTimerId || stageClearTimerId || gameOverTimerId || isObserveCloseupActiveSafe());
+  }
+
+  // 観察アップ演出（3秒）中は操作ボタンをロックし、将来の自動再生でもこの状態を参照して待てるようにする
+  function isObserveCloseupActiveSafe() {
+    return Boolean(typeof window.isObserveCloseupActive === 'function' && window.isObserveCloseupActive());
+  }
+
+  // 演出の終了／タップスキップ時に world.js から呼ばれ、ロックを即解除する
+  window.refreshActionLockAfterObserve = function() {
+    const locked = isActionLocked();
+    const btn = document.getElementById('btn-action');
+    if (btn && !locked) btn.disabled = false;
+    notifyTurnBusyState(locked);
+  };
+
+  // 食べた/飲んだ品の推定：持ち物の個数が減った最初のID（湧き水など持ち物が減らない場合は空＝行動種別から推定）
+  function inferConsumedItemId(before, after) {
+    const count = (slots) => {
+      const m = {};
+      (Array.isArray(slots) ? slots : []).forEach(sl => {
+        if (!sl) return;
+        const id = (typeof sl === 'string') ? sl : String(sl.id || '');
+        if (!id) return;
+        m[id] = (m[id] || 0) + ((typeof sl === 'object' && Number.isFinite(sl.count)) ? sl.count : 1);
+      });
+      return m;
+    };
+    const b = count(before), a = count(after);
+    for (const id of Object.keys(b)) if ((a[id] || 0) < b[id]) return id;
+    return '';
   }
 
   function notifyTurnBusyState(lockedOverride) {
@@ -1326,7 +1356,10 @@
         pointDiscovery: actionRes.pointDiscovery || null,
         holdMs: 5000,
         keepEmotion,
-        onArrival: onArrivalEvents
+        onArrival: onArrivalEvents,
+        action: dec.action,
+        ok: Boolean(actionRes && actionRes.ok),
+        itemId: inferConsumedItemId(beforeBagSlots, afterBagSlots)
       });
     } else {
       if (typeof window.setDeferRangeVisual === 'function') window.setDeferRangeVisual(false);
