@@ -315,6 +315,11 @@
   - **自然物の状態枠**：`moisture`(0..100) / `mossStage`(0..3) / `growthAge`（実年数相当・既定 `null`）/ `occupiedBy`（既定 `null`）。既存 `growthStage`（1〜5段階）とは独立で挙動不変。旧セーブは読み込み時に既定補完（増加は約0.5KBで容量影響なし）。建築物は今回見送り。
   - **描画プロファイル（`world.js`・セーブ非保存・世界ロジックと分離）**：`RENDER_PROFILES.mobile_eco`（dpr上限1.5・影OFF・30fps上限、既定）／`pc_rich`（将来用）。`document.hidden` 時は描画停止、カメラ操作・タイトル・災害演出中は上限解除。
   - **空フック**：`emitWorldEvent(type, payload)`／`onWorldEvent(fn)`（天気・風の変化で `weather_changed` / `wind_changed` を通知・購読者の例外は握りつぶす）、`IslandAudio.updateAmbience(envSummary)`（何もしない空フック・音源追加なし）。
+- **観察アップカメラ＋手持ちアイテム簡易表示（PR #89・見た目と操作ロックのみ／`ai_input.js` 無変更・ネタバレゼロ）**：
+  - **発動条件**：`eat` / `drink` / `play` の**成功時のみ**。判定は `motionHint`（初回 `joy` へ化ける）ではなく行動ID `action` と成功フラグ（`ai_core.js` → `playRobotTurnMotion({action, ok, itemId})` → `startObserveCloseup`）。地上追従カメラ（`manualCameraMode === null` かつ建物外）のみ。ground／underground／robot／内部では発動しない。
+  - **カメラ**：新規 `WebGLRenderer` は作らず、`followCam` の位置計算にだけ「キャラ正面の全身アップ」へのブレンド（`computeObserveCloseupBlend`、出入り各350ms）を3秒間（`OBSERVE_CLOSEUP_MS`）加える。終了・スキップで上書きを外すだけで元の視点へ戻る。演出中は `shouldSkipFrameForProfile()` の30fps上限を解除。
+  - **安全装置**：演出中は `ai_core.js` の `isActionLocked()` が `isObserveCloseupActive()` を参照して操作ボタンをロック（将来の自動再生も同関数で待てる）。画面タップ（`document` の `pointerdown`）で即スキップ→`refreshActionLockAfterObserve()` で即アンロック。設定⚙️に「🎥 3秒アップ観察」トグル（`safeStorage` キー `ai_observe_cam_v1`・既定ON・`'0'` のみOFF）。OFF時は演出なしで従来どおり即進行。
+  - **手持ちアイテム（`world.js`）**：`HELD_ITEM_VISUALS`（id→`{color, shape}` の固定表）→ tags推定（`飲める`=cup／`道具`=stick／`食べられる`=round）→既定 `round` の `resolveHeldItemVisual()`。`round`／`cup`／`stick` の3種の簡易ボクセル小物を、ボクセル型は `SB.wristR`・箱型は `boxArmRPivot` に取り付け、終了時に破棄。新しい食べ物・飲み物も専用3Dモデル不要。`eat`/`drink` は右腕を口元へ上げて軽く上下する最小モーション（`play` は既存 `fun`）。食べた品は持ち物の減少から推定（湧き水は品名なしで `cup`）。
 - **ターン確定/同期の出口一本化・AI思考層とゲーム実行層の分離・API通信の外部 `abort` 対応（Phase 1.5 優先度3＝Phase 1.5 完了）**：
   - `brain.js` に共通同期出口 `window.syncWorldAfterMutation(opts)` を配置し、`ai_core.js`（通常ターン・睡眠スキップ・タイムマシン復元・ステージクリア移行・ゲームオーバー復帰）および `world.js`（1手戻り・日付送り/状態再現・非ターン経路の `runDebugManualCommand`〔`save: true`〕）の同期・保存を一本化。
   - `ai_core.js` から通信OFF・APIキー未設定でも1ターンを正式確定できる共通入口 `executeTurnDecision(decision, opts)`（`window.AICommCore` / `SYS.core` 公開・最小 `decision` 補完・例外時ロック非固着）を切り出し、`runTurn()` のAI思考層とゲーム実行層を分離（Step 10 人間操作モードの受け皿）。

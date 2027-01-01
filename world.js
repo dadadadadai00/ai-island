@@ -922,6 +922,152 @@ function groupMappedWalkQueue(mappedSteps, startY) {
   return grouped;
 }
 
+// ===== 観察アップ演出（PR #89）：eat/drink/play 成功時のみ、追従カメラを3秒だけ正面全身アップへ寄せる =====
+// ・新規 WebGLRenderer は作らず、followCam の位置計算へ上書き値（ブレンド率 k）を足すだけ。終了/スキップで上書きを外して元の視点へ戻る。
+// ・演出中は shouldSkipFrameForProfile() の30fps上限を解除し、操作ボタンは ai_core 側でロック（タップで即スキップ）。
+const OBSERVE_CLOSEUP_ACTIONS = Object.freeze(['eat', 'drink', 'play']);
+const OBSERVE_CLOSEUP_MS = 3000;
+const OBSERVE_CLOSEUP_BLEND_MS = 350;
+const HELD_ITEM_VISUALS = Object.freeze({
+  apple:              { color: 0xef4444, shape: 'round' },
+  coconut:            { color: 0x92400e, shape: 'round' },
+  onigiri:            { color: 0xf8fafc, shape: 'round' },
+  fish:               { color: 0x38bdf8, shape: 'round' },
+  water:              { color: 0x7dd3fc, shape: 'cup' },
+  spring_item:        { color: 0x7dd3fc, shape: 'cup' },
+  water_bottle:       { color: 0x7dd3fc, shape: 'cup' },
+  empty_water_bottle: { color: 0xe2e8f0, shape: 'cup' },
+  fishing_rod:        { color: 0xd4a373, shape: 'stick' },
+  branch:             { color: 0xa16207, shape: 'stick' },
+  wood:               { color: 0xa16207, shape: 'stick' }
+});
+
+// id → {color, shape}（固定表 → tags 推定 → 既定 round）。新しい食べ物・飲み物は専用モデル無しでそのまま持てる。
+function resolveHeldItemVisual(itemId, tags, action) {
+  const id = String(itemId || '');
+  if (id && HELD_ITEM_VISUALS[id]) return HELD_ITEM_VISUALS[id];
+  const tg = Array.isArray(tags) ? tags : [];
+  if (tg.includes('飲める') || (!id && action === 'drink')) return { color: 0x7dd3fc, shape: 'cup' };
+  if (tg.includes('道具')) return { color: 0xd4a373, shape: 'stick' };
+  if (tg.includes('食べられる')) return { color: 0xfbbf24, shape: 'round' };
+  return { color: 0xcbd5e1, shape: 'round' };
+}
+
+// 発動条件（純粋関数）：対象行動ID・成功・演出ON・追従カメラ時のみ。motionHint（初回joyへ化ける）には依存しない。
+function shouldStartObserveCloseup(o) {
+  const s = o || {};
+  return Boolean(s.enabled && s.ok && s.camFollow && !s.titleOpen && OBSERVE_CLOSEUP_ACTIONS.includes(String(s.action || '')));
+}
+
+// 寄せ具合 0〜1（開始/終了の各350msでなめらかに出入り）
+function computeObserveCloseupBlend(elapsedMs, totalMs) {
+  const tot = Math.max(1, Number(totalMs) || OBSERVE_CLOSEUP_MS);
+  const e = Math.max(0, Math.min(tot, Number(elapsedMs) || 0));
+  const kin = Math.min(1, e / OBSERVE_CLOSEUP_BLEND_MS);
+  const kout = Math.min(1, (tot - e) / OBSERVE_CLOSEUP_BLEND_MS);
+  const k = Math.max(0, Math.min(kin, kout));
+  return k * k * (3 - 2 * k);
+}
+
+const observeCloseup = { active: false, startedAt: 0, totalMs: OBSERVE_CLOSEUP_MS, action: '', timerId: null, held: null, lastSkipAt: -1e9 };
+
+function isObserveCloseupActive() { return observeCloseup.active; }
+window.isObserveCloseupActive = isObserveCloseupActive;
+
+function buildHeldItemMesh(visual) {
+  const g = new THREE.Group();
+  const mk = (w, h, d, color, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+    m.position.set(x, y, z); g.add(m);
+  };
+  const c = visual.color;
+  if (visual.shape === 'cup') {
+    mk(0.09, 0.13, 0.09, c, 0, 0.02, 0);
+    mk(0.10, 0.03, 0.10, 0xffffff, 0, 0.095, 0);
+  } else if (visual.shape === 'stick') {
+    mk(0.035, 0.26, 0.035, c, 0, 0.04, 0);
+    mk(0.09, 0.04, 0.04, 0x94a3b8, 0, 0.18, 0);
+  } else {
+    mk(0.12, 0.12, 0.12, c, 0, 0.04, 0);
+    mk(0.04, 0.04, 0.04, 0x22c55e, 0, 0.12, 0);
+  }
+  return g;
+}
+
+function disposeObserveHeldItem() {
+  const h = observeCloseup.held;
+  observeCloseup.held = null;
+  if (!h) return;
+  if (h.parent) h.parent.remove(h);
+  h.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) o.material.dispose();
+  });
+}
+
+function endObserveCloseup(bySkip) {
+  if (observeCloseup.timerId) { clearTimeout(observeCloseup.timerId); observeCloseup.timerId = null; }
+  const was = observeCloseup.active;
+  observeCloseup.active = false;
+  disposeObserveHeldItem();
+  if (bySkip) observeCloseup.lastSkipAt = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+  if (was) {
+    cameraDirty = true;
+    if (typeof window.refreshActionLockAfterObserve === 'function') {
+      try { window.refreshActionLockAfterObserve(); } catch (e) {}
+    }
+  }
+}
+window.endObserveCloseup = endObserveCloseup;
+
+window.startObserveCloseup = function(o) {
+  const opt = o || {};
+  const enabled = (typeof window.isObserveCloseupEnabled === 'function') ? Boolean(window.isObserveCloseupEnabled()) : true;
+  const insideId = (typeof getCurrentInsideBuildingId === 'function') ? getCurrentInsideBuildingId() : null;
+  const ok = shouldStartObserveCloseup({
+    enabled, ok: Boolean(opt.ok), action: opt.action,
+    camFollow: manualCameraMode === null && !insideId,
+    titleOpen: (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen())
+  });
+  if (!ok) return false;
+  endObserveCloseup(false);
+  const action = String(opt.action);
+  observeCloseup.active = true;
+  observeCloseup.action = action;
+  observeCloseup.totalMs = OBSERVE_CLOSEUP_MS;
+  observeCloseup.startedAt = performance.now();
+  if (action === 'eat' || action === 'drink') {
+    const AE = window.ActionEngine;
+    const tagRec = AE && AE.ITEM_TAGS ? AE.ITEM_TAGS[String(opt.itemId || '')] : null;
+    const visual = resolveHeldItemVisual(opt.itemId, tagRec ? tagRec.tags : null, action);
+    const mesh = buildHeldItemMesh(visual);
+    if (ROBOT.rigType !== 'stick') { mesh.position.set(0, -0.32, 0.05); boxArmRPivot.add(mesh); }
+    else { mesh.position.set(0, -0.06, 0.04); SB.wristR.add(mesh); }
+    observeCloseup.held = mesh;
+  }
+  observeCloseup.timerId = setTimeout(() => endObserveCloseup(false), OBSERVE_CLOSEUP_MS);
+  cameraDirty = true;
+  return true;
+};
+
+// 右腕を口元へ上げて軽く上下（eat/drink 専用の最小モーション。play は既存 fun を流用）
+function applyObserveArmPose(t) {
+  if (!observeCloseup.active || observeCloseup.action === 'play') return;
+  if (isWalkingSteps || ROBOT.posture === 'crawl') return;
+  const bob = Math.sin(t * 7.0) * 0.10;
+  if (ROBOT.rigType !== 'stick') {
+    boxArmRPivot.rotation.set(-2.05 + bob, 0, -0.08);
+  } else {
+    SB.shoulderR.rotation.set(-1.35 + bob * 0.6, 0, -0.10);
+    SB.elbowR.rotation.set(-1.55 + bob, 0, 0);
+    SB.wristR.rotation.set(0, 0, 0);
+  }
+}
+
+document.addEventListener('pointerdown', () => {
+  if (observeCloseup.active) endObserveCloseup(true);
+}, true);
+
 window.playRobotTurnMotion = function(opts = {}) {
   clearEmotionRevertTimer();
   ensureLookFarPoseEntry();
@@ -996,6 +1142,7 @@ window.playRobotTurnMotion = function(opts = {}) {
   clearWalkAnimationState();
   ROBOT.emotion = finalEmotion;
   ROBOT.bulbEmotion = null;
+  if (opts.action) window.startObserveCloseup({ action: opts.action, ok: opts.ok, itemId: opts.itemId });
   if (triggerPoint) {
     window.triggerRobotArmPoint(2400);
   }
@@ -6333,12 +6480,25 @@ function updateAllCamerasTransform() {
     const ty = robotGroup.position.y + Math.max(0.15, (ROBOT.posture === 'crawl' ? 0.25 : 0.45) * sSpec.scaleY);
     const tz = robotGroup.position.z;
 
-    followCam.position.set(
-      tx + followDist * Math.sin(camPhi) * Math.sin(camTheta),
-      ty + followDist * Math.cos(camPhi),
-      tz + followDist * Math.sin(camPhi) * Math.cos(camTheta)
-    );
-    followCam.lookAt(tx, ty, tz);
+    let fcx = tx + followDist * Math.sin(camPhi) * Math.sin(camTheta);
+    let fcy = ty + followDist * Math.cos(camPhi);
+    let fcz = tz + followDist * Math.sin(camPhi) * Math.cos(camTheta);
+    let lkx = tx, lky = ty, lkz = tz;
+    if (observeCloseup.active) {
+      // 観察アップ：キャラ正面の全身アップへ k でブレンド（終了時は上書きを外すだけで元の視点へ戻る）
+      const k = computeObserveCloseupBlend(performance.now() - observeCloseup.startedAt, observeCloseup.totalMs);
+      const h = Math.max(0.5, sSpec.scaleY);
+      const yaw = robotGroup.rotation.y;
+      const cd = h * 2.3 + 0.6;
+      const cx = robotGroup.position.x + Math.sin(yaw) * cd;
+      const cy = robotGroup.position.y + h * 0.65;
+      const cz = robotGroup.position.z + Math.cos(yaw) * cd;
+      const ly = robotGroup.position.y + h * 0.5;
+      fcx += (cx - fcx) * k; fcy += (cy - fcy) * k; fcz += (cz - fcz) * k;
+      lky += (ly - lky) * k;
+    }
+    followCam.position.set(fcx, fcy, fcz);
+    followCam.lookAt(lkx, lky, lkz);
     activeCamera = followCam;
     updateTransparencyAndOcclusion('follow', followCam.position, tx, robotGroup.position.y, tz);
   }
@@ -7811,6 +7971,7 @@ const domElem = renderer.domElement;
 
 domElem.addEventListener('pointerdown', e => {
   if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return;
+  if (performance.now() - observeCloseup.lastSkipAt < 60) return; // スキップ用タップは通常のタップ操作にしない
   if (e.isPrimary && activePointers.size > 0) { activePointers.clear(); prevPinchDist = null; }
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { domElem.setPointerCapture(e.pointerId); } catch (err) {}
@@ -8139,6 +8300,7 @@ function shouldSkipFrameForProfile() {
   const maxFps = Number(activeRenderProfile && activeRenderProfile.maxFps) || 60;
   if (maxFps >= 60) return false;
   if (cameraDirty || isDragging) return false;
+  if (observeCloseup.active) return false; // 観察アップ演出中は30fps上限を解除
   if (typeof window.isTitleScreenOpen === 'function' && window.isTitleScreenOpen()) return false;
   const hz = (typeof window.getHazardState === 'function') ? window.getHazardState() : null;
   if (hz && hz.kind && hz.phase && hz.phase !== 'none' && hz.phase !== 'idle') return false;
@@ -8157,6 +8319,7 @@ function animate() {
   hotSpringElapsedTime = t;
 
   updateRobotUnifiedAnimation(t);
+  if (observeCloseup.active) { applyObserveArmPose(t); cameraDirty = true; }
   updateProductionBlinkAnimation(t);
   updateTargetIndicators(t);
   updateRainParticlesVisual(dt);

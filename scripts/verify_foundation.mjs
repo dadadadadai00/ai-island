@@ -5389,6 +5389,114 @@ test('Step A⑦: envState は保存され、AI入力（ネタバレゼロ）に�
 });
 
 // ----------------------------------------------------------------------------
+// PR #89: 観察アップ演出（eat/drink/play 成功時の3秒全身アップ＋手持ちアイテム簡易表示）
+// ----------------------------------------------------------------------------
+console.log('\n[PR89] 観察アップカメラ＋手持ちアイテム簡易表示');
+
+function loadObservePureFns() {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'world.js'), 'utf8');
+  const a = src.indexOf('const OBSERVE_CLOSEUP_ACTIONS');
+  const b = src.indexOf('const observeCloseup = {');
+  assert.ok(a > 0 && b > a, 'world.js から観察アップの純粋関数ブロックを抽出できること');
+  const c = vm.createContext({});
+  vm.runInContext(src.slice(a, b) + '\nthis.api = { resolveHeldItemVisual, shouldStartObserveCloseup, computeObserveCloseupBlend, OBSERVE_CLOSEUP_MS, HELD_ITEM_VISUALS };', c);
+  return c.api;
+}
+
+test('PR89①アイテム色/形状の自動推定：固定表→tags推定→既定round（新しい食べ物・飲み物も専用モデル無しで持てる）', () => {
+  const api = loadObservePureFns();
+  assert.equal(api.resolveHeldItemVisual('apple').shape, 'round');
+  assert.equal(api.resolveHeldItemVisual('water_bottle').shape, 'cup');
+  assert.equal(api.resolveHeldItemVisual('fishing_rod').shape, 'stick');
+  assert.equal(api.resolveHeldItemVisual('new_tea', ['飲める']).shape, 'cup');
+  assert.equal(api.resolveHeldItemVisual('new_tool', ['道具']).shape, 'stick');
+  const food = api.resolveHeldItemVisual('new_cake', ['食べられる']);
+  assert.equal(food.shape, 'round');
+  assert.ok(Number.isFinite(food.color));
+  assert.equal(api.resolveHeldItemVisual('???').shape, 'round', '未登録・タグ無しは既定round');
+  assert.equal(api.resolveHeldItemVisual('', null, 'drink').shape, 'cup', '湧き水（品名なしdrink）はcup');
+  for (const v of Object.values(api.HELD_ITEM_VISUALS)) {
+    assert.ok(['round', 'cup', 'stick'].includes(v.shape));
+  }
+});
+
+test('PR89②発動条件：eat/drink/play の成功のみ（初回joyでもaction基準）・失敗/他行動/OFF/追従以外/タイトル中は不発', () => {
+  const api = loadObservePureFns();
+  const base = { enabled: true, ok: true, camFollow: true, titleOpen: false };
+  for (const action of ['eat', 'drink', 'play']) {
+    assert.equal(api.shouldStartObserveCloseup({ ...base, action, motionHint: 'joy' }), true, `${action} は motionHint に依らず発動`);
+    assert.equal(api.shouldStartObserveCloseup({ ...base, action, ok: false }), false, `${action} 失敗は不発`);
+    assert.equal(api.shouldStartObserveCloseup({ ...base, action, enabled: false }), false, `${action} OFF は不発`);
+    assert.equal(api.shouldStartObserveCloseup({ ...base, action, camFollow: false }), false, `${action} 追従カメラ以外は不発`);
+    assert.equal(api.shouldStartObserveCloseup({ ...base, action, titleOpen: true }), false);
+  }
+  for (const action of ['move', 'dig', 'pickup', 'rest', 'sleep', '', undefined]) {
+    assert.equal(api.shouldStartObserveCloseup({ ...base, action }), false, `${String(action)} は不発`);
+  }
+  assert.equal(api.OBSERVE_CLOSEUP_MS, 3000);
+});
+
+test('PR89③寄せ率ブレンド：0→1→0 でなめらかに戻る（終了時は上書き0）', () => {
+  const api = loadObservePureFns();
+  assert.equal(api.computeObserveCloseupBlend(0, 3000), 0);
+  assert.equal(api.computeObserveCloseupBlend(1500, 3000), 1);
+  assert.equal(api.computeObserveCloseupBlend(3000, 3000), 0);
+  const mid = api.computeObserveCloseupBlend(175, 3000);
+  assert.ok(mid > 0 && mid < 1);
+});
+
+test('PR89④ON/OFF設定：既定ON・safeStorage キー ai_observe_cam_v1 に保存・OFF中は演出終了も呼ぶ', () => {
+  const c = createHeadlessSandbox();
+  assert.equal(typeof c.isObserveCloseupEnabled, 'function');
+  assert.equal(c.isObserveCloseupEnabled(), true, '既定ON');
+  let ended = 0;
+  c.endObserveCloseup = () => { ended += 1; };
+  c.setObserveCloseupEnabled(false);
+  assert.equal(c.localStorage.getItem('ai_observe_cam_v1'), '0');
+  assert.equal(c.isObserveCloseupEnabled(), false);
+  assert.equal(ended, 1, 'OFFにした瞬間に演出中なら終了');
+  c.setObserveCloseupEnabled(true);
+  assert.equal(c.localStorage.getItem('ai_observe_cam_v1'), '1');
+  assert.equal(c.isObserveCloseupEnabled(), true);
+});
+
+test('PR89⑤演出中はボタンロック・スキップ/終了で即アンロック（isObserveCloseupActive 参照）', () => {
+  const c = createHeadlessSandbox();
+  const core = c.AI_SYS && c.AI_SYS.core;
+  assert.ok(core && typeof core.isActionLocked === 'function');
+  assert.equal(core.isActionLocked(), false);
+  let active = true;
+  c.isObserveCloseupActive = () => active;
+  assert.equal(core.isActionLocked(), true, '演出中はロック');
+  active = false;
+  c.refreshActionLockAfterObserve();
+  assert.equal(core.isActionLocked(), false, 'スキップ/終了で即アンロック');
+  assert.equal(typeof c.refreshActionLockAfterObserve, 'function');
+});
+
+test('PR89⑥配線：action基準で渡す・followCam内のみ上書き・30fps上限解除・タップスキップ・新規WebGLRenderer無し・ai_input無変更', () => {
+  const w = fs.readFileSync(path.join(REPO_ROOT, 'world.js'), 'utf8');
+  const core = fs.readFileSync(path.join(REPO_ROOT, 'ai_core.js'), 'utf8');
+  assert.equal((w.match(/new THREE\.WebGLRenderer/g) || []).length, 1, 'WebGLRenderer は1つのまま');
+  assert.ok(/action: dec\.action,\s*\n\s*ok: Boolean\(actionRes && actionRes\.ok\)/.test(core), 'motionHintではなく action と成功フラグを渡す');
+  const skipFn = w.match(/function shouldSkipFrameForProfile\(\) \{[\s\S]*?\n\}/)[0];
+  assert.ok(/observeCloseup\.active\) return false/.test(skipFn), '演出中は30fps上限を解除');
+  assert.ok(/manualCameraMode === null && !insideId/.test(w), '追従カメラ（かつ建物外）のみ発動');
+  const camBranch = w.slice(w.indexOf('const followDist = Math.max(4.5'), w.indexOf('followCam.lookAt(lkx, lky, lkz)'));
+  assert.ok(w.indexOf('followCam.lookAt(lkx, lky, lkz)') > 0);
+  assert.ok(camBranch.includes('observeCloseup.active'), 'followCam の位置計算にだけ上書きを入れる');
+  assert.ok(/document\.addEventListener\('pointerdown'[\s\S]*?endObserveCloseup\(true\)/.test(w), '画面タップで即スキップ');
+  assert.ok(/boxArmRPivot\.add\(mesh\)/.test(w) && /SB\.wristR\.add\(mesh\)/.test(w), '箱型は boxArmRPivot・ボクセル型は SB.wristR に取り付け');
+  assert.ok(/disposeObserveHeldItem\(\);/.test(w), '終了時に手持ちアイテムを破棄');
+  const ai = fs.readFileSync(path.join(REPO_ROOT, 'ai_input.js'), 'utf8');
+  assert.equal(/ObserveCloseup|observe_cam/.test(ai), false, 'ai_input.js に観察アップ関連語が無い（ネタバレゼロ）');
+  const c = createHeadlessSandbox();
+  const audit = c.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0);
+  assert.equal(audit.counts.yellow, 0);
+});
+
+// ----------------------------------------------------------------------------
 // サマリー出力
 // ----------------------------------------------------------------------------
 console.log(`\n=== Summary: ${passCount} passed, ${failCount} failed ===`);

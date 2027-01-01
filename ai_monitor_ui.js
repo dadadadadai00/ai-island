@@ -18,6 +18,19 @@
   const AUTO_PLAY_LOCKED = true;
 
   const AUTO_INTERVAL_KEY = 'ai_auto_interval_ms_v2';
+  // 観察アップ演出（eat/drink/play 成功時の3秒全身アップ）ON/OFF。既定ON・'0' のときだけOFF
+  const OBSERVE_CAM_KEY = 'ai_observe_cam_v1';
+  function isObserveCloseupEnabled() {
+    try {
+      return !(typeof safeStorage !== 'undefined' && safeStorage.getItem(OBSERVE_CAM_KEY) === '0');
+    } catch (e) { return true; }
+  }
+  function setObserveCloseupEnabled(on) {
+    if (typeof safeStorage !== 'undefined') safeStorage.setItem(OBSERVE_CAM_KEY, on ? '1' : '0');
+    if (!on && typeof window.endObserveCloseup === 'function') window.endObserveCloseup(false);
+  }
+  window.isObserveCloseupEnabled = isObserveCloseupEnabled;
+  window.setObserveCloseupEnabled = setObserveCloseupEnabled;
   const AUTO_INTERVAL_OPTIONS = [
     { ms: 2500,  label: '① 2.5秒（高速・有料枠向け）' },
     { ms: 5000,  label: '② 5.0秒（標準・有料枠向け）' },
@@ -2029,6 +2042,10 @@
           <button type="button" id="btn-settings-rewind-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">◀ 戻す</button>
           <button type="button" id="btn-settings-forward-turn" class="btn-sub" style="padding:7px;font-size:11px;font-weight:900;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;">▶ 進む</button>
         </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#0369a1;">
+          <input type="checkbox" id="setting-observe-cam" ${isObserveCloseupEnabled() ? 'checked' : ''}>
+          🎥 食べる・飲む・遊ぶの3秒アップ観察
+        </label>
         <button type="button" id="btn-open-vision-mon-from-settings" class="btn-sub" style="padding:6px;font-size:11px;">📡 通信レポート・タイムマシンを開く</button>
       `;
       if (commCard && commCard.parentNode) commCard.parentNode.insertBefore(group, commCard.nextSibling);
@@ -2042,6 +2059,8 @@
           if (typeof safeStorage !== 'undefined') safeStorage.setItem(AUTO_INTERVAL_KEY, intSel.value);
         });
       }
+      const observeChk = document.getElementById('setting-observe-cam');
+      if (observeChk) observeChk.addEventListener('change', () => setObserveCloseupEnabled(observeChk.checked));
       const setRewindBtn = document.getElementById('btn-settings-rewind-turn');
       if (setRewindBtn) setRewindBtn.addEventListener('click', () => handleRewindClick(true));
 
