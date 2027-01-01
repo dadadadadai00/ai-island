@@ -878,7 +878,7 @@ test('3色監査マトリクス（代表状態 × 記憶モード × 天気 × �
 // ----------------------------------------------------------------------------
 console.log('\n[8] Phase 1.5 優先度2: セーブスキーマ・二重保存解消・破損復旧・容量安全弁');
 
-test('saveWorldState(): saveVersion: 1 付与＆WORLD_SAVE_KEY 一本化＆旧別キー自動掃除', () => {
+test('saveWorldState(): saveVersion: 2 付与＆WORLD_SAVE_KEY 一本化＆旧別キー自動掃除', () => {
   resetSandboxWorld(ctx);
   const AE = ctx.ActionEngine;
   const legacyKey = AE.CONST.STORAGE_KEY;
@@ -891,7 +891,7 @@ test('saveWorldState(): saveVersion: 1 付与＆WORLD_SAVE_KEY 一本化＆旧�
   const raw = ctx.localStorage.getItem('ais_island_voxel_save_v4');
   assert.ok(raw, 'WORLD_SAVE_KEY へ保存されていること');
   const parsed = JSON.parse(raw);
-  assert.equal(parsed.saveVersion, 1, 'saveVersion: 1 が付与されていること');
+  assert.equal(parsed.saveVersion, 2, 'saveVersion: 2 が付与されていること');
   assert.ok(parsed.actionState && Array.isArray(parsed.actionState.bag), 'actionState が本体に含まれること');
   assert.equal(ctx.localStorage.getItem(legacyKey), null, '旧別キーが自動掃除されていること');
 
@@ -910,7 +910,7 @@ test('migrateWorldSaveData(): saveVersion なし旧セーブの v1 移行＆図�
   ctx.localStorage.setItem(dexKey, dexBefore);
 
   const migrated = ctx.migrateWorldSaveData({ day: 4, time: 2, weather: 'cloudy' });
-  assert.ok(migrated && migrated.saveVersion === 1, 'saveVersion 欠損データが v1 へ移行されること');
+  assert.ok(migrated && migrated.saveVersion === 2, 'saveVersion 欠損データが最新版(v2)へ移行されること');
   assert.equal(migrated.day, 4);
   assert.equal(ctx.migrateWorldSaveData(null), null);
   assert.equal(ctx.migrateWorldSaveData([1, 2, 3]), null);
@@ -940,7 +940,7 @@ test('旧別キー ais_island_action_state_v7 のみの旧セーブを AE.loadSt
   const mergedRaw = ctx.localStorage.getItem('ais_island_voxel_save_v4');
   assert.ok(mergedRaw, '救出後に WORLD_SAVE_KEY へ統合保存されていること');
   const merged = JSON.parse(mergedRaw);
-  assert.equal(merged.saveVersion, 1);
+  assert.equal(merged.saveVersion, 2);
   assert.equal(merged.actionState.bag.find(s => s.id === 'driftwood').count, 3);
   assert.equal(ctx.localStorage.getItem(legacyKey), null, '統合後に旧別キーが掃除されていること');
 });
@@ -2392,7 +2392,7 @@ await asyncTest('WORLD_SAVE_KEY永続化・旧セーブ欠損補完・タイム�
   ctx.setLastWeatheringState({ day: 7, scale: 2, collapsedCount: 1, decayedItemCount: 0 });
   assert.equal(ctx.saveWorldState(), true);
   const savedRaw = JSON.parse(ctx.localStorage.getItem('ais_island_voxel_save_v4'));
-  assert.equal(savedRaw.saveVersion, 1, 'saveVersion: 1 を維持');
+  assert.equal(savedRaw.saveVersion, 2, 'saveVersion: 2 を維持');
   assert.equal(savedRaw.hazard.kind, 'tsunami');
   assert.equal(savedRaw.lastWeathering.day, 7);
 
@@ -2826,7 +2826,7 @@ await asyncTest('人間操作モード（通信OFF・APIキー未設定）での
 
   // 裏能力蓄積＆セーブ整合
   const saved = JSON.parse(ctx.safeStorage.getItem(saveKey));
-  assert.ok(saved && saved.saveVersion === 1, '人間操作後も WORLD_SAVE_KEY が正常保存されている');
+  assert.ok(saved && saved.saveVersion === 2, '人間操作後も WORLD_SAVE_KEY が正常保存されている');
   assert.ok(lex.ROBOT.abilities.hidden.stamina >= 1 || lex.ROBOT.abilities.hidden.forage >= 1, '裏能力が自動蓄積されている');
   ctx.setControlMode('ai');
 });
@@ -5264,6 +5264,128 @@ test('③interactのtarget不一致・dir不一致では湧き水を飲まず、
   const audit = AE.getCommandAuditData();
   assert.equal(audit.counts.red, 0, '🔴0 維持');
   assert.equal(audit.counts.yellow, 0, '🟡0 維持');
+});
+
+// ----------------------------------------------------------------------------
+// 自然環境土台 Step A（envState・材質・成長枠・描画プロファイル・空フック）
+// ----------------------------------------------------------------------------
+console.log('\n[Step A] 自然環境土台');
+
+test('Step A①: getEnvState() が既存の天気・風と互換（旧キー不変・値域）', () => {
+  const c = createHeadlessSandbox();
+  vm.runInContext("setWeatherKey('rain'); setWindState(5, 'E');", c);
+  const env = c.getEnvState();
+  assert.equal(env.weather, 'rain');
+  assert.equal(env.windSpeed, 1);
+  assert.equal(env.windDir, 90);
+  assert.ok(env.islandMoisture >= 0 && env.islandMoisture <= 100);
+  assert.ok(env.vegetationDensity >= 0 && env.vegetationDensity <= 1);
+  assert.equal(c.getWeatherKey(), 'rain', '既存 getWeatherKey は不変');
+  assert.equal(c.getWindState().tier, 5, '既存 getWindState は不変');
+  vm.runInContext("setWindState(1, null);", c);
+  assert.equal(c.getEnvState().windSpeed, 0);
+});
+
+test('Step A②: v1→v2 セーブ移行で envState を既定補完し旧キーを維持', () => {
+  const c = createHeadlessSandbox();
+  const m = c.migrateWorldSaveData({ saveVersion: 1, day: 3, weather: 'cloudy', windTier: 2, windDir: 'N' });
+  assert.equal(m.saveVersion, 2);
+  assert.equal(c.WORLD_SAVE_SCHEMA_VERSION, 2);
+  assert.equal(m.envState.islandMoisture, 50);
+  assert.equal(m.envState.vegetationDensity, 0.5);
+  assert.equal(m.weather, 'cloudy');
+  assert.equal(m.windTier, 2);
+  const bad = c.migrateWorldSaveData({ saveVersion: 2, envState: { islandMoisture: 999, vegetationDensity: 'x' } });
+  assert.equal(bad.envState.islandMoisture, 100);
+  assert.equal(bad.envState.vegetationDensity, 0.5);
+});
+
+test('Step A③: MATERIAL_TABLE / NATURE_MATERIAL が自然物10種すべてを参照できる', () => {
+  const VW = ctx.VoxelWorld;
+  ['soil', 'wood', 'rock', 'water', 'foliage'].forEach(k => {
+    const m = VW.MATERIAL_TABLE[k];
+    assert.ok(m && typeof m.swayWeight === 'number' && typeof m.footstepSe === 'string', k);
+  });
+  const types = Object.keys(VW.NATURE_CATALOG);
+  assert.equal(types.length, 10);
+  types.forEach(t => assert.ok(VW.MATERIAL_TABLE[VW.NATURE_MATERIAL[t]], `${t} に材質がある`));
+  assert.equal(VW.getMaterialOfNature('apple_tree').key, 'wood');
+  assert.throws(() => { 'use strict'; VW.MATERIAL_TABLE.wood.swayWeight = 9; }, TypeError);
+});
+
+test('Step A④: 自然物の状態枠＋growthAge＋換算定数（growthStage と独立）', () => {
+  const VW = ctx.VoxelWorld;
+  assert.equal(VW.PLANT_YEARS_PER_GAME_DAY, 50 / 30);
+  VW.initWorld();
+  VW.natureObjects.forEach(o => {
+    assert.equal(o.moisture, 0);
+    assert.equal(o.mossStage, 0);
+    assert.equal(o.growthAge, null);
+    assert.equal(o.occupiedBy, null);
+  });
+  const cedar = VW.natureObjects.find(o => o.typeId === 'cedar_tree');
+  assert.equal(cedar.growthStage, 3, '既存 growthStage は不変');
+  // 旧セーブ（新枠なし）読み込みで既定補完、新枠ありは保持
+  const snap = VW.exportState();
+  snap.natureObjects.forEach(o => { delete o.moisture; delete o.mossStage; delete o.growthAge; delete o.occupiedBy; });
+  snap.natureObjects[0].growthAge = 12.5;
+  snap.natureObjects[1].moisture = 40;
+  VW.importState(snap);
+  assert.equal(VW.natureObjects[0].growthAge, 12.5);
+  assert.equal(VW.natureObjects[1].moisture, 40);
+  assert.equal(VW.natureObjects[2].growthAge, null);
+  assert.equal(VW.natureObjects[2].mossStage, 0);
+  const st = VW.natureObjects.find(o => o.typeId === 'cedar_tree');
+  assert.equal(st.growthStage, 3);
+  // 樹種マスター
+  assert.equal(VW.PLANT_MASTER.cedar_tree.seedYears, 20);
+  assert.equal(VW.PLANT_MASTER.cedar_tree.lumberYears, 50);
+  assert.equal(VW.PLANT_MASTER.cedar_tree.stumpRegrow, false);
+  assert.equal(VW.PLANT_MASTER.apple_tree.stumpRegrow, true);
+});
+
+test('Step A⑤: RENDER_PROFILES が存在し、世界ロジック側に依存しない', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'world.js'), 'utf8');
+  assert.ok(/RENDER_PROFILES\s*=\s*window\.RENDER_PROFILES\s*=\s*Object\.freeze/.test(src));
+  assert.ok(/mobile_eco:[^\n]*maxDpr: 1\.5[^\n]*shadows: false[^\n]*maxFps: 30/.test(src), 'mobile_eco 既定値');
+  assert.ok(/pc_rich:/.test(src));
+  assert.ok(/document\.hidden/.test(src), 'hidden時停止');
+  for (const f of ['brain.js', 'voxel_world.js', 'action_engine.js']) {
+    const code = fs.readFileSync(path.join(REPO_ROOT, f), 'utf8');
+    assert.equal(/RENDER_PROFILES|renderProfile|setRenderProfile/.test(code), false, `${f} は描画プロファイルを参照しない`);
+  }
+  const saved = vm.runInContext('JSON.stringify(window.VoxelWorld.exportState())', ctx);
+  assert.equal(/renderProfile|mobile_eco/.test(saved), false, 'セーブに描画プロファイルを含めない');
+});
+
+test('Step A⑥: emitWorldEvent / IslandAudio.updateAmbience は空フックとして安全', () => {
+  const c = createHeadlessSandbox();
+  assert.equal(c.emitWorldEvent('any_event', { a: 1 }), 0, '購読者なしでも例外なし');
+  assert.equal(c.emitWorldEvent('', null), 0);
+  const seen = [];
+  c.onWorldEvent((t, p) => seen.push(t));
+  c.onWorldEvent(() => { throw new Error('boom'); });
+  vm.runInContext("setWeatherKey('rain'); setWindState(4, 'S');", c);
+  assert.ok(seen.includes('weather_changed') && seen.includes('wind_changed'));
+  if (c.IslandAudio) {
+    assert.equal(typeof c.IslandAudio.updateAmbience, 'function');
+    assert.equal(c.IslandAudio.updateAmbience(c.getEnvState()), false);
+    assert.equal(c.IslandAudio.updateAmbience(null), false);
+  }
+});
+
+test('Step A⑦: envState は保存され、AI入力（ネタバレゼロ）には載らない', () => {
+  const c = createHeadlessSandbox();
+  vm.runInContext("setEnvSlots({ islandMoisture: 70, vegetationDensity: 0.8 }); saveWorldState();", c);
+  const raw = JSON.parse(c.localStorage.getItem(vm.runInContext('WORLD_SAVE_KEY', c)));
+  assert.equal(raw.saveVersion, 2);
+  assert.equal(raw.envState.islandMoisture, 70);
+  assert.equal(raw.envState.vegetationDensity, 0.8);
+  const ai = fs.readFileSync(path.join(REPO_ROOT, 'ai_input.js'), 'utf8');
+  assert.equal(/getEnvState|envState|islandMoisture/.test(ai), false);
+  const audit = c.ActionEngine.getCommandAuditData();
+  assert.equal(audit.counts.red, 0);
+  assert.equal(audit.counts.yellow, 0);
 });
 
 // ----------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 - **対象リポジトリ**: `dadadadadai00/ai-island`（本番ブランチ：`main`）
 - **最終更新日**: 2026年12月28日
-- **基準バージョン**: 12/11版 仕様記録メモ ＋ 最新稼働コード（PR #1〜#48 反映済み・自然物10種拡張＋夜の環境変化＆`craft`能力物理接続完了）
+- **基準バージョン**: 12/11版 仕様記録メモ ＋ 最新稼働コード（PR #1〜#88 反映済み・自然物10種拡張＋夜の環境変化＆`craft`能力物理接続完了）
 - **位置づけ**: 新しいチャットや開発作業の最初に読む共通の前提メモ。動かしながら観察し、必要に応じて柔軟に見直す。
 
 ---
@@ -38,7 +38,7 @@
 
 ---
 
-## 2. 現在の最新仕様（PR #1〜#48 反映済みの稼働コード基準）
+## 2. 現在の最新仕様（PR #1〜#88 反映済みの稼働コード基準）
 
 > **現在の稼働モード**：`VoxelWorld.CONST.LEGACY_FACILITIES_ENABLED = false` により、**「🟢 自然環境テスト土台」が稼働中**で、従来の既存施設・宝箱・看板・気球・プール型湧き水設置は **「⏸️ 一時停止・温存中」** となっている（フラグを `true` に戻せば一括復帰可能）。
 
@@ -309,6 +309,12 @@
   - **経験値・宝石スコア（`EXP_AND_SCORE_ENABLED = false`）**：OFF 温存を正式確定し、単一窓口 `ActionEngine.isExpAndScoreEnabled()` へ参照を統一（上部6ゲージ・日記帳のレイアウト枠は維持、毎ターン・ロード時は `0` 固定）。
   - **体格5段階の器と Tier 1×1 固定**：`brain.js` に5段階テーブル `BODY_HEIGHT_TIER_TABLE`（1〜5）／`BODY_WIDTH_TIER_TABLE`（1〜5）を既存 `SIZE_SPECS` / `BODY_SPECS` と単一情報源として紐づけ、単一窓口 `getBodyPhysiqueState(opts)`（`PHYSIQUE_LOCKED_TO_TIER_1 = true`・Phase 1 は **Tier 1×1〔極小 `tiny` × やせっちょ `slim1`・1×1×1〕固定** を正式仕様として確定、テスト用 `unlock: true` および不正値・範囲外の Tier 1 フォールバック対応）へ `brain.js`・`action_engine.js`・`world.js`・`ai_core.js` の参照を一本化（セーブ形式非変更・旧セーブ互換）。
 - **セーブスキーマ・二重保存解消・破損復旧・容量安全弁（Phase 1.5 優先度2）**：`WORLD_SAVE_KEY`（`ais_island_voxel_save_v4`）へ `saveVersion: 1`（`WORLD_SAVE_SCHEMA_VERSION = 1`・図鑑の `version: 1` とは独立）と段階移行窓口 `migrateWorldSaveData(raw)` を導入。永続化を `WORLD_SAVE_KEY` へ一本化して `AE.saveState()` の旧別キー（`ais_island_action_state_v7`）二重書込を停止しつつ、旧別キーのみに残るセーブの救出・自動統合＆掃除互換を維持。明確な破損セーブ（不正JSON・非オブジェクト・配列・`null`）は自動削除＋初期起動＋UI初期化後の1回トースト通知（`flushPendingSaveWarningToast`）で安全復旧し、`safeStorage.setItem` は `boolean` 戻り値＋`QuotaExceededError` 時のタイムマシン縮小ハンドラ（`skipRecovery` 責務分離・再帰防止・1回再試行・クールダウン付き警告）を備える。
+- **自然環境土台 Step A（PR #88・見た目・挙動は変えない土台のみ／`saveVersion: 2`）**：
+  - **`envState` 単一参照枠**：`brain.js` の `getEnvState()` が既存の天気・風・季節・時間から毎回計算する読み取り窓口（`weather` / `windSpeed` 0..1 / `windDir` 0..359 / `season` / `islandMoisture` 0..100 / `vegetationDensity` 0..1）。旧キー（`weather`/`windTier`/`windDir`）は不変。新規保存は `envState: { islandMoisture, vegetationDensity }` の2値のみ（既定 50 / 0.5・進行ロジックは未稼働）。`migrateWorldSaveData` で v1→v2 補完。AIプロンプト（`ai_input.js`）には載せない（ネタバレゼロ）。
+  - **材質・植物マスター（`voxel_world.js`・セーブ非保存の固定表）**：`MATERIAL_TABLE`（`soil/wood/rock/water/foliage`・`swayWeight`・`footstepSe`）、`NATURE_MATERIAL`（自然物10種の材質）、`PLANT_MASTER`（スギ＝種20年・板50年・切り株再生 `false`、広葉樹/果樹/野花＝切り株再生 `true`）、換算定数 `PLANT_YEARS_PER_GAME_DAY = 50 / 30`（現実50年＝ゲーム内1ヶ月/30日・唯一の定義・成長速度切替なし）。
+  - **自然物の状態枠**：`moisture`(0..100) / `mossStage`(0..3) / `growthAge`（実年数相当・既定 `null`）/ `occupiedBy`（既定 `null`）。既存 `growthStage`（1〜5段階）とは独立で挙動不変。旧セーブは読み込み時に既定補完（増加は約0.5KBで容量影響なし）。建築物は今回見送り。
+  - **描画プロファイル（`world.js`・セーブ非保存・世界ロジックと分離）**：`RENDER_PROFILES.mobile_eco`（dpr上限1.5・影OFF・30fps上限、既定）／`pc_rich`（将来用）。`document.hidden` 時は描画停止、カメラ操作・タイトル・災害演出中は上限解除。
+  - **空フック**：`emitWorldEvent(type, payload)`／`onWorldEvent(fn)`（天気・風の変化で `weather_changed` / `wind_changed` を通知・購読者の例外は握りつぶす）、`IslandAudio.updateAmbience(envSummary)`（何もしない空フック・音源追加なし）。
 - **ターン確定/同期の出口一本化・AI思考層とゲーム実行層の分離・API通信の外部 `abort` 対応（Phase 1.5 優先度3＝Phase 1.5 完了）**：
   - `brain.js` に共通同期出口 `window.syncWorldAfterMutation(opts)` を配置し、`ai_core.js`（通常ターン・睡眠スキップ・タイムマシン復元・ステージクリア移行・ゲームオーバー復帰）および `world.js`（1手戻り・日付送り/状態再現・非ターン経路の `runDebugManualCommand`〔`save: true`〕）の同期・保存を一本化。
   - `ai_core.js` から通信OFF・APIキー未設定でも1ターンを正式確定できる共通入口 `executeTurnDecision(decision, opts)`（`window.AICommCore` / `SYS.core` 公開・最小 `decision` 補完・例外時ロック非固着）を切り出し、`runTurn()` のAI思考層とゲーム実行層を分離（Step 10 人間操作モードの受け皿）。

@@ -444,6 +444,50 @@
     return [{ x: DEFAULT_NATURAL_SPRING_POS.x, y: DEFAULT_NATURAL_SPRING_POS.y, z: DEFAULT_NATURAL_SPRING_POS.z }];
   }
 
+  // ============================================================================
+  // 自然環境土台 Step A：固定マスター（セーブ非保存・コード側固定表）
+  // ・PLANT_YEARS_PER_GAME_DAY：植物成長の換算レート唯一の定義（現実50年＝ゲーム内1ヶ月/30日）
+  // ・MATERIAL_TABLE / NATURE_MATERIAL：材質（揺れ係数・足音種別）。将来の風・SE連動用
+  // ・PLANT_MASTER：樹種ごとの将来用基準値（種・板になる年数／切り株再生）。現行挙動は変えない
+  // ============================================================================
+  const PLANT_YEARS_PER_GAME_DAY = VW.PLANT_YEARS_PER_GAME_DAY = 50 / 30;
+  const MATERIAL_TABLE = VW.MATERIAL_TABLE = Object.freeze({
+    soil:    Object.freeze({ key: 'soil',    swayWeight: 0,    footstepSe: 'step_soil' }),
+    wood:    Object.freeze({ key: 'wood',    swayWeight: 0.35, footstepSe: 'step_wood' }),
+    rock:    Object.freeze({ key: 'rock',    swayWeight: 0,    footstepSe: 'step_rock' }),
+    water:   Object.freeze({ key: 'water',   swayWeight: 0,    footstepSe: 'step_water' }),
+    foliage: Object.freeze({ key: 'foliage', swayWeight: 1,    footstepSe: 'step_grass' })
+  });
+  const NATURE_MATERIAL = VW.NATURE_MATERIAL = Object.freeze({
+    apple_tree: 'wood', palm_tree: 'wood', sakura_tree: 'wood', cedar_tree: 'wood',
+    rock: 'rock', hot_spring: 'water', floating_rock: 'rock',
+    wildflower_patch: 'foliage', tide_pool: 'water', hilltop_stump: 'wood'
+  });
+  VW.getMaterialOfNature = function (typeId) {
+    const k = NATURE_MATERIAL[String(typeId || '')] || 'soil';
+    return MATERIAL_TABLE[k] || MATERIAL_TABLE.soil;
+  };
+  const PLANT_MASTER = VW.PLANT_MASTER = Object.freeze({
+    cedar_tree:       Object.freeze({ kind: 'conifer',   seedYears: 20, lumberYears: 50,   stumpRegrow: false }),
+    apple_tree:       Object.freeze({ kind: 'broadleaf', seedYears: null, lumberYears: null, stumpRegrow: true }),
+    palm_tree:        Object.freeze({ kind: 'broadleaf', seedYears: null, lumberYears: null, stumpRegrow: true }),
+    sakura_tree:      Object.freeze({ kind: 'broadleaf', seedYears: null, lumberYears: null, stumpRegrow: true }),
+    wildflower_patch: Object.freeze({ kind: 'herb',      seedYears: null, lumberYears: null, stumpRegrow: true })
+  });
+
+  // 自然物の環境状態枠（moisture / mossStage / growthAge / occupiedBy）を既定補完する。
+  // growthStage（1..5の段階）とは独立。growthAge は実年数相当（未設定 null）。
+  function applyNatureEnvSlots(entry, src) {
+    const o = (src && typeof src === 'object') ? src : {};
+    entry.moisture = Math.max(0, Math.min(100, Number(o.moisture) || 0));
+    entry.mossStage = Math.max(0, Math.min(3, Math.floor(Number(o.mossStage) || 0)));
+    const ga = Number(o.growthAge);
+    entry.growthAge = (o.growthAge !== undefined && o.growthAge !== null && o.growthAge !== '' && Number.isFinite(ga) && ga >= 0) ? ga : null;
+    entry.occupiedBy = (o.occupiedBy !== undefined && o.occupiedBy !== null && o.occupiedBy !== '') ? String(o.occupiedBy) : null;
+    return entry;
+  }
+  VW.applyNatureEnvSlots = applyNatureEnvSlots;
+
   function createDefaultNatureObjects() {
     const spots = [
       { id: 'nature_apple_1',         code: 'N1',  typeId: 'apple_tree',       x:  5, y: 0, z:  4 },
@@ -501,6 +545,7 @@
       }
       if (spec.enterable !== undefined) entry.enterable = Boolean(spec.enterable);
       if (spec.bathState) entry.bathState = String(spec.bathState);
+      applyNatureEnvSlots(entry, null);
       return entry;
     });
   }
@@ -2844,6 +2889,7 @@
             ? Math.max(0, Math.floor(Number(obj.lastGrowthSyncDay)))
             : 0;
         }
+        applyNatureEnvSlots(entry, obj);
         return entry;
       });
     } else {

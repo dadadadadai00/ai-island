@@ -408,7 +408,11 @@ function getWeatherInfo(key = null) {
 }
 
 function setWeatherKey(key) {
+  const prevWeather = WORLD_WEATHER;
   WORLD_WEATHER = normalizeWeatherKey(key);
+  if (prevWeather !== WORLD_WEATHER && typeof window.emitWorldEvent === 'function') {
+    window.emitWorldEvent('weather_changed', { from: prevWeather, to: WORLD_WEATHER });
+  }
   return WORLD_WEATHER;
 }
 
@@ -547,11 +551,15 @@ function getWindState() {
 
 function setWindState(tier, dir = null) {
   const safeTier = normalizeWindTier(tier);
+  const prevWindTier = WORLD_WIND_TIER;
   WORLD_WIND_TIER = safeTier;
   if (safeTier <= 1) {
     WORLD_WIND_DIR = null;
   } else {
     WORLD_WIND_DIR = normalizeWindDir(dir) || 'N';
+  }
+  if (prevWindTier !== safeTier && typeof window.emitWorldEvent === 'function') {
+    window.emitWorldEvent('wind_changed', { fromTier: prevWindTier, toTier: safeTier });
   }
   return getWindState();
 }
@@ -2638,7 +2646,80 @@ function syncPostureForCurrentCell() {
   }
 }
 
-const WORLD_SAVE_SCHEMA_VERSION = 1;
+// ============================================================================
+// 自然環境土台 Step A：envState 単一参照枠・世界イベント空フック
+// ・getEnvState() は既存の天気/風/季節/時間から毎回計算する読み取り窓口（旧キーは不変）
+// ・新規保存は islandMoisture / vegetationDensity の2値のみ（saveVersion 2 の envState）
+// ・AIへのプロンプト（ネタバレゼロ）には一切載せない
+// ============================================================================
+const ENV_SLOT_DEFAULTS = Object.freeze({ islandMoisture: 50, vegetationDensity: 0.5 });
+let WORLD_ENV_SLOTS = { islandMoisture: ENV_SLOT_DEFAULTS.islandMoisture, vegetationDensity: ENV_SLOT_DEFAULTS.vegetationDensity };
+
+function normalizeEnvSlots(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  const m = Number(o.islandMoisture);
+  const v = Number(o.vegetationDensity);
+  return {
+    islandMoisture: (o.islandMoisture !== undefined && o.islandMoisture !== null && o.islandMoisture !== '' && Number.isFinite(m))
+      ? Math.max(0, Math.min(100, m)) : ENV_SLOT_DEFAULTS.islandMoisture,
+    vegetationDensity: (o.vegetationDensity !== undefined && o.vegetationDensity !== null && o.vegetationDensity !== '' && Number.isFinite(v))
+      ? Math.max(0, Math.min(1, v)) : ENV_SLOT_DEFAULTS.vegetationDensity
+  };
+}
+
+function setEnvSlots(raw) {
+  WORLD_ENV_SLOTS = normalizeEnvSlots(raw);
+  return Object.assign({}, WORLD_ENV_SLOTS);
+}
+
+function getEnvState() {
+  const wind = getWindState();
+  let seasonKey = 'spring';
+  try {
+    const cal = getCalendarInfo(GAME_DAY, TIME_STEP);
+    if (cal && cal.seasonKey) seasonKey = cal.seasonKey;
+  } catch (e) {}
+  return {
+    weather: getWeatherKey(),
+    windSpeed: Math.max(0, Math.min(1, ((Number(wind.tier) || 1) - 1) / 4)),
+    windDir: (wind.deg === null || wind.deg === undefined) ? 0 : ((Math.round(Number(wind.deg)) % 360) + 360) % 360,
+    season: seasonKey,
+    timeStep: TIME_STEP,
+    islandMoisture: WORLD_ENV_SLOTS.islandMoisture,
+    vegetationDensity: WORLD_ENV_SLOTS.vegetationDensity
+  };
+}
+
+// 世界イベント：購読者がいなくても、購読者が例外を投げても本体は止めない（空フック）
+function emitWorldEvent(type, payload) {
+  const t = String(type || '').trim();
+  if (!t) return 0;
+  const list = Array.isArray(window.__worldEventListeners) ? window.__worldEventListeners : [];
+  let n = 0;
+  for (let i = 0; i < list.length; i++) {
+    try { list[i](t, payload || {}); n++; } catch (e) {}
+  }
+  try {
+    if ((t === 'weather_changed' || t === 'wind_changed')
+      && window.IslandAudio && typeof window.IslandAudio.updateAmbience === 'function') {
+      window.IslandAudio.updateAmbience(getEnvState());
+    }
+  } catch (e) {}
+  return n;
+}
+function onWorldEvent(fn) {
+  if (typeof fn !== 'function') return false;
+  if (!Array.isArray(window.__worldEventListeners)) window.__worldEventListeners = [];
+  window.__worldEventListeners.push(fn);
+  return true;
+}
+window.normalizeEnvSlots = normalizeEnvSlots;
+window.setEnvSlots = setEnvSlots;
+window.getEnvState = getEnvState;
+window.emitWorldEvent = emitWorldEvent;
+window.onWorldEvent = onWorldEvent;
+
+const WORLD_SAVE_SCHEMA_VERSION = 2;
 const LEGACY_ACTION_STATE_STORAGE_KEY = 'ais_island_action_state_v7';
 window.WORLD_SAVE_SCHEMA_VERSION = WORLD_SAVE_SCHEMA_VERSION;
 window._PENDING_LOADED_WORLD_DATA = null;
@@ -2654,7 +2735,13 @@ function migrateWorldSaveData(raw) {
     migrated.saveVersion = 1;
     ver = 1;
   }
-  // 将来の v2 移行はここへ段階的に追加する: if (ver < 2) { ... ver = 2; }
+  // v1 -> v2（自然環境土台 Step A）：envState（islandMoisture / vegetationDensity）を既定補完
+  if (ver < 2) {
+    migrated.envState = normalizeEnvSlots(migrated.envState);
+    ver = 2;
+  }
+  // 将来の v3 移行はここへ段階的に追加する: if (ver < 3) { ... ver = 3; }
+  migrated.envState = normalizeEnvSlots(migrated.envState);
 
   migrated.saveVersion = Math.max(ver, WORLD_SAVE_SCHEMA_VERSION);
   return migrated;
@@ -2683,6 +2770,7 @@ function applyLoadedWorldData(d) {
   TIME_STEP = Math.max(0, Math.min(TURNS_PER_DAY - 1, Number(migrated.time) || 0));
   setWeatherKey(migrated.weather);
   setWindState(migrated.windTier, migrated.windDir);
+  setEnvSlots(migrated.envState);
   setHazardState(migrated.hazard);
   setLastWeatheringState(migrated.lastWeathering);
 
@@ -2796,6 +2884,7 @@ function saveWorldState() {
     weather: getWeatherKey(),
     windTier: getWindState().tier,
     windDir: getWindState().dir,
+    envState: { islandMoisture: WORLD_ENV_SLOTS.islandMoisture, vegetationDensity: WORLD_ENV_SLOTS.vegetationDensity },
     hazard: getHazardState(),
     lastWeathering: getLastWeatheringState(),
     lastMessage: msgEl ? msgEl.innerText : '',
@@ -6355,6 +6444,11 @@ syncTitleScreenUI();
     };
   }
 
+  // 環境音の空フック（Step A：何もしない。将来、風・雨・水辺の環境音連動をここへ差し込む）
+  function updateAmbience(_envSummary) {
+    return false;
+  }
+
   function playSe(key) {
     return { ok: false, noop: true, key: String(key || '') };
   }
@@ -6390,6 +6484,7 @@ syncTitleScreenUI();
     resumeFromBackground,
     getAudioStatus,
     playSe,
+    updateAmbience,
     syncUI,
     reloadSettingsFromStorage
   });
